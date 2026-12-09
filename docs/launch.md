@@ -1,8 +1,8 @@
 # Launch: datonum.com v2
 
 What has to happen before the v2 site replaces the current one, in order. The list of open
-copy items comes from `npm run prelaunch` (state on 9 Dec 2026); run it again before launch,
-it must pass.
+copy items comes from `npm run prelaunch` (state on 9 Dec 2026, after the final review
+fixes); run it again before launch, it must pass.
 
 ## 1. Decisions the launch guard is waiting for
 
@@ -20,8 +20,21 @@ until it is replaced.
 - `src/content/legal/terms.md` §9: "[Confirm the method and the threshold.]".
 
 **Volume discount**
-- `src/components/v2/Pricing.astro`: "[10]%" from 3 workflows and "[15]%" from 5
-  (also `DISCOUNTS` in `src/config/pricing.ts`, marked "not confirmed").
+- `src/components/v2/Pricing.astro`: "[10]%" from 3 workflows and "[15]%" from 5.
+- `src/config/pricing.ts`: `DISCOUNTS` and `DISCOUNTS_CONFIRMED = false`. While the flag is false
+  the scan result shows the saving as "[−10%, to confirm]" (built in code, so the placeholder
+  search cannot see it; the guard test "the volume discount is confirmed" fails instead). Set it to
+  `true` once the percentages are final: the label then reads "−10%".
+
+**Size unit: AI size points or plain AI nodes** (guard test "the size unit is decided")
+- The copy prices S, M and L by "0–2 / 3–6 / 7–15 AI nodes" (Pricing, the quote, `/custom`,
+  `/llms.txt`, terms). The scanner sizes a workflow by size points: each root AI node, plus its
+  chat models, plus its memory, plus 1 when it has tools. A single agent with a model, a memory and tools is 4 points
+  (size M), though it is one AI node.
+- Two places already use root AI nodes only, whatever you decide: the calm result "It has N AI
+  node(s)" and the HubSpot property `scan_ai_nodes` (sum of root AI nodes over the workflows).
+- Decide the unit (PRODUCT.md, Open decisions), align either the copy or the scanner, then set
+  `SIZE_UNIT_CONFIRMED = true` in `src/config/pricing.ts`. The copy is unchanged until then.
 
 **Custom request reply time**
 - `src/pages/custom.astro`: "We reply with a fixed quote within [1] working day."
@@ -50,6 +63,25 @@ until it is replaced.
 **L size scope**
 - `src/lib/quoteView.ts`: "7–15 AI nodes · up to [n] connected workflows".
 
+**Copy that promises plan 2/3 features** (guard test "no copy promises accounts, the n8n API,
+emailed reports or other plan 2/3 features")
+
+The boards describe the full product; plan 1 ships less. These phrases are verbatim from the
+boards and stay until you choose the wording. The guard lists every file and line:
+- "your account": there are no accounts until plan 2 (FAQ, Safety, `/custom`, and the legal
+  pages, which describe sign-in, saved scans and delivery in the account).
+- "n8n API": the site has no n8n API connection yet; work runs from exported files (FAQ,
+  Safety, `dpa.md`, `privacy.md`).
+- "comes to your email" (scan email step, `src/lib/scanView.ts`) and "to your inbox" (Steps,
+  `/llms.txt`): nothing emails the report. It opens on the page after the email is given; you
+  can follow up by hand from HubSpot (§2).
+- "Switch the currency at the top" (FAQ): only USD is set, and the currency label is in the
+  pricing card, not at the top of the page.
+- "Keys and pinned data are removed" (`src/pages/custom.astro` only): on `/custom` the files
+  never leave the browser, so nothing is removed from anything that is sent; only the summary is.
+- "count as one job" (FAQ): the quote prices each workflow separately by its own size; nothing
+  joins connected workflows into one job.
+
 **Insights articles: rewrite or unpublish (case-study, package and "we build" claims)**
 
 The eight articles in `src/content/insights/` are v1 writing. They cite case studies, sell
@@ -71,6 +103,8 @@ listed at `/insights` and in the sitemap. Decide one of:
 - publish as they are (and accept the claims),
 - noindex them and drop them from the sitemap until they are rewritten, or
 - delete the files (an empty folder noindexes `/insights` and drops it from the sitemap by itself).
+  A noindexed page has no canonical link, and `deploy/verify-site.mjs` requires one on `/insights`
+  after an nginx deploy: drop `/insights` from its route list in the same change.
 
 ## 2. HubSpot
 
@@ -119,7 +153,10 @@ that runs the build.
 
 1. `npx wrangler login` (once).
 2. `npm run deploy:preview`: builds and deploys the Worker `datonum-website`. Wrangler prints
-   the `*.workers.dev` preview URL.
+   the `*.workers.dev` preview URL. This is the same Worker that gets the custom domain in
+   step 4, so after the cutover `deploy:preview` is a production deploy. Before using it for
+   previews again, give previews their own Worker name or a wrangler environment
+   (`env.preview` in `wrangler.jsonc`, `wrangler deploy --env preview`).
 3. On the preview: run a scan, check the currency (`/api/geo` answers there), check
    `/robots.txt`, `/sitemap-index.xml`, `/llms.txt` and a missing page (404).
 4. Cutover: Cloudflare dashboard → Workers & Pages → `datonum-website` → Settings →
@@ -160,3 +197,29 @@ request fails.
 
 Merge only when the launch guard passes and the VPS `.env` is updated, or keep `site-v2`
 unmerged until the Worker cutover.
+
+## Changes from the boards
+
+Values and copy that differ from the design boards, and why.
+
+**Dark-theme tokens** (`src/styles/tokens.css`). Text on `--sf2` was 3.97:1. Each value is the
+smallest step towards white that passes 4.5:1 on `--bg`, `--bg2`, `--sf` and `--sf2`
+(`tests/unit/contrast.test.ts`). The light theme is unchanged.
+
+| Token (dark) | Board | Now | On `--sf2` |
+|---|---|---|---|
+| `--tx3` | `#9DB0C3` | `#ABBBCB` | 3.97 → 4.51:1 |
+| `--ac` | `#4FBFB2` | `#69C9BE` | 3.97 → 4.51:1 |
+
+`--ac` is also the dark primary button colour; its button text (`--acT`) goes from 8.6 to 9.8:1.
+
+**Steps animation** (`src/components/v2/Steps.astro`). The board loops the 1-2-3 sequence
+forever. It now plays three times (about 31 s) and rests with every step lit (WCAG 2.2.2).
+
+**Scan copy not on the boards**
+- A note the scan can't decide on (a Code or HTTP node feeding a scheduled model, or no filter
+  before the model) shows as a quiet "Check:" line: what the scan found, then what to check.
+- A calm "No cost hotspots" result with such a note adds: "The scan can’t see inside one step, so
+  check the note below."
+- A failed send (HubSpot down, network, missing config) says "We couldn’t send it just now. Try
+  again in a minute." "Check the address and try again." stays for an address HubSpot refuses.
