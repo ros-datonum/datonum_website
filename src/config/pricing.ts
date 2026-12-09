@@ -9,5 +9,5 @@ export const PRICES: Record<'S' | 'M' | 'L', { USD: number; EUR: number | null; 
 
 // Volume discount by number of priced workflows: 3–4 workflows −10%, 5+ −15%.
 export const DISCOUNTS = [{ from: 3, pct: 10 }, { from: 5, pct: 15 }];
-// While false, the scan shows the discount as "[−10%, to confirm]" and `npm run prelaunch` fails.
+// Confirmed by the owner on 9 Dec 2026. Set to false to show "to confirm" in the scan again.
 export const DISCOUNTS_CONFIRMED = true;
