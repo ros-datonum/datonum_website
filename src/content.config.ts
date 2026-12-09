@@ -28,4 +28,10 @@ const insights = defineCollection({
   }),
 });
 
-export const collections = { insights };
+// Legal pages: one Markdown file per route (/legal, /terms, /privacy, /dpa, /data-terms, /cookies).
+// The H1 is the first line of each file.
+const legal = defineCollection({
+  loader: glob({ pattern: '*.md', base: './src/content/legal' }),
+});
+
+export const collections = { insights, legal };
