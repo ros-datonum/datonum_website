@@ -1,7 +1,9 @@
 ---
 // Legal pages (/legal, /terms, /privacy, /dpa, /data-terms, /cookies), one Markdown file each in
 // src/content/legal/. The file name is the route; the first line of each file is the H1.
-import { getCollection, render } from 'astro:content';
+// "[date]" in the Markdown becomes LEGAL_PUBLISHED (src/config/legal.ts) once it is set.
+import { getCollection } from 'astro:content';
+import { withLegalDate } from '../config/legal';
 import Base from '../layouts/Base.astro';
 import Header from '../components/v2/Header.astro';
 import Footer from '../components/v2/Footer.astro';
@@ -12,7 +14,8 @@ export async function getStaticPaths() {
 }
 
 const { entry } = Astro.props;
-const { Content } = await render(entry);
+const html = entry.rendered?.html;
+if (html == null) throw new Error(`src/content/legal/${entry.id}.md did not render`);
 const pages: Record<string, { title: string; description: string }> = {
   legal: { title: 'Legal notice', description: 'Who runs datonum.com: the business owner, address, tax ID and contact, as Spanish law (LSSI) requires.' },
   terms: { title: 'Terms of Service', description: 'The terms for the free n8n scan, the client account and fixed-price workflow fixes on datonum.com.' },
@@ -29,7 +32,7 @@ if (!page) throw new Error(`src/content/legal/${entry.id}.md has no title and de
   <Header base="/" />
   <main class="page">
     <article class="wrap prose">
-      <Content />
+      <Fragment set:html={withLegalDate(html)} />
     </article>
   </main>
   <Footer />

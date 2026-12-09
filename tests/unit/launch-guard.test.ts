@@ -4,6 +4,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { DISCOUNTS_CONFIRMED, PRICES } from '../../src/config/pricing';
+import { LEGAL_PUBLISHED, formatLegalDate } from '../../src/config/legal';
 
 const PLACEHOLDER =
   /\[(n|NIF|date|Email provider|region|10|15|5|1|Exact terms to confirm|Proposal: confirm\.|Confirm with your gestor\.|if kept|Terms to agree[^\]]*)\]/;
@@ -20,7 +21,8 @@ function files(dir: string, ext: RegExp = EXT): string[] {
 }
 
 // Legal copy is prose, so any bracketed text that is not a Markdown link [text](url) is an open item.
-const ANY_BRACKET = /\[[^\]\n]+\](?!\()/g;
+// "[date]" is filled in at render time from LEGAL_PUBLISHED and has its own test below.
+const ANY_BRACKET = /\[(?!date\])[^\]\n]+\](?!\()/g;
 
 // In code (.ts files) only text inside string literals is copy; `words[n]` or `a[1]` is indexing,
 // and so is code inside a template literal's ${...}. A placeholder built from code, such as the
@@ -49,6 +51,15 @@ test.each(['src/content/legal', 'src/components', 'src/pages', 'src/config', 'sr
     expect(found, `Open launch items in ${dir}:\n  ${found.join('\n  ')}\n`).toEqual([]);
   },
 );
+
+test('LEGAL_PUBLISHED is set to the launch date', () => {
+  expect(
+    LEGAL_PUBLISHED,
+    'The legal pages show "Last updated: [date]". Set LEGAL_PUBLISHED in src/config/legal.ts to the launch date ' +
+      '(ISO, e.g. "2026-12-15") on launch day.\n',
+  ).not.toBeNull();
+  expect(() => formatLegalDate(LEGAL_PUBLISHED as string)).not.toThrow();
+});
 
 test('EUR and GBP are either all set or all null', () => {
   const v = Object.values(PRICES);
@@ -96,7 +107,7 @@ test('the volume discount is confirmed', () => {
 });
 
 // Live copy that promises what plan 1 does not have (accounts, the n8n API, emailed reports,
-// a currency switch, connected workflows as one job). Wording is
+// a currency switch at the top of the page, connected workflows as one job). Wording is
 // Ros's call; see docs/launch.md §1 "Copy that promises plan 2/3 features".
 const PROMISES: { phrase: RegExp }[] = [
   { phrase: /switch the currency at the top/i },

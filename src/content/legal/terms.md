@@ -35,7 +35,7 @@ You pay the full price upfront by card through Stripe. We issue an invoice for e
 
 ## 7. Your inputs and timing
 
-Work starts when we have your past inputs. Delivery takes [n] working days for S, [n] for M and [n] for L from that day. If we get no inputs within 60 days of payment, we close the order and refund it in full. [Proposal: confirm.]
+Work starts when we have your past inputs. Delivery takes 5 working days for S, 10 for M and 14–21 for L from that day. If we get no inputs within 60 days of payment, we close the order and refund it in full. [Proposal: confirm.]
 
 You must remove personal and sensitive data from inputs before sending them, as set out in the Data terms.
 
@@ -45,15 +45,15 @@ An order is delivered when the fixed files are available in your account. You im
 
 ## 9. 90-day payback guarantee
 
-If a fix does not save its price within 90 days of going live, we refund the price of that fix. These conditions apply:
+If an S or M fix does not save its price within 90 days of going live, we refund the price of that fix. L fixes have no payback guarantee. These conditions apply:
 
-- Your model spend was $300 or more a month (or the same in EUR or GBP) when you ordered, shown by a provider invoice.
+- Your model spend, shown by a provider invoice when you ordered, was $300 or more a month for an S fix, or $1,000 or more a month for an M fix (or the same in EUR or GBP).
 - You put the fixed workflow live within 14 days of delivery and clicked “It's live” in your account.
 - You did not change the fixed workflow's AI nodes, models, prompts or schedule during the 90 days, unless we agreed it in writing.
 - You send the provider invoices or usage exports we ask for.
 - You ask for the refund within 30 days after day 90.
 
-How we measure the saving: cost per run in the 7 days before go-live, minus cost per run in each week after, multiplied by the runs in that week, added up over the 90 days. Using cost per run keeps the result fair when your volume goes up or down. You keep the fixed workflow after a refund. [Confirm the method and the threshold.]
+How we measure the saving: cost per run in the 7 days before go-live, minus cost per run in each week after, multiplied by the runs in that week, added up over the 90 days. Using cost per run keeps the result fair when your volume goes up or down. You keep the fixed workflow after a refund.
 
 ## 10. Cancelling
 

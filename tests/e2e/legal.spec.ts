@@ -32,3 +32,11 @@ test('cookies page lists browser storage and the three consent-gated trackers', 
   for (const name of ['Theme, currency', 'Session recording', 'hubspotutk and related', 'li_ and related'])
     await expect(page.getByRole('cell', { name, exact: true })).toHaveCount(1);
 });
+
+test('session recordings are kept for 30 days; the terms state delivery and the guarantee per size', async ({ page }) => {
+  await page.goto('/cookies');
+  await expect(page.getByRole('row', { name: /Session recording/ })).toContainText('30 days');
+  await page.goto('/terms');
+  await expect(page.locator('main')).toContainText('Delivery takes 5 working days for S, 10 for M and 14–21 for L from that day.');
+  await expect(page.locator('main')).toContainText('L fixes have no payback guarantee.');
+});
