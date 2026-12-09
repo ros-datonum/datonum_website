@@ -37,13 +37,9 @@ the browser and only the counts are sent.
 - `src/content/legal/privacy.md`: "[Email provider]" and its "[region]".
 - `src/content/legal/dpa.md` §5: "[email provider]".
 
-**HubSpot as a processor**
-- `src/content/legal/privacy.md`: HubSpot row, "[if kept]".
-
-**Cookie page promises a banner the site does not have**
-- `src/content/legal/cookies.md` mentions "the banner" and a "Cookie settings" footer link.
-  v2 has no banner (no marketing cookies, Umami is cookieless). Edit those sentences, or add
-  a banner and the footer link.
+**Session recording retention**
+- `src/content/legal/cookies.md`: Session recording row, "[n] days" (how long Umami keeps a
+  recording).
 
 **EUR and GBP prices** (not a guard failure today: both are unset, so the site shows USD only)
 - `src/config/pricing.ts`: fill in all three sizes for a currency to switch it on.
@@ -94,7 +90,9 @@ listed at `/insights` and in the sitemap. Decide one of:
 
 ## 2. HubSpot
 
-The site posts to the HubSpot Forms API from the browser (no tracking script, no cookie).
+The site posts to the HubSpot Forms API from the browser. The HubSpot tracking code (cookie
+`hubspotutk`) loads only after marketing consent in the cookie banner; with that consent each
+form post also carries `hutk`, so HubSpot links the visits to the contact.
 
 1. Create these contact properties (group "Datonum scan"), single-line text unless noted:
    - `scan_workflows` (number): workflows in the scan
@@ -132,7 +130,13 @@ In `.env`:
 - `PUBLIC_UMAMI_DOMAINS=datonum.com` (Umami ignores visits on other hosts, such as the
   `workers.dev` preview)
 
-The script renders only when the first two are set. There is no session recorder in v2.
+The script renders only when the first two are set. It sets no cookies and runs without consent.
+
+Session recording is consent-gated (analytics category of the cookie banner):
+- `PUBLIC_UMAMI_RECORDER_SRC=https://umami.datonum.com/recorder.js` (check the path on the Umami
+  server); it renders only with `PUBLIC_UMAMI_WEBSITE_ID` set.
+
+LinkedIn Insight Tag (marketing category): `PUBLIC_LINKEDIN_PARTNER_ID`.
 
 ## 4. Cloudflare Worker
 
@@ -181,8 +185,8 @@ request fails.
    and set `PUBLIC_HUBSPOT_REGION=eu1`.
 2. Set `PUBLIC_UMAMI_SRC=https://umami.datonum.com/script.js`, `PUBLIC_UMAMI_WEBSITE_ID` and
    `PUBLIC_UMAMI_DOMAINS=datonum.com`.
-3. Remove the v1 ones: `PUBLIC_HUBSPOT_FORM_GUID`, `PUBLIC_UMAMI_RECORDER_SRC`,
-   `PUBLIC_LINKEDIN_PARTNER_ID`.
+3. Keep (or set) the consent-gated trackers: `PUBLIC_UMAMI_RECORDER_SRC`,
+   `PUBLIC_LINKEDIN_PARTNER_ID`. Remove the v1 `PUBLIC_HUBSPOT_FORM_GUID`.
 
 Merge only when the launch guard passes and the VPS `.env` is updated, or keep `site-v2`
 unmerged until the Worker cutover.

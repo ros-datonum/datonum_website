@@ -27,7 +27,7 @@ We never see your card number: Stripe handles payments.
 | Holded | Invoices | Spain |
 | [Email provider] | Sign-in codes and order emails | [region] |
 | Google, Microsoft | Sign-in, if you choose it | US and EU |
-| HubSpot | Contact records for people who leave an email [if kept] | EU and US |
+| HubSpot | Contact records for people who leave an email | EU and US |
 | Hetzner (our own Umami analytics) | Visit counts | Germany |
 
 Transfers outside the EU rely on the EU–US Data Privacy Framework or the European Commission's standard contractual clauses.

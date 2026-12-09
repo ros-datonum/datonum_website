@@ -26,8 +26,9 @@ test('footer links open the legal pages from the homepage', async ({ page }) => 
   }
 });
 
-test('cookies page lists only the browser storage row', async ({ page }) => {
+test('cookies page lists browser storage and the three consent-gated trackers', async ({ page }) => {
   await page.goto('/cookies');
-  await expect(page.getByRole('row')).toHaveCount(2);
-  await expect(page.getByText('Session recording')).toHaveCount(0);
+  await expect(page.getByRole('row')).toHaveCount(5);
+  for (const name of ['Theme, currency', 'Session recording', 'hubspotutk and related', 'li_ and related'])
+    await expect(page.getByRole('cell', { name, exact: true })).toHaveCount(1);
 });

@@ -18,6 +18,8 @@ const links = [
     <span>© 2026 Datonum · Alicante, Spain</span>
     <nav aria-label="Legal">
       {links.map((l) => <a href={l.href}>{l.label}</a>)}
+      {/* Reopens the cookie preferences (vanilla-cookieconsent binds data-cc, src/scripts/consent.ts). */}
+      <button type="button" class="cc-open" data-cc="show-preferencesModal">Cookie settings</button>
     </nav>
   </div>
 </footer>
@@ -44,14 +46,23 @@ const links = [
     gap: 22px;
     flex-wrap: wrap;
   }
-  a {
+  a,
+  .cc-open {
     color: var(--tx3);
     text-decoration: none;
     display: inline-flex;
     align-items: center;
     min-height: 44px;
   }
-  a:hover {
+  .cc-open {
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    cursor: pointer;
+  }
+  a:hover,
+  .cc-open:hover {
     color: var(--tx);
   }
   @media (max-width: 640px) {

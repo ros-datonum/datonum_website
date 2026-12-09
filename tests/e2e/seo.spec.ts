@@ -17,8 +17,9 @@ for (const path of PAGES) {
     );
     expect(types).toEqual(expect.arrayContaining(['Organization', 'WebSite']));
     await expect(page.locator('meta[name="robots"]')).toHaveCount(0);
-    // Umami renders only when its env is set; the test build sets none.
-    await expect(page.locator('script[data-website-id]')).toHaveCount(0);
+    // Umami page counts render only when PUBLIC_UMAMI_SRC is set; the test build leaves it out
+    // (it sets the website ID and recorder only, for the consent-gated recorder).
+    await expect(page.locator('script[data-website-id]:not([data-category])')).toHaveCount(0);
   });
 }
 

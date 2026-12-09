@@ -1,0 +1,99 @@
+@import 'vanilla-cookieconsent/dist/cookieconsent.css';
+
+/* Cookie consent banner (vanilla-cookieconsent 3.1.0, src/scripts/consent.ts). The library styles
+   itself through --cc-* custom properties; every colour, font and radius here maps onto the v2
+   tokens in tokens.css, so the banner follows the light and dark themes. Rules from DESIGN.md:
+   no literal hex, no pills (toggles and badges use the 6px radius), no glow (the e3 shadow of a
+   dialog), teal only for actions and links. Accept, reject and settings are quiet buttons of equal
+   weight, so the page keeps its one primary button and rejecting is as easy as accepting.
+   Loaded by consent.ts off the render-blocking path; the banner is a fixed overlay (no layout shift). */
+#cc-main {
+  --cc-font-family: var(--font-sans);
+  --cc-modal-border-radius: var(--r-xl);
+  --cc-btn-border-radius: var(--r-md);
+  --cc-pm-toggle-border-radius: var(--r-sm);
+  --cc-modal-transition-duration: 0.2s;
+
+  --cc-bg: var(--sf);
+  --cc-primary-color: var(--tx);
+  --cc-secondary-color: var(--tx2);
+  --cc-link-color: var(--acx);
+  --cc-overlay-bg: color-mix(in srgb, var(--bg) 72%, transparent);
+  --cc-separator-border-color: var(--line);
+
+  --cc-btn-primary-bg: var(--sf2);
+  --cc-btn-primary-color: var(--tx);
+  --cc-btn-primary-border-color: var(--line2);
+  --cc-btn-primary-hover-bg: var(--bg2);
+  --cc-btn-primary-hover-color: var(--tx);
+  --cc-btn-primary-hover-border-color: var(--line2);
+  --cc-btn-secondary-bg: var(--sf2);
+  --cc-btn-secondary-color: var(--tx);
+  --cc-btn-secondary-border-color: var(--line2);
+  --cc-btn-secondary-hover-bg: var(--bg2);
+  --cc-btn-secondary-hover-color: var(--tx);
+  --cc-btn-secondary-hover-border-color: var(--line2);
+
+  --cc-toggle-on-bg: var(--ac);
+  --cc-toggle-off-bg: var(--tx3);
+  --cc-toggle-on-knob-bg: var(--acT);
+  --cc-toggle-off-knob-bg: var(--sf);
+  --cc-toggle-enabled-icon-color: var(--ac);
+  --cc-toggle-disabled-icon-color: var(--tx3);
+  --cc-toggle-readonly-bg: var(--line2);
+  --cc-toggle-readonly-knob-bg: var(--sf);
+  --cc-toggle-readonly-knob-icon-color: var(--tx3);
+
+  --cc-section-category-border: var(--line);
+  --cc-cookie-category-block-bg: var(--sf2);
+  --cc-cookie-category-block-border: var(--line);
+  --cc-cookie-category-block-hover-bg: var(--sf2);
+  --cc-cookie-category-block-hover-border: var(--line2);
+  --cc-cookie-category-expanded-block-bg: var(--sf);
+  --cc-cookie-category-expanded-block-hover-bg: var(--sf2);
+
+  --cc-footer-bg: var(--sf2);
+  --cc-footer-color: var(--tx2);
+  --cc-footer-border-color: var(--line);
+
+  --cc-webkit-scrollbar-bg: var(--line2);
+  --cc-webkit-scrollbar-hover-bg: var(--tx3);
+}
+
+#cc-main .cm,
+#cc-main .pm {
+  box-shadow: var(--e3);
+}
+
+#cc-main .cm__btn,
+#cc-main .pm__btn {
+  min-height: 44px;
+  font-weight: 600;
+}
+
+/* Links are teal, as everywhere on the site (the library colours them like body text). */
+#cc-main a,
+#cc-main .cc__link {
+  color: var(--acx);
+}
+
+#cc-main .pm__badge {
+  border-radius: var(--r-sm);
+}
+
+#cc-main .toggle__icon-circle {
+  box-shadow: none;
+}
+
+#cc-main button:focus-visible,
+#cc-main a:focus-visible,
+#cc-main input:focus-visible + .toggle__icon {
+  outline: 2px solid var(--acx);
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #cc-main {
+    --cc-modal-transition-duration: 0s;
+  }
+}

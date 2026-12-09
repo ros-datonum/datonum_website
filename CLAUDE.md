@@ -46,9 +46,19 @@ copy or UI.
   count, AI node count, sizes, matched rule ids) plus the form fields is sent, through the
   HubSpot Forms API (`src/lib/hubspot.ts`, env `PUBLIC_HUBSPOT_PORTAL_ID`,
   `PUBLIC_HUBSPOT_SCAN_FORM`, `PUBLIC_HUBSPOT_CUSTOM_FORM`).
-- No marketing cookies: no HubSpot tracking script, no LinkedIn tag, no cookie banner.
-  Analytics is cookieless Umami, rendered by `Base.astro` only when `PUBLIC_UMAMI_SRC` and
-  `PUBLIC_UMAMI_WEBSITE_ID` are set (see `.env.example`).
+- Umami page counts are cookieless and run without consent (`Base.astro`, only when
+  `PUBLIC_UMAMI_SRC` and `PUBLIC_UMAMI_WEBSITE_ID` are set; see `.env.example`).
+- Cookie banner: vanilla-cookieconsent 3.1.0 (`src/scripts/consent.ts`, styled with v2 tokens in
+  `src/styles/consent.css`), reopened by "Cookie settings" in the footer. Categories: necessary
+  (theme, currency, the choice itself), analytics (Umami session recorder,
+  `PUBLIC_UMAMI_RECORDER_SRC`), marketing (HubSpot tracking code on `PUBLIC_HUBSPOT_PORTAL_ID`,
+  LinkedIn Insight Tag on `PUBLIC_LINKEDIN_PARTNER_ID`). Each tracker renders in `Base.astro`
+  only when its env var is set, as `type="text/plain" data-category="…"`, and runs only after its
+  category is accepted. HubSpot form posts carry `hutk` only with marketing consent
+  (`src/lib/consentState.ts`). The library stays off for bots and automated browsers; e2e tests
+  clear `navigator.webdriver` to see it (`tests/e2e/consent.spec.ts`).
+- `PUBLIC_HUBSPOT_REGION=eu1` (the Datonum portal) posts forms to `api-eu1.hsforms.com` and loads
+  the tracking code from `js-eu1.hs-scripts.com`; `na1` is the default.
 
 ## SEO plumbing
 Head metadata, Open Graph and JSON-LD render in `src/layouts/Base.astro`; every page passes a
