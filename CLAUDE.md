@@ -1,103 +1,100 @@
-# Datonum website
+# Datonum website (v2)
 
-Astro static site for datonum.com. Marketing site for an AI
-solutions company (AI audit and AI workflow implementation)
-
-## Design system — non-negotiable
-
-Source of truth: the Claude Design export. Tokens ship as CSS custom
-properties in `src/styles/` (entry `src/styles/styles.css`, which chains
-`src/styles/tokens/*.css`), copied verbatim from the frozen export in
-`design/reference/`. Full thesis: `design/design-system.md` ("The Instrument").
-
-- Primary: Navy `#0A2540`
-- Accent (interface): Signal teal `#0E8C7F` — this is *the* accent. Carries
-  eyebrows, links, focus rings, checkmarks, and at most one CTA per view.
-- Identity accent: Brass `#B8760B` — the logo summit block only. Never on
-  buttons or other UI.
-- Type: DM Sans for prose, DM Mono for figures and labels
-- Wordmark: DM Sans, outlined (not live type), letter-spacing -0.0301em, navy
-- Signature motif: the rising-matrix mark and the "tick rule" measurement
-  device; faint block-motif watermarks at section edges
-
-### Design authority
-The Claude Design export in `design/reference/` is the source of truth. Where
-it uses a technique, follow it — the guardrails below yield to the export.
-
-### Excluded unless the export uses it
-photography · illustration · pill buttons (controls use `--radius-control`) ·
-a third accent colour beyond navy / teal / brass
-
-Permitted, per the design system: a single very soft teal radial glow in the
-top-right of a section; sparse inline line-icons (checkmarks, small UI marks).
-
-### Hard rules
-- Never write a literal hex value or font-family in a component.
-  Use CSS custom properties from `src/styles/` only.
-- The `src/styles/` token files are copied verbatim from the Claude Design
-  export. Never hand-edit token values — re-copy from a new export in
-  `design/reference/` instead.
-- If a needed token is missing, stop and ask — do not invent one.
-
-## Copy rules
-No prices anywhere on the site. Pricing lives only in the PDF one-pagers.
+datonum.com: a free n8n cost scan and fixed-price fixes for the n8n workflows that drive a
+team's AI bill. Product truth (users, offer, voice, banned claims) is `PRODUCT.md` in the
+Claude Design canvas; the design system is `DESIGN.md` next to it, with the boards
+(`*.dc.html`). Both are also in the Datonum claude.ai Project. Read both before changing
+copy or UI.
 
 ## Stack
-Astro 7, static output, no adapter. Built into an nginx container (`Dockerfile`,
-`nginx.conf`) on a VPS, behind a shared Caddy container (TLS, on the `ai_stack_public_proxy`
-Docker network) and Cloudflare. Deploy:
-`docker compose up -d --build`.
-After deploying a new article or a major edit, run `npm run indexnow` (pings IndexNow with
-every sitemap URL; `npm run indexnow -- --urls=/insights/slug,...` sends only those). The key
-file is `public/087946e69631a726e776769531d9618f.txt`.
+- Astro 7, static output, no adapter. `build.format: 'file'` and `trailingSlash: 'never'`:
+  pages build to `/custom.html` and are served at `/custom`. Use `toRoutePath()` from
+  `src/lib/routes.ts` rather than raw `Astro.url.pathname`.
+- Cloudflare Worker with static assets (`wrangler.jsonc`, `worker/index.ts`). The Worker only
+  answers `/api/geo` (the visitor's country); everything else is a static asset, and unknown
+  paths get `404.html`. `npm run deploy:preview` builds and deploys to `*.workers.dev`.
+- Until the DNS cutover, CI still builds the nginx container (`Dockerfile`, `nginx.conf`,
+  `.github/`, `deploy/`) and pushing `main` deploys it to the VPS. Do not edit those files
+  as part of site work. `deploy/verify-site.mjs` checks the live routes after a deploy.
+- Launch and cutover steps: `docs/launch.md`.
 
-URLs have no trailing slash. Pages build to `/about.html` (`build.format: 'file'`) and
-nginx serves them at `/about`, 301-ing every other spelling. Use `toRoutePath()` from
-`src/data/navigation.ts` rather than raw `Astro.url.pathname`.
+## Design tokens
+- Tokens live in `src/styles/tokens.css` (from the design canvas and DESIGN.md: navy, teal,
+  brass, light and dark themes, radii 6/10/14/16, spacing) and shared rules in
+  `src/styles/base.css`. Never write a literal hex value or a font-family name in a
+  component: use the tokens. If a token is missing, add it to `tokens.css` from DESIGN.md.
+- Teal is the only action colour; brass means cost and is never an action. No pills, no
+  eyebrows, no glow. One primary button per view.
+- Fonts are self-hosted subsetted woff2 in `public/fonts/` (DM Sans variable, DM Mono 400/500).
+- WCAG AA contrast in both themes, keyboard-reachable controls, `prefers-reduced-motion`.
 
-SEO plumbing: head metadata and JSON-LD render in `src/layouts/BaseLayout.astro`; site
-identity lives in `src/data/site.ts`, schema builders in `src/data/structuredData.ts`.
-`/robots.txt` and `/llms.txt` are endpoints in `src/pages/`; the sitemap comes from
-`@astrojs/sitemap`.
+## Copy rules (PRODUCT.md)
+- Company voice "we", the reader is "you". US English, plain short sentences, no hype.
+- Never: end-to-end, AI-powered, transform, optimize everything, trusted partner,
+  automation agency, we build workflows, seamless. No "not X, it's Y" hooks.
+- No invented proof: no savings percentages or averages, logos, testimonials or client
+  results. Example or demo data is labelled "Example".
+- Prices come from `src/config/pricing.ts` (S $199, M $690, L $1,690, one-time, ex. VAT).
+  EUR and GBP are unset until decided; the currency switch shows only what is set.
+- Open business decisions stay visible as bracketed placeholders (`[n]`, `[10]%`).
+
+## Scanner and privacy
+- `src/lib/scanner/` parses and scans n8n workflow exports in the browser (`parse.ts`,
+  `scan.ts`, `estimate.ts`, `prices.ts`, `summary.ts`); `src/lib/scanView.ts` and the islands
+  in `src/islands/` render it.
+- Privacy promise: the workflow file never leaves the browser. Only `leadSummary()` (workflow
+  count, AI node count, sizes, matched rule ids) plus the form fields is sent, through the
+  HubSpot Forms API (`src/lib/hubspot.ts`, env `PUBLIC_HUBSPOT_PORTAL_ID`,
+  `PUBLIC_HUBSPOT_SCAN_FORM`, `PUBLIC_HUBSPOT_CUSTOM_FORM`).
+- No marketing cookies: no HubSpot tracking script, no LinkedIn tag, no cookie banner.
+  Analytics is cookieless Umami, rendered by `Base.astro` only when `PUBLIC_UMAMI_SRC` and
+  `PUBLIC_UMAMI_WEBSITE_ID` are set (see `.env.example`).
+
+## SEO plumbing
+Head metadata, Open Graph and JSON-LD render in `src/layouts/Base.astro`; every page passes a
+real `title` and `description`. Site identity is `src/data/site.ts`, schema builders
+`src/data/structuredData.ts`. `/robots.txt` and `/llms.txt` are endpoints in `src/pages/`;
+the sitemap comes from `@astrojs/sitemap`. Share card: `public/og.png`.
+
+## Launch guard and tests
+- `npm run prelaunch` lists every open placeholder in shipped copy; it must pass before launch.
+- `npm test` (Vitest, `tests/unit/`, excludes the launch guard), `npm run test:e2e`
+  (Playwright against `astro preview`, installed Chrome), `node --test
+  tests/deployment.test.mjs` (deploy scripts, run by CI).
 
 ## Insights articles
-Articles are Markdown files in `src/content/insights/`; the filename is the slug
+Markdown files in `src/content/insights/`; the filename is the slug
 (`ai-automation-roi.md` -> `/insights/ai-automation-roi`). Briefs and drafts live in the
-Notion database "Insights — Articles" (under SEO Strategy); a finished draft is copied
-into a file here. A file in that folder is published on the next deploy — there is no
-draft flag. Frontmatter (schema in `src/content.config.ts`):
+Notion database "Insights — Articles" (under SEO Strategy). A file in that folder is
+published on the next deploy; there is no draft flag. Frontmatter (`src/content.config.ts`):
 
 ```yaml
 title: "..."
-description: "..."        # max 160 chars; meta description and hero lead
+description: "..."        # max 160 chars; meta description and lead
 publishedDate: 2026-10-20
 updatedDate: 2026-11-02   # optional
-relatedService: audit      # audit | deep | impl | retainer
-relatedCaseStudy: opportunity-scoring   # optional, a case study slug
+metaTitle: "..."          # optional, max 50 chars, replaces the headline in <title>
 ```
 
-Start body headings at `##` (the title is the H1). No prices in articles either.
-`metaTitle` (optional, ≤ 50 chars) replaces the headline in `<title>` when the headline is too long.
+`relatedService`, `relatedCaseStudy` and `relatedPackage` are v1 fields: still accepted,
+never rendered. Start body headings at `##` (the title is the H1). Internal links go to
+pages that exist (`/`, `/custom`, `/insights/...`). The copy rules above apply.
 
-Article figures are plain HTML blocks inside the Markdown, styled by
-`src/styles/article-figures.css` (tokens only, no images). Three kinds:
-- `figure.fig.fig-strip` — the process strip: `<li data-kind="rule|ai|human">` with
-  `.fig-strip__n`, `.fig-strip__t`, `.fig-kind`. Five steps by default (`--fig-cols` to change).
-- `figure.fig.fig-decide` — a decision path: rows of `.fig-decide__n`, `.fig-decide__q`
-  (with `<small>` for the branch rule) and `.fig-decide__out` holding
-  `.fig-out[data-kind="rule|ai|human|manual"]`.
-- `figure.fig.fig-bars` — a bar chart: `<li style="--v:NN%">` with `.fig-bars__l`,
+Article figures are plain HTML blocks in the Markdown, styled by
+`src/styles/article-figures.css` (v2 tokens only, no images):
+- `figure.fig.fig-strip`: `<li data-kind="rule|ai|human">` with `.fig-strip__n`,
+  `.fig-strip__t`, `.fig-kind`. Five steps by default (`--fig-cols` to change).
+- `figure.fig.fig-decide`: rows of `.fig-decide__n`, `.fig-decide__q` (with `<small>` for the
+  branch rule) and `.fig-decide__out` holding `.fig-out[data-kind="rule|ai|human|manual"]`.
+- `figure.fig.fig-bars`: `<li style="--v:NN%">` with `.fig-bars__l`,
   `.fig-bars__track > .fig-bars__bar`, `.fig-bars__v`.
-Each figure has a `.fig__title` and a `figcaption`. Numbers in figures are either sourced
-(name the source and year in the caption) or a labelled worked example — never invented.
-See `src/content/insights/what-is-ai-workflow-automation.md` for all three.
-While the folder has no articles, `/insights` is noindexed, left out of the sitemap and
-not linked from the footer; all three switch on automatically with the first file.
-The insights pages have no design export: they are composed from existing tokens.
+Each figure has a `.fig__title` and a `figcaption`. Numbers are sourced (source and year in
+the caption) or a labelled worked example, never invented. While the folder has no articles,
+`/insights` is noindexed and left out of the sitemap.
 
-Astro content layer API: use `render(entry)` and `entry.id`,
-NOT the older `entry.render()` / `entry.slug`.
+Astro content layer API: `render(entry)` and `entry.id`, not `entry.render()` / `entry.slug`.
 
-## Reference
-`design/reference/` holds frozen Claude Design exports. Read-only —
-use for visual diffing, never edit.
+After publishing an article, run `npm run indexnow` (key file
+`public/087946e69631a726e776769531d9618f.txt`).
+
+`design/` holds the frozen v1 design export; it is history, not the v2 source of truth.
