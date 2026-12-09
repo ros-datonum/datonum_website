@@ -51,29 +51,44 @@ const DROP_PARAMS = new Set(['jsonHeaders', 'jsonQuery', 'queryString']);
 const PAIR_LISTS = new Set(['queryParameters', 'headerParameters', 'bodyParameters']);
 const MODEL_PAIR = /"model"\s*:\s*"([^"]+)"/;
 
+const URL_TOKEN = /https?:\/\/[^\s"'`<>)\]}]+/gi;
+
+/** A URL reduced to scheme and host: no userinfo, port-less path, query or fragment. */
+function originOf(token: string): string {
+  try {
+    return new URL(token).origin;
+  } catch {
+    // Not parseable (an n8n expression inside, or odd userinfo): cut the authority by hand.
+    const scheme = /^https?:\/\//i.exec(token)![0];
+    const rest = token.slice(scheme.length);
+    const beforeQuery = rest.split(/[?#]/, 1)[0];
+    const at = beforeQuery.lastIndexOf('@');
+    const authority = (at >= 0 ? beforeQuery.slice(at + 1) : beforeQuery).split('/', 1)[0];
+    return scheme + authority;
+  }
+}
+
 /** Removes secret-looking content from a free-text string. */
 export function redactString(s: string, keepLongRuns = false): string {
-  return s
-    // URLs: keep scheme and host only (no userinfo, path or query).
-    .replace(/https?:\/\/[^\s"'`<>)\]}]+/gi, u => {
-      const m = /^(https?:\/\/)(?:[^\s@]*@)?([^/?#]*)/i.exec(u);
-      return m ? m[1] + m[2] : '[redacted]';
-    })
+  let out = s
+    .replace(URL_TOKEN, originOf)
     .replace(/\bBearer\s+[^\s"',;]+/gi, 'Bearer [redacted]')
     .replace(/\b(?:sk|pk|rk)[-_][A-Za-z0-9_-]{8,}/g, '[redacted]')
     .replace(/\bxox[a-z]-[\w-]+/gi, '[redacted]')
     .replace(/\bgh[pousr]_\w{8,}/g, '[redacted]')
     .replace(/\bAIza[\w-]{20,}/g, '[redacted]')
-    .replace(/\b(api[_-]?key|key|token|secret|password|authorization)(["']?\s*[:=]\s*)["']?[^\s"',;&}]+["']?/gi, '$1$2[redacted]')
-    .replace(keepLongRuns ? /$^/g : /[A-Za-z0-9+/_-]{32,}={0,2}/g, '[redacted]');
+    .replace(/\b(api[_-]?key|key|token|secret|password|authorization)(["']?\s*[:=]\s*)["']?[^\s"',;&}]+["']?/gi, '$1$2[redacted]');
+  if (!keepLongRuns) out = out.replace(/[A-Za-z0-9+/_-]{32,}={0,2}/g, '[redacted]');
+  return out;
 }
 
 // The scanner recognises HTTP Request nodes that call a model API by host, so such a URL
 // is reduced to its public origin. Any other URL is dropped.
 function publicOrigin(v: string): string | undefined {
-  if (!LLM_HOST.test(v)) return undefined;
-  const m = /https?:\/\/(?:[^\s@]*@)?[^/?#\s"']+/i.exec(v);
-  return m ? redactString(m[0]) : undefined;
+  const m = /https?:\/\/[^\s"'`<>)\]}]+/i.exec(v);
+  if (!m) return undefined;
+  const origin = originOf(m[0]);
+  return LLM_HOST.test(origin) ? origin : undefined;
 }
 
 // A session key can be a secret, but the scanner needs to know whether it is fixed or an expression.

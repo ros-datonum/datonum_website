@@ -109,3 +109,23 @@ test('userinfo containing a slash is fully removed', () => {
   expect(w.nodes[0].parameters!.url).toBe('https://api.openai.com');
   expect(JSON.stringify(w)).not.toMatch(/user:pa|ss@/);
 });
+
+describe('URLs are reduced with the URL parser', () => {
+  const llm = 'https://api.openai.com/v1/chat?user=a@b.co';
+  test('@ in the query keeps the host (url key and free text)', () => {
+    const w: any = { nodes: [{ name: 'Call', type: 'n8n-nodes-base.httpRequest', parameters: { url: llm, note: `call ${llm} now` } }], connections: {} };
+    const s = sanitizeWorkflow(w);
+    expect(s.nodes[0].parameters!.url).toBe('https://api.openai.com');
+    expect(s.nodes[0].parameters!.note).toBe('call https://api.openai.com now');
+    expect(scanWorkflow(s).aiRootNodes).toBe(1);
+    expect(JSON.stringify(s)).not.toMatch(/b\.co/);
+  });
+  test('userinfo with a slash is still removed in free text and url', () => {
+    const w: any = { nodes: [{ name: 'N', type: 'n8n-nodes-base.httpRequest', parameters: { url: '={{ 1 }}https://u:p/q@api.openai.com/v1', note: 'x https://u:p/q@host.example/y' } }], connections: {} };
+    expect(JSON.stringify(sanitizeWorkflow(w))).not.toMatch(/u:p|q@/);
+  });
+  test('empty model value stays empty', () => {
+    const w: any = { nodes: [{ name: 'N', type: 'x', parameters: { model: '' } }], connections: {} };
+    expect(sanitizeWorkflow(w).nodes[0].parameters!.model).toBe('');
+  });
+});
