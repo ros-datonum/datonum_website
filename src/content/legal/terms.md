@@ -31,11 +31,11 @@ The scan sets each workflow's size (S, M or L) from the number of AI nodes, and 
 
 ## 6. Payment, VAT and invoices
 
-You pay the full price upfront by card through Stripe. We issue an invoice for each payment. VAT is charged under Spanish and EU rules: EU businesses with a valid VAT number are invoiced under reverse charge, and businesses outside the EU are invoiced without Spanish VAT. [Confirm with your gestor.]
+You pay the full price upfront by card through Stripe, and we issue an invoice for each payment. Businesses outside the EU pay no Spanish VAT. EU businesses with a valid VAT number don't pay it either: the invoice is issued under reverse charge, and you account for the VAT in your own country. Businesses in Spain, and EU businesses without a valid VAT number, pay Spanish VAT at the current rate. Each invoice states which rule applies.
 
 ## 7. Your inputs and timing
 
-Work starts when we have your past inputs. Delivery takes 5 working days for S, 10 for M and 14–21 for L from that day. If we get no inputs within 60 days of payment, we close the order and refund it in full. [Proposal: confirm.]
+Work starts when we have your past inputs. Delivery takes 5 working days for S, 10 for M and 14–21 for L from that day. If we get no inputs within 60 days of payment, we close the order and refund it in full.
 
 You must remove personal and sensitive data from inputs before sending them, as set out in the Data terms.
 

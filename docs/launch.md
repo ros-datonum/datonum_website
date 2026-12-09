@@ -27,15 +27,15 @@ the browser and only the counts are sent. Also decided that day:
 - **Session recordings** are kept 30 days (Cookies page; the Umami server deletes them, see
   `deploy/README.md`).
 
-**Custom request reply time**
-- `src/pages/custom.astro`: "We reply with a fixed quote within [1] working day."
-
 **Legal facts and dates**
 - Set `LEGAL_PUBLISHED` in `src/config/legal.ts` to the launch date (ISO, e.g. `'2026-12-15'`).
   Every "Last updated: [date]" in `terms.md`, `privacy.md` and `dpa.md` then shows that day
   ("15 December 2026"); while it is `null` the pages show "[date]" and the guard fails.
-- `src/content/legal/terms.md` §6: VAT wording, "[Confirm with your gestor.]".
-- `src/content/legal/terms.md` §7: closing an order after 60 days without inputs, "[Proposal: confirm.]".
+- VAT (terms §6, decided 9 Dec 2026): no Spanish VAT for businesses outside the EU (not subject,
+  Art. 69.Uno.1.° Ley 37/1992) or for EU businesses with a valid VAT number (reverse charge);
+  Spanish VAT for businesses in Spain and for EU businesses without a valid VAT number. Before
+  the first EU invoice, confirm with the gestor that you are registered in the ROI (modelo 036);
+  without it, EU businesses must be invoiced with Spanish VAT. Not checked by the guard.
 
 **Email provider (sign-in codes and order emails)**
 - `src/content/legal/privacy.md`: "[Email provider]" and its "[region]".
@@ -55,8 +55,6 @@ boards and stay until you choose the wording. The guard lists every file and lin
 - "comes to your email" (scan email step, `src/lib/scanView.ts`) and "to your inbox" (Steps,
   `/llms.txt`): nothing emails the report. It opens on the page after the email is given; you
   can follow up by hand from HubSpot (§2).
-- "count as one job" (FAQ): the quote prices each workflow separately by its own size; nothing
-  joins connected workflows into one job.
 
 **Insights**
 - New Insights articles on the n8n AI cost topic (to write).

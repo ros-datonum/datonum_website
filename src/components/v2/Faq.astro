@@ -3,13 +3,17 @@
 import Ico from './Ico.astro';
 import { siteIdentity } from '../../data/site';
 import { DELIVERY_LINE } from '../../lib/quoteView';
+import { DISCOUNTS } from '../../config/pricing';
+
+const [lowTier, highTier] = DISCOUNTS;
+const discountLine = `${lowTier.from}–${highTier.from - 1} workflows get ${lowTier.pct}% off, and ${highTier.from} or more get ${highTier.pct}% off`;
 
 const faqs = [
   { q: 'Does my workflow file leave my browser?', a: 'Not during the free scan. The file is read in your browser. When you save results to your account, keys, webhook URLs and pinned data are removed first.' },
   { q: 'Do you need access to my n8n?', a: 'No. The scan and the fix work from exported .json files. Agencies with many workflows can connect the n8n API instead. Create a separate key for Datonum and delete it when we finish. If your plan supports key scopes, give read access only.' },
   { q: 'How do you measure the saving?', a: 'We compare a week of model cost before the fix with a week after, on your own provider invoice. You see both weeks in your account.' },
   { q: 'What if the fix doesn’t pay for itself?', a: 'For S and M, if the fix doesn’t save its price within 90 days, we refund it. It applies when you spend $300 or more a month on models for S, or $1,000 or more for M (or the same in EUR or GBP). L has no payback guarantee. The full conditions are in section 9 of our Terms.' },
-  { q: 'I have several workflows. Do I order each one?', a: 'Upload them together. Each workflow is priced by its own size, and connected workflows that call each other count as one job. Three or more get a volume discount. For more than 10 at once, send a custom-size request.' },
+  { q: 'I have several workflows. Do I order each one?', a: `Upload them together. Each workflow gets its own size and price, even when workflows call each other. ${discountLine}. For more than 10 at once, send a custom-size request.` },
   { q: 'Will the fix change what my workflow does?', a: 'It shouldn’t. We test the fixed copy on 10–20 of your past inputs and check that it gives the same results before we deliver it.' },
   { q: 'How long does a fix take?', a: `${DELIVERY_LINE}, counted from when we get your inputs.` },
   { q: 'Which currencies can I pay in?', a: 'USD, EUR or GBP. Pick the currency on the price card.' },
