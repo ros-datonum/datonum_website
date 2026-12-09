@@ -20,7 +20,10 @@ const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)'
 const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const PAGE = () => ({ uri: location.origin + location.pathname, name: 'Home' });
 const EMAIL_INVALID = 'Enter your work email, for example you@company.com.';
-const SEND_FAILED = 'We couldn’t send that. Check the address and try again.';
+// HubSpot refused the address: the visitor can fix it. Anything else (no config, network,
+// HubSpot down) is not their fault.
+const SEND_INVALID = 'We couldn’t send that. Check the address and try again.';
+const SEND_FAILED = 'We couldn’t send it just now. Try again in a minute.';
 const looksLikeEmail = (e: string) => /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/.test(e);
 const ZOOM_MIN = 0.7, ZOOM_MAX = 1.5, ZOOM_STEP = 0.1;
 
@@ -478,6 +481,7 @@ class ScanBlock extends HTMLElement {
     this.sending = false;
     button.disabled = false;
     form.removeAttribute('aria-busy');
+    if (res === 'invalid') return fail(SEND_INVALID);
     if (res !== 'ok') return fail(SEND_FAILED);
     if (touch) {
       form.hidden = true;

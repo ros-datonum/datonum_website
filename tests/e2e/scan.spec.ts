@@ -155,6 +155,18 @@ test('a failed submit shows an alert and keeps the details locked', async ({ pag
   await page.getByLabel('Work email').fill('  ros@example.com  ');
   await page.getByRole('button', { name: 'Send me the full report' }).click();
   await expect(page.getByRole('alert')).toBeVisible();
+  // A send failure is not the visitor's fault: no "check the address".
+  await expect(page.getByRole('alert')).toHaveText('We couldn’t send it just now. Try again in a minute.');
+  await expect(page.getByTestId('hotspot-card')).toHaveCount(0);
+  await expect(page.locator('scan-block')).not.toContainText('What to change');
+});
+
+test('a network failure on submit gives the same retry message and keeps the details locked', async ({ page }) => {
+  await page.route(HS, r => r.abort('failed'));
+  await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
+  await page.getByLabel('Work email').fill('ros@example.com');
+  await page.getByRole('button', { name: 'Send me the full report' }).click();
+  await expect(page.getByRole('alert')).toHaveText('We couldn’t send it just now. Try again in a minute.');
   await expect(page.getByTestId('hotspot-card')).toHaveCount(0);
 });
 
@@ -178,6 +190,7 @@ test('an invalid email shows an alert without sending', async ({ page }) => {
   await page.getByLabel('Work email').fill('not-an-email');
   await page.getByRole('button', { name: 'Send me the full report' }).click();
   await expect(page.getByRole('alert')).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveText('Enter your work email, for example you@company.com.');
   expect(sent).toBe(0);
 });
 

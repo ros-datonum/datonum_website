@@ -24,7 +24,8 @@ test('rejects an invalid email before sending', async () => {
   stubEnv();
   const f = vi.fn();
   vi.stubGlobal('fetch', f);
-  expect(await submitScanLead('nope', summary, page)).toBe('error');
+  expect(await submitScanLead('nope', summary, page)).toBe('invalid');
+  expect(await submitScanLead('a@b@c.co', summary, page)).toBe('invalid');
   expect(f).not.toHaveBeenCalled();
 });
 

@@ -2,7 +2,8 @@ import type { leadSummary } from './scanner/summary';
 
 type Summary = ReturnType<typeof leadSummary>;
 type Page = { uri: string; name: string };
-type Result = 'ok' | 'error';
+/** 'invalid': the email was rejected before sending; 'error': not sent (missing config, network, HubSpot). */
+type Result = 'ok' | 'invalid' | 'error';
 
 const ALLOWED = new Set([
   'email', 'firstname', 'company', 'message',
@@ -66,7 +67,7 @@ async function post(formKind: 'scanForm' | 'customForm', fields: Record<string, 
 }
 
 export async function submitScanLead(email: string, summary: Summary | null, page: Page): Promise<Result> {
-  if (!validEmail(email)) return 'error';
+  if (!validEmail(email)) return 'invalid';
   const fields: Record<string, string> = summary ? { email, ...summaryFields(summary) } : { email, scan_request: 'link' };
   return post('scanForm', fields, page);
 }
@@ -75,7 +76,7 @@ export async function submitCustomRequest(
   f: { name: string; email: string; company: string; workflows: string; largestAiNodes: string; message: string },
   summary: Summary | null,
 ): Promise<Result> {
-  if (!validEmail(f.email)) return 'error';
+  if (!validEmail(f.email)) return 'invalid';
   const page: Page = {
     uri: typeof location !== 'undefined' ? location.href : '',
     name: 'Custom size request',
