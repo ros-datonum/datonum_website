@@ -285,7 +285,8 @@ test('an edited re-export with the same n8n id updates its row in place', async 
 });
 
 test('a calm result with a note shows the "Check:" line and says so', async ({ page }) => {
-  // demo-3-after keeps a seen-list in static data, so it has no note; this copy drops that check.
+  // demo-3-after keeps a seen-list in static data, so it has no note; calm-with-note is demo-3-after
+  // without that check (demo-1-after and demo-2-after have a note too).
   await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/calm-with-note.json');
   const block = page.locator('scan-block');
   await expect(block).toHaveAttribute('data-state', 'result');
@@ -300,14 +301,18 @@ test('the node list shows a "Check:" line for a note, next to rows with hotspots
   await page.goto('/');
   await page.setInputFiles('input[type=file]', ['tests/fixtures/demo-1-before.json', 'tests/fixtures/calm-with-note.json']);
   await expect(page.getByTestId('workflow-row')).toHaveCount(2);
-  await expect(page.getByTestId('node-list').getByTestId('scan-check')).toHaveCount(0);
-  await page.getByTestId('workflow-row').nth(1).click();
+  // demo-1-before: hotspots, plus a note on the Code node that picks the tickets
   await expect(page.getByTestId('node-list').getByTestId('scan-check')).toHaveCount(1);
-  await expect(page.getByTestId('node-list')).toContainText('Check: a Code or HTTP node feeds the model on a schedule');
+  await expect(page.getByTestId('node-list').locator('li', { hasText: 'Pick 3 tickets' })).toContainText('Check:');
+  await page.getByTestId('workflow-row').nth(1).click();
+  await expect(page.getByTestId('workflow-row').nth(1)).toContainText('No cost hotspots');
+  await expect(page.getByTestId('node-list').getByTestId('scan-check')).toHaveCount(1);
+  await expect(page.getByTestId('node-list').locator('li', { hasText: 'Fetch feed' }))
+    .toContainText('Check: a Code or HTTP node feeds the model on a schedule');
 });
 
 test('a calm result without a note keeps the board text only', async ({ page }) => {
-  await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-after.json');
+  await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-3-after.json');
   await expect(page.locator('scan-block')).toContainText('none of the six patterns showed up');
   await expect(page.locator('scan-block')).not.toContainText('check the note below');
   await expect(page.getByTestId('scan-check')).toHaveCount(0);
