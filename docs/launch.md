@@ -1,8 +1,8 @@
 # Launch: datonum.com v2
 
 What has to happen before the v2 site replaces the current one, in order. The list of open
-copy items comes from `npm run prelaunch` (state on 9 Dec 2026, after the final review
-fixes); run it again before launch, it must pass.
+copy items comes from `npm run prelaunch` (state on 9 Dec 2026, after the owner's pricing,
+delivery and guarantee decisions); run it again before launch, it must pass.
 
 ## 1. Decisions the launch guard is waiting for
 
@@ -13,39 +13,35 @@ Decided on 9 Dec 2026 and no longer open: sizes count AI nodes (each AI step, it
 memory, and one for its tool set; the calm result, the `/custom` file line and HubSpot
 `scan_ai_nodes` use the same count); the volume discount is 10% from 3 workflows and 15% from 5
 (`DISCOUNTS_CONFIRMED = true`); the legal notice shows the NIE; on `/custom` the files stay in
-the browser and only the counts are sent.
-
-**Delivery time per size**
-- `src/components/v2/Faq.astro`: "[n] working days for S, [n] for M and [n] for L".
-- `src/components/v2/Pricing.astro`: "Delivery: [n] working days".
-- `src/content/legal/terms.md` §7: "Delivery takes [n] working days for S, [n] for M and [n] for L".
-
-**Payback guarantee terms (the $300+ monthly spend condition)**
-- `src/components/v2/Pricing.astro`: "[Terms to agree, incl. the $300+ monthly spend condition]".
-- `src/components/v2/Faq.astro` and `src/components/v2/Safety.astro`: "[Exact terms to confirm]".
-- `src/content/legal/terms.md` §9: "[Confirm the method and the threshold.]".
+the browser and only the counts are sent. Also decided that day:
+- **Prices in EUR and GBP** (`src/config/pricing.ts`, near the ECB rate of 9 Dec 2026): S €179 /
+  £149, M €639 / £529, L €1,549 / £1,299. The currency switch on the price card (USD/EUR/GBP;
+  default from `/api/geo`, a pick is kept in localStorage `currency`) moves every price on the
+  page: the quote, the step prices and the scan rows and totals (`src/lib/currencyChoice.ts`).
+  JSON-LD has an offer per size and currency; `/llms.txt` lists all three.
+- **Delivery** (`DELIVERY_DAYS`), in working days from the day we have the client's past
+  inputs: S 5, M 10, L 14–21. L covers up to 15 AI nodes in one workflow.
+- **Payback guarantee** (`GUARANTEE_MIN_SPEND`, Terms §9): S and M only, when model spend is
+  $300+ a month for S or $1,000+ for M; L has none. The price card shows it for S and M and
+  "No payback guarantee on L." for L; the scan marks S and M rows.
+- **Session recordings** are kept 30 days (Cookies page; the Umami server deletes them, see
+  `deploy/README.md`).
 
 **Custom request reply time**
 - `src/pages/custom.astro`: "We reply with a fixed quote within [1] working day."
 
 **Legal facts and dates**
-- `src/content/legal/terms.md`, `privacy.md`, `dpa.md`: "Last updated: [date]".
+- Set `LEGAL_PUBLISHED` in `src/config/legal.ts` to the launch date (ISO, e.g. `'2026-12-15'`).
+  Every "Last updated: [date]" in `terms.md`, `privacy.md` and `dpa.md` then shows that day
+  ("15 December 2026"); while it is `null` the pages show "[date]" and the guard fails.
 - `src/content/legal/terms.md` §6: VAT wording, "[Confirm with your gestor.]".
 - `src/content/legal/terms.md` §7: closing an order after 60 days without inputs, "[Proposal: confirm.]".
 
 **Email provider (sign-in codes and order emails)**
 - `src/content/legal/privacy.md`: "[Email provider]" and its "[region]".
 - `src/content/legal/dpa.md` §5: "[email provider]".
-
-**Session recording retention**
-- `src/content/legal/cookies.md`: Session recording row, "[n] days" (how long Umami keeps a
-  recording).
-
-**EUR and GBP prices** (not a guard failure today: both are unset, so the site shows USD only)
-- `src/config/pricing.ts`: fill in all three sizes for a currency to switch it on.
-
-**L size scope**
-- `src/lib/quoteView.ts`: "7–15 AI nodes · up to [n] connected workflows".
+- Recommended: Brevo (EU company and EU hosting, free plan of 300 emails a day, paid plans
+  later). Pending the owner's confirmation; then fill in "Brevo" and its region.
 
 **Copy that promises plan 2/3 features** (guard test "no copy promises accounts, the n8n API,
 emailed reports or other plan 2/3 features")
@@ -59,8 +55,6 @@ boards and stay until you choose the wording. The guard lists every file and lin
 - "comes to your email" (scan email step, `src/lib/scanView.ts`) and "to your inbox" (Steps,
   `/llms.txt`): nothing emails the report. It opens on the page after the email is given; you
   can follow up by hand from HubSpot (§2).
-- "Switch the currency at the top" (FAQ): only USD is set, and the currency label is in the
-  pricing card, not at the top of the page.
 - "count as one job" (FAQ): the quote prices each workflow separately by its own size; nothing
   joins connected workflows into one job.
 

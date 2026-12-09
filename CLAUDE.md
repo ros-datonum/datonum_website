@@ -37,9 +37,17 @@ copy or UI.
   automation agency, we build workflows, seamless. No "not X, it's Y" hooks.
 - No invented proof: no savings percentages or averages, logos, testimonials or client
   results. Example or demo data is labelled "Example".
-- Prices come from `src/config/pricing.ts` (S $199, M $690, L $1,690, one-time, ex. VAT).
-  EUR and GBP are unset until decided; the currency switch shows only what is set.
+- Prices come from `src/config/pricing.ts` (S $199 / €179 / £149, M $690 / €639 / £529,
+  L $1,690 / €1,549 / £1,299, one-time, ex. VAT), with delivery (`DELIVERY_DAYS`) and the
+  payback guarantee spend thresholds (`GUARANTEE_MIN_SPEND`: S and M only, none on L). Copy
+  that states them comes from `src/lib/quoteView.ts` (`SIZE_COPY`, `GUARANTEE`).
+- Currency: one switch, on the price card. `src/lib/currencyChoice.ts` holds the choice
+  (localStorage `currency`, else `/api/geo`, else USD) on `<html data-currency>` and fires
+  `datonum:currency`; the quote, the scan and every `[data-price-size]` element
+  (`src/scripts/prices.ts`) follow it. Render prices in USD on the server.
 - Open business decisions stay visible as bracketed placeholders (`[n]`, `[1]`, `[date]`).
+  "Last updated: [date]" in the legal Markdown is filled in from `LEGAL_PUBLISHED`
+  (`src/config/legal.ts`), set on launch day.
 
 ## Scanner and privacy
 - `src/lib/scanner/` parses and scans n8n workflow exports in the browser (`parse.ts`,
