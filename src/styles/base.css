@@ -34,3 +34,9 @@ h1,h2,h3{text-wrap:balance;margin:0}
 .lnk:hover{text-decoration:underline}
 
 @media (prefers-reduced-motion:reduce){.btn{transition:none}.btn:hover{transform:none}}
+
+/* Server-rendered USD prices while a stored EUR or GBP is applied (src/scripts/prices.ts and the
+   pricing island remove the marker). The delayed reveal keeps them readable if scripts fail. */
+html[data-currency='EUR'] [data-price-pending],
+html[data-currency='GBP'] [data-price-pending]{visibility:hidden;animation:price-reveal 0s 2s forwards}
+@keyframes price-reveal{to{visibility:visible}}

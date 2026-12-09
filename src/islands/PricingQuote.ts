@@ -1,7 +1,7 @@
 // <pricing-quote>: size preview (S/M/L) and currency for the homepage quote.
 // The server renders size M in USD; this element only updates text that is already there.
 // Currency: the shared choice in src/lib/currencyChoice.ts (stored switch, else /api/geo, else
-// USD). The switch buttons ([data-cur]) render only when more than one currency is set; a pick
+// USD; a stored choice is already on <html data-currency> before paint). The switch buttons ([data-cur]) render only when more than one currency is set; a pick
 // here is remembered and moves every other price on the page with it.
 import { PRICES } from '../config/pricing';
 import type { Currency } from '../lib/scanner/summary';
@@ -51,6 +51,7 @@ class PricingQuote extends HTMLElement {
     this.setText('[data-q="delivery"]', copy.delivery);
     this.setText('[data-q="price"]', price);
     this.setText('[data-q="zero"]', formatPrice(0, this.currency));
+    this.querySelectorAll('[data-price-pending]').forEach((el) => el.removeAttribute('data-price-pending'));
     const g = hasGuarantee(this.size);
     this.querySelectorAll<HTMLElement>('[data-g]').forEach((el) => (el.hidden = (el.dataset.g === 'on') !== g));
   }

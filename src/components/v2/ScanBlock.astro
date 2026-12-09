@@ -4,6 +4,7 @@
 // errors) are from board Scan-States; the result is rendered by the island.
 // Hooks used by the island: [data-drop], [data-pick], the file input, [data-view], [data-touch].
 import Ico from './Ico.astro';
+import { formatPrice } from '../../lib/quoteView';
 
 const safety = [
   'The scan runs in your browser.',
@@ -27,7 +28,7 @@ const exampleList = [
     <div class="scan-row">
       <div class="scan-title">
         <h2>Get a free scan</h2>
-        <span class="scan-sub">$0 · results in seconds</span>
+        <span class="scan-sub"><span data-price-zero data-price-pending data-testid="scan-free">{formatPrice(0, 'USD')}</span> · results in seconds</span>
       </div>
       <div class="drop" data-drop tabindex="0" role="group" aria-label="Drop your workflow .json files here" aria-describedby="scan-drop-hint">
         <span class="drop-ico"><Ico name="upload" size={22} /></span>
@@ -150,6 +151,10 @@ const exampleList = [
 
 <script>
   import '../../islands/ScanBlock';
+</script>
+
+<script>
+  import '../../scripts/prices';
 </script>
 
 <style>

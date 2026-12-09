@@ -3,7 +3,8 @@
 // Order: the switch on the price card (remembered in localStorage 'currency'), else the country
 // from /api/geo (not remembered), else USD. A currency is used only when all its prices are set.
 // The current value lives on <html data-currency>, so every island reads the same one; a change
-// fires CURRENCY_EVENT on window with the currency as `detail`.
+// fires CURRENCY_EVENT on window with the currency as `detail`. An inline script in Base.astro
+// puts a stored choice there before paint, so the first render is already in that currency.
 import { currencyFor } from './currency';
 import { availableCurrencies, pickCurrency } from './quoteView';
 import type { Currency } from './scanner/summary';

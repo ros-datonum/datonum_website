@@ -44,7 +44,9 @@ copy or UI.
 - Currency: one switch, on the price card. `src/lib/currencyChoice.ts` holds the choice
   (localStorage `currency`, else `/api/geo`, else USD) on `<html data-currency>` and fires
   `datonum:currency`; the quote, the scan and every `[data-price-size]` element
-  (`src/scripts/prices.ts`) follow it. Render prices in USD on the server.
+  and `[data-price-zero]` (`src/scripts/prices.ts`) follow it. Render prices in USD on the
+  server and mark them `data-price-pending`: an inline script in `Base.astro` puts a stored
+  currency on `<html>` before paint, and `base.css` hides pending prices until they are rewritten.
 - Open business decisions stay visible as bracketed placeholders (`[n]`, `[1]`, `[date]`).
   "Last updated: [date]" in the legal Markdown is filled in from `LEGAL_PUBLISHED`
   (`src/config/legal.ts`), set on launch day.

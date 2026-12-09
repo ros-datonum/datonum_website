@@ -45,7 +45,7 @@ test('the payback guarantee covers S and M only', () => {
 test('guarantee copy states both spend conditions', () => {
   expect(GUARANTEE.title).toBe('90-day payback guarantee on S and M.');
   expect(GUARANTEE.body).toBe(
-    'If the fix doesn’t save its price in 90 days, we refund it. It applies when you spend $300+ a month on models for S, or $1,000+ for M. L has no payback guarantee.',
+    'If the fix doesn’t save its price in 90 days, we refund it. It applies when you spend $300+ a month on models for S, or $1,000+ for M (or the same in EUR or GBP). L has no payback guarantee.',
   );
   expect(GUARANTEE.none).toBe('No payback guarantee on L.');
 });

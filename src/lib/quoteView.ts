@@ -30,7 +30,7 @@ export const SIZE_COPY: Record<Size, { range: string; fits: string; scope: strin
     scope: '3–6 AI nodes · 1 workflow',
     delivery: `${DELIVERY_DAYS.M} working days`,
   },
-  L: { range: '7–15 AI nodes', fits: 'L fits several agents or connected workflows.', scope: '7–15 AI nodes · 1 workflow', delivery: `${DELIVERY_DAYS.L} working days` },
+  L: { range: '7–15 AI nodes', fits: 'L fits several agents or connected workflows.', scope: '7–15 AI nodes', delivery: `${DELIVERY_DAYS.L} working days` },
 };
 
 /** "5 working days for S, 10 for M and 14–21 for L" (FAQ and llms.txt). */
@@ -44,8 +44,8 @@ const spend = (s: Size) => `${formatPrice(GUARANTEE_MIN_SPEND[s] ?? 0, 'USD')}+`
 /** The guarantee in one wording for the price card, the scan result and the other short mentions. */
 export const GUARANTEE = {
   title: '90-day payback guarantee on S and M.',
-  body: `If the fix doesn’t save its price in 90 days, we refund it. It applies when you spend ${spend('S')} a month on models for S, or ${spend('M')} for M. L has no payback guarantee.`,
+  body: `If the fix doesn’t save its price in 90 days, we refund it. It applies when you spend ${spend('S')} a month on models for S, or ${spend('M')} for M (or the same in EUR or GBP). L has no payback guarantee.`,
   /** The scan result footnote: the same conditions, without the L sentence. */
-  condition: `It applies when you spend ${spend('S')} a month on models for S, or ${spend('M')} for M.`,
+  condition: `It applies when you spend ${spend('S')} a month on models for S, or ${spend('M')} for M (or the same in EUR or GBP).`,
   none: 'No payback guarantee on L.',
 };

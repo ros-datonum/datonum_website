@@ -217,7 +217,7 @@ describe('results', () => {
   test('the guarantee note shows only for priced S and M rows', () => {
     const line = (size: 'S' | 'M' | 'L' | 'custom' | null, price: number | null) => ({ name: 'x', size, hotspots: price ? 1 : 0, price });
     const q = (...lines: ReturnType<typeof line>[]) => ({ lines, subtotal: 0, discountPct: 0, total: 0, custom: false });
-    const cond = 'It applies when you spend $300+ a month on models for S, or $1,000+ for M.';
+    const cond = 'It applies when you spend $300+ a month on models for S, or $1,000+ for M (or the same in EUR or GBP).';
     expect(guaranteeNote(q(line('M', 690)))).toBe(`The 90-day payback guarantee covers this fix. ${cond}`);
     expect(guaranteeNote(q(line('S', 199), line('M', 690)))).toBe(`The 90-day payback guarantee covers these fixes. ${cond}`);
     expect(guaranteeNote(q(line('S', 199), line('L', 1690)))).toBe(`The 90-day payback guarantee covers the S and M fixes. ${cond}`);

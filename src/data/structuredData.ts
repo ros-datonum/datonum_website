@@ -81,8 +81,8 @@ export function serviceSchema(site: SiteOrigin): StructuredDataNode {
     offers: SIZES.flatMap((size) =>
       availableCurrencies().map((currency) => ({
         '@type': 'Offer',
-        name: `Size ${size}`,
-        description: `${SIZE_COPY[size].range} in one workflow. Delivery in ${SIZE_COPY[size].delivery}. One-time price, excluding VAT.`,
+        name: `Size ${size} (${currency})`,
+        description: `${SIZE_COPY[size].range} in one workflow. Delivery in ${SIZE_COPY[size].delivery} from receipt of the client's past inputs. One-time price, excluding VAT.`,
         url,
         price: PRICES[size][currency],
         priceCurrency: currency,

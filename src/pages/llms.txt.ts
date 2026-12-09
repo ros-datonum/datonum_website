@@ -73,7 +73,7 @@ export const GET: APIRoute = ({ site }) => {
     '',
     'Delivery times count from the day we have your past inputs.',
     '',
-    'Payback guarantee (S and M only): if the fix does not save its price within 90 days, we refund it. It applies when you spend $300 or more a month on models for an S fix, or $1,000 or more for an M fix. L has no payback guarantee. Full conditions: section 9 of the Terms of Service.',
+    'Payback guarantee (S and M only): if the fix does not save its price within 90 days, we refund it. It applies when you spend $300 or more a month on models for an S fix, or $1,000 or more for an M fix (or the same in EUR or GBP). L has no payback guarantee. Full conditions: section 9 of the Terms of Service.',
     '',
     'Not included: building new workflows, Make or Zapier, holding production credentials.',
     '',

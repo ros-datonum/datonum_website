@@ -74,16 +74,16 @@ const guaranteed = hasGuarantee(initial);
             }
           </div>
           <ul class="lines">
-            <li><Ico name="search" size={20} stroke={1.4} class="li-ico" /><span class="ln"><span class="d-only">Free scan and the full issue list</span><span class="m-only">Free scan and full issue list</span></span><span class="mono lv" data-q="zero">{zero}</span></li>
-            <li><Ico name="fileCheck" size={20} stroke={1.4} class="li-ico" /><span class="ln"><span class="d-only">Fixed workflow, size <span data-q="size">{initial}</span>, ready to import</span><span class="m-only">Fixed workflow, ready to import</span></span><span class="mono lv" data-q="price">{price}</span></li>
+            <li><Ico name="search" size={20} stroke={1.4} class="li-ico" /><span class="ln"><span class="d-only">Free scan and the full issue list</span><span class="m-only">Free scan and full issue list</span></span><span class="mono lv" data-q="zero" data-price-pending>{zero}</span></li>
+            <li><Ico name="fileCheck" size={20} stroke={1.4} class="li-ico" /><span class="ln"><span class="d-only">Fixed workflow, size <span data-q="size">{initial}</span>, ready to import</span><span class="m-only">Fixed workflow, ready to import</span></span><span class="mono lv" data-q="price" data-price-pending>{price}</span></li>
             <li><Ico name="flask" size={20} stroke={1.4} class="li-ico" /><span class="ln"><span class="d-only">Tested on 10–20 of your past inputs</span><span class="m-only">Tested on 10–20 past inputs</span></span><span class="inc">included</span></li>
             <li><Ico name="doc" size={20} stroke={1.4} class="li-ico" /><span class="ln"><span class="d-only">Short report: what changed and why</span><span class="m-only">Short report</span></span><span class="inc">included</span></li>
             <li><Ico name="bars" size={20} stroke={1.4} class="li-ico" /><span class="ln"><span class="d-only">Cost before and after, checked on your invoice</span><span class="m-only">Cost before and after</span></span><span class="inc">included</span></li>
-            <li><Ico name="calendar" size={20} stroke={1.4} class="li-ico" /><span class="ln">Delivery</span><span class="inc" data-q="delivery">{SIZE_COPY[initial].delivery}</span></li>
+            <li><Ico name="calendar" size={20} stroke={1.4} class="li-ico" /><span class="ln">Delivery <span class="dim">(from your inputs)</span></span><span class="inc" data-q="delivery">{SIZE_COPY[initial].delivery}</span></li>
           </ul>
           <div class="total">
             <div><p class="t-h">Total, one-time</p><p class="t-s">ex. VAT</p></div>
-            <span class="mono t-v" data-q="price" data-testid="quote-total">{price}</span>
+            <span class="mono t-v" data-q="price" data-testid="quote-total" data-price-pending>{price}</span>
           </div>
           <a href="#scan" class="btn bp go">Scan free to get your size</a>
           <p class="note">The scan picks your package automatically.</p>
@@ -415,6 +415,9 @@ const guaranteed = hasGuarantee(initial);
   .guarantee[hidden] {
     display: none;
   }
+  .dim {
+    color: var(--tx3);
+  }
   .guarantee p {
     margin: 0;
     font-size: 14px;
@@ -561,10 +564,7 @@ const guaranteed = hasGuarantee(initial);
       padding: 16px 20px;
       gap: 12px;
     }
-    .guarantee[hidden] {
-    display: none;
-  }
-  .guarantee p {
+    .guarantee p {
       font-size: 13.5px;
     }
     .excl {

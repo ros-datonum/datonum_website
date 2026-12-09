@@ -13,6 +13,7 @@ test('USD by default, with all three currencies on the price card', async ({ pag
   await expect(page.getByTestId('quote-total')).toHaveText('$690');
   await expect(page.getByTestId('step-price-m')).toHaveText('$690');
   await expect(page.getByTestId('step-price-s')).toHaveText('$199');
+  await expect(page.getByTestId('scan-free')).toHaveText('$0');
 });
 
 test('switching the currency changes the quote, the step prices and the scan totals', async ({ page }) => {
@@ -24,6 +25,7 @@ test('switching the currency changes the quote, the step prices and the scan tot
   await expect(page.getByTestId('quote-total')).toHaveText('€639');
   await expect(page.getByTestId('step-price-m')).toHaveText('€639');
   await expect(page.getByTestId('step-price-s')).toHaveText('€179');
+  await expect(page.getByTestId('scan-free')).toHaveText('€0');
   await expect(page.getByTestId('workflow-row').nth(0)).toContainText('€639');
   await expect(page.getByTestId('workflow-row').nth(1)).toContainText('€179');
   await expect(page.getByTestId('scan-total')).toHaveText('€818');
@@ -113,4 +115,30 @@ test('an L-only scan has no guarantee note', async ({ page }) => {
   await expect(page.getByTestId('scan-total')).toHaveText('$1,690');
   await expect(page.getByTestId('row-guarantee')).toHaveCount(0);
   await expect(page.getByTestId('scan-guarantee')).toHaveCount(0);
+});
+
+test('a stored EUR is on <html> before the page scripts run, and no price shows USD', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('currency', 'EUR'));
+  // Read the state the inline head script leaves, before any module script has run.
+  await page.goto('/', { waitUntil: 'commit' });
+  await page.waitForFunction(() => document.querySelector('[data-testid="quote-total"]'));
+  expect(await page.evaluate(() => document.documentElement.dataset.currency)).toBe('EUR');
+  await page.waitForLoadState('load');
+  for (const id of ['quote-total', 'step-price-m', 'step-price-s', 'scan-free']) {
+    await expect(page.getByTestId(id)).not.toHaveAttribute('data-price-pending');
+  }
+  await expect(page.getByTestId('quote-total')).toHaveText('€639');
+  await expect(page.getByTestId('step-price-m')).toHaveText('€639');
+  await expect(page.getByTestId('scan-free')).toHaveText('€0');
+  const usd = await page.evaluate(() => [...document.querySelectorAll('[data-price-size], [data-q="price"], [data-q="zero"], [data-price-zero]')].map((e) => e.textContent).filter((t) => t?.includes('$')));
+  expect(usd).toEqual([]);
+});
+
+test('server-rendered USD prices stay hidden while a stored EUR is applied', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('currency', 'GBP'));
+  // Block the page scripts: the head script still sets the currency, so the USD amounts stay hidden.
+  await page.route(/\/_astro\/.*\.js$/, (r) => r.abort());
+  await page.goto('/');
+  expect(await page.evaluate(() => document.documentElement.dataset.currency)).toBe('GBP');
+  await expect(page.getByTestId('quote-total')).toHaveCSS('visibility', 'hidden');
 });

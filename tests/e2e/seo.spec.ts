@@ -33,6 +33,8 @@ test('the homepage carries the n8n AI cost fix offers in USD, EUR and GBP', asyn
   expect(service.offers.map((o: { price: number; priceCurrency: string }) => `${o.priceCurrency} ${o.price}`)).toEqual([
     'USD 199', 'EUR 179', 'GBP 149', 'USD 690', 'EUR 639', 'GBP 529', 'USD 1690', 'EUR 1549', 'GBP 1299',
   ]);
+  expect(service.offers.slice(0, 3).map((o: { name: string }) => o.name)).toEqual(['Size S (USD)', 'Size S (EUR)', 'Size S (GBP)']);
+  expect(service.offers[0].description).toContain('Delivery in 5 working days from receipt of the client');
 });
 
 test('unknown paths get the noindex 404 page with links home and to the scan', async ({ page }) => {

@@ -58,6 +58,11 @@ const linkedInPartnerId = import.meta.env.PUBLIC_LINKEDIN_PARTNER_ID;
         var c = document.documentElement.classList;
         c.remove('t-dark', 't-light');
         c.add('t-' + t);
+        // A stored currency (src/lib/currencyChoice.ts) before paint, so prices never flash in USD.
+        try {
+          var cur = localStorage.getItem('currency');
+          if (cur === 'USD' || cur === 'EUR' || cur === 'GBP') document.documentElement.dataset.currency = cur;
+        } catch (e) {}
       })();
     </script>
     <link rel="preload" as="font" type="font/woff2" href="/fonts/dm-sans-var.woff2" crossorigin />
