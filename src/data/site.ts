@@ -1,18 +1,16 @@
 // Site identity. Single source of truth for the facts repeated across head metadata,
-// structured data, the footer and llms.txt.
+// structured data, the footer and llms.txt. Wording follows PRODUCT.md.
 
 export const siteIdentity = {
   name: 'Datonum',
   summary:
-    'Datonum is an AI solutions company helping businesses turn AI from experimentation into practical operating capability.',
-  // Longer positioning statement for contexts with room for it (llms.txt).
-  positioning:
-    'We work from the business problem first: understanding how the company operates, where AI can create meaningful value, and what needs to change in the process, systems or way of working to make that value real. Datonum is not tied to a single platform, model or automation stack; the solution follows the business need.',
+    'Datonum is an AI cost audit for n8n. We find the n8n workflows and nodes that drive your AI bill and fix them at a fixed price.',
   contactEmail: 'hello@datonum.com',
+  city: 'Alicante',
   countryCode: 'ES',
   language: 'en',
-  locale: 'en_GB',
-  dateLocale: 'en-GB',
+  locale: 'en_US',
+  dateLocale: 'en-US',
 } as const;
 
 export const founder = {
@@ -26,12 +24,12 @@ export const socialProfiles = {
   threads: 'https://www.threads.com/@datonumhq',
 } as const;
 
-// Social share card, rendered from the brand lockup on navy.
+// Social share card (public/og.png): the homepage H1 on navy with the Datonum mark.
 export const shareImage = {
-  path: '/og-image.png',
+  path: '/og.png',
   width: 1200,
   height: 630,
-  alt: 'Datonum',
+  alt: 'Your AI bill went up. Which n8n workflow did it? Datonum',
 } as const;
 
 export const logoPath = '/brand/logo/datonum-app-tile.svg';

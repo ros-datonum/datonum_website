@@ -3,7 +3,7 @@
 // Currency: /api/geo picks the default; on any failure, or when that currency's prices are
 // not all set, USD is used. A manual switch appears only when more than one currency is set.
 import { PRICES } from '../config/pricing';
-import { currencyFor } from '../../worker/index';
+import { currencyFor } from '../lib/currency';
 import type { Currency } from '../lib/scanner/summary';
 import { SIZES, SIZE_COPY, availableCurrencies, formatPrice, pickCurrency, type Size } from '../lib/quoteView';
 

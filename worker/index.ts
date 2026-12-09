@@ -1,16 +1,5 @@
-const EU_27 = new Set([
-  'AT', 'BE', 'BG', 'HR', 'CY', 'CZ', 'DK', 'EE', 'FI', 'FR', 'DE', 'GR', 'HU', 'IE',
-  'IT', 'LV', 'LT', 'LU', 'MT', 'NL', 'PL', 'PT', 'RO', 'SK', 'SI', 'ES', 'SE',
-]);
-
-export type Currency = 'USD' | 'EUR' | 'GBP';
-
-export function currencyFor(country: string): Currency {
-  if (country === 'GB') return 'GBP';
-  if (EU_27.has(country)) return 'EUR';
-  return 'USD';
-}
-
+// /api/geo returns the visitor's country; the pricing island maps it to a currency
+// (src/lib/currency.ts). Everything else is a static asset.
 interface Env {
   ASSETS: { fetch(request: Request): Promise<Response> };
 }

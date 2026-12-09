@@ -81,7 +81,7 @@ Every task ends up in one of three piles. The scorecard applies one simple rule:
 
 **Automate first.** These are plain rules: when this happens, do that. You usually don't need AI here. A scheduled check and a template are often enough, and they are easier to test and fix than anything that involves a model.
 
-**AI reads, a person approves.** The steps are clear, but someone has to read a document or a message before anything can happen. A model can pull the fields out of an invoice ([how AI document processing works](/insights/ai-document-processing)) or draft a reply to an order question. A person looks at the result before it is posted or sent. That check is the reason the pile works at all, and it is one of the [five principles](/approach) we build to. [Human-in-the-loop AI](/insights/human-in-the-loop-ai) covers where to put it and what the reviewer should see. Our [supplier qualification case study](/case-studies/supplier-qualification) shows the same pattern with records that arrive in different formats.
+**AI reads, a person approves.** The steps are clear, but someone has to read a document or a message before anything can happen. A model can pull the fields out of an invoice ([how AI document processing works](/insights/ai-document-processing)) or draft a reply to an order question. A person looks at the result before it is posted or sent. That check is the reason the pile works at all, and it is one of the [five principles](/) we build to. [Human-in-the-loop AI](/insights/human-in-the-loop-ai) covers where to put it and what the reviewer should see. Our [supplier qualification case study](/) shows the same pattern with records that arrive in different formats.
 
 **Leave with a person.** Anything that needs judgement, depends on a relationship, or costs real money when it goes wrong. Software can still help around the edges, for example by collecting the details before a quote, but the decision stays where it is.
 
@@ -127,9 +127,9 @@ Here is the whole test: list a week of repeated work, answer five questions per 
 
 Then pick one task from the first pile. Write its steps down exactly as they happen today, mark the one step where someone has to decide something, and automate the steps around that decision. Run it next to the manual version for a week or two before you switch.
 
-If the task you picked is a shared inbox full of order and status questions, [AI for a shared inbox](/insights/shared-inbox-ai-triage) walks through how sorting and reply drafts work, and [Inbox Desk](/packages/inbox-desk) is a fixed-price setup for exactly that pile.
+If the task you picked is a shared inbox full of order and status questions, [AI for a shared inbox](/insights/shared-inbox-ai-triage) walks through how sorting and reply drafts work, and [Inbox Desk](/) is a fixed-price setup for exactly that pile.
 
-If you'd like someone outside the business to run this test with you and go further, into how the work actually moves between people and tools, that is what an [AI Readiness Audit](/services/ai-readiness-audit) covers. For background on where rules end and AI begins, see [AI vs automation](/ai-vs-automation) and our [guide to AI workflow automation](/insights/what-is-ai-workflow-automation).
+If you'd like someone outside the business to run this test with you and go further, into how the work actually moves between people and tools, that is what an [AI Readiness Audit](/) covers. For background on where rules end and AI begins, see [AI vs automation](/) and our [guide to AI workflow automation](/insights/what-is-ai-workflow-automation).
 
 ## FAQ
 

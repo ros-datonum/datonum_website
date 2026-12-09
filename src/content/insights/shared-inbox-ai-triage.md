@@ -54,15 +54,15 @@ A quick way to start is to take the last 200 emails from the inbox and label the
 
 Not every part of sorting needs a model. Some emails identify themselves. Messages from your accounting tool, your booking system or a known supplier domain can be labelled by sender. A subject line containing an order number can be matched exactly. Rules like these are cheap and predictable, so they run first.
 
-AI handles the rest: the free-text email where a customer explains what they need in their own words. Working out that "can we move Thursday to the week after" is a booking change, or that a polite two-paragraph message is really a complaint, takes reading. A language model does that well, and a rule can't do it at all. Our page on [AI vs automation](/ai-vs-automation) covers the same split in more general terms.
+AI handles the rest: the free-text email where a customer explains what they need in their own words. Working out that "can we move Thursday to the week after" is a booking change, or that a polite two-paragraph message is really a complaint, takes reading. A language model does that well, and a rule can't do it at all. Our page on [AI vs automation](/) covers the same split in more general terms.
 
-The same pattern appears in a recruitment agency's job intake, where client briefs arrive by email in every possible format. The [job intake guide](/insights/recruitment-job-intake-automation) walks through it step by step. And our [opportunity scoring case study](/case-studies/opportunity-scoring) shows inbound inquiries handled the same way, with unclear cases sent to a person along with the reason.
+The same pattern appears in a recruitment agency's job intake, where client briefs arrive by email in every possible format. The [job intake guide](/insights/recruitment-job-intake-automation) walks through it step by step. And our [opportunity scoring case study](/) shows inbound inquiries handled the same way, with unclear cases sent to a person along with the reason.
 
 ## Reply drafts come from your answers
 
 A draft is only useful if it says what your business would say, in a way that sounds like you. So drafts are written from material you already have: your FAQ, your booking terms, and a set of past replies your team is happy with. When an email asks something those sources don't cover, the draft should leave a note for the reviewer instead of filling the gap with a guess.
 
-One rule stays fixed in the setups we build: nothing sends itself. Every draft waits for a person. Partly this is about mistakes. A model will occasionally misread an email, and a wrong reply to a client is much harder to take back than a wrong label. It is also about judgement. Someone reading the draft notices when a long-standing client deserves a warmer reply than the template gives. We explain the reasoning in [human-in-the-loop AI](/insights/human-in-the-loop-ai), and it is one of the [principles we build to](/approach).
+One rule stays fixed in the setups we build: nothing sends itself. Every draft waits for a person. Partly this is about mistakes. A model will occasionally misread an email, and a wrong reply to a client is much harder to take back than a wrong label. It is also about judgement. Someone reading the draft notices when a long-standing client deserves a warmer reply than the template gives. We explain the reasoning in [human-in-the-loop AI](/insights/human-in-the-loop-ai), and it is one of the [principles we build to](/).
 
 In practice the review is quick. For a routine booking question the person reads the draft, checks the date and presses send. The time saved comes from not starting with a blank reply; the read still happens.
 
@@ -99,7 +99,7 @@ If you're not sure the inbox belongs at the top of your list, the scorecard in [
 
 Label 200 recent emails by hand into six to eight categories, including "unclear". Mark which categories you'd want drafts for and where each one should go. That exercise tells you most of what a triage setup needs, whether you build it yourselves or with help.
 
-If you'd rather have it set up for you, [Inbox Desk](/packages/inbox-desk) is our fixed-price package for one shared inbox: your categories, routing into your tools, drafts for the types you choose, tested on your past email before launch. For work that reaches beyond one inbox, see [AI Workflow Implementation](/services/implementation).
+If you'd rather have it set up for you, [Inbox Desk](/) is our fixed-price package for one shared inbox: your categories, routing into your tools, drafts for the types you choose, tested on your past email before launch. For work that reaches beyond one inbox, see [AI Workflow Implementation](/).
 
 ## FAQ
 

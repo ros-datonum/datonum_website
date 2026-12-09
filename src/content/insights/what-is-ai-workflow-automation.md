@@ -27,7 +27,7 @@ Break almost any admin process down and you find three kinds of work.
 
 Routing usually works through fixed rules. Decisions with clear conditions can also use rules: a complete form goes to the account owner; a missing field goes back for clarification. AI can help when the meaning of an input varies, but free text alone does not make AI necessary. A known email template or a fixed document layout may be handled by ordinary parsing. An AI interpretation still needs validation before another system relies on it.
 
-That gives a simple test for any step: does the input arrive in the same shape every time? If it does, use a rule. If it arrives as text a person wrote, you may need AI. We go through this distinction in more detail on [AI vs automation](/ai-vs-automation).
+That gives a simple test for any step: does the input arrive in the same shape every time? If it does, use a rule. If it arrives as text a person wrote, you may need AI. We go through this distinction in more detail on [AI vs automation](/).
 
 ## One workflow, end to end: a client brief into the CRM
 
@@ -57,7 +57,7 @@ Step by step:
 
 Three of the five steps are plain rules. One needs AI. One needs a person. That is the usual shape: almost every workflow we build uses both, with rules, then an AI step, then rules again, and a review point before anything is used.
 
-The same shape works well beyond recruitment. An inquiry to an accountancy practice, a maintenance request to a letting agent, a quote request to a freight forwarder: something arrives as free text, someone reads it, and the details get typed into another system. Our [opportunity scoring case study](/case-studies/opportunity-scoring) shows a related sequence for inbound inquiries, where fixed rules apply the must-haves, AI assesses fit, and anything uncertain is routed to a person with the reason.
+The same shape works well beyond recruitment. An inquiry to an accountancy practice, a maintenance request to a letting agent, a quote request to a freight forwarder: something arrives as free text, someone reads it, and the details get typed into another system. Our [opportunity scoring case study](/) shows a related sequence for inbound inquiries, where fixed rules apply the must-haves, AI assesses fit, and anything uncertain is routed to a person with the reason.
 
 ## What it is not
 
@@ -80,7 +80,7 @@ For the client-brief example, put these controls in place before launch:
 
 Measure completed tasks, corrections, and time spent reviewing alongside time saved. If a workflow processes more requests but leaves the team fixing more mistakes, it needs attention. Compare the same process over a consistent period; a successful demonstration alone does not establish a return on investment.
 
-Platforms provide some of these controls. For example, [n8n documents error workflows and failed-execution review](https://docs.n8n.io/flow-logic/error-handling/). The business still needs to decide who responds and what they should do. Agree those responsibilities when scoping an [AI workflow implementation](/services/implementation).
+Platforms provide some of these controls. For example, [n8n documents error workflows and failed-execution review](https://docs.n8n.io/flow-logic/error-handling/). The business still needs to decide who responds and what they should do. Agree those responsibilities when scoping an [AI workflow implementation](/).
 
 ## Where it pays off, and where it does not
 
@@ -141,6 +141,6 @@ A first build usually has four parts:
 - **A review point** where a person approves anything that reaches a client or changes a record.
 - **A visible exception** when the AI step fails or is unsure, instead of a silent wrong entry.
 
-Two common first projects are also sold as fixed-price packages, with the scope and the acceptance test written down before you pay: [Inbox Desk](/packages/inbox-desk) for a shared inbox that takes too long to sort, and [Team Answers](/packages/team-answers) for a team that keeps asking the same questions. Our guides to [shared inbox triage](/insights/shared-inbox-ai-triage) and [AI knowledge bases](/insights/ai-knowledge-assistant) explain how each one works. To pick between candidates, try the scorecard in [what to automate first](/insights/what-to-automate-with-ai).
+Two common first projects are also sold as fixed-price packages, with the scope and the acceptance test written down before you pay: [Inbox Desk](/) for a shared inbox that takes too long to sort, and [Team Answers](/) for a team that keeps asking the same questions. Our guides to [shared inbox triage](/insights/shared-inbox-ai-triage) and [AI knowledge bases](/insights/ai-knowledge-assistant) explain how each one works. To pick between candidates, try the scorecard in [what to automate first](/insights/what-to-automate-with-ai).
 
-If you are not sure which process to start with, that is what an [AI Readiness Audit](/services/ai-readiness-audit) is for: it maps where the time goes and which steps are worth automating, including the ones that do not need AI at all. Once the process is clear, [AI Workflow Implementation](/services/implementation) covers the build, from a single task to a full sequence. For more real sequences by business function, see [What we automate](/what-we-automate).
+If you are not sure which process to start with, that is what an [AI Readiness Audit](/) is for: it maps where the time goes and which steps are worth automating, including the ones that do not need AI at all. Once the process is clear, [AI Workflow Implementation](/) covers the build, from a single task to a full sequence. For more real sequences by business function, see [What we automate](/).

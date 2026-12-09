@@ -74,7 +74,7 @@ Some document sets are much easier to start with than others. A good first candi
 - **something to check against:** an order, a booking or a price list, so validation means something;
 - **a mistake you can survive:** a wrong value gets caught further down the line, at least in the early weeks.
 
-Temp agency timesheets are a typical example, with hours checked against bookings; the [timesheet guide](/insights/temp-agency-timesheet-automation) works through that case in detail. Supplier catalogs are another. Our [supplier qualification case study](/case-studies/supplier-qualification) shows records in inconsistent formats brought into one structure, with a person approving before anything is published.
+Temp agency timesheets are a typical example, with hours checked against bookings; the [timesheet guide](/insights/temp-agency-timesheet-automation) works through that case in detail. Supplier catalogs are another. Our [supplier qualification case study](/) shows records in inconsistent formats brought into one structure, with a person approving before anything is published.
 
 Contracts and long legal documents are a harder place to begin. The fields are less fixed, and a misread clause can be expensive.
 
@@ -95,7 +95,7 @@ Expect the review share to start high and fall as the fields and checks are tune
 
 Pick one document type your team retypes every week. Collect 30 to 50 real examples, including the messy ones, and write down the fields you need from each and what each field should be checked against. That list is the specification for whatever tool or build you choose.
 
-If you'd like us to look at it, describe the document through our [Doc Intake request](/contact?topic=doc-intake) and we'll reply within two business days with whether we can do it and a fixed price. For documents that feed several systems or teams, see [AI Workflow Implementation](/services/implementation). And if your team needs answers to questions from documents rather than data pulled out of them, an [AI knowledge base](/insights/ai-knowledge-assistant) is the better fit.
+If you'd like us to look at it, describe the document through our [Doc Intake request](/) and we'll reply within two business days with whether we can do it and a fixed price. For documents that feed several systems or teams, see [AI Workflow Implementation](/). And if your team needs answers to questions from documents rather than data pulled out of them, an [AI knowledge base](/insights/ai-knowledge-assistant) is the better fit.
 
 ## FAQ
 

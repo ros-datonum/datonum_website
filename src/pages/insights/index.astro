@@ -1,92 +1,63 @@
 ---
-// Insights index. Lists every article in the `insights` collection, newest first.
-// No design export covers this screen: it is composed from the case studies index
-// (ink hero, ruled list) using existing tokens only.
-import PageLayout from '../../layouts/PageLayout.astro';
-import CTABanner from '../../components/CTABanner.astro';
+// Insights index: every article in the `insights` collection, newest first.
+// No board covers this screen: it is composed from v2 tokens (legal pages' Read mode).
+import Base from '../../layouts/Base.astro';
+import Header from '../../components/v2/Header.astro';
+import Footer from '../../components/v2/Footer.astro';
 import { getInsights, insightPath, formatArticleDate } from '../../data/insights.ts';
-import { routes } from '../../data/navigation.ts';
-import { collectionPageSchema, breadcrumbSchema } from '../../data/structuredData.ts';
+import { routes } from '../../lib/routes.ts';
+import { breadcrumbSchema } from '../../data/structuredData.ts';
 
 const insights = await getInsights();
 const hasInsights = insights.length > 0;
 
-const pageDescription =
+const description =
   'Practical writing on AI workflow automation: what to automate, how to judge readiness and return, and how to keep AI reliable once it is running.';
-const structuredData = [
-  collectionPageSchema(
-    Astro.site,
-    { name: 'Insights', description: pageDescription, path: routes.insights },
-    insights.map((insight) => ({ name: insight.data.title, path: insightPath(insight.id) })),
-  ),
-  breadcrumbSchema(Astro.site, [{ label: 'Insights', href: routes.insights }]),
-];
+const structuredData = [breadcrumbSchema(Astro.site, [{ label: 'Insights', href: routes.insights }])];
 ---
 
-<PageLayout
-  title="Insights on AI automation for business — Datonum"
-  description={pageDescription}
-  structuredData={structuredData}
->
-  {/* An index with nothing to list is not worth a search result. */}
-  {!hasInsights && <meta slot="head" name="robots" content="noindex" />}
-  <section class="ihero insights-hero">
-    <div class="container">
-      <span class="ihero__eyebrow">Insights</span>
-      <h1 class="ihero__title">Practical writing on putting AI to work in a business</h1>
-      <p class="ihero__lead">What to automate, how to judge whether it will pay back, and how to keep it reliable once it is running. Written from delivery, not from a product brochure.</p>
-    </div>
-  </section>
-
-  <section class="band band--grey band--bordered">
-    <div class="container">
+<Base title="Datonum · Insights" description={description} structuredData={structuredData} noindex={!hasInsights}>
+  <Header base="/" />
+  <main class="page">
+    <div class="wrap col">
+      <h1 class="disp">Insights</h1>
+      <p class="lead">What to automate, how to judge whether it will pay back, and how to keep it reliable once it is running.</p>
       {hasInsights ? (
-        <div class="insight-list">
+        <ul class="list">
           {insights.map((insight) => (
-            <a href={insightPath(insight.id)} class="insight-row">
-              <time class="num" datetime={insight.data.publishedDate.toISOString()}>{formatArticleDate(insight.data.publishedDate)}</time>
-              <h2 class="case-card__title">{insight.data.title}</h2>
-              <p class="muted">{insight.data.description}</p>
-              <span class="insight-row__more">Read →</span>
-            </a>
+            <li>
+              <a href={insightPath(insight.id)} class="row">
+                <time class="mono date" datetime={insight.data.publishedDate.toISOString()}>{formatArticleDate(insight.data.publishedDate)}</time>
+                <h2 class="t-h3">{insight.data.title}</h2>
+                <p class="desc">{insight.data.description}</p>
+              </a>
+            </li>
           ))}
-        </div>
+        </ul>
       ) : (
-        <p class="lead-muted">The first articles are being written. In the meantime, the case studies show how we work.</p>
+        <p class="desc">The first articles are being written.</p>
       )}
     </div>
-  </section>
-
-  <section class="band--grey band--tail">
-    <div class="container">
-      <CTABanner
-        location="page-insights"
-        title="Tell us what your team keeps redoing."
-        lead="Thirty minutes, no preparation needed. We will tell you honestly whether AI would help or whether simpler automation would do the job."
-      />
-    </div>
-  </section>
-</PageLayout>
+  </main>
+  <Footer />
+</Base>
 
 <style>
-  .insights-hero { padding: var(--space-24) 0 var(--space-20); }
-
-  .insight-list { display: flex; flex-direction: column; border-top: 1px solid var(--border-subtle); }
-  .insight-row {
-    border-bottom: 1px solid var(--border-subtle);
-    display: grid;
-    grid-template-columns: minmax(0, 2fr) minmax(0, 4fr) minmax(0, 5fr) minmax(0, 1fr);
-    gap: var(--space-8);
-    align-items: baseline;
-    padding: var(--space-6) var(--space-3);
-    color: inherit;
-    transition: background-color var(--duration-fast) var(--ease-standard);
-  }
-  .insight-row:hover { background-color: var(--surface-card); }
-  .insight-row__more { font: var(--type-label); color: var(--teal-700); text-align: right; }
-
-  @media (max-width: 1024px) {
-    .insight-row { grid-template-columns: 1fr; gap: var(--space-2); }
-    .insight-row__more { text-align: left; }
+  .page { background: var(--bg); padding: 56px 0 96px; }
+  .col { max-width: 860px; }
+  h1 { font-size: 48px; line-height: 1.08; }
+  .lead { margin: var(--sp-md) 0 var(--sp-xl); font-size: 17px; line-height: 1.6; color: var(--tx2); max-width: 60ch; }
+  .list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+  .list li { border-bottom: 1px solid var(--line); }
+  .row { display: grid; grid-template-columns: 160px 1fr; column-gap: var(--sp-lg); row-gap: 6px; padding: var(--sp-lg) 0; color: inherit; text-decoration: none; }
+  .row:hover h2 { color: var(--acx); }
+  .date { grid-row: span 2; font-size: 13.5px; color: var(--tx3); padding-top: 3px; }
+  .row h2 { color: var(--tx); }
+  .desc { margin: 0; font-size: 15px; line-height: 1.55; color: var(--tx2); }
+  @media (max-width: 640px) {
+    .page { padding: 32px 0 64px; }
+    h1 { font-size: 34px; }
+    .row { grid-template-columns: 1fr; }
+    .date { grid-row: auto; padding-top: 0; }
   }
 </style>

@@ -9,9 +9,10 @@ const INSIGHTS_DIRECTORY = './src/content/insights';
 const INSIGHTS_INDEX_PATH = '/insights';
 const hasInsights = readdirSync(INSIGHTS_DIRECTORY).some((file) => file.endsWith('.md'));
 
-// Static marketing site for datonum.com — no adapter (nginx serves the built output).
-// URLs carry no trailing slash: pages build to /about.html and nginx serves them at /about
-// (see nginx.conf), so canonicals, internal links and the sitemap all agree on one form.
+// Static site for datonum.com, no adapter. The built output is served by a Cloudflare Worker
+// with static assets (wrangler.jsonc), and by the nginx container until the cutover.
+// URLs carry no trailing slash: pages build to /custom.html and are served at /custom,
+// so canonicals, internal links and the sitemap all agree on one form.
 // https://astro.build/config
 export default defineConfig({
   site: 'https://datonum.com',
@@ -20,12 +21,7 @@ export default defineConfig({
   build: { format: 'file' },
   integrations: [
     sitemap({
-      filter: (page) => {
-        const path = new URL(page).pathname;
-        // Post-purchase onboarding forms are noindex and only reached from Stripe Checkout.
-        if (path.startsWith('/onboarding/')) return false;
-        return hasInsights || path !== INSIGHTS_INDEX_PATH;
-      },
+      filter: (page) => hasInsights || new URL(page).pathname !== INSIGHTS_INDEX_PATH,
     }),
   ],
 });

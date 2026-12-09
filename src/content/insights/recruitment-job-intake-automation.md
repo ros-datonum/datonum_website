@@ -102,14 +102,14 @@ Then multiply. Here is a worked example for one desk, so you can see how the par
 <figcaption>An example, not a benchmark: it assumes 15 briefs a week, ten minutes to enter each, and one in three needing a fifteen-minute follow-up. Put in your own numbers.</figcaption>
 </figure>
 
-If the total is small, or most briefs already arrive complete through a form, leave the process alone. If it is a few hours a week per desk, or if mistakes at intake keep showing up later on timesheets and invoices, it is worth designing properly. Our [guide to AI workflow automation](/insights/what-is-ai-workflow-automation) has a four-question test for any step, and [AI vs automation](/ai-vs-automation) explains where each belongs.
+If the total is small, or most briefs already arrive complete through a form, leave the process alone. If it is a few hours a week per desk, or if mistakes at intake keep showing up later on timesheets and invoices, it is worth designing properly. Our [guide to AI workflow automation](/insights/what-is-ai-workflow-automation) has a four-question test for any step, and [AI vs automation](/) explains where each belongs.
 
 ## How an audit scopes this process
 
-Job intake is a good first process for an [AI Readiness Audit](/services/ai-readiness-audit), because it is contained and repeats every day. The audit covers up to three connected processes in one part of the business, traced from the point work arrives to the point it is finished, over two to three weeks.
+Job intake is a good first process for an [AI Readiness Audit](/), because it is contained and repeats every day. The audit covers up to three connected processes in one part of the business, traced from the point work arrives to the point it is finished, over two to three weeks.
 
 For job intake, that means speaking to the consultants who do it, looking at five to ten real briefs, and using the volume figures your team reports. The result is a workflow map, a ranked view of which steps to automate, a leave-alone list for the steps that do not need AI, and a 90-day roadmap.
 
-If most briefs land in one shared inbox and the slow part is sorting them and writing the first reply, that narrower job is sold as a fixed-price setup: [Inbox Desk](/packages/inbox-desk). It labels each email, sends briefs to your CRM or a sheet, and leaves reply drafts that a consultant checks before anything is sent. For how that works in any shared inbox, see [AI for a shared inbox](/insights/shared-inbox-ai-triage).
+If most briefs land in one shared inbox and the slow part is sorting them and writing the first reply, that narrower job is sold as a fixed-price setup: [Inbox Desk](/). It labels each email, sends briefs to your CRM or a sheet, and leaves reply drafts that a consultant checks before anything is sent. For how that works in any shared inbox, see [AI for a shared inbox](/insights/shared-inbox-ai-triage).
 
-For a related sequence already built, see the [opportunity scoring case study](/case-studies/opportunity-scoring): inbound inquiries read by AI, fixed rules applied separately, and anything uncertain routed to a person with the reason. More examples by function are on [What we automate](/what-we-automate).
+For a related sequence already built, see the [opportunity scoring case study](/): inbound inquiries read by AI, fixed rules applied separately, and anything uncertain routed to a person with the reason. More examples by function are on [What we automate](/).

@@ -41,7 +41,7 @@ A general AI chat tool will answer almost any question with confidence, whether 
 
 So the test for any AI knowledge base is simple. Every answer should name the document, and ideally the section, it came from. When the documents don't cover a question, the assistant should say so plainly.
 
-That rule does two jobs. Staff can check an answer in seconds when it matters. And the gaps become visible: every "the documents don't cover this" is a question somebody should write an answer to. Our [document answers case study](/case-studies/document-answers) is built around this rule, with each statement linked to its document and section.
+That rule does two jobs. Staff can check an answer in seconds when it matters. And the gaps become visible: every "the documents don't cover this" is a question somebody should write an answer to. Our [document answers case study](/) is built around this rule, with each statement linked to its document and section.
 
 ## When it is worth building
 
@@ -82,7 +82,7 @@ In the first weeks after launch, expect a steady trickle of "the documents don't
 
 Write down the ten questions your team asked most often last month, and next to each, the document that answers it. If you can't name a document for most of them, start by writing those answers down. If you can, you already have a first test set and a short list of documents to begin with.
 
-If the documents exist and you'd like the assistant set up for you, [Team Answers](/packages/team-answers) is our fixed-price package: an assistant in your Claude, ChatGPT or Gemini workspace that answers from your documents with sources, tested against real questions from your team. For an assistant connected to other systems or several teams, see [AI Workflow Implementation](/services/implementation). And if your documents need data pulled out of them rather than questions answered, [AI document processing](/insights/ai-document-processing) is the closer fit.
+If the documents exist and you'd like the assistant set up for you, [Team Answers](/) is our fixed-price package: an assistant in your Claude, ChatGPT or Gemini workspace that answers from your documents with sources, tested against real questions from your team. For an assistant connected to other systems or several teams, see [AI Workflow Implementation](/). And if your documents need data pulled out of them rather than questions answered, [AI document processing](/insights/ai-document-processing) is the closer fit.
 
 ## FAQ
 

@@ -86,13 +86,13 @@ Some steps can run without a person once the evidence is in. They usually share 
 
 Other steps should keep a person for good. Anything a client sees in your name, anything that commits money or a date, and decisions about people, such as hiring or complaints, stay with a person even when the AI is usually right. Accountability for those decisions can't be handed to a model.
 
-This is one of the [five principles](/approach) we hold to: AI drafts, sorts, summarizes and checks, and people approve. Our [governed delivery case study](/case-studies/governed-delivery) applies the same idea to software delivery, where no step approves its own work and a person makes the release decision.
+This is one of the [five principles](/) we hold to: AI drafts, sorts, summarizes and checks, and people approve. Our [governed delivery case study](/) applies the same idea to software delivery, where no step approves its own work and a person makes the release decision.
 
 ## Where to start
 
 Take one workflow you've automated, or plan to. List every output it produces and answer two questions for each: what happens if it's wrong, and who would notice? Put a person wherever the answer involves a client or money, and make the review screen show the original next to the output.
 
-The same pattern runs through our fixed-price packages. In [Inbox Desk](/packages/inbox-desk), every reply draft waits for a person. In [Team Answers](/packages/team-answers), the assistant says when your documents don't cover a question. In Doc Intake, our on-request setup for documents, fields the model is unsure about go to a person; [how AI document processing works](/insights/ai-document-processing) explains the checks behind that. If you're still choosing what to automate, start with [what to automate first](/insights/what-to-automate-with-ai). To build a workflow with the review step designed in from the start, see [AI Workflow Implementation](/services/implementation).
+The same pattern runs through our fixed-price packages. In [Inbox Desk](/), every reply draft waits for a person. In [Team Answers](/), the assistant says when your documents don't cover a question. In Doc Intake, our on-request setup for documents, fields the model is unsure about go to a person; [how AI document processing works](/insights/ai-document-processing) explains the checks behind that. If you're still choosing what to automate, start with [what to automate first](/insights/what-to-automate-with-ai). To build a workflow with the review step designed in from the start, see [AI Workflow Implementation](/).
 
 ## FAQ
 

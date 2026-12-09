@@ -1,6 +1,6 @@
 // Insights articles (the `insights` content collection), newest first.
 import { getCollection, type CollectionEntry } from 'astro:content';
-import { routes } from './navigation.ts';
+import { routes } from '../lib/routes.ts';
 import { siteIdentity } from './site.ts';
 
 export type Insight = CollectionEntry<'insights'>;

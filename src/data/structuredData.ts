@@ -1,8 +1,9 @@
 // schema.org JSON-LD builders. Each returns one node; pages pass the nodes they need to
-// PageLayout, which renders them in <head>. `site` is Astro.site, so every URL is absolute
+// Base.astro, which renders them in <head>. `site` is Astro.site, so every URL is absolute
 // and follows the configured origin.
-import type { AccordionItem } from '../components/Accordion.astro';
-import { routes, type NavLink } from './navigation.ts';
+import { PRICES } from '../config/pricing.ts';
+import { SIZES, SIZE_COPY } from '../lib/quoteView.ts';
+import { routes } from '../lib/routes.ts';
 import { siteIdentity, founder, socialProfiles, shareImage, logoPath } from './site.ts';
 
 export type StructuredDataNode = Record<string, unknown>;
@@ -13,6 +14,7 @@ type SiteOrigin = URL | undefined;
 const SCHEMA_CONTEXT = 'https://schema.org';
 const ORGANIZATION_FRAGMENT = '#organization';
 const WEBSITE_FRAGMENT = '#website';
+const SERVICE_FRAGMENT = '#n8n-ai-cost-fix';
 
 function absoluteUrl(site: SiteOrigin, path: string): string {
   return new URL(path, site).href;
@@ -34,7 +36,11 @@ export function organizationSchema(site: SiteOrigin): StructuredDataNode {
     image: absoluteUrl(site, shareImage.path),
     description: siteIdentity.summary,
     email: siteIdentity.contactEmail,
-    address: { '@type': 'PostalAddress', addressCountry: siteIdentity.countryCode },
+    address: {
+      '@type': 'PostalAddress',
+      addressLocality: siteIdentity.city,
+      addressCountry: siteIdentity.countryCode,
+    },
     sameAs: Object.values(socialProfiles),
     founder: {
       '@type': 'Person',
@@ -57,41 +63,52 @@ export function webSiteSchema(site: SiteOrigin): StructuredDataNode {
   };
 }
 
+// The one thing Datonum sells: a tested fix of one n8n workflow, priced by its size.
+// One Offer per size, USD only (EUR and GBP are unset; see src/config/pricing.ts).
+export function serviceSchema(site: SiteOrigin): StructuredDataNode {
+  const url = absoluteUrl(site, routes.home);
+  return {
+    '@context': SCHEMA_CONTEXT,
+    '@type': 'Service',
+    '@id': absoluteUrl(site, SERVICE_FRAGMENT),
+    name: 'n8n AI cost fix',
+    serviceType: 'AI cost audit for n8n',
+    description:
+      'We find the n8n workflow nodes that drive your AI bill, fix a copy of the workflow, test it on 10–20 of your past inputs and compare a week of cost before and after on your invoice.',
+    url,
+    provider: organizationReference(site),
+    offers: SIZES.map((size) => ({
+      '@type': 'Offer',
+      name: `Size ${size}`,
+      description: `${SIZE_COPY[size].range} in one workflow. One-time price, excluding VAT.`,
+      url,
+      price: PRICES[size].USD,
+      priceCurrency: 'USD',
+      priceSpecification: {
+        '@type': 'PriceSpecification',
+        price: PRICES[size].USD,
+        priceCurrency: 'USD',
+        valueAddedTaxIncluded: false,
+      },
+    })),
+  };
+}
+
 interface PageSummary {
   name: string;
   description: string;
   path: string;
 }
 
-export function serviceSchema(site: SiteOrigin, service: PageSummary): StructuredDataNode {
-  return {
-    '@context': SCHEMA_CONTEXT,
-    '@type': 'Service',
-    name: service.name,
-    description: service.description,
-    url: absoluteUrl(site, service.path),
-    provider: organizationReference(site),
-  };
-}
-
-// Insights articles carry a byline and dates; case studies are published by the organization.
+// Insights articles carry a byline and dates.
 interface Publication {
   authorName: string;
   published: Date;
   updated?: Date;
 }
 
-export function articleSchema(
-  site: SiteOrigin,
-  article: PageSummary,
-  publication?: Publication,
-): StructuredDataNode {
+export function articleSchema(site: SiteOrigin, article: PageSummary, publication: Publication): StructuredDataNode {
   const url = absoluteUrl(site, article.path);
-  const byline = publication && {
-    author: { '@type': 'Person', name: publication.authorName },
-    datePublished: publication.published.toISOString(),
-    dateModified: (publication.updated ?? publication.published).toISOString(),
-  };
   return {
     '@context': SCHEMA_CONTEXT,
     '@type': 'Article',
@@ -101,27 +118,21 @@ export function articleSchema(
     mainEntityOfPage: url,
     image: absoluteUrl(site, shareImage.path),
     inLanguage: siteIdentity.language,
-    author: organizationReference(site),
+    author: { '@type': 'Person', name: publication.authorName },
     publisher: organizationReference(site),
-    ...byline,
+    datePublished: publication.published.toISOString(),
+    dateModified: (publication.updated ?? publication.published).toISOString(),
   };
 }
 
-export function faqSchema(items: readonly AccordionItem[]): StructuredDataNode {
-  return {
-    '@context': SCHEMA_CONTEXT,
-    '@type': 'FAQPage',
-    mainEntity: items.map((item) => ({
-      '@type': 'Question',
-      name: item.question,
-      acceptedAnswer: { '@type': 'Answer', text: item.answer },
-    })),
-  };
+interface Crumb {
+  label: string;
+  href: string;
 }
 
 // `trail` runs from the top-level section down to the current page; Home is prepended.
-export function breadcrumbSchema(site: SiteOrigin, trail: readonly NavLink[]): StructuredDataNode {
-  const crumbs: readonly NavLink[] = [{ label: 'Home', href: routes.home }, ...trail];
+export function breadcrumbSchema(site: SiteOrigin, trail: readonly Crumb[]): StructuredDataNode {
+  const crumbs: readonly Crumb[] = [{ label: 'Home', href: routes.home }, ...trail];
   return {
     '@context': SCHEMA_CONTEXT,
     '@type': 'BreadcrumbList',
@@ -131,40 +142,5 @@ export function breadcrumbSchema(site: SiteOrigin, trail: readonly NavLink[]): S
       name: crumb.label,
       item: absoluteUrl(site, crumb.href),
     })),
-  };
-}
-
-interface ListedPage {
-  name: string;
-  path: string;
-}
-
-// A hub page (insights, case studies) and the pages it links to. `items` is optional: a hub
-// with no list of its own still identifies itself as part of the site.
-export function collectionPageSchema(
-  site: SiteOrigin,
-  page: PageSummary,
-  items: readonly ListedPage[] = [],
-): StructuredDataNode {
-  const itemList = items.length > 0 && {
-    mainEntity: {
-      '@type': 'ItemList',
-      itemListElement: items.map((item, index) => ({
-        '@type': 'ListItem',
-        position: index + 1,
-        url: absoluteUrl(site, item.path),
-        name: item.name,
-      })),
-    },
-  };
-  return {
-    '@context': SCHEMA_CONTEXT,
-    '@type': 'CollectionPage',
-    name: page.name,
-    description: page.description,
-    url: absoluteUrl(site, page.path),
-    inLanguage: siteIdentity.language,
-    isPartOf: { '@id': absoluteUrl(site, WEBSITE_FRAGMENT) },
-    ...itemList,
   };
 }
