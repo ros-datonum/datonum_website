@@ -28,9 +28,10 @@ test('sanitize does not mutate its input', () => {
   sanitizeWorkflow(wf);
   expect(JSON.stringify(wf)).toBe(before);
 });
-test('sanitize keeps non-secret header entries', () => {
+test('sanitize keeps header names but drops their values', () => {
   const s = JSON.stringify(sanitizeWorkflow(parse('with-secrets').workflows[0]));
-  expect(s).toContain('application/json');
+  expect(s).toContain('Accept');
+  expect(s).not.toContain('application/json');
 });
 test('sanitize keeps what the scanner needs: model-API host and fixed-vs-expression session key', () => {
   const wf: any = {
@@ -43,4 +44,45 @@ test('sanitize keeps what the scanner needs: model-API host and fixed-vs-express
   const s = sanitizeWorkflow(wf);
   expect(s.nodes[0].parameters!.url).toBe('https://api.openai.com');
   expect(s.nodes[1].parameters).toEqual({ sessionKey: 'fixed', contextWindowLength: 20 });
+});
+
+const one = (node: any, extra: any = {}) => sanitizeWorkflow({ nodes: [{ name: 'N', ...node }], connections: {}, ...extra });
+const dump = (v: unknown) => JSON.stringify(v);
+const http = (parameters: any) => ({ type: 'n8n-nodes-base.httpRequest', parameters });
+
+describe('sanitize leak forms', () => {
+  test('jsonHeaders and jsonQuery are dropped', () => {
+    const s = dump(one(http({ specifyHeaders: 'json', jsonHeaders: '{"Authorization":"Bearer sk-live-aaaaaaaaaa"}', jsonQuery: '{"api_key":"zzz999"}' })));
+    expect(s).not.toMatch(/Authorization|sk-live|zzz999/);
+  });
+  test('jsonBody keeps only the model pair', () => {
+    const w = one(http({ url: 'https://api.openai.com/v1/chat', jsonBody: '{"model":"gpt-4.1","api_key":"qqq-secret-111","messages":[]}' }));
+    expect(w.nodes[0].parameters!.jsonBody).toBe('{"model":"gpt-4.1"}');
+    expect(dump(w)).not.toContain('qqq-secret');
+  });
+  test('expression URL with ?key= under another name', () => {
+    expect(dump(one(http({ endpoint: '={{ $env.BASE }}/v1?key=abc123', note: 'see https://x.io/p?token=tok999 now' })))).not.toMatch(/abc123|tok999|x\.io\/p/);
+  });
+  test('URL userinfo is removed, also on a kept model-API origin', () => {
+    const w = one(http({ url: 'https://user:pass@api.openai.com/v1?key=k1k1k1', other: 'ftp-like https://bob:hunter2@host.example/a' }));
+    expect(w.nodes[0].parameters!.url).toBe('https://api.openai.com');
+    expect(dump(w)).not.toMatch(/user:pass|hunter2|k1k1k1/);
+  });
+  test('hardcoded tokens in Code and prompt text', () => {
+    const w = one({ type: 'n8n-nodes-base.code', parameters: { jsCode: "const k='sk-abcdefghijkl123456'; headers.Authorization = 'Bearer eyJhbGciOiJIUzI1NiJ9abc'; const lastRun = 1; const t = 'ghp_abcdefgh12345678'; // 0123456789abcdef0123456789abcdef01" } });
+    const s = dump(w);
+    expect(s).not.toMatch(/sk-abcdef|eyJhbGci|ghp_abcdefgh|0123456789abcdef0123/);
+    expect(w.nodes[0].parameters!.jsCode).toContain('lastRun');
+  });
+  test('workflow and node extras are absent', () => {
+    const w = one({ type: 'n8n-nodes-base.webhook', webhookId: 'wh-prod-777', notes: 'my note', credentials: { a: 1 }, parameters: { path: 'p' } },
+      { meta: { instanceId: 'inst-123' }, staticData: { x: 1 }, settings: { a: 1 }, tags: [{ name: 't' }], shared: [{ id: 's' }], pinData: { N: [] } });
+    expect(dump(w)).not.toMatch(/wh-prod-777|my note|inst-123|staticData|settings|tags|shared|pinData|credentials/);
+  });
+});
+test('nodes that are not objects with string name and type are not a workflow', () => {
+  const t = JSON.stringify({ nodes: [{ name: 'A', type: 'x' }, 'oops'], connections: {} });
+  expect((parseWorkflowFiles([{ name: 'a.json', text: t, bytes: t.length }])[0] as any).error).toBe('not-workflow');
+  const t2 = JSON.stringify({ nodes: [{ name: 'A' }] });
+  expect((parseWorkflowFiles([{ name: 'a.json', text: t2, bytes: t2.length }])[0] as any).error).toBe('not-workflow');
 });

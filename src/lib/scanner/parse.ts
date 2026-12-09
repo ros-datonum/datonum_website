@@ -7,8 +7,11 @@ export type ParsedFile =
   | { name: string; ok: true; workflows: N8nWorkflow[]; key: string }
   | { name: string; ok: false; error: 'too-large' | 'not-json' | 'not-workflow' };
 
+const isNode = (n: unknown) =>
+  !!n && typeof n === 'object' && typeof (n as any).name === 'string' && typeof (n as any).type === 'string';
 const isWorkflow = (v: unknown): v is N8nWorkflow =>
-  !!v && typeof v === 'object' && !Array.isArray(v) && Array.isArray((v as { nodes?: unknown }).nodes);
+  !!v && typeof v === 'object' && !Array.isArray(v) && Array.isArray((v as { nodes?: unknown }).nodes) &&
+  (v as { nodes: unknown[] }).nodes.every(isNode);
 
 // FNV-1a, 32 bit, as 8 hex characters.
 function fnv1a(s: string): string {
@@ -42,14 +45,35 @@ export function parseWorkflowFiles(files: { name: string; text: string; bytes: n
 }
 
 const SECRET_NAME = /key|token|secret|password|authorization/i;
-const isUrl = (v: unknown) => typeof v === 'string' && /^\s*=?\s*https?:/i.test(v);
+// Parameters whose values are credentials or request data the scanner never reads.
+const DROP_PARAMS = new Set(['jsonHeaders', 'jsonQuery', 'queryString']);
+// n8n lists of { name, value }: keep the names, drop the values.
+const PAIR_LISTS = new Set(['queryParameters', 'headerParameters', 'bodyParameters']);
+const MODEL_PAIR = /"model"\s*:\s*"([^"]+)"/;
+
+/** Removes secret-looking content from a free-text string. */
+export function redactString(s: string): string {
+  return s
+    // URLs: keep scheme and host only (no userinfo, path or query).
+    .replace(/https?:\/\/[^\s"'`<>)\]}]+/gi, u => {
+      const m = /^(https?:\/\/)(?:[^/@?#]*@)?([^/?#]*)/i.exec(u);
+      return m ? m[1] + m[2] : '[redacted]';
+    })
+    .replace(/\bBearer\s+[^\s"',;]+/gi, 'Bearer [redacted]')
+    .replace(/\b(?:sk|pk|rk)[-_][A-Za-z0-9_-]{8,}/g, '[redacted]')
+    .replace(/\bxox[a-z]-[\w-]+/gi, '[redacted]')
+    .replace(/\bgh[pousr]_\w{8,}/g, '[redacted]')
+    .replace(/\bAIza[\w-]{20,}/g, '[redacted]')
+    .replace(/\b(api[_-]?key|key|token|secret|password|authorization)(["']?\s*[:=]\s*)["']?[^\s"',;&}]+["']?/gi, '$1$2[redacted]')
+    .replace(/[A-Za-z0-9+/_-]{32,}={0,2}/g, '[redacted]');
+}
 
 // The scanner recognises HTTP Request nodes that call a model API by host, so such a URL
 // is reduced to its public origin. Any other URL is dropped.
 function publicOrigin(v: string): string | undefined {
   if (!LLM_HOST.test(v)) return undefined;
-  const m = /https?:\/\/[^/\s?#"']+/i.exec(v);
-  return m ? m[0] : undefined;
+  const m = /https?:\/\/(?:[^/@?#\s]*@)?[^/?#\s"']+/i.exec(v);
+  return m ? redactString(m[0]) : undefined;
 }
 
 // A session key can be a secret, but the scanner needs to know whether it is fixed or an expression.
@@ -64,25 +88,39 @@ function clean(v: unknown): unknown {
     const out: Record<string, unknown> = {};
     for (const [k, x] of Object.entries(o)) {
       if (k === 'sessionKey') { const r = reduceSessionKey(x); if (r !== undefined) out[k] = r; continue; }
-      if (SECRET_NAME.test(k)) continue;
+      if (SECRET_NAME.test(k) || DROP_PARAMS.has(k)) continue;
+      if (PAIR_LISTS.has(k)) {
+        const list = (x as any)?.parameters;
+        if (Array.isArray(list)) out[k] = { parameters: list.map(p => ({ name: typeof p?.name === 'string' ? redactString(p.name) : '' })) };
+        continue;
+      }
       if (secretEntry && k === 'value') continue;
+      if ((k === 'jsonBody' || k === 'body') && typeof x === 'string') {
+        const m = MODEL_PAIR.exec(x);
+        if (m) out[k] = `{"model":"${redactString(m[1])}"}`;
+        continue;
+      }
       const c = k === 'url' && typeof x === 'string' ? publicOrigin(x) : clean(x);
       if (c !== undefined) out[k] = c;
     }
     return out;
   }
-  if (typeof v === 'string' && isUrl(v)) return publicOrigin(v);
+  if (typeof v === 'string') return /^\s*=?\s*https?:/i.test(v) ? publicOrigin(v) : redactString(v);
   return v;
 }
 
-/** Copy of the workflow without anything private. The input is not changed. */
+/** Copy of the workflow without anything private. Allowlist: the input is not changed. */
 export function sanitizeWorkflow(wf: N8nWorkflow): N8nWorkflow {
-  const { pinData: _pin, ...rest } = wf;
   const nodes = wf.nodes.map(n => {
-    const { credentials: _c, ...node } = n;
-    const params = { ...(node.parameters || {}) } as Record<string, unknown>;
-    if (/webhook/i.test(node.type)) delete params.path;
-    return { ...node, parameters: clean(params) as Record<string, any> };
+    const params = { ...(n.parameters || {}) } as Record<string, unknown>;
+    if (/webhook/i.test(n.type)) delete params.path;
+    const out: any = { name: n.name, type: n.type, parameters: clean(params) };
+    if (n.typeVersion !== undefined) out.typeVersion = n.typeVersion;
+    if (n.disabled !== undefined) out.disabled = n.disabled;
+    return out;
   });
-  return { ...rest, nodes };
+  const out: N8nWorkflow = { nodes, connections: wf.connections };
+  if (wf.id !== undefined) out.id = wf.id;
+  if (wf.name !== undefined) out.name = wf.name;
+  return out;
 }
