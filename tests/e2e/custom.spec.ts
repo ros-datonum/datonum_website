@@ -7,6 +7,7 @@ test('request sends fields and summary, not files', async ({ page }) => {
   await page.goto('/custom');
   await page.getByLabel('Name').fill('Ros'); await page.getByLabel('Work email').fill('ros@example.com');
   await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
+  await expect(page.getByTestId('custom-file')).toHaveCount(1);
   await page.getByRole('button', { name: 'Send request' }).click();
   await expect(page.getByRole('status')).toContainText('We reply with a fixed quote');
   expect(body).toContain('scan_ai_nodes'); expect(body).not.toContain('Northwind');

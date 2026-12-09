@@ -10,9 +10,9 @@ import { submitScanLead } from '../lib/hubspot';
 import { formatPrice, pickCurrency } from '../lib/quoteView';
 import { iconSvg } from '../lib/icons';
 import {
-  ACCURACY_NOTE, collect, countLine, coverLine, discountNote, errorCopy, fileLine, hotspotCards, hotspotLabel, initialState, kindOf,
+  ACCURACY_NOTE, CALM_CHECK, checkLine, checkNotes, collect, countLine, coverLine, discountNote, errorCopy, fileLine, hotspotCards, hotspotLabel, initialState, kindOf,
   layoutMap, nextState, nodeList, reportNote, rowViews, showsCustom, totalLabel, workflowsScanned,
-  type BlockEvent, type BlockState, type Entry, type FileStatus,
+  applyCollected, type BlockEvent, type BlockState, type Entry, type FileStatus, type Replacement,
 } from '../lib/scanView';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -141,6 +141,7 @@ class ScanBlock extends HTMLElement {
     if (!files.length || this.state.phase === 'scanning') return;
     this.dispatch({ type: 'start' });
     let entries: Entry[] = [];
+    let replaced: Replacement[] = [];
     let statuses: FileStatus[] = [];
     try {
       const parsed: ParsedFile[] = [];
@@ -161,17 +162,18 @@ class ScanBlock extends HTMLElement {
         this.setBar((i + 1) / files.length);
         await wait(pause);
       }
-      ({ entries, files: statuses } = collect(parsed, this.seen));
+      ({ entries, replaced, files: statuses } = collect(parsed, this.seen, this.entries));
     } catch {
       // Anything unexpected: report every file of this batch as unreadable instead of hanging in "scanning".
       entries = [];
+      replaced = [];
       statuses = files.map((f) => ({ name: f.name, error: 'not-workflow' as const, workflows: 0, hotspots: 0, size: null, kind: null }));
     } finally {
       const failed = statuses.filter((s) => s.error).length;
-      if (entries.length) {
-        this.sel = this.entries.length;
-        this.entries.push(...entries);
-      }
+      // A new export of a workflow already shown updates its row in place; new workflows are appended.
+      if (entries.length) this.sel = this.entries.length;
+      else if (replaced.length) this.sel = replaced[replaced.length - 1].index;
+      this.entries = applyCollected(this.entries, { entries, replaced });
       this.lastFiles = statuses;
       this.dispatch({ type: 'done', rows: this.entries.length, failed });
       try {
@@ -273,8 +275,10 @@ class ScanBlock extends HTMLElement {
       buttons = again;
     } else {
       const n = e.result.aiRootNodes;
+      const checks = checkNotes(e.result);
       title = `No cost hotspots in ${e.name}`;
-      body = `<p class="calm-p">It has ${n} AI ${n === 1 ? 'node' : 'nodes'}, and none of the six patterns showed up. If the bill still grew, check whether this workflow now runs more often or gets more items per run.</p>`;
+      body = `<p class="calm-p">It has ${n} AI ${n === 1 ? 'node' : 'nodes'}, and none of the six patterns showed up. If the bill still grew, check whether this workflow now runs more often or gets more items per run.${checks.length ? ' ' + esc(CALM_CHECK) : ''}</p>` +
+        checks.map((c) => `<p class="calm-check" data-testid="scan-check"><span class="ck-k">Check:</span> <span class="mono">${esc(c.node)}</span> · ${esc(checkLine(c))}</p>`).join('');
       buttons = again + '<a href="/custom" class="btn btnq">Ask us to take a look</a>';
     }
     return `
@@ -348,7 +352,7 @@ class ScanBlock extends HTMLElement {
       <div class="map-view" data-map aria-hidden="true"></div>
       <ul class="nodes" data-testid="node-list" aria-label="Nodes in ${esc(e.name)}">${items.map((n) => `
         <li><span class="li-ico${n.hot ? ' hot' : ''}">${iconSvg(n.icon, 18)}</span>
-          <span class="li-text"><span class="li-name">${esc(n.name)}</span>${n.note ? `<span class="li-note${n.hot ? '' : ' calm-note'}">${esc(n.note)}</span>` : ''}</span></li>`).join('')}
+          <span class="li-text"><span class="li-name">${esc(n.name)}</span>${n.note ? `<span class="li-note${n.hot ? '' : ' calm-note'}">${esc(n.note)}</span>` : ''}${(n.checks ?? []).map((c) => `<span class="li-check" data-testid="scan-check"><span class="ck-k">Check:</span> ${esc(c)}</span>`).join('')}</span></li>`).join('')}
       </ul>
       <div class="map-foot">
         <span class="legend"><span class="badge">${open ? '' : iconSvg('lock', 12)}</span>${esc(legend)}</span>

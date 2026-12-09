@@ -1,8 +1,8 @@
 // Pure view logic for the <scan-block> island: state transitions, collecting scanned files,
 // copy (boards Scan-States and Concept-6-Combined), row and card data, and the workflow map
 // layout. No DOM here, so all of it is unit-tested.
-import { parseWorkflowFiles, sanitizeWorkflow, MAX_FILE_BYTES, type ParsedFile } from './scanner/parse';
-import { scanWorkflow, type N8nWorkflow, type ScanResult, type Size } from './scanner/scan';
+import { keyId, parseWorkflowFiles, sanitizeWorkflow, MAX_FILE_BYTES, type ParsedFile } from './scanner/parse';
+import { scanWorkflow, type N8nWorkflow, type Note, type ScanResult, type Size } from './scanner/scan';
 import type { Currency, Quote } from './scanner/summary';
 import { formatPrice } from './quoteView';
 import { patternFor } from '../data/patterns';
@@ -49,18 +49,29 @@ export function nextState(s: BlockState, e: BlockEvent): BlockState {
 
 /* ---------- collecting files ---------- */
 
-export interface Entry { file: string; name: string; wf: N8nWorkflow; result: ScanResult }
+export interface Entry { file: string; name: string; key: string; wf: N8nWorkflow; result: ScanResult }
 export interface FileStatus {
   name: string; error?: ParseError; duplicate?: boolean; workflows: number; hotspots: number; size: Size | null; kind: Kind | null;
 }
+/** An earlier row (index into `prior`) that a new export of the same n8n workflow replaces. */
+export interface Replacement { index: number; entry: Entry }
 
 /**
- * Reads, sanitizes and scans. Duplicates are dropped per workflow: a workflow whose key is in
- * `seen` adds no row, and a file whose workflows were all seen is marked `duplicate`. New keys
- * are added to `seen`. A workflow the scanner cannot handle makes its file 'not-workflow'.
+ * Reads, sanitizes and scans. `seen` holds the keys of every row so far; `prior` is those rows.
+ * - Same key as a row so far or earlier in this batch: a duplicate, no row. A file whose
+ *   workflows were all duplicates is marked `duplicate`.
+ * - Same n8n id but different content (an edited re-export): replaces that row in place
+ *   (`replaced`, or the batch row) instead of adding a second one.
+ * - Anything else is a new row (`entries`).
+ * `seen` is updated. A workflow the scanner cannot handle makes its file 'not-workflow'.
  */
-export function collect(parsed: ParsedFile[], seen: Set<string>): { entries: Entry[]; files: FileStatus[] } {
+export function collect(
+  parsed: ParsedFile[],
+  seen: Set<string>,
+  prior: readonly Entry[] = [],
+): { entries: Entry[]; replaced: Replacement[]; files: FileStatus[] } {
   const entries: Entry[] = [];
+  const replaced: Replacement[] = [];
   const files: FileStatus[] = [];
   const failed = (name: string, error: ParseError): FileStatus => ({ name, error, workflows: 0, hotspots: 0, size: null, kind: null });
   for (const p of parsed) {
@@ -68,24 +79,35 @@ export function collect(parsed: ParsedFile[], seen: Set<string>): { entries: Ent
       files.push(failed(p.name, p.error));
       continue;
     }
-    let mine: Entry[];
-    const fresh: string[] = [];
+    const mine: Entry[] = [];
     try {
-      mine = [];
       p.workflows.forEach((raw, i) => {
         const key = p.keys[i];
-        if (seen.has(key) || fresh.includes(key)) return;
-        fresh.push(key);
+        if (seen.has(key) || entries.some((e) => e.key === key) || mine.some((e) => e.key === key)) return;
         const wf = sanitizeWorkflow(raw);
         const name = p.workflows.length === 1 ? p.name : (typeof wf.name === 'string' && wf.name.trim()) || `${p.name} · ${i + 1}`;
-        mine.push({ file: p.name, name, wf, result: scanWorkflow(wf) });
+        mine.push({ file: p.name, name, key, wf, result: scanWorkflow(wf) });
       });
     } catch {
       files.push(failed(p.name, 'not-workflow'));
       continue;
     }
-    for (const k of fresh) seen.add(k);
-    entries.push(...mine);
+    for (const e of mine) {
+      const id = keyId(e.key);
+      const sameId = (x: Entry) => id !== null && keyId(x.key) === id;
+      const inBatch = entries.findIndex(sameId);
+      const earlier = inBatch < 0 ? prior.findIndex(sameId) : -1;
+      if (inBatch >= 0) {
+        seen.delete(entries[inBatch].key);
+        entries[inBatch] = e;
+      } else if (earlier >= 0) {
+        const r = replaced.find((x) => x.index === earlier);
+        seen.delete((r ?? { entry: prior[earlier] }).entry.key);
+        if (r) r.entry = e;
+        else replaced.push({ index: earlier, entry: e });
+      } else entries.push(e);
+      seen.add(e.key);
+    }
     files.push({
       name: p.name,
       ...(mine.length === 0 ? { duplicate: true } : {}),
@@ -95,7 +117,14 @@ export function collect(parsed: ParsedFile[], seen: Set<string>): { entries: Ent
       kind: mine.length === 1 ? kindOf(mine[0].result) : null,
     });
   }
-  return { entries, files };
+  return { entries, replaced, files };
+}
+
+/** `rows` with the replacements applied and the new entries appended (a new array). */
+export function applyCollected(rows: readonly Entry[], out: { entries: Entry[]; replaced: Replacement[] }): Entry[] {
+  const next = [...rows];
+  for (const r of out.replaced) next[r.index] = r.entry;
+  return [...next, ...out.entries];
 }
 
 export { parseWorkflowFiles };
@@ -200,8 +229,18 @@ export function iconFor(type: string): IconName {
   return 'file';
 }
 
-export interface NodeItem { name: string; icon: IconName; hot: boolean; note?: string }
-/** Every node in file order. Hotspot nodes carry the pattern name only; the details open after the email. */
+/** Notes the scan can't decide on (reprocess-check, no-filter): shown as a quieter "Check:" line. */
+export const checkNotes = (r: ScanResult): Note[] => r.notes.filter((n) => n.rule !== 'sub-workflow');
+/** The text after "Check:" for one note: what the scan found, then what to check. */
+export const checkLine = (n: Note) => `${n.found.replace(/\.$/, '')}. ${n.fix}`;
+/** Appended to the calm "No cost hotspots" text when the workflow has a note. */
+export const CALM_CHECK = 'The scan can’t see inside one step, so check the note below.';
+
+export interface NodeItem { name: string; icon: IconName; hot: boolean; note?: string; checks?: string[] }
+/**
+ * Every node in file order. Hotspot nodes carry the pattern name only; the details open after the
+ * email. Nodes with a note carry its "Check:" text.
+ */
 export function nodeList(e: Entry): NodeItem[] {
   const titles = new Map<string, string[]>();
   for (const h of e.result.hotspots) {
@@ -211,10 +250,13 @@ export function nodeList(e: Entry): NodeItem[] {
     titles.set(h.node, list);
   }
   const subNotes = new Map(e.result.notes.filter((n) => n.rule === 'sub-workflow').map((n) => [n.node, n.found]));
+  const checks = new Map<string, string[]>();
+  for (const n of checkNotes(e.result)) checks.set(n.node, [...(checks.get(n.node) ?? []), checkLine(n)]);
   return e.wf.nodes.map((n) => {
     const hot = titles.get(n.name);
     const note = hot ? hot.join(' · ') : subNotes.get(n.name);
-    return { name: n.name, icon: iconFor(n.type), hot: !!hot, ...(note ? { note } : {}) };
+    const check = checks.get(n.name);
+    return { name: n.name, icon: iconFor(n.type), hot: !!hot, ...(note ? { note } : {}), ...(check ? { checks: check } : {}) };
   });
 }
 

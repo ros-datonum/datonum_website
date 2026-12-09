@@ -4,7 +4,7 @@ import { parseWorkflowFiles } from '../../src/lib/scanner/parse';
 import { quote } from '../../src/lib/scanner/summary';
 import { scanWorkflow } from '../../src/lib/scanner/scan';
 import {
-  collect, countLine, discountNote, errorCopy, fileLine, hotspotCards, hotspotLabel, iconFor, initialState, kindOf, layoutMap, nextState,
+  applyCollected, CALM_CHECK, checkLine, checkNotes, collect, countLine, discountNote, errorCopy, fileLine, hotspotCards, hotspotLabel, iconFor, initialState, kindOf, layoutMap, nextState,
   nodeList, reportNote, rowViews, showsCustom, skippedLine, totalLabel, workflowsScanned,
 } from '../../src/lib/scanView';
 
@@ -109,6 +109,51 @@ describe('collect', () => {
     const { entries } = collect(parse('with-secrets.json'), new Set());
     expect(JSON.stringify(entries[0].wf)).not.toMatch(/sk-test-123|Bearer abc|hook-path-xyz/);
   });
+  describe('workflows with an n8n id', () => {
+    const base = JSON.parse(readFileSync('tests/fixtures/gemini-classifier.json', 'utf8'));
+    const edited = structuredClone(base);
+    edited.nodes[0].parameters.rule.interval[0] = { field: 'minutes', minutesInterval: 1 };
+    const file = (name: string, wf: unknown) => { const text = JSON.stringify(wf); return { name, text, bytes: text.length }; };
+    test('the same file twice is one row', () => {
+      const seen = new Set<string>();
+      const a = collect(parse('gemini-classifier.json', 'gemini-classifier.json'), seen);
+      expect(a.entries).toHaveLength(1);
+      expect(a.files.map((f) => !!f.duplicate)).toEqual([false, true]);
+      const b = collect(parse('gemini-classifier.json'), seen, a.entries);
+      expect(b.entries).toHaveLength(0);
+      expect(b.replaced).toEqual([]);
+      expect(fileLine(b.files[0])).toBe('Already scanned.');
+    });
+    test('an edited re-export replaces the earlier row in place, with the new result', () => {
+      const seen = new Set<string>();
+      const first = collect(parse('demo-1-before.json', 'gemini-classifier.json'), seen);
+      let rows = applyCollected([], first);
+      expect(rows[1].result.hotspots.map((h) => h.rule)).toEqual(['large-model']);
+      const second = collect(parseWorkflowFiles([file('gemini-classifier.json', edited)]), seen, rows);
+      expect(second.entries).toEqual([]);
+      expect(second.replaced.map((r) => r.index)).toEqual([1]);
+      expect(second.files[0].duplicate).toBeUndefined();
+      expect(fileLine(second.files[0])).toBe('2 cost hotspots · size S');
+      rows = applyCollected(rows, second);
+      expect(rows).toHaveLength(2);
+      expect(rows[0].name).toBe('demo-1-before.json');
+      expect(rows[1].result.hotspots.map((h) => h.rule).sort()).toEqual(['fast-schedule', 'large-model']);
+      // the edited export is now the known one: dropping it again is a duplicate, the original replaces it back
+      expect(collect(parseWorkflowFiles([file('gemini-classifier.json', edited)]), seen, rows).files[0].duplicate).toBe(true);
+      const back = collect(parse('gemini-classifier.json'), seen, rows);
+      expect(back.replaced.map((r) => r.index)).toEqual([1]);
+      expect(back.replaced[0].entry.result.hotspots).toHaveLength(1);
+    });
+    test('both versions in one batch give one row with the later one', () => {
+      const out = collect([...parse('gemini-classifier.json'), ...parseWorkflowFiles([file('edited.json', edited)])], new Set());
+      expect(out.entries).toHaveLength(1);
+      expect(out.entries[0].file).toBe('edited.json');
+      expect(out.entries[0].result.hotspots).toHaveLength(2);
+    });
+    test('two different workflows without an id are never merged', () => {
+      expect(collect(parse('demo-2-before.json', 'demo-2-after.json'), new Set()).entries).toHaveLength(2);
+    });
+  });
   test('rejected files carry their error and do not count', () => {
     const { entries, files } = collect(parse('demo-1-before.json', 'credentials.json', 'broken.json'), new Set());
     expect(entries).toHaveLength(1);
@@ -174,6 +219,23 @@ describe('results', () => {
     expect(list.find((n) => n.name === 'Every 15 minutes')!.hot).toBe(false);
     expect(JSON.stringify(list)).not.toMatch(/small model such as|Tell the agent/);
   });
+  test('notes the scan cannot decide on show as a "Check:" line on their node', () => {
+    const [e] = collect(parse('calm-with-note.json'), new Set()).entries;
+    expect(kindOf(e.result)).toBe('no-hotspots');
+    const notes = checkNotes(e.result);
+    expect(notes.map((n) => n.rule)).toEqual(['reprocess-check']);
+    const item = nodeList(e).find((n) => n.name === notes[0].node)!;
+    expect(item.checks).toEqual([checkLine(notes[0])]);
+    expect(item.checks![0]).toBe(`${notes[0].found}. ${notes[0].fix}`);
+    expect(item.hot).toBe(false);
+    expect(nodeList(e).filter((n) => n.checks)).toHaveLength(1);
+    expect(CALM_CHECK).toBe('The scan can’t see inside one step, so check the note below.');
+  });
+  test('sub-workflow notes are not "Check:" lines', () => {
+    const [e] = collect(parse('sub-workflow.json'), new Set()).entries;
+    expect(checkNotes(e.result)).toEqual([]);
+    expect(nodeList(e).some((n) => n.checks)).toBe(false);
+  });
   test('hotspot cards carry node, found, why and what to change', () => {
     const [e] = collect(parse('demo-1-before.json'), new Set()).entries;
     const cards = hotspotCards(e);
@@ -225,4 +287,9 @@ describe('layoutMap', () => {
     expect(m.nodes).toHaveLength(4);
     expect(new Set(m.nodes.map((n) => `${n.x},${n.y}`)).size).toBe(4);
   });
+});
+
+test('demo-3-after keeps a seen-list, so it has no note', () => {
+  const [e] = collect(parse('demo-3-after.json'), new Set()).entries;
+  expect(e.result.notes).toEqual([]);
 });

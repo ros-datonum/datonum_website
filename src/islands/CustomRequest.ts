@@ -5,7 +5,7 @@ import { parseWorkflowFiles, MAX_FILE_BYTES, type ParsedFile } from '../lib/scan
 import { leadSummary } from '../lib/scanner/summary';
 import { submitCustomRequest } from '../lib/hubspot';
 import { iconSvg } from '../lib/icons';
-import { collect, fileLine, type Entry, type FileStatus } from '../lib/scanView';
+import { applyCollected, collect, fileLine, type Entry, type FileStatus } from '../lib/scanView';
 
 const NAME_MISSING = 'Enter your name.';
 const EMAIL_INVALID = 'Enter your work email, for example you@company.com.';
@@ -17,6 +17,8 @@ class CustomRequest extends HTMLElement {
   private entries: Entry[] = [];
   private statuses: FileStatus[] = [];
   private sending = false;
+  /** The file scan in progress (scans run one after another); submit waits for it. */
+  private scanning: Promise<void> = Promise.resolve();
   private form!: HTMLFormElement;
   private input!: HTMLInputElement;
 
@@ -55,8 +57,13 @@ class CustomRequest extends HTMLElement {
     return (this.form.elements.namedItem(name) as HTMLInputElement | HTMLTextAreaElement).value.trim();
   }
 
-  private async scanFiles(files: File[]): Promise<void> {
-    if (!files.length) return;
+  private scanFiles(files: File[]): Promise<void> {
+    if (!files.length) return this.scanning;
+    this.scanning = this.scanning.then(() => this.scan(files)).catch(() => {});
+    return this.scanning;
+  }
+
+  private async scan(files: File[]): Promise<void> {
     const list = this.el('[data-files]');
     list.setAttribute('aria-busy', 'true');
     let statuses: FileStatus[];
@@ -66,9 +73,14 @@ class CustomRequest extends HTMLElement {
         const text = f.size > MAX_FILE_BYTES ? '' : await f.text().catch(() => '');
         parsed.push(parseWorkflowFiles([{ name: f.name, text, bytes: f.size }])[0]);
       }
-      const out = collect(parsed, this.seen);
-      this.entries.push(...out.entries);
+      const out = collect(parsed, this.seen, this.entries);
+      // An edited re-export (same n8n id) replaces the earlier workflow: its earlier file line goes
+      // when the new batch lists that file again or no workflow of it is left.
+      const oldFiles = new Set(out.replaced.map((r) => this.entries[r.index].file));
+      this.entries = applyCollected(this.entries, out);
       statuses = out.files;
+      this.statuses = this.statuses.filter((s) => s.error || s.duplicate || !oldFiles.has(s.name) ||
+        (!statuses.some((n) => n.name === s.name) && this.entries.some((e) => e.file === s.name)));
     } catch {
       statuses = files.map((f) => ({ name: f.name, error: 'not-workflow' as const, workflows: 0, hotspots: 0, size: null, kind: null }));
     }
@@ -112,6 +124,20 @@ class CustomRequest extends HTMLElement {
 
   private async submit(): Promise<void> {
     if (this.sending) return;
+    this.sending = true;
+    const btn = this.el<HTMLButtonElement>('[data-send]');
+    btn.disabled = true;
+    try {
+      // A file still being read is part of the request: wait for its summary.
+      await this.scanning;
+      await this.send();
+    } finally {
+      this.sending = false;
+      btn.disabled = false;
+    }
+  }
+
+  private async send(): Promise<void> {
     const name = this.value('name');
     const email = this.value('email');
     this.fieldError('cr-name', name ? null : NAME_MISSING);
@@ -123,9 +149,6 @@ class CustomRequest extends HTMLElement {
       this.el<HTMLInputElement>(`#${bad}`).focus();
       return;
     }
-    this.sending = true;
-    const btn = this.el<HTMLButtonElement>('[data-send]');
-    btn.disabled = true;
     const result = await submitCustomRequest(
       {
         name, email,
@@ -136,8 +159,6 @@ class CustomRequest extends HTMLElement {
       },
       this.entries.length ? leadSummary(this.entries) : null,
     );
-    this.sending = false;
-    btn.disabled = false;
     if (result === 'ok') {
       this.form.hidden = true;
       const ok = this.el<HTMLElement>('[data-ok]');

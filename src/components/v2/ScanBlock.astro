@@ -1278,6 +1278,25 @@ const exampleList = [
   scan-block .li-note.calm-note {
     color: var(--tx2);
   }
+  /* Notes the scan can't decide on: quieter than a hotspot, no brass. */
+  scan-block .li-check,
+  scan-block .calm-check {
+    font-size: 13.5px;
+    line-height: 1.45;
+    color: var(--tx3);
+    overflow-wrap: anywhere;
+  }
+  scan-block .calm-check {
+    margin: 0;
+    max-width: 38em;
+  }
+  scan-block .calm-check .mono {
+    color: var(--tx2);
+  }
+  scan-block .ck-k {
+    font-weight: 600;
+    color: var(--tx2);
+  }
 
   /* hotspot cards (board Portal; DESIGN.md "Hotspot card") */
   scan-block .cards {

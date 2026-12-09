@@ -243,3 +243,59 @@ test('no email-me-the-link offer on a desktop pointer', async ({ page }) => {
   await page.goto('/');
   await expect(page.getByRole('button', { name: 'Not at your computer? Email me the link' })).toBeHidden();
 });
+
+test('a workflow with an n8n id dropped twice is one row', async ({ page }) => {
+  await page.goto('/');
+  await page.setInputFiles('input[type=file]', ['tests/fixtures/gemini-classifier.json', 'tests/fixtures/gemini-classifier.json']);
+  await expect(page.getByTestId('workflow-row')).toHaveCount(1);
+  await expect(page.getByTestId('workflow-row')).toContainText('1 cost hotspot');
+});
+
+test('an edited re-export with the same n8n id updates its row in place', async ({ page }) => {
+  const edited = JSON.parse((await import('node:fs')).readFileSync('tests/fixtures/gemini-classifier.json', 'utf8'));
+  edited.nodes[0].name = 'Every minute';
+  edited.nodes[0].parameters.rule.interval[0] = { field: 'minutes', minutesInterval: 1 };
+  edited.connections = { 'Every minute': edited.connections['Every hour'], Gemini: edited.connections.Gemini };
+  await page.goto('/');
+  await page.setInputFiles('input[type=file]', ['tests/fixtures/demo-1-before.json', 'tests/fixtures/gemini-classifier.json']);
+  const rows = page.getByTestId('workflow-row');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(1)).toContainText('1 cost hotspot');
+  await rows.nth(0).click();
+  await page.setInputFiles('input[type=file]', { name: 'gemini-classifier.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(edited)) });
+  await expect(rows.nth(1)).toContainText('2 cost hotspots');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(1)).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('node-list')).toContainText('Every minute');
+  await expect(page.getByTestId('node-list')).not.toContainText('Every hour');
+  await expect(page.locator('scan-block')).not.toContainText('Already scanned.');
+});
+
+test('a calm result with a note shows the "Check:" line and says so', async ({ page }) => {
+  // demo-3-after keeps a seen-list in static data, so it has no note; this copy drops that check.
+  await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/calm-with-note.json');
+  const block = page.locator('scan-block');
+  await expect(block).toHaveAttribute('data-state', 'result');
+  await expect(block).toContainText('none of the six patterns showed up');
+  await expect(block).toContainText('The scan can’t see inside one step, so check the note below.');
+  await expect(page.getByTestId('scan-check')).toHaveCount(1);
+  await expect(page.getByTestId('scan-check')).toContainText('Check:');
+  await expect(page.getByTestId('scan-check')).toContainText('Check that each run passes only new items.');
+});
+
+test('the node list shows a "Check:" line for a note, next to rows with hotspots', async ({ page }) => {
+  await page.goto('/');
+  await page.setInputFiles('input[type=file]', ['tests/fixtures/demo-1-before.json', 'tests/fixtures/calm-with-note.json']);
+  await expect(page.getByTestId('workflow-row')).toHaveCount(2);
+  await expect(page.getByTestId('node-list').getByTestId('scan-check')).toHaveCount(0);
+  await page.getByTestId('workflow-row').nth(1).click();
+  await expect(page.getByTestId('node-list').getByTestId('scan-check')).toHaveCount(1);
+  await expect(page.getByTestId('node-list')).toContainText('Check: a Code or HTTP node feeds the model on a schedule');
+});
+
+test('a calm result without a note keeps the board text only', async ({ page }) => {
+  await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-after.json');
+  await expect(page.locator('scan-block')).toContainText('none of the six patterns showed up');
+  await expect(page.locator('scan-block')).not.toContainText('check the note below');
+  await expect(page.getByTestId('scan-check')).toHaveCount(0);
+});
