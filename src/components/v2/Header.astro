@@ -8,6 +8,9 @@ const links = [
   { href: '#pricing', label: 'Pricing' },
   { href: '#faq', label: 'FAQ' },
 ];
+
+// `base` is '/' on pages other than the homepage, so the in-page links lead back to it.
+const { base = '' } = Astro.props as { base?: string };
 ---
 
 <header class="hdr">
@@ -18,18 +21,18 @@ const links = [
     </a>
     <div class="right">
       <nav class="nav" aria-label="Main">
-        {links.map((l) => <a href={l.href} class="nl">{l.label}</a>)}
+        {links.map((l) => <a href={base + l.href} class="nl">{l.label}</a>)}
       </nav>
       <theme-switch class="ts"></theme-switch>
-      <a href="#scan" class="btn bp cta">Get a free scan</a>
+      <a href={`${base}#scan`} class="btn bp cta">Get a free scan</a>
       <button type="button" class="menu-btn" aria-expanded="false" aria-controls="site-menu" aria-label="Menu">
         <Ico name="menu" size={20} stroke={1.6} />
       </button>
     </div>
   </div>
   <nav id="site-menu" class="sheet" aria-label="Menu" hidden>
-    {links.map((l) => <a href={l.href} class="sl">{l.label}</a>)}
-    <a href="#scan" class="btn bp">Get a free scan</a>
+    {links.map((l) => <a href={base + l.href} class="sl">{l.label}</a>)}
+    <a href={`${base}#scan`} class="btn bp">Get a free scan</a>
   </nav>
 </header>
 

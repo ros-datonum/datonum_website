@@ -1,0 +1,165 @@
+---
+// Custom size request (board Custom-Request): where "Send request" on the homepage leads.
+// Files picked here are scanned in the browser by the <custom-request> island; only leadSummary
+// is sent with the form fields. Copy verbatim from the board, except the confirmation (see below).
+import Base from '../layouts/Base.astro';
+import Header from '../components/v2/Header.astro';
+import Footer from '../components/v2/Footer.astro';
+import Ico from '../components/v2/Ico.astro';
+
+const steps = [
+  'You send the files, or tell us what you have.',
+  'We scan them and send a fixed price, with what is included.',
+  'You accept it in your account and pay the same way as a standard size.',
+];
+const reply = 'We reply with a fixed quote within [1] working day.';
+---
+
+<Base
+  title="Datonum · Custom size request"
+  description="For 16 or more AI nodes in one workflow, or more than 10 workflows at once. Send your files or tell us what you have, and we reply with a fixed quote."
+>
+  <Header base="/" />
+  <main class="page">
+    <div class="wrap grid">
+      <div class="intro">
+        <h1 class="disp">A quote for <b>a custom size</b></h1>
+        <p class="lead">For 16 or more AI nodes in one workflow, or more than 10 workflows at once.</p>
+        <ol class="steps">
+          {steps.map((t, i) => <li><span class="mono n">{i + 1}</span><span>{t}</span></li>)}
+        </ol>
+        <p class="terms">Same terms as standard sizes: tested on your past inputs, cost checked on your invoice, 90-day payback guarantee.</p>
+      </div>
+
+      <custom-request class="card box">
+        <form novalidate>
+          <div class="two">
+            <div class="field">
+              <label for="cr-name">Name</label>
+              <input class="inp" id="cr-name" name="name" type="text" autocomplete="name" aria-describedby="cr-name-err" />
+              <p class="err" id="cr-name-err" role="alert" hidden></p>
+            </div>
+            <div class="field">
+              <label for="cr-email">Work email</label>
+              <input class="inp" id="cr-email" name="email" type="email" autocomplete="email" aria-describedby="cr-email-err" />
+              <p class="err" id="cr-email-err" role="alert" hidden></p>
+            </div>
+          </div>
+          <div class="field">
+            <label for="cr-company">Company</label>
+            <input class="inp" id="cr-company" name="company" type="text" autocomplete="organization" />
+          </div>
+          <div class="two">
+            <div class="field">
+              <label for="cr-workflows">How many workflows?</label>
+              <input class="inp" id="cr-workflows" name="workflows" type="text" inputmode="numeric" />
+            </div>
+            <div class="field">
+              <label for="cr-largest">AI nodes in the largest one</label>
+              <input class="inp" id="cr-largest" name="largest" type="text" />
+            </div>
+          </div>
+
+          <div class="field">
+            <span class="lab" id="cr-files-l">Workflow files</span>
+            <div class="drop" data-drop role="group" aria-labelledby="cr-files-l">
+              <span class="drop-ico"><Ico name="upload" size={20} /></span>
+              <div class="drop-text" data-drop-text>
+                <p class="drop-h">Drop the .json files, if you can</p>
+                <p class="drop-s">We scan them first and quote from the result. Keys and pinned data are removed.</p>
+              </div>
+              <button type="button" class="btn btnq pick" data-pick>Choose files</button>
+              <input class="sr" type="file" multiple accept=".json,application/json" tabindex="-1" aria-label="Choose workflow .json files" />
+            </div>
+            <ul class="files" data-files hidden aria-live="polite"></ul>
+          </div>
+
+          <div class="field">
+            <label for="cr-message">Anything we should know?</label>
+            <textarea class="inp area" id="cr-message" name="message" rows="4" placeholder="Which workflows matter most, deadlines, how they connect."></textarea>
+          </div>
+
+          <p class="err send-err" role="alert" data-send-err hidden></p>
+          <div class="foot">
+            <p class="reply">{reply}</p>
+            <button type="submit" class="btn bp send" data-send>Send request</button>
+          </div>
+        </form>
+        <!-- The board has no confirmation state: its reply line is reused, and the page says nothing more. -->
+        <p class="ok" role="status" data-ok tabindex="-1" hidden>{reply}</p>
+      </custom-request>
+    </div>
+  </main>
+  <Footer />
+</Base>
+
+<script>
+  import '../islands/CustomRequest';
+</script>
+
+<style>
+  .page { background: var(--bg2); padding: 56px 0 96px; line-height: 1.6; }
+  .grid { display: grid; grid-template-columns: 1fr 1.25fr; gap: 64px; align-items: start; }
+  .intro { display: flex; flex-direction: column; gap: 22px; padding-top: 8px; min-width: 0; }
+  h1 { font-size: 44px; line-height: 1.08; }
+  .lead { margin: 0; font-size: 17px; line-height: 1.6; color: var(--tx2); }
+  .steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+  .steps li { display: grid; grid-template-columns: 28px 1fr; gap: 12px; padding: 14px 0; border-top: 1px solid var(--line); font-size: 15.5px; line-height: 1.55; }
+  .n { font-size: 15px; color: var(--acx); }
+  .terms { margin: 0; padding-top: 14px; border-top: 1px solid var(--line); font-size: 14px; line-height: 1.55; color: var(--tx3); }
+
+  .box { padding: 32px; min-width: 0; }
+  form { display: flex; flex-direction: column; gap: 18px; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .field label, .lab { font-size: 13px; font-weight: 600; color: var(--tx2); }
+  .inp {
+    min-height: 44px; width: 100%; min-width: 0; padding: 0 14px; border-radius: var(--r-md); border: 0;
+    font: 15px var(--font-sans); color: var(--tx); background: var(--bg2); box-shadow: inset 0 0 0 1.5px var(--line2);
+  }
+  .inp:focus-visible { outline: 2px solid var(--acx); outline-offset: 2px; }
+  .inp[aria-invalid='true'] { box-shadow: inset 0 0 0 1.5px var(--errRing); background: var(--errBg); }
+  .area { resize: vertical; padding-top: 12px; min-height: 110px; line-height: 1.5; }
+  .err { margin: 0; display: flex; gap: 8px; align-items: flex-start; font-size: 14px; line-height: 1.5; color: var(--tx); }
+  .err::before { content: ''; flex-shrink: 0; width: 8px; height: 8px; margin-top: 7px; border-radius: 50%; background: var(--err); }
+  .err[hidden] { display: none; }
+
+  .drop { display: flex; align-items: center; gap: 14px; padding: 18px; border-radius: 12px; border: 2px dashed var(--line2); background: var(--bg2); }
+  .drop[data-over] { border-color: var(--ac); background: var(--scan); }
+  .drop-ico { width: 44px; height: 44px; border-radius: 12px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; color: var(--acx); background: var(--scan); }
+  .drop-text { flex: 1; min-width: 0; cursor: pointer; }
+  .drop-h { margin: 0; font-size: 15px; font-weight: 600; }
+  .drop-s { margin: 2px 0 0; font-size: 13.5px; color: var(--tx3); }
+  .pick { min-height: 44px; font-size: 14px; padding: 0 14px; }
+  .files { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+  .files[hidden] { display: none; }
+  /* Rows are built by the island, so these are global but scoped under <custom-request>. */
+  custom-request :global(.files li) { display: flex; align-items: center; gap: 12px; font-size: 14px; min-width: 0; }
+  custom-request :global(.files li > svg) { flex-shrink: 0; color: var(--acx); }
+  custom-request :global(.fname) { font-size: 13.5px; overflow-wrap: anywhere; }
+  custom-request :global(.fnote) { color: var(--tx3); }
+  custom-request :global(.files .bad .fnote) { color: var(--tx); }
+  custom-request :global(.files .bad > svg) { color: var(--tx3); }
+
+  .foot { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding-top: 4px; }
+  .reply { margin: 0; font-size: 13.5px; color: var(--tx3); }
+  .send { min-height: 50px; padding: 0 24px; }
+  .send:disabled { opacity: .6; cursor: default; transform: none; }
+  .ok { margin: 0; font-size: 17px; line-height: 1.5; color: var(--tx); }
+  .ok:focus-visible { outline: 2px solid var(--acx); outline-offset: 4px; }
+  .ok[hidden], form[hidden] { display: none; }
+
+  @media (max-width: 900px) {
+    .grid { grid-template-columns: 1fr; gap: 40px; }
+    h1 { font-size: 36px; }
+  }
+  @media (max-width: 640px) {
+    .page { padding: 32px 0 64px; }
+    .box { padding: 20px; }
+    .two { grid-template-columns: 1fr; }
+    .drop { flex-direction: column; text-align: center; padding: 20px 16px; }
+    .pick { width: 100%; min-height: 50px; }
+    .foot { flex-direction: column-reverse; align-items: stretch; }
+    .send { width: 100%; }
+  }
+</style>
