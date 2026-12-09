@@ -24,9 +24,13 @@ test('details open only after email', async ({ page }) => {
   await expect(page.getByTestId('hotspot-card')).toHaveCount(3);
 });
 test('nothing secret leaves the page', async ({ page }) => {
+  // Changed from the plan's verbatim test (controller ruling): the fixture has an AI node with a
+  // hotspot, so the email step exists, and the check waits until the request was made.
   const bodies: string[] = []; await page.route('**/api.hsforms.com/**', r => { bodies.push(r.request().postData() || ''); r.fulfill({ status: 200, body: '{}' }); });
-  await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/with-secrets.json');
+  await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/ai-with-secrets.json');
   await page.getByLabel('Work email').fill('ros@example.com'); await page.getByRole('button', { name: 'Send me the full report' }).click();
+  await expect.poll(() => bodies.length).toBe(1);
+  await expect(page.getByTestId('hotspot-card')).toHaveCount(1);
   expect(bodies.join()).not.toMatch(/sk-test-123|Bearer abc|hook-path-xyz/);
 });
 
@@ -65,6 +69,52 @@ test('no horizontal scroll on a result at 390px', async ({ page }) => {
 });
 
 // Further behaviour from the brief and the boards
+
+test('calm results have no email step and a primary "Scan another workflow"', async ({ page }) => {
+  for (const f of ['with-secrets.json', 'demo-1-after.json', 'sub-workflow.json']) {
+    await page.goto('/'); await page.setInputFiles('input[type=file]', `tests/fixtures/${f}`);
+    await expect(page.locator('scan-block')).toHaveAttribute('data-state', 'result');
+    await expect(page.getByLabel('Work email')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Scan another workflow' })).toHaveClass(/\bbp\b/);
+  }
+});
+
+test('duplicates in a batch read as already scanned', async ({ page }) => {
+  await page.goto('/');
+  await page.setInputFiles('input[type=file]', ['tests/fixtures/demo-1-before.json', 'tests/fixtures/demo-1-before.json', 'tests/fixtures/credentials.json']);
+  await expect(page.locator('scan-block')).toContainText('2 of 3 files scanned');
+  await expect(page.locator('scan-block')).toContainText('Already scanned.');
+  await expect(page.getByTestId('workflow-row')).toHaveCount(1);
+});
+
+test('a malformed workflow does not leave the block scanning', async ({ page }) => {
+  await page.goto('/');
+  const bad = JSON.stringify({ nodes: [{ name: 'T', type: 'n8n-nodes-base.scheduleTrigger', parameters: { rule: { interval: 5 } } }, { name: 'M', type: 'n8n-nodes-base.httpRequest', parameters: { url: 'https://api.openai.com/v1' } }], connections: { T: { main: [[{ node: 'M' }]] }, X: null } });
+  await page.setInputFiles('input[type=file]', { name: 'odd.json', mimeType: 'application/json', buffer: Buffer.from(bad) });
+  await expect(page.locator('scan-block')).toHaveAttribute('data-state', 'error');
+  await expect(page.getByRole('alert')).toContainText('This isn’t an n8n workflow file');
+});
+
+test('workflows added after the email are locked again, with the email prefilled', async ({ page }) => {
+  const bodies: string[] = [];
+  await page.route(HS, r => { bodies.push(r.request().postData() || ''); r.fulfill({ status: 200, body: '{}' }); });
+  await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
+  await page.getByLabel('Work email').fill('ros@example.com');
+  await page.getByRole('button', { name: 'Send me the full report' }).click();
+  await expect(page.getByTestId('hotspot-card')).toHaveCount(3);
+  await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-3-before.json');
+  await expect(page.getByTestId('workflow-row')).toHaveCount(2);
+  await expect(page.getByTestId('workflow-row').nth(1)).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('hotspot-card')).toHaveCount(0);
+  await expect(page.getByLabel('Work email')).toHaveValue('ros@example.com');
+  await page.getByTestId('workflow-row').nth(0).click();
+  await expect(page.getByTestId('hotspot-card')).toHaveCount(3); // the first one stays open
+  await page.getByRole('button', { name: 'Send me the full report' }).click();
+  await expect.poll(() => bodies.length).toBe(2);
+  expect(JSON.parse(bodies[1]).fields).toContainEqual({ objectTypeId: '0-1', name: 'scan_workflows', value: '2' });
+  await page.getByTestId('workflow-row').nth(1).click();
+  await expect(page.getByTestId('hotspot-card')).toHaveCount(1);
+});
 
 test('broken JSON and too-large files show their errors with "Choose another file"', async ({ page }) => {
   const chooser = new Promise((resolve) => page.once('filechooser', resolve));

@@ -15,6 +15,39 @@ test('different workflows have different keys', () => {
   const [a, b] = parseWorkflowFiles([file('demo-1-before'), file('demo-2-before')]) as any[];
   expect(a.key).not.toBe(b.key);
 });
+test('demo-2 before and after have the same node set but different keys', () => {
+  const [a, b] = parseWorkflowFiles([file('demo-2-before'), file('demo-2-after')]) as any[];
+  expect(a.key).not.toBe(b.key);
+});
+test('a re-export that differs only in a secret or the webhook path has the same key', () => {
+  const wf = JSON.parse(file('with-secrets').text);
+  wf.nodes[0].parameters.path = 'another-hook-path';
+  wf.nodes[1].parameters.apiKey = 'sk-test-999999';
+  wf.nodes[1].parameters.headerParameters.parameters[0].value = 'Bearer zzz';
+  wf.pinData = {};
+  const t = JSON.stringify(wf);
+  const [a, b] = parseWorkflowFiles([file('with-secrets'), { name: 'again.json', text: t, bytes: t.length }]) as any[];
+  expect(a.key).toBe(b.key);
+});
+test('a change the scanner reads changes the key', () => {
+  const wf = JSON.parse(file('demo-1-before').text);
+  wf.nodes.find((n: any) => n.type.endsWith('lmChatOpenAi')).parameters.model = 'gpt-5-mini';
+  const t = JSON.stringify(wf);
+  const [a, b] = parseWorkflowFiles([file('demo-1-before'), { name: 'b.json', text: t, bytes: t.length }]) as any[];
+  expect(a.key).not.toBe(b.key);
+});
+test('each workflow of a multi-workflow file has its own key', () => {
+  const p = parse('cli-export-array');
+  expect(p.keys).toHaveLength(3);
+  expect(new Set(p.keys).size).toBe(3);
+});
+test('sanitize copies connections with only node, type and index', () => {
+  const raw = { nodes: [{ name: 'A', type: 'x' }, { name: 'B', type: 'y' }], connections: { A: { main: [[{ node: 'B', type: 'main', index: 0, secret: 'sk-live-1234567890' }]], bad: 'x' }, C: null } } as any;
+  const s = sanitizeWorkflow(raw);
+  expect(s.connections).toEqual({ A: { main: [[{ node: 'B', type: 'main', index: 0 }]] } });
+  expect(s.connections).not.toBe(raw.connections);
+  expect(s.connections!.A).not.toBe(raw.connections.A);
+});
 test('workflow id is the key when present', () => {
   const t = JSON.stringify({ id: 'wf-42', nodes: [], connections: {} });
   expect((parseWorkflowFiles([{ name: 'a.json', text: t, bytes: t.length }])[0] as any).key).toBe('wf-42');

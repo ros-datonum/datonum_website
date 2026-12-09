@@ -9,14 +9,16 @@ type Entry = { name: string; result: ScanResult };
 export function quote(results: Entry[], currency: Currency): Quote {
   const lines: QuoteLine[] = results.map(({ name, result }) => {
     const size = result.size;
-    const price = size === 'S' || size === 'M' || size === 'L' ? PRICES[size][currency] : null;
-    return { name, size, hotspots: result.hotspots.length, price };
+    const hotspots = result.hotspots.length;
+    // No hotspot means nothing to fix: no price, and the line stays out of the total and the discount count.
+    const price = hotspots > 0 && (size === 'S' || size === 'M' || size === 'L') ? PRICES[size][currency] : null;
+    return { name, size, hotspots, price };
   });
   const priced = lines.filter((l) => l.price !== null);
   const subtotal = priced.reduce((s, l) => s + (l.price as number), 0);
   const discountPct = DISCOUNTS.reduce((p, d) => (priced.length >= d.from ? d.pct : p), 0);
   const total = Math.round(subtotal * (1 - discountPct / 100));
-  return { lines, subtotal, discountPct, total, custom: lines.some((l) => l.size === 'custom') };
+  return { lines, subtotal, discountPct, total, custom: lines.some((l) => l.size === 'custom' && l.hotspots > 0) };
 }
 
 /** The only scan data that leaves the page: no names, prompts, node names or file names. */

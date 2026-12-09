@@ -26,6 +26,19 @@ test('unpriced lines do not count toward the discount', () => {
   const q = quote([r('S', 1), r('S', 1), r(null, 0)], 'USD');
   expect(q.discountPct).toBe(0); expect(q.total).toBe(398);
 });
+test('a workflow with AI nodes but no hotspots has nothing to fix', () => {
+  const q = quote([r('M', 0), r('S', 1), r('S', 1), r('M', 2)], 'USD');
+  expect(q.lines[0].price).toBeNull();
+  expect(q.subtotal).toBe(199 + 199 + 690);
+  expect(q.discountPct).toBe(10); // three priced lines, not four
+  expect(q.total).toBe(Math.round((199 + 199 + 690) * 0.9));
+});
+test('two priced lines plus a no-hotspot line get no discount', () => {
+  const q = quote([r('S', 1), r('S', 1), r('L', 0)], 'USD');
+  expect(q.discountPct).toBe(0); expect(q.total).toBe(398);
+});
+test('a custom-size workflow with no hotspots does not flip the quote to custom', () =>
+  expect(quote([r('custom', 0), r('S', 1)], 'USD').custom).toBe(false));
 test('lead summary carries no node names or prompts', () => {
   const s = JSON.stringify(leadSummary([{ name: 'support-inbox.json', result: scanWorkflow(load('demo-1-before')) }]));
   expect(s).not.toMatch(/Triage agent|Northwind|lookup_customer|support-inbox/);

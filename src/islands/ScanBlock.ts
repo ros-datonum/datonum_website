@@ -30,7 +30,9 @@ class ScanBlock extends HTMLElement {
   private entries: Entry[] = [];
   private lastFiles: FileStatus[] = [];
   private sel = 0;
-  private unlocked = false;
+  /** Rows 0 .. unlockedUpTo-1 were covered by a sent email; rows added later are locked again. */
+  private unlockedUpTo = 0;
+  private lastEmail = '';
   private sending = false;
   private zoom = 1;
   private dragDepth = 0;
@@ -138,36 +140,49 @@ class ScanBlock extends HTMLElement {
   private async scanFiles(files: File[]): Promise<void> {
     if (!files.length || this.state.phase === 'scanning') return;
     this.dispatch({ type: 'start' });
-    const parsed: ParsedFile[] = [];
-    const pause = reducedMotion() ? 60 : 160;
-    for (let i = 0; i < files.length; i++) {
-      const f = files[i];
-      this.setText('[data-scan-file]', f.name);
-      this.setText('[data-scan-of]', `file ${i + 1} of ${files.length}`);
-      this.setBar(i / files.length);
-      // A file over the limit is not read at all.
-      const text = f.size > MAX_FILE_BYTES ? '' : await f.text().catch(() => '');
-      const [p] = parseWorkflowFiles([{ name: f.name, text, bytes: f.size }]);
-      parsed.push(p);
-      const nodes = p.ok ? p.workflows.reduce((s, w) => s + w.nodes.length, 0) : 0;
-      this.setText('[data-scan-note]', nodes
-        ? `Checking ${nodes} ${nodes === 1 ? 'node' : 'nodes'} for the six cost patterns. Nothing leaves your browser.`
-        : 'Nothing leaves your browser.');
-      this.setBar((i + 1) / files.length);
-      await wait(pause);
-    }
-    const { entries, files: statuses } = collect(parsed, this.seen);
-    const failed = statuses.filter((s) => s.error).length;
-    if (entries.length) {
-      this.sel = this.entries.length;
-      this.entries.push(...entries);
-    }
-    if (entries.length || failed) this.lastFiles = statuses;
-    this.dispatch({ type: 'done', rows: this.entries.length, failed });
-    if (this.state.phase === 'error') this.renderError();
-    if (this.state.phase === 'result') {
-      this.renderResult();
-      this.querySelector<HTMLElement>('[data-focus]')?.focus({ preventScroll: true });
+    let entries: Entry[] = [];
+    let statuses: FileStatus[] = [];
+    try {
+      const parsed: ParsedFile[] = [];
+      const pause = reducedMotion() ? 60 : 160;
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        this.setText('[data-scan-file]', f.name);
+        this.setText('[data-scan-of]', `file ${i + 1} of ${files.length}`);
+        this.setBar(i / files.length);
+        // A file over the limit is not read at all.
+        const text = f.size > MAX_FILE_BYTES ? '' : await f.text().catch(() => '');
+        const [p] = parseWorkflowFiles([{ name: f.name, text, bytes: f.size }]);
+        parsed.push(p);
+        const nodes = p.ok ? p.workflows.reduce((s, w) => s + w.nodes.length, 0) : 0;
+        this.setText('[data-scan-note]', nodes
+          ? `Checking ${nodes} ${nodes === 1 ? 'node' : 'nodes'} for the six cost patterns. Nothing leaves your browser.`
+          : 'Nothing leaves your browser.');
+        this.setBar((i + 1) / files.length);
+        await wait(pause);
+      }
+      ({ entries, files: statuses } = collect(parsed, this.seen));
+    } catch {
+      // Anything unexpected: report every file of this batch as unreadable instead of hanging in "scanning".
+      entries = [];
+      statuses = files.map((f) => ({ name: f.name, error: 'not-workflow' as const, workflows: 0, hotspots: 0, size: null, kind: null }));
+    } finally {
+      const failed = statuses.filter((s) => s.error).length;
+      if (entries.length) {
+        this.sel = this.entries.length;
+        this.entries.push(...entries);
+      }
+      this.lastFiles = statuses;
+      this.dispatch({ type: 'done', rows: this.entries.length, failed });
+      try {
+        if (this.state.phase === 'error') this.renderError();
+        if (this.state.phase === 'result') {
+          this.renderResult();
+          this.querySelector<HTMLElement>('[data-focus]')?.focus({ preventScroll: true });
+        }
+      } catch {
+        /* a render failure must not leave the block stuck; the state is already set */
+      }
     }
   }
 
@@ -226,15 +241,19 @@ class ScanBlock extends HTMLElement {
     if (!single) this.renderSelection();
   }
 
-  private mailHtml(n: number): string {
-    if (this.unlocked) return `<p class="mail-ok" role="status">Thanks. The full report is open below.</p>`;
+  /** The email step for rows with hotspots: a form while any of them is locked, else a thank-you line. */
+  private mailHtml(): string {
+    const withHotspots = this.entries.filter((e) => e.result.hotspots.length > 0).length;
+    if (withHotspots === 0) return '';
+    const locked = this.entries.some((e, i) => i >= this.unlockedUpTo && e.result.hotspots.length > 0);
+    if (!locked) return `<p class="mail-ok" role="status">Thanks. The full report is open below.</p>`;
     return `
       <form class="mail" data-form="report" novalidate>
         <div class="mail-row">
-          <label class="mail-l"><span class="sr">Work email</span><input class="inp" type="email" name="email" autocomplete="email" placeholder="you@company.com" /></label>
+          <label class="mail-l"><span class="sr">Work email</span><input class="inp" type="email" name="email" autocomplete="email" placeholder="you@company.com" value="${esc(this.lastEmail)}" /></label>
           <button type="submit" class="btn bp">Send me the full report</button>
         </div>
-        <p class="mail-note">${esc(reportNote(n))}</p>
+        <p class="mail-note">${esc(reportNote(withHotspots))}</p>
         <p class="msg err" role="alert" data-mail-err hidden></p>
       </form>`;
   }
@@ -242,7 +261,7 @@ class ScanBlock extends HTMLElement {
   private calmHtml(e: Entry): string {
     const kind = kindOf(e.result);
     let title: string, body: string, buttons: string;
-    const again = `<button type="button" class="btn ${this.unlocked ? 'bp' : 'btnq'}" data-act="again">Scan another workflow</button>`;
+    const again = '<button type="button" class="btn bp" data-act="again">Scan another workflow</button>';
     if (kind === 'no-ai') {
       title = `No AI nodes in ${e.name}`;
       body = '<p class="calm-p">This workflow doesn’t call a model, so it doesn’t add to your AI bill. If the bill went up, the cause is in another workflow. Scan the ones that use an AI Agent, a Chat Model or an LLM chain.</p>';
@@ -268,7 +287,6 @@ class ScanBlock extends HTMLElement {
             <div class="calm-btns">${buttons}</div>
           </div>
         </div>
-        <div class="calm-mail">${this.mailHtml(1)}</div>
         <p class="acc">${esc(ACCURACY_NOTE)}</p>
       </div>`;
   }
@@ -306,7 +324,7 @@ class ScanBlock extends HTMLElement {
             <span class="mono r-price">${esc(r.price)}</span>
           </button>`).join('')}
         </div>
-        <div class="res-foot">${totals}<div class="res-mail">${this.mailHtml(this.entries.length)}</div></div>
+        <div class="res-foot">${totals}<div class="res-mail">${this.mailHtml()}</div></div>
         <p class="acc">${esc(ACCURACY_NOTE)}</p>
       </div>
       <div class="map-card" data-map-card></div>
@@ -320,7 +338,8 @@ class ScanBlock extends HTMLElement {
     if (!e || !card) return;
     this.querySelectorAll<HTMLElement>('[data-row]').forEach((b) => b.setAttribute('aria-pressed', String(Number(b.dataset.row) === this.sel)));
     const items = nodeList(e);
-    const legend = this.unlocked ? 'Cost hotspot. Details below.' : 'Cost hotspot. Details in the full report.';
+    const open = this.sel < this.unlockedUpTo;
+    const legend = open ? 'Cost hotspot. Details below.' : 'Cost hotspot. Details in the full report.';
     card.innerHTML = `
       <div class="map-head">
         <span class="map-title">Workflow map <span class="mono dim">${esc(e.name)}</span></span>
@@ -332,7 +351,7 @@ class ScanBlock extends HTMLElement {
           <span class="li-text"><span class="li-name">${esc(n.name)}</span>${n.note ? `<span class="li-note${n.hot ? '' : ' calm-note'}">${esc(n.note)}</span>` : ''}</span></li>`).join('')}
       </ul>
       <div class="map-foot">
-        <span class="legend"><span class="badge">${this.unlocked ? '' : iconSvg('lock', 12)}</span>${esc(legend)}</span>
+        <span class="legend"><span class="badge">${open ? '' : iconSvg('lock', 12)}</span>${esc(legend)}</span>
         ${this.entries.length > 1 ? '<span class="dim">Pick a workflow above to see its map.</span>' : ''}
       </div>`;
     this.renderMap();
@@ -348,7 +367,7 @@ class ScanBlock extends HTMLElement {
     const avail = (view.clientWidth || 1100) - 32;
     const fit = Math.min(1.1, avail / m.width);
     const s = fit * this.zoom;
-    const lock = this.unlocked ? '' : `<span class="badge lock" title="Details in the full report">${iconSvg('lock', 12)}</span>`;
+    const lock = this.sel < this.unlockedUpTo ? '' : `<span class="badge lock" title="Details in the full report">${iconSvg('lock', 12)}</span>`;
     view.innerHTML = `
       <div class="map-size" style="width:${Math.ceil(m.width * s)}px;height:${Math.ceil(m.height * s)}px">
         <div class="map-canvas" style="width:${m.width}px;height:${m.height}px;transform:scale(${s})">
@@ -370,7 +389,7 @@ class ScanBlock extends HTMLElement {
     const box = this.querySelector<HTMLElement>('[data-cards]');
     const e = this.entries[this.sel];
     if (!box || !e) return;
-    if (!this.unlocked || e.result.hotspots.length === 0) {
+    if (this.sel >= this.unlockedUpTo || e.result.hotspots.length === 0) {
       box.innerHTML = '';
       return;
     }
@@ -421,6 +440,7 @@ class ScanBlock extends HTMLElement {
     this.entries = [];
     this.seen.clear();
     this.lastFiles = [];
+    this.unlockedUpTo = 0;
     this.sel = 0;
     this.zoom = 1;
     this.querySelector<HTMLElement>('[data-view=result]')!.innerHTML = '';
@@ -463,7 +483,8 @@ class ScanBlock extends HTMLElement {
       ok.hidden = false;
       return;
     }
-    this.unlocked = true;
+    this.lastEmail = email;
+    this.unlockedUpTo = this.entries.length;
     this.renderResult();
     const h = this.querySelector<HTMLElement>('[data-cards-h]') ?? this.querySelector<HTMLElement>('.mail-ok');
     h?.setAttribute('tabindex', '-1');

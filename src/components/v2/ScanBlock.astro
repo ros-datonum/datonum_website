@@ -1064,12 +1064,6 @@ const exampleList = [
     flex-wrap: wrap;
     margin-top: 4px;
   }
-  scan-block .calm-mail {
-    padding-top: 18px;
-    border-top: 1px solid var(--line);
-    max-width: 560px;
-  }
-
   /* workflow map card */
   scan-block .map-card {
     border-radius: var(--r-xl);
@@ -1296,6 +1290,8 @@ const exampleList = [
   }
   scan-block .cards-h {
     margin: 6px 0 0;
+    /* the focused heading clears the sticky header */
+    scroll-margin-top: 96px;
     font-size: 18px;
     font-weight: 600;
     outline: none;

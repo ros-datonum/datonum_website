@@ -73,13 +73,19 @@ const modelName = (n: N8nNode): string => { const m = n.parameters?.model ?? n.p
 function graph(wf: N8nWorkflow) {
   const byName = Object.fromEntries(wf.nodes.map(n => [n.name, n]));
   const main: Record<string, string[]> = {}, into: Record<string, Record<string, string[]>> = {};          // main: src -> [dst]; into[dst][type] = [src]
-  for (const [src, outs] of Object.entries(wf.connections || {}))
-    for (const [type, arr] of Object.entries(outs))
-      for (const c of ((arr || []) as Array<N8nConnection[] | null>).flat() as Array<N8nConnection | null>) {
-        if (!c || !byName[c.node]) continue;
+  // Malformed exports (a null or a string where a list belongs) are skipped, not thrown on.
+  const conns = wf.connections && typeof wf.connections === 'object' ? wf.connections : {};
+  for (const [src, outs] of Object.entries(conns)) {
+    if (!outs || typeof outs !== 'object') continue;
+    for (const [type, arr] of Object.entries(outs)) {
+      if (!Array.isArray(arr)) continue;
+      for (const c of arr.flatMap((slot) => (Array.isArray(slot) ? slot : [])) as Array<N8nConnection | null>) {
+        if (!c || typeof c !== 'object' || typeof c.node !== 'string' || !byName[c.node]) continue;
         if (type === 'main') (main[src] ||= []).push(c.node);
         ((into[c.node] ||= {})[type] ||= []).push(src);
       }
+    }
+  }
   const parents: Record<string, string[]> = {};
   for (const [s, ds] of Object.entries(main)) for (const d of ds) (parents[d] ||= []).push(s);
   return { byName, main, into, parents };

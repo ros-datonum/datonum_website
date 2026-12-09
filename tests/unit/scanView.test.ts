@@ -2,8 +2,9 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'vitest';
 import { parseWorkflowFiles } from '../../src/lib/scanner/parse';
 import { quote } from '../../src/lib/scanner/summary';
+import { scanWorkflow } from '../../src/lib/scanner/scan';
 import {
-  collect, countLine, discountNote, errorCopy, hotspotCards, hotspotLabel, iconFor, initialState, kindOf, layoutMap, nextState,
+  collect, countLine, discountNote, errorCopy, fileLine, hotspotCards, hotspotLabel, iconFor, initialState, kindOf, layoutMap, nextState,
   nodeList, reportNote, rowViews, showsCustom, skippedLine, totalLabel, workflowsScanned,
 } from '../../src/lib/scanView';
 
@@ -52,9 +53,53 @@ describe('collect', () => {
     const seen = new Set<string>();
     const a = collect(parse('demo-1-before.json', 'demo-1-before.json'), seen);
     expect(a.entries).toHaveLength(1);
-    expect(a.files).toHaveLength(1);
+    expect(a.files.map((f) => !!f.duplicate)).toEqual([false, true]);
     const b = collect(parse('demo-1-before.json', 'demo-3-before.json'), seen);
     expect(b.entries.map((e) => e.name)).toEqual(['demo-3-before.json']);
+  });
+  test('duplicates are dropped per workflow, not per file', () => {
+    const flowA = JSON.stringify(JSON.parse(readFileSync('tests/fixtures/cli-export-array.json', 'utf8'))[0]);
+    const seen = new Set<string>();
+    const { entries, files } = collect([...parse('cli-export-array.json'), ...parseWorkflowFiles([{ name: 'flow-a.json', text: flowA, bytes: flowA.length }])], seen);
+    expect(entries.map((e) => e.name)).toEqual(['Flow A', 'Flow B', 'Flow C']);
+    expect(files[1]).toMatchObject({ name: 'flow-a.json', duplicate: true });
+    expect(fileLine(files[1])).toBe('Already scanned.');
+    // the other order: the single export first, then the array adds only B and C
+    const again = collect([...parseWorkflowFiles([{ name: 'flow-a.json', text: flowA, bytes: flowA.length }]), ...parse('cli-export-array.json')], new Set());
+    expect(again.entries.map((e) => e.name)).toEqual(['flow-a.json', 'Flow B', 'Flow C']);
+  });
+  test('demo-2 before and after are two rows', () => {
+    expect(collect(parse('demo-2-before.json', 'demo-2-after.json'), new Set()).entries).toHaveLength(2);
+  });
+  test('duplicates count as scanned files', () => {
+    const { files } = collect(parse('demo-1-before.json', 'demo-1-before.json', 'credentials.json'), new Set());
+    expect(countLine(files)).toBe('2 of 3 files scanned');
+  });
+  test('malformed connections do not throw', () => {
+    for (const connections of [{ a: null }, { a: { main: 'x' } }, { a: { main: [null, 'x', [null, 5, { node: 7 }]] } }, 'oops']) {
+      const t = JSON.stringify({ nodes: [{ name: 'a', type: '@n8n/n8n-nodes-langchain.agent' }, { name: 'b', type: 'n8n-nodes-base.set' }], connections });
+      const parsed = parseWorkflowFiles([{ name: 'm.json', text: t, bytes: t.length }]);
+      const raw = (parsed[0] as any).workflows[0];
+      expect(() => scanWorkflow(raw)).not.toThrow();
+      expect(() => layoutMap(raw, new Set())).not.toThrow();
+      const { entries, files } = collect(parsed, new Set());
+      expect(entries).toHaveLength(1);
+      expect(files[0].error).toBeUndefined();
+    }
+  });
+  test('a workflow the scanner cannot handle becomes not-workflow instead of throwing', () => {
+    const t = JSON.stringify({
+      nodes: [
+        { name: 'T', type: 'n8n-nodes-base.scheduleTrigger', parameters: { rule: { interval: 5 } } },
+        { name: 'M', type: 'n8n-nodes-base.httpRequest', parameters: { url: 'https://api.openai.com/v1/chat/completions' } },
+      ],
+      connections: { T: { main: [[{ node: 'M', type: 'main', index: 0 }]] } },
+    });
+    const parsed = parseWorkflowFiles([{ name: 'odd.json', text: t, bytes: t.length }]);
+    expect(() => scanWorkflow((parsed[0] as any).workflows[0])).toThrow(); // the case this guards against
+    const { entries, files } = collect(parsed, new Set());
+    expect(entries).toHaveLength(0);
+    expect(files[0].error).toBe('not-workflow');
   });
   test('a multi-workflow file gives one row per workflow, named after the workflow', () => {
     const { entries } = collect(parse('cli-export-array.json'), new Set());
@@ -103,18 +148,22 @@ describe('results', () => {
     expect(k('demo-1-after.json')).toBe('no-hotspots');
   });
   test('rows show hotspots, size and price', () => {
-    const { entries } = collect(parse('demo-1-before.json', 'demo-3-before.json', 'with-secrets.json'), new Set());
+    const { entries } = collect(parse('demo-1-before.json', 'demo-3-before.json', 'with-secrets.json', 'demo-1-after.json'), new Set());
     const q = quote(entries.map((e) => ({ name: e.name, result: e.result })), 'USD');
     const rows = rowViews(entries, q, 'USD');
     expect(rows[0]).toMatchObject({ name: 'demo-1-before.json', nodes: '11 nodes', hotspots: '3 cost hotspots', size: 'M', price: '$690' });
     expect(rows[1]).toMatchObject({ hotspots: '1 cost hotspot', size: 'S', price: '$199' });
     expect(rows[2]).toMatchObject({ hotspots: 'No AI nodes', size: '—', price: '—', hot: false });
+    expect(rows[3]).toMatchObject({ hotspots: 'No cost hotspots', size: 'S', price: '—', hot: false });
+    expect(q.total).toBe(889);
   });
   test('custom path when a workflow is custom size or more than 10 workflows', () => {
     expect(showsCustom({ lines: [], subtotal: 0, discountPct: 0, total: 0, custom: true })).toBe(true);
     const line = { name: 'x', size: 'S' as const, hotspots: 0, price: 199 };
     expect(showsCustom({ lines: Array(11).fill(line), subtotal: 0, discountPct: 0, total: 0, custom: false })).toBe(true);
     expect(showsCustom({ lines: Array(10).fill(line), subtotal: 0, discountPct: 0, total: 0, custom: false })).toBe(false);
+    const unpriced = { ...line, hotspots: 0, price: null };
+    expect(showsCustom({ lines: [...Array(10).fill(line), unpriced, unpriced], subtotal: 0, discountPct: 0, total: 0, custom: false })).toBe(false);
   });
   test('node list marks hotspot nodes with their pattern, not the fix', () => {
     const [e] = collect(parse('demo-1-before.json'), new Set()).entries;

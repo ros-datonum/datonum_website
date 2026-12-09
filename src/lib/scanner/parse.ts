@@ -4,7 +4,7 @@ import { LLM_HOST, type N8nWorkflow } from './scan';
 export const MAX_FILE_BYTES = 5 * 1024 * 1024;
 
 export type ParsedFile =
-  | { name: string; ok: true; workflows: N8nWorkflow[]; key: string }
+  | { name: string; ok: true; workflows: N8nWorkflow[]; key: string; keys: string[] }
   | { name: string; ok: false; error: 'too-large' | 'not-json' | 'not-workflow' };
 
 const isNode = (n: unknown) =>
@@ -23,11 +23,26 @@ function fnv1a(s: string): string {
   return h.toString(16).padStart(8, '0');
 }
 
-/** Duplicate key of one workflow: its n8n `id`, else a hash of its sorted node name+type pairs. */
+/** JSON with object keys sorted, so the same content always gives the same text. */
+function canonical(v: unknown): string {
+  if (Array.isArray(v)) return '[' + v.map(canonical).join(',') + ']';
+  if (v && typeof v === 'object')
+    return '{' + Object.keys(v as object).sort().map((k) => JSON.stringify(k) + ':' + canonical((v as Record<string, unknown>)[k])).join(',') + '}';
+  return JSON.stringify(v ?? null);
+}
+
+/**
+ * Duplicate key of one workflow: its n8n `id`, else a hash of the sanitized content (nodes as
+ * name, type and parameters, in name order, plus connections). Two exports that differ only in
+ * a secret or a webhook path get the same key; two different workflows with the same nodes do not.
+ */
 export function workflowKey(wf: N8nWorkflow): string {
   if (typeof wf.id === 'string' && wf.id) return wf.id;
-  const pairs = wf.nodes.map(n => `${n?.name}\u0000${n?.type}`).sort();
-  return 'h' + fnv1a(pairs.join('\u0001'));
+  const clean = sanitizeWorkflow(wf);
+  const nodes = clean.nodes
+    .map((n) => ({ name: n.name, type: n.type, parameters: n.parameters ?? {} }))
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  return 'h' + fnv1a(canonical({ nodes, connections: clean.connections ?? {} }));
 }
 
 export function parseWorkflowFiles(files: { name: string; text: string; bytes: number }[]): ParsedFile[] {
@@ -39,8 +54,9 @@ export function parseWorkflowFiles(files: { name: string; text: string; bytes: n
     // A credentials export is an array of { type, data } objects with no nodes: nothing usable.
     if (workflows.length === 0) return { name: f.name, ok: false, error: 'not-workflow' };
     // File-level key: a single workflow keeps its own key; several are joined in sorted order.
-    const key = workflows.length === 1 ? workflowKey(workflows[0]) : workflows.map(workflowKey).sort().join('+');
-    return { name: f.name, ok: true, workflows, key };
+    const keys = workflows.map(workflowKey);
+    const key = keys.length === 1 ? keys[0] : [...keys].sort().join('+');
+    return { name: f.name, ok: true, workflows, key, keys };
   });
 }
 
@@ -134,6 +150,33 @@ function clean(v: unknown): unknown {
   return v;
 }
 
+type Connections = NonNullable<N8nWorkflow['connections']>;
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/** A fresh copy of the connections with only { node, type, index }; malformed parts are dropped. */
+function cleanConnections(conns: unknown): Connections {
+  const out: Connections = {};
+  if (!isObj(conns)) return out;
+  for (const [src, outs] of Object.entries(conns)) {
+    if (!isObj(outs)) continue;
+    const byType: Record<string, Array<{ node: string; type?: string; index?: number }[] | null>> = {};
+    for (const [type, arr] of Object.entries(outs)) {
+      if (!Array.isArray(arr)) continue;
+      byType[type] = arr.map((slot) =>
+        Array.isArray(slot)
+          ? slot.filter((c) => isObj(c) && typeof c.node === 'string').map((c) => {
+              const x: { node: string; type?: string; index?: number } = { node: c.node as string };
+              if (typeof c.type === 'string') x.type = c.type;
+              if (typeof c.index === 'number') x.index = c.index;
+              return x;
+            })
+          : null);
+    }
+    out[src] = byType;
+  }
+  return out;
+}
+
 /** Copy of the workflow without anything private. Allowlist: the input is not changed. */
 export function sanitizeWorkflow(wf: N8nWorkflow): N8nWorkflow {
   const nodes = wf.nodes.map(n => {
@@ -144,7 +187,7 @@ export function sanitizeWorkflow(wf: N8nWorkflow): N8nWorkflow {
     if (n.disabled !== undefined) out.disabled = n.disabled;
     return out;
   });
-  const out: N8nWorkflow = { nodes, connections: wf.connections };
+  const out: N8nWorkflow = { nodes, connections: cleanConnections(wf.connections) };
   if (wf.id !== undefined) out.id = wf.id;
   if (wf.name !== undefined) out.name = wf.name;
   return out;

@@ -50,27 +50,45 @@ export function nextState(s: BlockState, e: BlockEvent): BlockState {
 /* ---------- collecting files ---------- */
 
 export interface Entry { file: string; name: string; wf: N8nWorkflow; result: ScanResult }
-export interface FileStatus { name: string; error?: ParseError; workflows: number; hotspots: number; size: Size | null; kind: Kind | null }
+export interface FileStatus {
+  name: string; error?: ParseError; duplicate?: boolean; workflows: number; hotspots: number; size: Size | null; kind: Kind | null;
+}
 
-/** Reads, sanitizes and scans. Files whose key is in `seen` are dropped; new keys are added to it. */
+/**
+ * Reads, sanitizes and scans. Duplicates are dropped per workflow: a workflow whose key is in
+ * `seen` adds no row, and a file whose workflows were all seen is marked `duplicate`. New keys
+ * are added to `seen`. A workflow the scanner cannot handle makes its file 'not-workflow'.
+ */
 export function collect(parsed: ParsedFile[], seen: Set<string>): { entries: Entry[]; files: FileStatus[] } {
   const entries: Entry[] = [];
   const files: FileStatus[] = [];
+  const failed = (name: string, error: ParseError): FileStatus => ({ name, error, workflows: 0, hotspots: 0, size: null, kind: null });
   for (const p of parsed) {
     if (!p.ok) {
-      files.push({ name: p.name, error: p.error, workflows: 0, hotspots: 0, size: null, kind: null });
+      files.push(failed(p.name, p.error));
       continue;
     }
-    if (seen.has(p.key)) continue;
-    seen.add(p.key);
-    const mine = p.workflows.map((raw, i): Entry => {
-      const wf = sanitizeWorkflow(raw);
-      const name = p.workflows.length === 1 ? p.name : (typeof wf.name === 'string' && wf.name.trim()) || `${p.name} · ${i + 1}`;
-      return { file: p.name, name, wf, result: scanWorkflow(wf) };
-    });
+    let mine: Entry[];
+    const fresh: string[] = [];
+    try {
+      mine = [];
+      p.workflows.forEach((raw, i) => {
+        const key = p.keys[i];
+        if (seen.has(key) || fresh.includes(key)) return;
+        fresh.push(key);
+        const wf = sanitizeWorkflow(raw);
+        const name = p.workflows.length === 1 ? p.name : (typeof wf.name === 'string' && wf.name.trim()) || `${p.name} · ${i + 1}`;
+        mine.push({ file: p.name, name, wf, result: scanWorkflow(wf) });
+      });
+    } catch {
+      files.push(failed(p.name, 'not-workflow'));
+      continue;
+    }
+    for (const k of fresh) seen.add(k);
     entries.push(...mine);
     files.push({
       name: p.name,
+      ...(mine.length === 0 ? { duplicate: true } : {}),
       workflows: mine.length,
       hotspots: mine.reduce((s, e) => s + e.result.hotspots.length, 0),
       size: mine.length === 1 ? mine[0].result.size : null,
@@ -123,6 +141,7 @@ export const skippedLine = (e: ParseError) => ERRORS[e].skipped;
 /** The "2 of 3 files scanned" line for a file that was read. */
 export function fileLine(f: FileStatus): string {
   if (f.error) return skippedLine(f.error);
+  if (f.duplicate) return 'Already scanned.';
   if (f.workflows > 1) return `${f.workflows} workflows · ${hotspotLabel(f.hotspots)}`;
   if (f.kind === 'no-ai') return 'No AI nodes';
   if (f.kind === 'sub-workflow') return 'AI may run in a sub-workflow';
@@ -146,13 +165,13 @@ export function rowViews(entries: Entry[], q: Quote, currency: Currency): RowVie
     const hotspots = kind === 'hotspots' ? hotspotLabel(e.result.hotspots.length)
       : kind === 'no-ai' ? 'No AI nodes' : kind === 'sub-workflow' ? 'AI may run in a sub-workflow' : 'No cost hotspots';
     const size = e.result.size === 'custom' ? 'Custom' : e.result.size ?? '—';
-    const price = line.price !== null ? formatPrice(line.price, currency) : line.size === 'custom' ? 'Custom' : '—';
+    const price = line.price !== null ? formatPrice(line.price, currency) : line.size === 'custom' && line.hotspots > 0 ? 'Custom' : '—';
     return { name: e.name, nodes: `${e.wf.nodes.length} ${plural(e.wf.nodes.length, 'node', 'nodes')}`, hotspots, hot: kind === 'hotspots', size, price };
   });
 }
 
-/** Custom-size path instead of a total: a custom-size workflow, or more than 10 workflows at once. */
-export const showsCustom = (q: Quote) => q.custom || q.lines.length > 10;
+/** Custom-size path instead of a total: a custom-size workflow to fix, or more than 10 workflows to fix at once. */
+export const showsCustom = (q: Quote) => q.custom || q.lines.filter((l) => l.price !== null).length > 10;
 
 /* ---------- nodes ---------- */
 
@@ -226,8 +245,15 @@ const SUB_ORDER = ['ai_languageModel', 'ai_memory', 'ai_tool'];
 type Conns = NonNullable<N8nWorkflow['connections']>;
 function targets(conns: Conns | undefined, src: string): { type: string; node: string }[] {
   const out: { type: string; node: string }[] = [];
-  for (const [type, arr] of Object.entries(conns?.[src] ?? {}))
-    for (const c of (arr ?? []).flat()) if (c && typeof c.node === 'string') out.push({ type, node: c.node });
+  const outs = conns && typeof conns === 'object' ? (conns as Record<string, unknown>)[src] : undefined;
+  if (!outs || typeof outs !== 'object') return out;
+  for (const [type, arr] of Object.entries(outs)) {
+    if (!Array.isArray(arr)) continue;
+    for (const slot of arr) {
+      if (!Array.isArray(slot)) continue;
+      for (const c of slot) if (c && typeof c === 'object' && typeof c.node === 'string') out.push({ type, node: c.node });
+    }
+  }
   return out;
 }
 
