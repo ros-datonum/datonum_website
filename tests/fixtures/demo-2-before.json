@@ -1,0 +1,175 @@
+{
+  "name": "Demo 2 · Lead qualifier (before)",
+  "nodes": [
+    {
+      "id": "463367fd-f2cb-4a86-80a4-3f44a6a03ec3",
+      "name": "Every 30 minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "ca0ae3f9-6887-4ac2-bb0e-59eb4e258c13",
+      "name": "Next lead message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const SCRIPT = [{\"lead\": \"L1\", \"message\": \"Hi, we are a 40-person logistics company looking at automating our invoice intake.\", \"turn\": 0}, {\"lead\": \"L1\", \"message\": \"We get about 1,200 supplier invoices a month, mostly PDF by email.\", \"turn\": 1}, {\"lead\": \"L1\", \"message\": \"Budget is approved for this quarter, around 15k euros.\", \"turn\": 2}, {\"lead\": \"L1\", \"message\": \"Our finance lead and the COO decide together.\", \"turn\": 3}, {\"lead\": \"L1\", \"message\": \"We want to start in January.\", \"turn\": 4}, {\"lead\": \"L1\", \"message\": \"Can you send a proposal this week?\", \"turn\": 5}, {\"lead\": \"L2\", \"message\": \"Hello, just exploring options for AI in our marketing team.\", \"turn\": 0}, {\"lead\": \"L2\", \"message\": \"We are 6 people, no budget set yet.\", \"turn\": 1}, {\"lead\": \"L2\", \"message\": \"Maybe next year we look at it properly.\", \"turn\": 2}, {\"lead\": \"L2\", \"message\": \"Do you have any free guides?\", \"turn\": 3}, {\"lead\": \"L2\", \"message\": \"I will share it with my manager later.\", \"turn\": 4}, {\"lead\": \"L2\", \"message\": \"Thanks, that's all for now.\", \"turn\": 5}, {\"lead\": \"L3\", \"message\": \"We run an online store and want help with customer emails.\", \"turn\": 0}, {\"lead\": \"L3\", \"message\": \"Around 300 emails a week, two people answer them.\", \"turn\": 1}, {\"lead\": \"L3\", \"message\": \"We have a small budget, maybe 3k.\", \"turn\": 2}, {\"lead\": \"L3\", \"message\": \"I decide, but I want to see a demo first.\", \"turn\": 3}, {\"lead\": \"L3\", \"message\": \"Timing is flexible, maybe February.\", \"turn\": 4}, {\"lead\": \"L3\", \"message\": \"What would a pilot look like?\", \"turn\": 5}, {\"lead\": \"L4\", \"message\": \"Our agency builds n8n workflows for 12 clients and the OpenAI bills keep growing.\", \"turn\": 0}, {\"lead\": \"L4\", \"message\": \"We need someone to check the five biggest workflows.\", \"turn\": 1}, {\"lead\": \"L4\", \"message\": \"We can pay this month if the price is fixed.\", \"turn\": 2}, {\"lead\": \"L4\", \"message\": \"I am the owner, I decide.\", \"turn\": 3}, {\"lead\": \"L4\", \"message\": \"Ideally done before the holidays.\", \"turn\": 4}, {\"lead\": \"L4\", \"message\": \"Can you start Monday?\", \"turn\": 5}];\n// Fixed conversation script: 4 leads x 6 messages, one message per 30-minute slot.\nconst slot = Math.floor(Date.now() / (30 * 60 * 1000)) % SCRIPT.length;\nconst s = SCRIPT[slot];\nreturn [{ json: { lead: s.lead, turn: s.turn, message: s.message, sessionId: 'demo-shared-session' } }];"
+      }
+    },
+    {
+      "id": "0a9b453a-ea67-4b27-9bc9-1d77ff05764f",
+      "name": "Lead qualifier",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 2.2,
+      "position": [
+        460,
+        0
+      ],
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.message }}",
+        "options": {
+          "systemMessage": "You qualify inbound sales leads for an automation consultancy. Ask helpful follow-up questions when needed. After every message, end your reply with one line: QUALIFICATION=<hot|warm|cold> based on budget, authority, need and timing known so far."
+        }
+      }
+    },
+    {
+      "id": "170ab57e-18a5-4dcc-a5b1-de58055987cd",
+      "name": "OpenAI Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        400,
+        220
+      ],
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "openai/gpt-4.1",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "credentials": {
+        "openAiApi": {
+          "id": "",
+          "name": "LiteLLM demo-2-before"
+        }
+      }
+    },
+    {
+      "id": "bb1a065c-e64b-423a-a042-1d4f1bf045d7",
+      "name": "Chat memory",
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.3,
+      "position": [
+        560,
+        220
+      ],
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $json.sessionId }}",
+        "contextWindowLength": 50
+      }
+    },
+    {
+      "id": "48362476-f707-4e4f-bc7f-047e1163854e",
+      "name": "Parse qualification",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const out = $input.first().json.output || '';\nconst m = out.match(/QUALIFICATION=(hot|warm|cold)/i);\nconst src = $('Next lead message').first().json;\nreturn [{ json: { lead: src.lead, turn: src.turn, qualification: m ? m[1].toLowerCase() : 'unparsed' } }];"
+      }
+    }
+  ],
+  "connections": {
+    "Every 30 minutes": {
+      "main": [
+        [
+          {
+            "node": "Next lead message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Next lead message": {
+      "main": [
+        [
+          {
+            "node": "Lead qualifier",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lead qualifier": {
+      "main": [
+        [
+          {
+            "node": "Parse qualification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Lead qualifier",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chat memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "Lead qualifier",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "all",
+    "timezone": "Europe/Madrid"
+  },
+  "pinData": {},
+  "active": false,
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

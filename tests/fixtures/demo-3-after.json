@@ -1,0 +1,153 @@
+{
+  "name": "Demo 3 · Content digest (after)",
+  "nodes": [
+    {
+      "id": "e81bebb7-fa7e-4347-b55c-223b483c9edf",
+      "name": "Every 15 minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "ec1a7b15-c42a-4524-8d23-c57b6d5e26b9",
+      "name": "Fetch feed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Fixed feed: 48 posts; one new post appears every hour, the feed always shows the latest 5.\nconst POSTS = Array.from({ length: 48 }, (_, i) => ({ id: 'P' + String(i + 1).padStart(2, '0'),\n  title: 'Industry note ' + (i + 1) + ': ' + ['pricing changes','new regulation','supplier delays','product launch','market survey','hiring trends'][i % 6],\n  body: 'Short update number ' + (i + 1) + ' about ' + ['pricing changes in the home goods market','a new EU packaging regulation','supplier delays from Asia','a competitor product launch','a consumer survey on online shopping','hiring trends in logistics'][i % 6] + '. It includes three facts, one quote and a link to the source.' }));\nconst hour = Math.floor(Date.now() / (60 * 60 * 1000)) % POSTS.length;\nconst latest = [];\nfor (let k = 4; k >= 0; k--) latest.push(POSTS[(hour - k + POSTS.length) % POSTS.length]);\n// Only posts not seen before. Static data persists between production executions.\nconst data = $getWorkflowStaticData('global');\ndata.seen = data.seen || [];\nconst fresh = latest.filter(p => !data.seen.includes(p.id));\ndata.seen = [...data.seen, ...fresh.map(p => p.id)].slice(-200);\nreturn fresh.map(p => ({ json: p }));"
+      }
+    },
+    {
+      "id": "dea12394-41d4-4eaa-92c7-7380ef3c42e7",
+      "name": "Summarize post",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.5,
+      "position": [
+        460,
+        0
+      ],
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.title }}\n\n{{ $json.body }}",
+        "messages": {
+          "messageValues": [
+            {
+              "message": "Summarize this post for a weekly digest in two sentences. Keep numbers and names."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "00bd02c3-87a0-4b27-931e-fa6a0f6ad1d8",
+      "name": "OpenAI Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        460,
+        220
+      ],
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "openai/gpt-4.1-mini",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "credentials": {
+        "openAiApi": {
+          "id": "",
+          "name": "LiteLLM demo-3-after"
+        }
+      }
+    },
+    {
+      "id": "5702c1d7-74a6-4cd4-b565-d044272aac4c",
+      "name": "Digest item",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return $input.all().map((item, i) => ({ json: { id: $('Fetch feed').all()[i].json.id, summary: item.json.text } }));"
+      }
+    }
+  ],
+  "connections": {
+    "Every 15 minutes": {
+      "main": [
+        [
+          {
+            "node": "Fetch feed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch feed": {
+      "main": [
+        [
+          {
+            "node": "Summarize post",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Summarize post": {
+      "main": [
+        [
+          {
+            "node": "Digest item",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Summarize post",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "all",
+    "timezone": "Europe/Madrid"
+  },
+  "pinData": {},
+  "active": false,
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

@@ -1,0 +1,311 @@
+{
+  "name": "Demo 1 · Support triage (before)",
+  "nodes": [
+    {
+      "id": "20bef6f2-3538-44b2-bd79-3191e887b5b7",
+      "name": "Every 15 minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "a38a5752-b045-49ad-9d61-714f423416d4",
+      "name": "Pick 3 tickets",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const TICKETS = [{\"id\": \"T01\", \"text\": \"My order #48213 arrived with a cracked screen. I want a replacement.\"}, {\"id\": \"T02\", \"text\": \"How do I change the email address on my account?\"}, {\"id\": \"T03\", \"text\": \"I was charged twice for invoice 2291 this month.\"}, {\"id\": \"T04\", \"text\": \"Where is my package? Tracking hasn't updated in 6 days.\"}, {\"id\": \"T05\", \"text\": \"Can I return a jacket I bought 20 days ago? It doesn't fit.\"}, {\"id\": \"T06\", \"text\": \"The app logs me out every few minutes on Android.\"}, {\"id\": \"T07\", \"text\": \"Please cancel my subscription before the next renewal.\"}, {\"id\": \"T08\", \"text\": \"The blender I got smells like burning after one use.\"}, {\"id\": \"T09\", \"text\": \"Do you ship to Canada and how long does it take?\"}, {\"id\": \"T10\", \"text\": \"I forgot my password and the reset email never arrives.\"}, {\"id\": \"T11\", \"text\": \"Your checkout page shows an error 500 when I pay with PayPal.\"}, {\"id\": \"T12\", \"text\": \"I want a refund for the headphones, they stopped working.\"}, {\"id\": \"T13\", \"text\": \"Why did my monthly price go up from 19 to 24 euros?\"}, {\"id\": \"T14\", \"text\": \"Package says delivered but nothing is at my door.\"}, {\"id\": \"T15\", \"text\": \"How do I add a second user to our business account?\"}, {\"id\": \"T16\", \"text\": \"The size guide on the website seems wrong for shoes.\"}, {\"id\": \"T17\", \"text\": \"Two items were missing from order #50120.\"}, {\"id\": \"T18\", \"text\": \"Export to CSV produces an empty file.\"}, {\"id\": \"T19\", \"text\": \"Can I get an invoice with my company VAT number?\"}, {\"id\": \"T20\", \"text\": \"The courier left my parcel in the rain, the box is soaked and the book inside is ruined.\"}, {\"id\": \"T21\", \"text\": \"I changed address, can you update order #50311 before it ships?\"}, {\"id\": \"T22\", \"text\": \"Two-factor codes are not accepted on login.\"}, {\"id\": \"T23\", \"text\": \"I'd like to return an unopened gift without a receipt.\"}, {\"id\": \"T24\", \"text\": \"Notifications stopped working after the last update.\"}];\n// Fixed inputs: 24 tickets, 3 per run, cycling every 8 runs (15-minute slots).\nconst slot = Math.floor(Date.now() / (15 * 60 * 1000)) % 8;\nreturn TICKETS.slice(slot * 3, slot * 3 + 3).map(t => ({ json: { ticket_id: t.id, message: t.text } }));"
+      }
+    },
+    {
+      "id": "f286bb0d-c638-4a81-bbaa-78fcfa1c1bd1",
+      "name": "Triage agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 2.2,
+      "position": [
+        460,
+        0
+      ],
+      "parameters": {
+        "promptType": "define",
+        "text": "=Customer ticket {{ $json.ticket_id }}:\n{{ $json.message }}",
+        "options": {
+          "systemMessage": "You are the senior customer support triage agent for Northwind Home, an online retailer of home goods, electronics and apparel operating in the EU and the UK.\n\nYour job is to read one customer ticket and decide its category and priority, and you must always follow the full support policy below.\n\nSupport policy:\n1. Categories: damaged_item, shipping, returns, billing, account, technical. Every ticket gets exactly one category.\n2. Priority: high when money was taken wrongly, a product is unsafe or damaged on arrival with an urgent need, an order is lost, or the customer cannot log in or pay; medium when the customer is blocked but has a workaround or the issue affects one order; low for questions and how-to requests.\n3. Before deciding, consider whether you need customer data, order status, refund policy details, knowledge base articles or previous notes. Use the tools when they could help you understand the ticket better.\n4. Always be thorough. It is better to check one more source than to miss context.\n5. Refunds: items can be returned within 30 days if unused; damaged items are always replaced or refunded; gifts without a receipt get store credit.\n6. Shipping: standard delivery is 3 to 5 working days in the EU and 5 to 8 in the UK; tracking gaps of more than 5 days count as a lost parcel investigation.\n7. Billing: duplicate charges are refunded within 5 working days; price changes are announced 30 days ahead by email.\n8. Account: password resets expire after 1 hour; two-factor problems are escalated to the security team.\n9. Technical: collect device, app version and steps to reproduce.\n10. Tone: never promise what the policy does not allow.\n\nAnswer with a short explanation of your reasoning, then on the last line write exactly: CATEGORY=<category>; PRIORITY=<priority>"
+        }
+      }
+    },
+    {
+      "id": "04d9e8ff-a8c1-4d69-9a26-8285465ce5cf",
+      "name": "OpenAI Chat Model (large)",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        420,
+        240
+      ],
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "openai/gpt-4.1",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "credentials": {
+        "openAiApi": {
+          "id": "",
+          "name": "LiteLLM demo-1-before"
+        }
+      }
+    },
+    {
+      "id": "6e7a3d1f-03f5-4c68-9f9b-34fd6aa036c0",
+      "name": "lookup_customer",
+      "type": "@n8n/n8n-nodes-langchain.toolCode",
+      "typeVersion": 1.1,
+      "position": [
+        560,
+        240
+      ],
+      "parameters": {
+        "name": "lookup_customer",
+        "description": "Look up the customer profile, including name, email, country, loyalty tier, lifetime value, number of past orders, open tickets, preferred language, marketing consent, account creation date, last login, saved addresses and payment methods on file. Use this whenever the identity or history of the customer could matter for the triage decision, for example when a loyal customer reports a problem or when the account status is unclear.",
+        "language": "javaScript",
+        "jsCode": "return JSON.stringify({customer:'demo', tier:'gold', orders:12, open_tickets:1, country:'ES'});"
+      }
+    },
+    {
+      "id": "588ae5e1-52b6-4118-a087-3d9ed73886d7",
+      "name": "get_order_status",
+      "type": "@n8n/n8n-nodes-langchain.toolCode",
+      "typeVersion": 1.1,
+      "position": [
+        680,
+        240
+      ],
+      "parameters": {
+        "name": "get_order_status",
+        "description": "Get the full status of an order by order number or by the customer's most recent order: items, quantities, prices, payment status, warehouse, carrier, tracking number, every tracking event with timestamps, expected delivery window, delivery address and any notes from the warehouse or the carrier. Use it for any ticket that mentions an order, a delivery, a parcel, missing or damaged items, or a return.",
+        "language": "javaScript",
+        "jsCode": "return JSON.stringify({status:'in_transit', carrier:'GLS', last_event:'2026-12-01', items:2});"
+      }
+    },
+    {
+      "id": "146dd5ff-71f6-4571-a87f-3ef656a5c68e",
+      "name": "check_refund_policy",
+      "type": "@n8n/n8n-nodes-langchain.toolCode",
+      "typeVersion": 1.1,
+      "position": [
+        800,
+        240
+      ],
+      "parameters": {
+        "name": "check_refund_policy",
+        "description": "Return the complete refund and return policy that applies to a product category and country, including time limits, condition rules, exceptions for electronics and apparel, gift rules, who pays return shipping, refund timing by payment method, and store credit rules. Use it for any ticket about returns, refunds, replacements, damaged or faulty items.",
+        "language": "javaScript",
+        "jsCode": "return 'Returns within 30 days if unused. Damaged items: replace or refund. Gifts without receipt: store credit.';"
+      }
+    },
+    {
+      "id": "ee809711-5ff1-47e6-a2d7-4c814a910800",
+      "name": "search_knowledge_base",
+      "type": "@n8n/n8n-nodes-langchain.toolCode",
+      "typeVersion": 1.1,
+      "position": [
+        920,
+        240
+      ],
+      "parameters": {
+        "name": "search_knowledge_base",
+        "description": "Search the help center knowledge base for articles that match the customer's problem. Returns the top five articles with title, summary, last update date, product area and the full troubleshooting steps. Use it for technical problems, account access, app or website errors, and any how-to question before answering.",
+        "language": "javaScript",
+        "jsCode": "return JSON.stringify([{title:'Reset your password', area:'account'},{title:'App keeps logging out', area:'technical'}]);"
+      }
+    },
+    {
+      "id": "6da18533-9e8e-48e2-b814-cdcf7fe54b7c",
+      "name": "get_ticket_history",
+      "type": "@n8n/n8n-nodes-langchain.toolCode",
+      "typeVersion": 1.1,
+      "position": [
+        1040,
+        240
+      ],
+      "parameters": {
+        "name": "get_ticket_history",
+        "description": "Get all previous tickets of this customer in the last 12 months with category, priority, resolution, satisfaction score and agent notes. Use it to detect repeat problems, escalation risk and patterns that change the priority.",
+        "language": "javaScript",
+        "jsCode": "return JSON.stringify([{id:'T-old-1', category:'shipping', resolved:true}]);"
+      }
+    },
+    {
+      "id": "dfd1145e-e5e1-4f53-9136-171b0bf541f7",
+      "name": "check_carrier_incidents",
+      "type": "@n8n/n8n-nodes-langchain.toolCode",
+      "typeVersion": 1.1,
+      "position": [
+        1160,
+        240
+      ],
+      "parameters": {
+        "name": "check_carrier_incidents",
+        "description": "Check whether the carrier reports incidents, strikes, weather delays or depot problems in the customer's region, with affected dates and expected recovery. Use it for any delivery delay, missing parcel or tracking gap.",
+        "language": "javaScript",
+        "jsCode": "return JSON.stringify({incidents:[]});"
+      }
+    },
+    {
+      "id": "a604519b-216f-439e-aee9-92b7f9bf6c84",
+      "name": "Parse result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return $input.all().map((item, i) => {\n  const out = item.json.output || '';\n  const m = out.match(/CATEGORY=(\\w+);\\s*PRIORITY=(\\w+)/);\n  return { json: { ticket_id: $('Pick 3 tickets').all()[i].json.ticket_id, category: m ? m[1] : 'unparsed', priority: m ? m[2] : 'unparsed' } };\n});"
+      }
+    }
+  ],
+  "connections": {
+    "Every 15 minutes": {
+      "main": [
+        [
+          {
+            "node": "Pick 3 tickets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick 3 tickets": {
+      "main": [
+        [
+          {
+            "node": "Triage agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Triage agent": {
+      "main": [
+        [
+          {
+            "node": "Parse result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model (large)": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Triage agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "lookup_customer": {
+      "ai_tool": [
+        [
+          {
+            "node": "Triage agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "get_order_status": {
+      "ai_tool": [
+        [
+          {
+            "node": "Triage agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "check_refund_policy": {
+      "ai_tool": [
+        [
+          {
+            "node": "Triage agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "search_knowledge_base": {
+      "ai_tool": [
+        [
+          {
+            "node": "Triage agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "get_ticket_history": {
+      "ai_tool": [
+        [
+          {
+            "node": "Triage agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "check_carrier_incidents": {
+      "ai_tool": [
+        [
+          {
+            "node": "Triage agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "all",
+    "timezone": "Europe/Madrid"
+  },
+  "pinData": {},
+  "active": false,
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

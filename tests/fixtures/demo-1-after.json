@@ -1,0 +1,153 @@
+{
+  "name": "Demo 1 · Support triage (after)",
+  "nodes": [
+    {
+      "id": "a5132092-0b22-4e4f-88df-942e3d861ef4",
+      "name": "Every 15 minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "489e8b4c-a6bd-4fc0-aafb-a7726274b1d2",
+      "name": "Pick 3 tickets",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const TICKETS = [{\"id\": \"T01\", \"text\": \"My order #48213 arrived with a cracked screen. I want a replacement.\"}, {\"id\": \"T02\", \"text\": \"How do I change the email address on my account?\"}, {\"id\": \"T03\", \"text\": \"I was charged twice for invoice 2291 this month.\"}, {\"id\": \"T04\", \"text\": \"Where is my package? Tracking hasn't updated in 6 days.\"}, {\"id\": \"T05\", \"text\": \"Can I return a jacket I bought 20 days ago? It doesn't fit.\"}, {\"id\": \"T06\", \"text\": \"The app logs me out every few minutes on Android.\"}, {\"id\": \"T07\", \"text\": \"Please cancel my subscription before the next renewal.\"}, {\"id\": \"T08\", \"text\": \"The blender I got smells like burning after one use.\"}, {\"id\": \"T09\", \"text\": \"Do you ship to Canada and how long does it take?\"}, {\"id\": \"T10\", \"text\": \"I forgot my password and the reset email never arrives.\"}, {\"id\": \"T11\", \"text\": \"Your checkout page shows an error 500 when I pay with PayPal.\"}, {\"id\": \"T12\", \"text\": \"I want a refund for the headphones, they stopped working.\"}, {\"id\": \"T13\", \"text\": \"Why did my monthly price go up from 19 to 24 euros?\"}, {\"id\": \"T14\", \"text\": \"Package says delivered but nothing is at my door.\"}, {\"id\": \"T15\", \"text\": \"How do I add a second user to our business account?\"}, {\"id\": \"T16\", \"text\": \"The size guide on the website seems wrong for shoes.\"}, {\"id\": \"T17\", \"text\": \"Two items were missing from order #50120.\"}, {\"id\": \"T18\", \"text\": \"Export to CSV produces an empty file.\"}, {\"id\": \"T19\", \"text\": \"Can I get an invoice with my company VAT number?\"}, {\"id\": \"T20\", \"text\": \"The courier left my parcel in the rain, the box is soaked and the book inside is ruined.\"}, {\"id\": \"T21\", \"text\": \"I changed address, can you update order #50311 before it ships?\"}, {\"id\": \"T22\", \"text\": \"Two-factor codes are not accepted on login.\"}, {\"id\": \"T23\", \"text\": \"I'd like to return an unopened gift without a receipt.\"}, {\"id\": \"T24\", \"text\": \"Notifications stopped working after the last update.\"}];\n// Fixed inputs: 24 tickets, 3 per run, cycling every 8 runs (15-minute slots).\nconst slot = Math.floor(Date.now() / (15 * 60 * 1000)) % 8;\nreturn TICKETS.slice(slot * 3, slot * 3 + 3).map(t => ({ json: { ticket_id: t.id, message: t.text } }));"
+      }
+    },
+    {
+      "id": "0a61d187-a411-4ed7-a673-3622980e277b",
+      "name": "Classify ticket",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.5,
+      "position": [
+        460,
+        0
+      ],
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.message }}",
+        "messages": {
+          "messageValues": [
+            {
+              "message": "Classify the customer ticket.\nCategories: damaged_item, shipping, returns, billing, account, technical.\nPriority: high = money taken wrongly, unsafe or damaged item needing urgent help, lost parcel, cannot log in or pay; medium = blocked on one order or issue with a workaround; low = question or how-to.\nReply with JSON only: {\"category\": \"...\", \"priority\": \"...\"}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "ab78c979-7e2f-489e-aea0-dd6df241f7f8",
+      "name": "OpenAI Chat Model (small)",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        460,
+        220
+      ],
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "openai/gpt-4.1-mini",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "credentials": {
+        "openAiApi": {
+          "id": "",
+          "name": "LiteLLM demo-1-after"
+        }
+      }
+    },
+    {
+      "id": "724ff8b6-7954-4673-b4b1-86770b532561",
+      "name": "Parse result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return $input.all().map((item, i) => {\n  let r = {};\n  try { r = JSON.parse((item.json.text || '').replace(/```json|```/g, '').trim()); } catch (e) {}\n  return { json: { ticket_id: $('Pick 3 tickets').all()[i].json.ticket_id, category: r.category || 'unparsed', priority: r.priority || 'unparsed' } };\n});"
+      }
+    }
+  ],
+  "connections": {
+    "Every 15 minutes": {
+      "main": [
+        [
+          {
+            "node": "Pick 3 tickets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick 3 tickets": {
+      "main": [
+        [
+          {
+            "node": "Classify ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify ticket": {
+      "main": [
+        [
+          {
+            "node": "Parse result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model (small)": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Classify ticket",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "all",
+    "timezone": "Europe/Madrid"
+  },
+  "pinData": {},
+  "active": false,
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}
