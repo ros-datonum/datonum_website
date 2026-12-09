@@ -19,9 +19,13 @@ function files(dir: string): string[] {
   });
 }
 
+// Legal copy is prose, so any bracketed text that is not a Markdown link [text](url) is an open item.
+const ANY_BRACKET = /\[[^\]\n]+\](?!\()/g;
+
 function open(dir: string): string[] {
+  const re = dir === 'src/content/legal' ? ANY_BRACKET : GLOBAL;
   return files(dir).flatMap((f) =>
-    [...readFileSync(f, 'utf8').matchAll(GLOBAL)].map((m) => `${relative(ROOT, f)}: ${m[0]}`),
+    [...readFileSync(f, 'utf8').matchAll(re)].map((m) => `${relative(ROOT, f)}: ${m[0]}`),
   );
 }
 
@@ -38,4 +42,18 @@ test('EUR and GBP are either all set or all null', () => {
   for (const c of ['EUR', 'GBP'] as const) {
     expect(v.every((p) => p[c] == null) || v.every((p) => p[c] != null), `${c} prices are partly set`).toBe(true);
   }
+});
+
+test('legal text does not promise a cookie banner or "Cookie settings" link the site lacks', () => {
+  const promises = files('src/content/legal').flatMap((f) => {
+    const t = readFileSync(f, 'utf8');
+    return [/banner/i, /Cookie settings/i].filter((r) => r.test(t)).map((r) => `${relative(ROOT, f)}: "${r.source}"`);
+  });
+  const footerHasLink = /Cookie settings/i.test(readFileSync(join(ROOT, 'src/components/v2/Footer.astro'), 'utf8'));
+  const offending = footerHasLink ? [] : promises;
+  expect(
+    offending,
+    `These legal sentences mention a cookie banner or "Cookie settings" footer link, but the site has none.\n` +
+      `Either add the banner and the footer link, or edit those sentences:\n  ${offending.join('\n  ')}\n`,
+  ).toEqual([]);
 });
