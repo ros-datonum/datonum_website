@@ -3,6 +3,7 @@ import { describe, expect, test } from 'vitest';
 import { parseWorkflowFiles } from '../../src/lib/scanner/parse';
 import { quote } from '../../src/lib/scanner/summary';
 import { scanWorkflow } from '../../src/lib/scanner/scan';
+import { DISCOUNTS_CONFIRMED } from '../../src/config/pricing';
 import {
   applyCollected, CALM_CHECK, checkLine, checkNotes, collect, countLine, discountNote, errorCopy, fileLine, hotspotCards, hotspotLabel, iconFor, initialState, kindOf, layoutMap, nextState,
   nodeList, reportNote, rowViews, showsCustom, skippedLine, totalLabel, workflowsScanned,
@@ -174,7 +175,7 @@ describe('copy', () => {
     expect(totalLabel(12)).toBe('Total to fix all 12');
     expect(reportNote(3)).toBe('The full report covers all three workflows and comes to your email.');
     expect(reportNote(1)).toBe('The full report covers this workflow and comes to your email.');
-    expect(discountNote(10)).toBe('[−10%, to confirm]');
+    expect(discountNote(10)).toBe(DISCOUNTS_CONFIRMED ? '−10%' : '[−10%, to confirm]');
   });
   test('errors, with the 5 MB limit filled in', () => {
     expect(errorCopy('not-workflow').title).toBe('This isn’t an n8n workflow file');

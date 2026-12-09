@@ -3,7 +3,7 @@
 // The failure message is Ros's launch checklist: one "file: [placeholder]" line per open item.
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { PRICES } from '../../src/config/pricing';
+import { DISCOUNTS_CONFIRMED, PRICES, SIZE_UNIT_CONFIRMED } from '../../src/config/pricing';
 
 const PLACEHOLDER =
   /\[(n|NIF|date|Email provider|region|10|15|5|1|Exact terms to confirm|Proposal: confirm\.|Confirm with your gestor\.|if kept|Terms to agree[^\]]*)\]/;
@@ -11,19 +11,20 @@ const GLOBAL = new RegExp(PLACEHOLDER.source, 'g');
 const ROOT = join(__dirname, '..', '..');
 const EXT = /\.(md|astro|ts)$/;
 
-function files(dir: string): string[] {
+function files(dir: string, ext: RegExp = EXT): string[] {
   const abs = join(ROOT, dir);
   return readdirSync(abs).flatMap((name) => {
     const p = join(abs, name);
-    return statSync(p).isDirectory() ? files(relative(ROOT, p)) : EXT.test(name) ? [p] : [];
+    return statSync(p).isDirectory() ? files(relative(ROOT, p), ext) : ext.test(name) ? [p] : [];
   });
 }
 
 // Legal copy is prose, so any bracketed text that is not a Markdown link [text](url) is an open item.
 const ANY_BRACKET = /\[[^\]\n]+\](?!\()/g;
 
-// In code (src/lib) only text inside string literals is copy; `words[n]` or `a[1]` is indexing,
-// and so is code inside a template literal's ${...}.
+// In code (.ts files) only text inside string literals is copy; `words[n]` or `a[1]` is indexing,
+// and so is code inside a template literal's ${...}. A placeholder built from code, such as the
+// discount's "[−10%, to confirm]", is guarded by its own flag below (DISCOUNTS_CONFIRMED).
 const INTERPOLATION = /\$\{[^}]*\}/g;
 const STRING_LITERAL = /'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`/g;
 
@@ -32,7 +33,7 @@ function open(dir: string): string[] {
     const text = readFileSync(f, 'utf8');
     const where = `${relative(ROOT, f)}: `;
     if (dir === 'src/content/legal') return [...text.matchAll(ANY_BRACKET)].map((m) => where + m[0]);
-    if (dir === 'src/lib') {
+    if (f.endsWith('.ts')) {
       return [...text.matchAll(STRING_LITERAL)].flatMap((lit) =>
         [...lit[0].replace(INTERPOLATION, '').matchAll(GLOBAL)].map((m) => where + m[0]),
       );
@@ -41,7 +42,7 @@ function open(dir: string): string[] {
   });
 }
 
-test.each(['src/content/legal', 'src/components', 'src/pages', 'src/config', 'src/lib'])(
+test.each(['src/content/legal', 'src/components', 'src/pages', 'src/config', 'src/lib', 'src/islands', 'src/data'])(
   'no open placeholders in %s',
   (dir) => {
     const found = open(dir);
@@ -83,5 +84,48 @@ test('insights articles make no case-study, v1 package or "we build" claims', ()
   expect(
     found,
     `Insights articles with v1 claims (case studies, Inbox Desk / Team Answers / Doc Intake, "we build"):\n  ${found.join('\n  ')}\n`,
+  ).toEqual([]);
+});
+
+test('the size unit is decided: AI size points or plain AI nodes', () => {
+  expect(
+    SIZE_UNIT_CONFIRMED,
+    'The site prices S/M/L by "0–2 / 3–6 / 7–15 AI nodes", but the scanner counts size points ' +
+      '(root AI node + its models + its memory + 1 for a tool set). Decide the unit (PRODUCT.md Open decisions), ' +
+      'align the copy or the scanner, then set SIZE_UNIT_CONFIRMED = true in src/config/pricing.ts.\n',
+  ).toBe(true);
+});
+
+test('the volume discount is confirmed', () => {
+  expect(
+    DISCOUNTS_CONFIRMED,
+    'DISCOUNTS in src/config/pricing.ts (10% from 3 workflows, 15% from 5) is not confirmed; the scan shows ' +
+      '"[−10%, to confirm]". Confirm or change it, then set DISCOUNTS_CONFIRMED = true.\n',
+  ).toBe(true);
+});
+
+// Live copy that promises what plan 1 does not have (accounts, the n8n API, emailed reports,
+// a currency switch, browser-only files on /custom, connected workflows as one job). Wording is
+// Ros's call; see docs/launch.md §1 "Copy that promises plan 2/3 features".
+const PROMISES: { phrase: RegExp; only?: string }[] = [
+  { phrase: /switch the currency at the top/i },
+  { phrase: /\byour account\b/i },
+  { phrase: /\bn8n API\b/i },
+  { phrase: /comes to your email/i },
+  { phrase: /to your inbox/i },
+  { phrase: /keys and pinned data are removed/i, only: 'src/pages/custom.astro' },
+  { phrase: /count as one job/i },
+];
+
+test('no copy promises accounts, the n8n API, emailed reports or other plan 2/3 features', () => {
+  const found = files('src', /\.(md|astro|ts)$/).flatMap((f) => {
+    const rel = relative(ROOT, f);
+    return readFileSync(f, 'utf8').split('\n').flatMap((line, i) =>
+      PROMISES.filter((p) => (!p.only || p.only === rel) && p.phrase.test(line))
+        .map((p) => `${rel}:${i + 1}: "${p.phrase.exec(line)![0]}"`));
+  });
+  expect(
+    found,
+    `Copy that promises plan 2/3 features (see docs/launch.md §1):\n  ${found.join('\n  ')}\n`,
   ).toEqual([]);
 });
