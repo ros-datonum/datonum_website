@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 
-const HS = '**/api.hsforms.com/**';
+const HS = /^https:\/\/api(-eu1)?\.hsforms\.com\//;
 
 test('request sends fields and summary, not files', async ({ page }) => {
   let body = ''; await page.route(HS, r => { body = r.request().postData() || ''; r.fulfill({ status: 200, body: '{}' }); });

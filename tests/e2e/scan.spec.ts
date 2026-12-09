@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 
-const HS = '**/api.hsforms.com/**';
+const HS = /^https:\/\/api(-eu1)?\.hsforms\.com\//;
 
 test('demo 1 before shows 3 hotspots, size M, $690', async ({ page }) => {
   await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
@@ -17,7 +17,7 @@ test('credentials file shows the right error', async ({ page }) => {
   await expect(page.getByRole('alert')).toContainText('This isn’t an n8n workflow file');
 });
 test('details open only after email', async ({ page }) => {
-  await page.route('**/api.hsforms.com/**', r => r.fulfill({ status: 200, body: '{}' }));
+  await page.route(HS, r => r.fulfill({ status: 200, body: '{}' }));
   await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
   await expect(page.getByTestId('hotspot-card')).toHaveCount(0);
   await page.getByLabel('Work email').fill('ros@example.com'); await page.getByRole('button', { name: 'Send me the full report' }).click();
@@ -26,7 +26,7 @@ test('details open only after email', async ({ page }) => {
 test('nothing secret leaves the page', async ({ page }) => {
   // Changed from the plan's verbatim test (controller ruling): the fixture has an AI node with a
   // hotspot, so the email step exists, and the check waits until the request was made.
-  const bodies: string[] = []; await page.route('**/api.hsforms.com/**', r => { bodies.push(r.request().postData() || ''); r.fulfill({ status: 200, body: '{}' }); });
+  const bodies: string[] = []; await page.route(HS, r => { bodies.push(r.request().postData() || ''); r.fulfill({ status: 200, body: '{}' }); });
   await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/ai-with-secrets.json');
   await page.getByLabel('Work email').fill('ros@example.com'); await page.getByRole('button', { name: 'Send me the full report' }).click();
   await expect.poll(() => bodies.length).toBe(1);

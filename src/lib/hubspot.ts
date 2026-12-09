@@ -1,4 +1,5 @@
 import type { leadSummary } from './scanner/summary';
+import { hubspotUtk } from './consentState';
 
 type Summary = ReturnType<typeof leadSummary>;
 type Page = { uri: string; name: string };
@@ -12,21 +13,36 @@ const ALLOWED = new Set([
 ]);
 const TIMEOUT_MS = 10_000;
 
+/**
+ * HubSpot hosts for a portal's data centre (PUBLIC_HUBSPOT_REGION): `na1` (the default) or `eu1`.
+ * An EU portal (app-eu1.hubspot.com) takes form submissions on api-eu1.hsforms.com and serves its
+ * tracking code from js-eu1.hs-scripts.com.
+ */
+export function hubspotHosts(region: string | undefined) {
+  const eu = (region ?? '').trim().toLowerCase() === 'eu1';
+  return {
+    forms: eu ? 'https://api-eu1.hsforms.com' : 'https://api.hsforms.com',
+    scripts: eu ? 'js-eu1.hs-scripts.com' : 'js.hs-scripts.com',
+  };
+}
+
 function config() {
   const env = import.meta.env;
   return {
     portal: env.PUBLIC_HUBSPOT_PORTAL_ID as string | undefined,
     scanForm: env.PUBLIC_HUBSPOT_SCAN_FORM as string | undefined,
     customForm: env.PUBLIC_HUBSPOT_CUSTOM_FORM as string | undefined,
+    region: env.PUBLIC_HUBSPOT_REGION as string | undefined,
   };
 }
 
-export function buildPayload(fields: Record<string, string>, page: Page) {
+/** `hutk` is HubSpot's visitor token; pass it only when marketing cookies are accepted. */
+export function buildPayload(fields: Record<string, string>, page: Page, hutk?: string) {
   return {
     fields: Object.entries(fields)
       .filter(([name, value]) => ALLOWED.has(name) && typeof value === 'string' && value.trim() !== '')
       .map(([name, value]) => ({ objectTypeId: '0-1', name, value })),
-    context: { pageUri: page.uri, pageName: page.name },
+    context: { pageUri: page.uri, pageName: page.name, ...(hutk ? { hutk } : {}) },
   };
 }
 
@@ -47,13 +63,15 @@ async function post(formKind: 'scanForm' | 'customForm', fields: Record<string, 
   if (!cfg.portal || !form) return 'error';
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
+  // hubspotUtk() returns nothing unless the visitor accepted marketing cookies.
+  const hutk = typeof document !== 'undefined' ? hubspotUtk(document.cookie) : undefined;
   try {
     const res = await fetch(
-      `https://api.hsforms.com/submissions/v3/integration/submit/${encodeURIComponent(cfg.portal)}/${encodeURIComponent(form)}`,
+      `${hubspotHosts(cfg.region).forms}/submissions/v3/integration/submit/${encodeURIComponent(cfg.portal)}/${encodeURIComponent(form)}`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(buildPayload(fields, page)),
+        body: JSON.stringify(buildPayload(fields, page, hutk)),
         signal: ctrl.signal,
         credentials: 'omit',
       },

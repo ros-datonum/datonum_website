@@ -1,4 +1,5 @@
-import { buildPayload, submitScanLead, submitCustomRequest } from '../../src/lib/hubspot';
+import { buildPayload, hubspotHosts, submitScanLead, submitCustomRequest } from '../../src/lib/hubspot';
+import { acceptedCategories, hubspotUtk } from '../../src/lib/consentState';
 
 const summary = { workflows: 1, aiNodes: 3, sizes: 'M', rules: 'large-model,many-tools' };
 const page = { uri: 'https://datonum.com/', name: 'Home' };
@@ -89,4 +90,46 @@ test('custom request maps names correctly', async () => {
     scan_workflows: '1', scan_ai_nodes: '3', scan_sizes: 'M', scan_rules: 'large-model,many-tools',
   });
   expect(body.context.pageName).toBe('Custom size request');
+});
+
+test('an EU portal posts to api-eu1.hsforms.com', async () => {
+  stubEnv();
+  vi.stubEnv('PUBLIC_HUBSPOT_REGION', 'eu1');
+  const f = vi.fn().mockResolvedValue({ ok: true, status: 200 });
+  vi.stubGlobal('fetch', f);
+  expect(await submitScanLead('a@b.co', summary, page)).toBe('ok');
+  expect(f.mock.calls[0][0]).toBe('https://api-eu1.hsforms.com/submissions/v3/integration/submit/123/scan-guid');
+});
+
+test('region hosts: na1 is the default, eu1 uses the EU hosts', () => {
+  expect(hubspotHosts(undefined)).toEqual({ forms: 'https://api.hsforms.com', scripts: 'js.hs-scripts.com' });
+  expect(hubspotHosts('na1')).toEqual({ forms: 'https://api.hsforms.com', scripts: 'js.hs-scripts.com' });
+  expect(hubspotHosts('EU1')).toEqual({ forms: 'https://api-eu1.hsforms.com', scripts: 'js-eu1.hs-scripts.com' });
+});
+
+const consentCookie = (categories: string[]) =>
+  `cc_cookie=${encodeURIComponent(JSON.stringify({ categories, revision: 0 }))}`;
+
+test('hutk goes with the submission only after marketing consent', async () => {
+  stubEnv();
+  const f = vi.fn().mockResolvedValue({ ok: true, status: 200 });
+  vi.stubGlobal('fetch', f);
+  const utk = 'hubspotutk=0123456789abcdef0123456789abcdef';
+  vi.stubGlobal('document', { cookie: `${consentCookie(['necessary', 'marketing'])}; ${utk}` });
+  await submitScanLead('a@b.co', summary, page);
+  expect(JSON.parse(f.mock.calls[0][1].body).context.hutk).toBe('0123456789abcdef0123456789abcdef');
+
+  for (const cookie of [`${consentCookie(['necessary', 'analytics'])}; ${utk}`, utk, `cc_cookie=broken; ${utk}`]) {
+    f.mockClear();
+    vi.stubGlobal('document', { cookie });
+    await submitScanLead('a@b.co', summary, page);
+    expect(JSON.parse(f.mock.calls[0][1].body).context.hutk).toBeUndefined();
+  }
+});
+
+test('consent cookie parsing', () => {
+  expect(acceptedCategories('')).toEqual([]);
+  expect(acceptedCategories(consentCookie(['necessary']))).toEqual(['necessary']);
+  expect(acceptedCategories(`cc_cookie=${JSON.stringify({ categories: ['marketing'] })}`)).toEqual(['marketing']);
+  expect(hubspotUtk(`${consentCookie(['marketing'])}; hubspotutk=bad"value`)).toBeUndefined();
 });

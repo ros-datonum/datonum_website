@@ -113,6 +113,8 @@ The site posts to the HubSpot Forms API from the browser (no tracking script, no
    - `PUBLIC_HUBSPOT_PORTAL_ID` (account ID)
    - `PUBLIC_HUBSPOT_SCAN_FORM` (scan form GUID)
    - `PUBLIC_HUBSPOT_CUSTOM_FORM` (custom request form GUID)
+   - `PUBLIC_HUBSPOT_REGION=eu1`: the portal is in the EU1 data centre (app-eu1.hubspot.com), so
+     forms post to `https://api-eu1.hsforms.com` (the default, `na1`, posts to `api.hsforms.com`).
 4. After the preview deploy, run one scan with your own email and send one custom request;
    check both contacts and their properties in HubSpot.
 
@@ -175,11 +177,12 @@ Hetzner site straight away, served by nginx. From that moment:
 already on the server, and the Dockerfile bakes it into the pages. That file still has the v1
 names (see `deploy/README.md`, also v1). Without the new names every scan email and custom
 request fails.
-1. Add `PUBLIC_HUBSPOT_SCAN_FORM` and `PUBLIC_HUBSPOT_CUSTOM_FORM` (keep `PUBLIC_HUBSPOT_PORTAL_ID`).
+1. Add `PUBLIC_HUBSPOT_SCAN_FORM` and `PUBLIC_HUBSPOT_CUSTOM_FORM` (keep `PUBLIC_HUBSPOT_PORTAL_ID`),
+   and set `PUBLIC_HUBSPOT_REGION=eu1`.
 2. Set `PUBLIC_UMAMI_SRC=https://umami.datonum.com/script.js`, `PUBLIC_UMAMI_WEBSITE_ID` and
    `PUBLIC_UMAMI_DOMAINS=datonum.com`.
-3. Remove the v1 ones: `PUBLIC_HUBSPOT_FORM_GUID`, `PUBLIC_HUBSPOT_REGION`,
-   `PUBLIC_UMAMI_RECORDER_SRC`, `PUBLIC_LINKEDIN_PARTNER_ID`.
+3. Remove the v1 ones: `PUBLIC_HUBSPOT_FORM_GUID`, `PUBLIC_UMAMI_RECORDER_SRC`,
+   `PUBLIC_LINKEDIN_PARTNER_ID`.
 
 Merge only when the launch guard passes and the VPS `.env` is updated, or keep `site-v2`
 unmerged until the Worker cutover.
