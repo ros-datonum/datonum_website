@@ -1,0 +1,578 @@
+---
+// Pricing quote (board Concept-6-Combined). Server renders size M in USD; <pricing-quote> updates it.
+import Ico from './Ico.astro';
+import { PRICES } from '../../config/pricing';
+import { SIZES, SIZE_COPY, formatPrice } from '../../lib/quoteView';
+
+const initial = 'M' as const;
+const price = formatPrice(PRICES[initial].USD, 'USD');
+const zero = formatPrice(0, 'USD');
+const sizeIcon = { S: 'sizeS', M: 'sizeM', L: 'sizeL' } as const;
+---
+
+<section id="pricing" class="sec">
+  <div class="wrap inner">
+    <pricing-quote class="grid">
+      <div class="intro">
+        <h2 class="disp">One price for each <b>workflow size</b></h2>
+        <p class="lead">The scan sets the size, and the size sets the price. Switch sizes to see each quote.</p>
+        <div role="group" aria-label="Preview a size" class="sizes">
+          {
+            SIZES.map((s) => (
+              <button type="button" class="size" data-size-btn={s} aria-label={s} aria-pressed={String(s === initial)} aria-describedby={`size-${s}`}>
+                <span class="size-top">
+                  <span class="size-l">{s}</span>
+                  <Ico name={sizeIcon[s]} size={26} stroke={1.4} class="size-ico" />
+                </span>
+                <span class="mono size-r" id={`size-${s}`}><span class="d-only">{SIZE_COPY[s].range}</span><span class="m-only">{SIZE_COPY[s].range.replace(' nodes', '')}</span></span>
+              </button>
+            ))
+          }
+        </div>
+        <p class="fits" data-q="fits" aria-live="polite">{SIZE_COPY[initial].fits}</p>
+      </div>
+
+      <div class="more">
+        <div class="several">
+          <Ico name="sizeL" size={26} stroke={1.4} class="ok sev-ico" />
+          <div>
+            <p class="sev-p"><b class="sev-h">Several workflows<span class="m-only">.</span></b> Upload them together. Each one gets its own size and price, and the total drops <span class="mono">[10]%</span> from 3 workflows and <span class="mono">[15]%</span> from 5.</p>
+          </div>
+        </div>
+        <div class="custom">
+          <div class="custom-row">
+            <span class="box-ico"><Ico name="box" size={20} /></span>
+            <div>
+              <p class="custom-h">Need a custom size?</p>
+              <p class="custom-p">16+ AI nodes in one workflow, or more than 10 workflows at once. We price it from your scan.</p>
+            </div>
+          </div>
+          <a href="/custom" class="btn send">Send request <Ico name="arrow" size={18} /></a>
+        </div>
+      </div>
+
+      <div class="quote">
+        <div class="q-main">
+          <div class="q-head">
+            <div>
+              <p class="q-title">Your quote · size <span data-q="size">{initial}</span></p>
+              <p class="mono q-scope" data-q="scope">{SIZE_COPY[initial].scope}</p>
+            </div>
+            <span class="cur-label mono" data-currency>USD</span>
+          </div>
+          <ul class="lines">
+            <li><Ico name="search" size={20} stroke={1.4} class="li-ico" /><span class="ln"><span class="d-only">Free scan and the full issue list</span><span class="m-only">Free scan and full issue list</span></span><span class="mono lv" data-q="zero">{zero}</span></li>
+            <li><Ico name="fileCheck" size={20} stroke={1.4} class="li-ico" /><span class="ln"><span class="d-only">Fixed workflow, size <span data-q="size">{initial}</span>, ready to import</span><span class="m-only">Fixed workflow, ready to import</span></span><span class="mono lv" data-q="price">{price}</span></li>
+            <li><Ico name="flask" size={20} stroke={1.4} class="li-ico" /><span class="ln"><span class="d-only">Tested on 10–20 of your past inputs</span><span class="m-only">Tested on 10–20 past inputs</span></span><span class="inc">included</span></li>
+            <li><Ico name="doc" size={20} stroke={1.4} class="li-ico" /><span class="ln"><span class="d-only">Short report: what changed and why</span><span class="m-only">Short report</span></span><span class="inc">included</span></li>
+            <li><Ico name="bars" size={20} stroke={1.4} class="li-ico" /><span class="ln"><span class="d-only">Cost before and after, checked on your invoice</span><span class="m-only">Cost before and after</span></span><span class="inc">included</span></li>
+            <li><Ico name="calendar" size={20} stroke={1.4} class="li-ico" /><span class="ln">Delivery</span><span class="inc">[n] working days</span></li>
+          </ul>
+          <div class="total">
+            <div><p class="t-h">Total, one-time</p><p class="t-s">ex. VAT</p></div>
+            <span class="mono t-v" data-q="price" data-testid="quote-total">{price}</span>
+          </div>
+          <a href="#scan" class="btn bp go">Scan free to get your size</a>
+          <p class="note">The scan picks your package automatically.</p>
+        </div>
+        <div class="guarantee">
+          <span class="g-ico"><Ico name="shield" size={18} /></span>
+          <p><b>90-day payback guarantee.</b> If the fix doesn’t save its price within 90 days, you get your money back. <span class="dim">[Terms to agree, incl. the $300+ monthly spend condition]</span></p>
+        </div>
+        <p class="excl">Not included: building new workflows, Make or Zapier.</p>
+      </div>
+    </pricing-quote>
+  </div>
+</section>
+
+<script>
+  import '../../islands/PricingQuote';
+</script>
+
+<style>
+  .sec {
+    /* boards set no base line-height: "normal" unless a rule says otherwise */
+    line-height: normal;
+    background: var(--bg2);
+    border-top: 1px solid var(--line);
+    scroll-margin-top: 60px;
+  }
+  .inner {
+    padding-top: 112px;
+    padding-bottom: 112px;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: 1fr 1.15fr;
+    grid-template-rows: auto 1fr;
+    column-gap: 72px;
+    row-gap: 20px;
+    align-items: start;
+  }
+  .intro {
+    grid-column: 1;
+    grid-row: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    padding-top: 6px;
+  }
+  .more {
+    grid-column: 1;
+    grid-row: 2;
+    display: flex;
+    flex-direction: column;
+    gap: 26px;
+  }
+  .quote {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+  }
+  h2 {
+    font-size: 48px;
+    line-height: 1.08;
+  }
+  .lead {
+    margin: 0;
+    font-size: 18px;
+    line-height: 1.6;
+    color: var(--tx2);
+  }
+  .sizes {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+    margin-top: 6px;
+  }
+  .size {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 16px 18px;
+    border-radius: var(--r-lg);
+    border: 0;
+    cursor: pointer;
+    font-family: inherit;
+    text-align: left;
+    color: var(--tx);
+    background: var(--sf);
+    box-shadow: var(--e2);
+    transition: background 0.25s ease-out, box-shadow 0.25s ease-out;
+  }
+  .size[aria-pressed='true'] {
+    background: var(--scan);
+    box-shadow: inset 0 0 0 1.5px var(--ac);
+  }
+  .size-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    width: 100%;
+  }
+  .size-l {
+    font-size: 24px;
+    font-weight: 600;
+    line-height: 1;
+  }
+  .size-top :global(.size-ico) {
+    color: var(--acx);
+  }
+  .size-r {
+    font-size: 12px;
+    color: var(--tx2);
+  }
+  .fits {
+    margin: 0;
+    font-size: 16px;
+    line-height: 1.6;
+    color: var(--tx);
+  }
+  .several {
+    display: flex;
+    gap: 14px;
+    align-items: flex-start;
+    padding-top: 18px;
+    border-top: 1px solid var(--line);
+  }
+  .several :global(.sev-ico) {
+    flex-shrink: 0;
+    color: var(--acx);
+    margin-top: 2px;
+  }
+  .sev-h {
+    display: block;
+    margin-bottom: 4px;
+    font-size: 17px;
+    font-weight: 600;
+    color: var(--tx);
+  }
+  .sev-p {
+    margin: 0;
+    font-size: 15px;
+    line-height: 1.55;
+    color: var(--tx2);
+  }
+  .custom {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 24px;
+    border-radius: var(--r-xl);
+    background: var(--sf);
+    box-shadow: var(--e2);
+  }
+  .custom-row {
+    display: flex;
+    gap: 14px;
+    align-items: flex-start;
+  }
+  .box-ico {
+    width: 40px;
+    height: 40px;
+    border-radius: var(--r-md);
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--acx);
+    box-shadow: inset 0 0 0 1.5px var(--line2);
+  }
+  .custom-h {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 600;
+  }
+  .custom-p {
+    margin: 4px 0 0;
+    font-size: 15px;
+    line-height: 1.5;
+    color: var(--tx2);
+  }
+  .send {
+    align-self: flex-start;
+    min-height: 46px;
+    padding: 0 20px;
+    color: var(--acx);
+    background: var(--scan);
+    box-shadow: inset 0 0 0 1.5px var(--ac);
+  }
+
+  .quote {
+    border-radius: var(--r-xl);
+    background: var(--sf);
+    box-shadow: var(--e3), 0 0 0 2px var(--ac);
+    overflow: hidden;
+  }
+  .q-main {
+    padding: 28px 30px 4px;
+    display: flex;
+    flex-direction: column;
+  }
+  .q-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 16px;
+    margin-bottom: 10px;
+  }
+  .q-title {
+    margin: 0;
+    font-size: 19px;
+    font-weight: 600;
+  }
+  .q-scope {
+    margin: 5px 0 0;
+    font-size: 12.5px;
+    color: var(--tx3);
+  }
+  /* One currency: plain text, not a control. */
+  .q-head :global(.cur-label) {
+    font-size: 13px;
+    color: var(--tx3);
+  }
+  .q-head :global(.cur-group) {
+    display: inline-flex;
+    gap: 4px;
+    padding: 4px;
+    border-radius: var(--r-md);
+    background: var(--sf2);
+    box-shadow: var(--e1);
+  }
+  .q-head :global(.seg) {
+    font: 600 13px var(--font-sans);
+    border: 0;
+    border-radius: 8px;
+    padding: 7px 12px;
+    min-height: 36px;
+    cursor: pointer;
+    color: var(--tx2);
+    background: transparent;
+  }
+  .q-head :global(.seg[aria-pressed='true']) {
+    color: var(--acT);
+    background: var(--ac);
+  }
+  .lines {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .lines li {
+    display: flex;
+    gap: 14px;
+    align-items: center;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .lines :global(.li-ico) {
+    flex-shrink: 0;
+    color: var(--tx3);
+  }
+  .ln {
+    flex: 1;
+    font-size: 15px;
+    line-height: 1.45;
+  }
+  .lv {
+    font-size: 14px;
+    color: var(--tx);
+  }
+  .inc {
+    font-size: 14px;
+    color: var(--tx3);
+    white-space: nowrap;
+  }
+  .total {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    padding: 22px 0 4px;
+  }
+  .t-h {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+  }
+  .t-s {
+    margin: 3px 0 0;
+    font-size: 13px;
+    color: var(--tx3);
+  }
+  .t-v {
+    font-size: 44px;
+    font-weight: 500;
+    letter-spacing: -0.03em;
+    line-height: 1;
+  }
+  .go {
+    min-height: 54px;
+    font-size: 16px;
+    margin: 18px 0 12px;
+  }
+  .note {
+    margin: 0 0 22px;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--tx3);
+    text-align: center;
+  }
+  .guarantee {
+    display: flex;
+    gap: 14px;
+    align-items: flex-start;
+    padding: 20px 30px 24px;
+    border-top: 1px solid var(--line);
+    background: var(--bg2);
+  }
+  .g-ico {
+    width: 36px;
+    height: 36px;
+    border-radius: var(--r-md);
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--amT);
+    background: var(--amF);
+  }
+  .guarantee p {
+    margin: 0;
+    font-size: 14px;
+    line-height: 1.55;
+    color: var(--tx2);
+  }
+  .guarantee b {
+    color: var(--tx);
+    font-weight: 600;
+  }
+  .dim {
+    color: var(--tx3);
+  }
+  .excl {
+    margin: 0;
+    padding: 14px 30px 18px;
+    border-top: 1px solid var(--line);
+    font-size: 13px;
+    color: var(--tx3);
+  }
+
+  .m-only {
+    display: none;
+  }
+  @media (max-width: 1000px) {
+    .grid {
+      grid-template-columns: 1fr;
+      grid-template-rows: none;
+      row-gap: 16px;
+    }
+    .intro,
+    .more,
+    .quote {
+      grid-column: 1;
+      grid-row: auto;
+    }
+    .intro {
+      order: 1;
+      gap: 16px;
+      padding-top: 0;
+    }
+    .quote {
+      order: 2;
+    }
+    .more {
+      order: 3;
+      gap: 16px;
+    }
+  }
+  @media (max-width: 640px) {
+    .d-only {
+      display: none;
+    }
+    .m-only {
+      display: inline;
+    }
+    .q-scope {
+      display: none;
+    }
+    .sev-h {
+      display: inline;
+      font-size: inherit;
+    }
+    .inner {
+      padding-top: 56px;
+      padding-bottom: 56px;
+    }
+    h2 {
+      font-size: 32px;
+      line-height: 1.1;
+    }
+    .lead {
+      font-size: 16px;
+      line-height: 1.55;
+    }
+    .sizes {
+      gap: 8px;
+      margin-top: 0;
+    }
+    .size {
+      align-items: center;
+      gap: 4px;
+      min-height: 64px;
+      justify-content: center;
+      padding: 10px 6px;
+      border-radius: 12px;
+      box-shadow: var(--e1);
+    }
+    .size-top {
+      justify-content: center;
+    }
+    .size-top :global(.size-ico) {
+      display: none;
+    }
+    .size-l {
+      font-size: 20px;
+    }
+    .size-r {
+      font-size: 11px;
+      text-align: center;
+    }
+    .fits {
+      font-size: 15px;
+      line-height: 1.55;
+    }
+    .q-main {
+      padding: 20px 20px 4px;
+    }
+    .q-head {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 10px;
+      margin-bottom: 6px;
+    }
+    .q-title {
+      font-size: 17px;
+    }
+    .lines li {
+      gap: 12px;
+      padding: 11px 0;
+      align-items: flex-start;
+    }
+    .lines :global(.li-ico) {
+      display: none;
+    }
+    .ln {
+      font-size: 14.5px;
+    }
+    .total {
+      padding-top: 18px;
+    }
+    .t-h {
+      font-size: 15px;
+    }
+    .t-v {
+      font-size: 36px;
+    }
+    .go {
+      width: 100%;
+      min-height: 50px;
+      margin: 16px 0 10px;
+    }
+    .note {
+      margin-bottom: 18px;
+    }
+    .guarantee {
+      padding: 16px 20px;
+      gap: 12px;
+    }
+    .guarantee p {
+      font-size: 13.5px;
+    }
+    .excl {
+      padding: 14px 20px 16px;
+    }
+    .several {
+      padding-top: 6px;
+      border-top: 0;
+    }
+    .several {
+      gap: 12px;
+    }
+    .custom {
+      padding: 18px;
+      border-radius: var(--r-lg);
+    }
+    .box-ico {
+      display: none;
+    }
+    .send {
+      width: 100%;
+      min-height: 50px;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .size {
+      transition: none;
+    }
+  }
+</style>

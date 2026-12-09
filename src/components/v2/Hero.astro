@@ -1,0 +1,75 @@
+---
+// Hero with the scan block (board Concept-6-Combined). Task 6 swaps ScanBlockStatic for <scan-block>.
+import ScanBlockStatic from './ScanBlockStatic.astro';
+---
+
+<section class="hero">
+  <div class="wrap head">
+    <h1 class="disp">Your AI bill went up. <b>Which n8n workflow did it?</b></h1>
+    <p class="lead">Drop a workflow export and see which nodes drive your model costs.</p>
+  </div>
+  <div class="wrap body">
+    <ScanBlockStatic />
+  </div>
+</section>
+
+<style>
+  .hero {
+    /* boards set no base line-height: "normal" unless a rule says otherwise */
+    line-height: normal;
+    background: var(--bg);
+  }
+  .head {
+    padding-top: 56px;
+    padding-bottom: 44px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 20px;
+    text-align: center;
+  }
+  h1 {
+    font-size: 66px;
+    line-height: 1.04;
+    max-width: 15em;
+  }
+  h1 b {
+    color: var(--acx);
+  }
+  .lead {
+    margin: 0;
+    font-size: 19px;
+    line-height: 1.6;
+    color: var(--tx2);
+    max-width: 34em;
+  }
+  .body {
+    padding-bottom: var(--sp-section);
+  }
+  @media (max-width: 900px) {
+    h1 {
+      font-size: 52px;
+    }
+  }
+  @media (max-width: 640px) {
+    .head {
+      padding-top: 36px;
+      padding-bottom: 28px;
+      gap: 14px;
+      align-items: stretch;
+      text-align: left;
+    }
+    h1 {
+      font-size: 38px;
+      line-height: 1.08;
+      overflow-wrap: break-word;
+    }
+    .lead {
+      font-size: 17px;
+      line-height: 1.55;
+    }
+    .body {
+      padding-bottom: 40px;
+    }
+  }
+</style>

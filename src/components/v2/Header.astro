@@ -1,0 +1,183 @@
+---
+// Site header (board Concept-6-Combined / -Mobile). Desktop: inline nav. Phone: theme + menu button.
+import Ico from './Ico.astro';
+
+const links = [
+  { href: '#how', label: 'How it works' },
+  { href: '#patterns', label: 'What we check' },
+  { href: '#pricing', label: 'Pricing' },
+  { href: '#faq', label: 'FAQ' },
+];
+---
+
+<header class="hdr">
+  <div class="wrap bar">
+    <a href="/" class="brand" aria-label="Datonum home">
+      <img class="logo logo-on-light" src="/brand/logo/datonum-lockup.svg" alt="Datonum" width="152" height="28" />
+      <img class="logo logo-on-dark" src="/brand/logo/datonum-lockup-white.svg" alt="Datonum" width="152" height="28" />
+    </a>
+    <div class="right">
+      <nav class="nav" aria-label="Main">
+        {links.map((l) => <a href={l.href} class="nl">{l.label}</a>)}
+      </nav>
+      <theme-switch class="ts"></theme-switch>
+      <a href="#scan" class="btn bp cta">Get a free scan</a>
+      <button type="button" class="menu-btn" aria-expanded="false" aria-controls="site-menu" aria-label="Menu">
+        <Ico name="menu" size={20} stroke={1.6} />
+      </button>
+    </div>
+  </div>
+  <nav id="site-menu" class="sheet" aria-label="Menu" hidden>
+    {links.map((l) => <a href={l.href} class="sl">{l.label}</a>)}
+    <a href="#scan" class="btn bp">Get a free scan</a>
+  </nav>
+</header>
+
+<script>
+  import '../../islands/ThemeSwitch';
+
+  const btn = document.querySelector<HTMLButtonElement>('.menu-btn');
+  const sheet = document.getElementById('site-menu');
+  if (btn && sheet) {
+    const set = (open: boolean) => {
+      btn.setAttribute('aria-expanded', String(open));
+      sheet.hidden = !open;
+    };
+    btn.addEventListener('click', () => set(btn.getAttribute('aria-expanded') !== 'true'));
+    sheet.addEventListener('click', (e) => {
+      if ((e.target as HTMLElement).closest('a')) set(false);
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && btn.getAttribute('aria-expanded') === 'true') {
+        set(false);
+        btn.focus();
+      }
+    });
+  }
+</script>
+
+<style>
+  .hdr {
+    /* boards set no base line-height: "normal" unless a rule says otherwise */
+    line-height: normal;
+    border-bottom: 1px solid var(--line);
+    background: var(--bg);
+    position: relative;
+    z-index: 5;
+  }
+  .bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-md);
+    padding-top: 14px;
+    padding-bottom: 14px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+  }
+  .logo {
+    display: block;
+    height: 28px;
+    width: auto;
+  }
+  :global(.t-dark) .logo-on-light,
+  :global(.t-light) .logo-on-dark {
+    display: none;
+  }
+  .right {
+    display: flex;
+    align-items: center;
+    gap: 22px;
+  }
+  .nav {
+    display: flex;
+    align-items: center;
+    gap: 22px;
+    font-size: 15px;
+    font-weight: 500;
+  }
+  .ts {
+    display: flex;
+  }
+  .nl {
+    color: var(--tx2);
+    text-decoration: none;
+  }
+  .nl:hover {
+    color: var(--tx);
+  }
+  .cta {
+    min-height: 44px;
+  }
+  .menu-btn {
+    display: none;
+    width: 44px;
+    height: 44px;
+    border-radius: var(--r-md);
+    border: 0;
+    box-shadow: var(--e1);
+    background: var(--sf);
+    color: var(--tx);
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+  .sheet {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px 20px 20px;
+    border-top: 1px solid var(--line);
+    background: var(--bg);
+  }
+  .sheet[hidden] {
+    display: none;
+  }
+  .sl {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    color: var(--tx);
+    text-decoration: none;
+    font-size: 16px;
+    font-weight: 500;
+  }
+  .sheet .btn {
+    margin-top: 8px;
+    min-height: 50px;
+  }
+
+  @media (max-width: 900px) {
+    .hdr {
+      position: sticky;
+      top: 0;
+    }
+    .bar {
+      height: 60px;
+      padding-top: 0;
+      padding-bottom: 0;
+      gap: 12px;
+    }
+    .logo {
+      height: 24px;
+    }
+    .right {
+      gap: var(--sp-xs);
+    }
+    .nav,
+    .cta {
+      display: none;
+    }
+    .menu-btn {
+      display: flex;
+    }
+  }
+  @media (min-width: 901px) {
+    .sheet {
+      display: none !important;
+    }
+  }
+</style>

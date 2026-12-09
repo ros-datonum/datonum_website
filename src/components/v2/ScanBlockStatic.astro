@@ -1,0 +1,519 @@
+---
+// Static idle state of the scan block (board Concept-6-Combined, showIdle; Concept-6-Mobile).
+// Task 6 replaces this component with the live <scan-block> island; keep the hooks:
+// #scan, [data-drop], [data-pick] (the "Choose files" button) and the file input.
+import Ico from './Ico.astro';
+
+const safety = [
+  'The scan runs in your browser.',
+  'Keys, webhook URLs and pinned data are removed before anything is saved.',
+  'No access to your n8n needed.',
+];
+
+// Example scan (support-inbox.json). Phone list copy is from Concept-6-Mobile.
+const exampleList = [
+  { icon: 'clock', name: 'Schedule Trigger', note: 'Runs every minute: 43,200 runs a month' },
+  { icon: 'wrench', name: 'AI Agent', note: '6 tools, descriptions resent each turn' },
+  { icon: 'chat', name: 'Chat memory', note: '50 messages resent on each call' },
+  { icon: 'brain', name: 'Chat Model', note: 'Large model for a short label' },
+  { icon: 'file', name: 'Reply to ticket' },
+  { icon: 'file', name: 'Log to sheet' },
+] as const;
+---
+
+<div id="scan" class="scan">
+  <div class="scan-card">
+    <div class="scan-row">
+      <div class="scan-title">
+        <h2>Get a free scan</h2>
+        <span class="scan-sub">$0 · results in seconds</span>
+      </div>
+      <div class="drop" data-drop>
+        <span class="drop-ico"><Ico name="upload" size={22} /></span>
+        <span class="drop-text">
+          <span class="drop-h">
+            <span class="d-only">Drop your workflow .json files here</span><span class="m-only">Choose your workflow .json</span>
+          </span>
+          <span class="drop-s">
+            <span class="d-only">One file or several · </span>In n8n: <svg class="dots" width="14" height="14" viewBox="0 0 24 24" role="img" aria-label="three-dot"><circle cx="5" cy="12" r="2" fill="currentColor"></circle><circle cx="12" cy="12" r="2" fill="currentColor"></circle><circle cx="19" cy="12" r="2" fill="currentColor"></circle></svg> menu › Download
+          </span>
+        </span>
+        <button type="button" class="btn bp pick" data-pick>Choose files</button>
+        <input class="sr" type="file" multiple accept=".json,application/json" tabindex="-1" aria-label="Choose a workflow .json file" />
+      </div>
+    </div>
+    <ul class="safety">
+      {safety.map((t) => <li><Ico name="check" size={16} class="ok" />{t}</li>)}
+    </ul>
+  </div>
+
+  <div class="example">
+    <div class="ex-head">
+      <span class="ex-title"><Ico name="eye" size={18} stroke={1.4} class="ok" />Example scan <span class="mono ex-file">support-inbox.json</span></span>
+      <span class="mono ex-meta">6 nodes read</span>
+    </div>
+
+    <!-- Desktop: workflow map. Decorative for screen readers; the list below carries the same facts. -->
+    <div class="map" aria-hidden="true">
+      <div class="canvas">
+        <svg width="620" height="490" viewBox="0 0 620 490" class="wires">
+          <g fill="none" stroke-width="2.5" stroke-linecap="round">
+            <path d="M104 142 C150 142 160 142 206 142" class="w-hot"></path>
+            <path d="M376 142 C420 142 430 142 470 142" class="w-cold"></path>
+            <path d="M260 174 C260 210 194 206 194 236" class="w-hot" stroke-dasharray="1 6"></path>
+            <path d="M291 174 L291 236" class="w-hot" stroke-dasharray="1 6"></path>
+            <path d="M322 174 C322 210 388 206 388 236" class="w-hot" stroke-dasharray="1 6"></path>
+          </g>
+          <g class="ports" stroke-width="2">
+            <circle cx="104" cy="142" r="5"></circle><circle cx="206" cy="142" r="5"></circle><circle cx="376" cy="142" r="5"></circle><circle cx="470" cy="142" r="5"></circle>
+          </g>
+        </svg>
+        <div class="node" style="left:40px;top:110px;width:64px"><div class="tile hot"><Ico name="clock" size={26} /></div><span class="nlabel">Schedule Trigger</span></div>
+        <div class="node" style="left:206px;top:110px;width:170px"><div class="tile hot wide"><Ico name="brain" size={26} /><span class="wide-name">AI Agent</span></div></div>
+        <div class="node" style="left:470px;top:110px;width:64px"><div class="tile"><Ico name="chat" size={26} /></div><span class="nlabel">Slack</span></div>
+        <div class="node" style="left:162px;top:236px;width:64px"><div class="tile hot"><Ico name="brain" size={26} /></div><span class="nlabel">Chat Model</span></div>
+        <div class="node" style="left:259px;top:236px;width:64px"><div class="tile hot"><Ico name="chat" size={26} /></div><span class="nlabel">Memory</span></div>
+        <div class="node" style="left:356px;top:236px;width:64px"><div class="tile hot"><Ico name="wrench" size={26} /></div><span class="nlabel">Tools ×6</span></div>
+        <span class="mono runs" style="left:112px;top:118px">43,200/mo</span>
+        <p class="note" style="left:18px;top:206px;width:120px">Runs every minute</p>
+        <p class="note" style="left:392px;top:60px;width:180px">6 tool descriptions sent on every turn</p>
+        <p class="note" style="left:96px;top:334px;width:150px">Large model for a short label</p>
+        <p class="note" style="left:262px;top:334px;width:170px">Resends 50 messages on every call</p>
+      </div>
+    </div>
+
+    <!-- Phone: list of nodes. On desktop it stays available to screen readers only. -->
+    <div class="ex-list">
+      <p class="ex-count"><b>4 cost hotspots</b> in 6 nodes · size <b>M</b></p>
+      <ul>
+        {
+          exampleList.map((n) => (
+            <li>
+              <span class:list={['li-ico', 'note' in n && 'hot']}>
+                <Ico name={n.icon} size={18} />
+              </span>
+              <span class="li-text">
+                <span class="li-name">{n.name}</span>
+                {'note' in n && <span class="li-note">{n.note}</span>}
+              </span>
+            </li>
+          ))
+        }
+      </ul>
+    </div>
+
+    <div class="ex-foot" aria-hidden="true">
+      <span class="ex-sum"><b>4 cost hotspots</b> in 6 nodes <span class="dim">·</span> size M</span>
+      <span class="dim ex-hint">Your own workflow shows up here after the scan.</span>
+    </div>
+  </div>
+</div>
+
+<script>
+  // Until Task 6 mounts the live scan: the button and the drop zone open the file picker.
+  document.querySelectorAll<HTMLElement>('[data-drop]').forEach((zone) => {
+    const input = zone.querySelector<HTMLInputElement>('input[type=file]');
+    if (!input) return;
+    zone.addEventListener('click', (e) => {
+      if (e.target !== input) input.click();
+    });
+  });
+</script>
+
+<style>
+  .scan {
+    /* boards set no base line-height: "normal" unless a rule says otherwise */
+    line-height: normal;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    scroll-margin-top: 80px;
+  }
+  .scan-card {
+    border-radius: var(--r-xl);
+    background: var(--sf);
+    box-shadow: var(--e3), 0 0 0 2px var(--ac);
+    padding: 22px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    text-align: left;
+  }
+  .scan-row {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 28px;
+    align-items: center;
+  }
+  .scan-title {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .scan-title h2 {
+    font-size: 26px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    white-space: nowrap;
+    line-height: 1.3;
+  }
+  .scan-sub {
+    font-size: 14px;
+    color: var(--tx2);
+  }
+  .drop {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 14px 14px 14px 18px;
+    border-radius: 12px;
+    border: 2px dashed var(--line2);
+    background: var(--bg2);
+    cursor: pointer;
+    transition: border-color 0.2s ease-out;
+  }
+  .drop:hover {
+    border-color: var(--ac);
+  }
+  .drop-ico {
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--acx);
+    background: var(--scan);
+  }
+  .drop-text {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .drop-h {
+    font-size: 17px;
+    font-weight: 600;
+  }
+  .drop-s {
+    font-size: 13px;
+    color: var(--tx3);
+  }
+  .dots {
+    vertical-align: -2px;
+  }
+  .pick {
+    min-height: 48px;
+    padding: 0 26px;
+    font-size: 16px;
+  }
+  .m-only {
+    display: none;
+  }
+  .safety {
+    margin: 0;
+    padding: 2px 0 0;
+    list-style: none;
+    display: flex;
+    gap: 28px;
+    flex-wrap: wrap;
+  }
+  .safety li {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    font-size: 14px;
+    color: var(--tx2);
+  }
+  :global(svg.ok) {
+    flex-shrink: 0;
+    color: var(--acx);
+  }
+
+  /* example scan */
+  .example {
+    border-radius: var(--r-xl);
+    overflow: hidden;
+    background: radial-gradient(circle at 1px 1px, var(--line) 1px, transparent 1.4px) 0 0 / 22px 22px, var(--bg2);
+    box-shadow: var(--e3), 0 0 0 1px var(--line2);
+    text-align: left;
+  }
+  .ex-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--line);
+    background: var(--bg2);
+  }
+  .ex-title {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .ex-file,
+  .ex-meta {
+    font-weight: 400;
+    color: var(--tx3);
+  }
+  .ex-meta {
+    font-size: 13px;
+  }
+  .map {
+    position: relative;
+    height: 470px;
+    overflow: hidden;
+  }
+  .canvas {
+    position: absolute;
+    left: 50%;
+    top: -34px;
+    width: 620px;
+    height: 430px;
+    margin-left: -310px;
+    transform: scale(1.3);
+    transform-origin: 50% 0;
+  }
+  .wires {
+    position: absolute;
+    left: 0;
+    top: 0;
+  }
+  .w-hot {
+    stroke: var(--amF);
+  }
+  .w-cold {
+    stroke: var(--line2);
+  }
+  .ports {
+    fill: var(--bg2);
+    stroke: var(--line2);
+  }
+  .node {
+    position: absolute;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+  }
+  .tile {
+    width: 64px;
+    height: 64px;
+    border-radius: var(--r-lg);
+    background: var(--sf);
+    box-shadow: var(--e2), var(--e1);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--acx);
+  }
+  .tile.hot {
+    box-shadow: var(--e2), 0 0 0 2px var(--amF);
+    color: var(--amF);
+  }
+  .tile.wide {
+    width: 170px;
+    justify-content: flex-start;
+    gap: 12px;
+    padding: 0 16px;
+  }
+  .wide-name {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--tx);
+  }
+  .nlabel {
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .runs {
+    position: absolute;
+    font-size: 12px;
+    color: var(--wn);
+  }
+  .note {
+    position: absolute;
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.4;
+    font-weight: 500;
+    color: var(--wn);
+  }
+  .ex-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 12px 14px 12px 18px;
+    border-top: 1px solid var(--line);
+    background: var(--sf);
+  }
+  .ex-sum {
+    font-size: 15px;
+  }
+  .ex-sum b {
+    font-weight: 600;
+  }
+  .dim {
+    color: var(--tx3);
+  }
+  .ex-hint {
+    font-size: 14px;
+  }
+
+  /* phone list; screen-reader only on desktop */
+  .ex-list {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+  .ex-count {
+    margin: 10px 0 4px;
+    font-size: 15px;
+  }
+  .ex-count b:first-child {
+    color: var(--wn);
+  }
+  .ex-list ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .ex-list li {
+    display: grid;
+    grid-template-columns: 36px 1fr;
+    gap: 12px;
+    align-items: start;
+    padding: 12px 0;
+    border-top: 1px solid var(--line);
+  }
+  .li-ico {
+    width: 36px;
+    height: 36px;
+    border-radius: var(--r-md);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--sf);
+    color: var(--acx);
+    box-shadow: var(--e1);
+  }
+  .li-ico.hot {
+    color: var(--amF);
+    box-shadow: var(--e1), 0 0 0 2px var(--amF);
+  }
+  .li-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .li-name {
+    font-size: 15px;
+    font-weight: 600;
+  }
+  .li-note {
+    font-size: 13.5px;
+    line-height: 1.45;
+    color: var(--wn);
+  }
+
+  @media (max-width: 1000px) {
+    .scan-row {
+      grid-template-columns: 1fr;
+      gap: 16px;
+    }
+  }
+  @media (max-width: 900px) {
+    .map,
+    .ex-meta,
+    .ex-foot {
+      display: none;
+    }
+    .example {
+      background: var(--bg2);
+      box-shadow: inset 0 0 0 1px var(--line);
+      padding: 16px 16px 4px;
+    }
+    .ex-head {
+      padding: 0;
+      border: 0;
+      background: none;
+    }
+    .ex-title {
+      gap: 8px;
+    }
+    .ex-list {
+      position: static;
+      width: auto;
+      height: auto;
+      margin: 0;
+      overflow: visible;
+      clip: auto;
+      white-space: normal;
+    }
+  }
+  @media (max-width: 640px) {
+    .scan {
+      gap: 16px;
+    }
+    .scan-card {
+      padding: 20px;
+    }
+    .scan-title h2 {
+      font-size: 24px;
+      white-space: normal;
+    }
+    .drop {
+      flex-direction: column;
+      text-align: center;
+      gap: 8px;
+      padding: 22px 16px;
+      border-radius: var(--r-lg);
+    }
+    .drop-ico {
+      width: 48px;
+      height: 48px;
+    }
+    .drop-h {
+      font-size: 16px;
+    }
+    .pick {
+      width: 100%;
+      min-height: 50px;
+      margin-top: 6px;
+    }
+    .m-only {
+      display: inline;
+    }
+    .d-only {
+      display: none;
+    }
+    .safety {
+      flex-direction: column;
+      gap: 8px;
+      padding-top: 14px;
+      border-top: 1px solid var(--line);
+    }
+    .safety li {
+      align-items: flex-start;
+      line-height: 1.5;
+    }
+    .safety li :global(svg) {
+      margin-top: 3px;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .drop {
+      transition: none;
+    }
+  }
+</style>

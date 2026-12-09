@@ -12,7 +12,7 @@ class ThemeSwitch extends HTMLElement {
     this.button = document.createElement('button');
     this.button.type = 'button';
     this.button.style.cssText =
-      'width:40px;height:40px;border-radius:var(--r-md);border:0;box-shadow:var(--e1);background:var(--sf);color:var(--tx);display:flex;align-items:center;justify-content:center;cursor:pointer';
+      'width:44px;height:44px;border-radius:var(--r-md);border:0;box-shadow:var(--e1);background:var(--sf);color:var(--tx);display:flex;align-items:center;justify-content:center;cursor:pointer';
     this.button.addEventListener('click', () => this.toggle());
     this.replaceChildren(this.button);
     this.render();

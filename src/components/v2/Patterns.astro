@@ -1,0 +1,214 @@
+---
+// Six patterns the scan looks for (board Concept-6-Combined).
+import Ico from './Ico.astro';
+
+const patterns = [
+  { icon: 'chip', mult: '× price per token', title: 'Large model on a simple task', body: 'A large model costs far more per call for a label a small model gets right.', where: 'In Chat Model nodes. The fix:', fix: 'A small model for the label, the large one only where it matters.' },
+  { icon: 'tool', mult: '× tools × steps', title: 'Agent with many tools', body: 'Every tool description is sent again on each agent step.', where: 'In AI Agent nodes. The fix:', fix: 'Only the tools this step needs, with short descriptions.' },
+  { icon: 'memory', mult: '× history length', title: 'Long chat memory', body: 'Each call resends the stored history, so cost grows with every message.', where: 'In Memory nodes. The fix:', fix: 'One session per conversation and a short window.' },
+  { icon: 'schedule', mult: '× 43,200 runs', title: 'Fast schedule', body: 'A one-minute trigger runs 43,200 times a month.', where: 'In Trigger nodes. The fix:', fix: 'A schedule that matches how often data changes.' },
+  { icon: 'repeat', mult: '× items per run', title: 'Old items processed again', body: 'The same posts or emails go through the model on every run.', where: 'In Loop, Code nodes. The fix:', fix: 'Only new items reach the model.' },
+  { icon: 'filter', mult: '× items reaching AI', title: 'No filter before AI', body: 'Items that need no model still reach the model.', where: 'In IF, Filter nodes. The fix:', fix: 'A filter drops items that need no model.' },
+] as const;
+---
+
+<section id="patterns" class="sec">
+  <div class="wrap inner">
+    <div class="top">
+      <h2 class="disp">Six patterns <b>the scan looks for</b></h2>
+      <p class="intro">Each one multiplies what a single model call costs. The scan finds them in your file. The fix changes them in a copy.</p>
+    </div>
+    <div class="grid">
+      {
+        patterns.map((p) => (
+          <article class="pat">
+            <div class="ph">
+              <span class="ico"><Ico name={p.icon} size={22} stroke={1.4} /></span>
+              <span class="mono mult">{p.mult}</span>
+              <h3>{p.title}</h3>
+            </div>
+            <p class="body">{p.body}</p>
+            <div class="fix">
+              <span class="where"><span class="d-only">{p.where.replace(' The fix:', '')} </span>The fix:</span>
+              <span class="what">{p.fix}</span>
+            </div>
+          </article>
+        ))
+      }
+    </div>
+  </div>
+</section>
+
+<style>
+  .sec {
+    /* boards set no base line-height: "normal" unless a rule says otherwise */
+    line-height: normal;
+    background: var(--bg);
+    border-top: 1px solid var(--line);
+  }
+  .inner {
+    padding-top: var(--sp-section);
+    padding-bottom: var(--sp-section);
+    display: flex;
+    flex-direction: column;
+    gap: 44px;
+  }
+  .top {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    gap: 40px;
+  }
+  h2 {
+    font-size: 48px;
+    line-height: 1.08;
+    max-width: 13em;
+  }
+  .intro {
+    margin: 0 0 8px;
+    font-size: 17px;
+    line-height: 1.6;
+    color: var(--tx2);
+    max-width: 28em;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 20px;
+  }
+  .pat {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 26px 26px 24px;
+    border-radius: var(--r-xl);
+    background: var(--sf);
+    box-shadow: var(--e2);
+  }
+  .ph {
+    display: grid;
+    grid-template-columns: 40px 1fr;
+    grid-template-areas: 'ico mult' 'title title';
+    align-items: center;
+    row-gap: 14px;
+    column-gap: 12px;
+  }
+  .ico {
+    grid-area: ico;
+    width: 40px;
+    height: 40px;
+    border-radius: 11px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--scan);
+    color: var(--acx);
+  }
+  .mult {
+    grid-area: mult;
+    justify-self: end;
+    font-size: 12px;
+    color: var(--tx3);
+  }
+  h3 {
+    grid-area: title;
+    font-size: 19px;
+    line-height: 1.3;
+    font-weight: 600;
+  }
+  .body {
+    margin: 0;
+    font-size: 15px;
+    line-height: 1.6;
+    color: var(--tx2);
+  }
+  .fix {
+    margin-top: auto;
+    padding-top: 14px;
+    border-top: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .where {
+    font-size: 13px;
+    color: var(--tx3);
+  }
+  .what {
+    font-size: 15px;
+    line-height: 1.5;
+    color: var(--tx);
+  }
+  @media (max-width: 1000px) {
+    .top {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 16px;
+    }
+    .grid {
+      grid-template-columns: repeat(2, 1fr);
+    }
+  }
+  @media (max-width: 640px) {
+    .inner {
+      padding-top: 56px;
+      padding-bottom: 56px;
+      gap: 22px;
+    }
+    .top {
+      gap: 16px;
+    }
+    h2 {
+      font-size: 32px;
+      line-height: 1.1;
+    }
+    .intro {
+      margin: 0;
+      font-size: 16px;
+      line-height: 1.55;
+    }
+    .grid {
+      grid-template-columns: 1fr;
+      gap: 16px;
+    }
+    .pat {
+      padding: 18px;
+      gap: 10px;
+      border-radius: var(--r-lg);
+    }
+    .ph {
+      grid-template-columns: 36px 1fr auto;
+      grid-template-areas: 'ico title title';
+    }
+    .mult {
+      display: none;
+    }
+    .ico {
+      width: 36px;
+      height: 36px;
+      border-radius: var(--r-md);
+    }
+    h3 {
+      font-size: 17px;
+    }
+    .body {
+      font-size: 14.5px;
+      line-height: 1.55;
+    }
+    .fix {
+      display: block;
+      padding-top: 10px;
+      font-size: 14.5px;
+      line-height: 1.5;
+    }
+    .where {
+      font-size: inherit;
+    }
+    .d-only {
+      display: none;
+    }
+    .what {
+      font-size: 14.5px;
+    }
+  }
+</style>

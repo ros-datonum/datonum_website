@@ -1,0 +1,201 @@
+---
+// How we handle your workflows + Limits (board Concept-6-Combined).
+import Ico from './Ico.astro';
+
+const items = [
+  { icon: 'search', title: 'The free scan runs in your browser', body: 'Your file is read on your computer. Keys, webhook URLs and pinned data are removed before anything is saved to your account.' },
+  { icon: 'copy', title: 'We fix a copy', body: 'Your live workflow stays as it is. You import the fixed copy when you are ready.' },
+  { icon: 'flask', title: 'Tested on your own inputs', body: 'You send 10–20 past inputs from your account. We run the fixed copy on them and check it gives the same results.' },
+  { icon: 'key', title: 'n8n access is optional', body: 'Exported files are enough. If you connect the n8n API, create a separate key for Datonum and delete it when we finish. If your plan supports key scopes, give read access only.' },
+] as const;
+
+const limits = [
+  'We fix model cost in existing n8n workflows. We don’t build new workflows.',
+  'We work with n8n only, not Make or Zapier.',
+  'We don’t hold your production credentials.',
+  'How much you save depends on how often the workflow runs.',
+  'The money-back guarantee applies when your account spends $300 or more a month on models. [Exact terms to confirm]',
+];
+---
+
+<section id="safety" class="sec">
+  <div class="wrap inner">
+    <div class="col">
+      <h2 class="disp">How we handle <b>your workflows</b></h2>
+      <div class="list">
+        {
+          items.map((i) => (
+            <div class="row">
+              <span class="ico"><Ico name={i.icon} size={22} stroke={1.4} /></span>
+              <div class="txt">
+                <h3>{i.title}</h3>
+                <p>{i.body}</p>
+              </div>
+            </div>
+          ))
+        }
+      </div>
+    </div>
+    <aside class="limits" aria-labelledby="limits-h">
+      <h3 id="limits-h">Limits</h3>
+      <ul>
+        {limits.map((l) => <li><Ico name="no" size={18} stroke={1.4} class="no" /><span>{l}</span></li>)}
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<style>
+  .sec {
+    /* boards set no base line-height: "normal" unless a rule says otherwise */
+    line-height: normal;
+    background: var(--bg);
+    border-top: 1px solid var(--line);
+  }
+  .inner {
+    padding-top: var(--sp-section);
+    padding-bottom: var(--sp-section);
+    display: grid;
+    grid-template-columns: 1.25fr 1fr;
+    gap: 56px;
+    align-items: start;
+  }
+  .col {
+    display: flex;
+    flex-direction: column;
+    gap: 28px;
+  }
+  h2 {
+    font-size: 48px;
+    line-height: 1.08;
+  }
+  .list {
+    border-bottom: 1px solid var(--line);
+  }
+  .row {
+    display: grid;
+    grid-template-columns: 40px 1fr;
+    gap: 16px;
+    padding: 22px 0;
+    border-top: 1px solid var(--line);
+  }
+  .ico {
+    width: 40px;
+    height: 40px;
+    border-radius: 11px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--scan);
+    color: var(--acx);
+  }
+  .txt {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .txt h3 {
+    font-size: 18px;
+    font-weight: 600;
+  }
+  .txt p {
+    margin: 0;
+    font-size: 15px;
+    line-height: 1.6;
+    color: var(--tx2);
+  }
+  .limits {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    padding: 30px;
+    border-radius: var(--r-xl);
+    background: var(--sf);
+    box-shadow: var(--e2);
+    margin-top: 86px;
+  }
+  .limits h3 {
+    font-size: 20px;
+    font-weight: 600;
+  }
+  .limits ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .limits li {
+    display: grid;
+    grid-template-columns: 20px 1fr;
+    gap: 12px;
+    align-items: start;
+    font-size: 15px;
+    line-height: 1.6;
+    color: var(--tx);
+  }
+  .limits :global(.no) {
+    margin-top: 3px;
+    color: var(--tx3);
+  }
+  @media (max-width: 1000px) {
+    .inner {
+      grid-template-columns: 1fr;
+      gap: 18px;
+    }
+    .limits {
+      margin-top: 0;
+    }
+  }
+  @media (max-width: 640px) {
+    .inner {
+      padding-top: 56px;
+      padding-bottom: 56px;
+    }
+    .col {
+      gap: 18px;
+    }
+    h2 {
+      font-size: 32px;
+      line-height: 1.1;
+    }
+    .row {
+      grid-template-columns: 36px 1fr;
+      gap: 14px;
+      padding: 16px 0;
+    }
+    .ico {
+      width: 36px;
+      height: 36px;
+      border-radius: var(--r-md);
+    }
+    .txt {
+      gap: 4px;
+    }
+    .txt h3 {
+      font-size: 16px;
+    }
+    .txt p {
+      font-size: 14.5px;
+      line-height: 1.55;
+    }
+    .limits {
+      padding: 20px;
+      gap: 14px;
+      border-radius: var(--r-lg);
+    }
+    .limits h3 {
+      font-size: 18px;
+    }
+    .limits ul {
+      gap: 12px;
+    }
+    .limits li {
+      grid-template-columns: 18px 1fr;
+      gap: 10px;
+      font-size: 14.5px;
+      line-height: 1.55;
+    }
+  }
+</style>

@@ -1,0 +1,77 @@
+---
+// Footer (board Concept-6-Combined; "Legal notice" from Concept-6-Mobile). Legal routes per ruling R6.
+import { siteIdentity } from '../../data/site';
+
+const links = [
+  { href: '/terms', label: 'Terms' },
+  { href: '/dpa', label: 'DPA' },
+  { href: '/privacy', label: 'Privacy' },
+  { href: '/legal', label: 'Legal notice' },
+  { href: `mailto:${siteIdentity.contactEmail}`, label: 'Contact' },
+];
+---
+
+<footer class="ft">
+  <div class="wrap row">
+    <span>© 2026 Datonum · Alicante, Spain</span>
+    <nav aria-label="Legal">
+      {links.map((l) => <a href={l.href}>{l.label}</a>)}
+    </nav>
+  </div>
+</footer>
+
+<style>
+  .ft {
+    /* boards set no base line-height: "normal" unless a rule says otherwise */
+    line-height: normal;
+    background: var(--bg);
+  }
+  .row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 16px;
+    padding-top: 12px;
+    padding-bottom: 16px;
+    border-top: 1px solid var(--line);
+    font-size: 14px;
+    color: var(--tx3);
+  }
+  nav {
+    display: flex;
+    gap: 22px;
+    flex-wrap: wrap;
+  }
+  a {
+    color: var(--tx3);
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+  a:hover {
+    color: var(--tx);
+  }
+  @media (max-width: 640px) {
+    .row {
+      position: relative;
+      border-top: 0;
+      flex-direction: column-reverse;
+      align-items: flex-start;
+      gap: 4px;
+      padding-top: 10px;
+      padding-bottom: 40px;
+    }
+    nav {
+      gap: 18px;
+    }
+    .row::before {
+      content: '';
+      position: absolute;
+      top: 0;
+      left: 20px;
+      right: 20px;
+      border-top: 1px solid var(--line);
+    }
+  }
+</style>
