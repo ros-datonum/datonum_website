@@ -1,0 +1,15 @@
+# Cloudflare Workers static assets: removed v1 pages go to the homepage (301).
+# nginx ignores this file, so on the VPS these URLs return 404 until the Cloudflare cutover.
+/about / 301
+/approach / 301
+/ai-vs-automation / 301
+/what-we-automate / 301
+/contact / 301
+/case-studies / 301
+/case-studies/* / 301
+/services / 301
+/services/* / 301
+/packages / 301
+/packages/* / 301
+/onboarding/* / 301
+/service-terms / 301

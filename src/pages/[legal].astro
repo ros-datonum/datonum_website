@@ -21,7 +21,8 @@ const pages: Record<string, { title: string; description: string }> = {
   'data-terms': { title: 'Data terms for inputs', description: 'What you confirm when you send past inputs to test a fix: what we need, what to remove first and what we do with it.' },
   cookies: { title: 'Cookies', description: 'Which cookies and local storage datonum.com uses, what each one does and how long it is kept.' },
 };
-const page = pages[entry.id] ?? { title: entry.id, description: `Datonum · ${entry.id}` };
+const page = pages[entry.id];
+if (!page) throw new Error(`src/content/legal/${entry.id}.md has no title and description in src/pages/[legal].astro`);
 ---
 
 <Base title={`Datonum · ${page.title}`} description={page.description}>

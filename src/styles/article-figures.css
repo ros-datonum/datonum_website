@@ -1,7 +1,8 @@
 /* Insights article figures. Articles are Markdown, so figures are written as plain HTML
    blocks with these classes (see CLAUDE.md, "Insights articles"). v2 tokens only
    (src/styles/tokens.css). Selectors start with `.article-prose figure` so they outrank the
-   prose element styles. Kinds: rule = neutral, ai = teal, human = brass, manual = muted. */
+   prose element styles. Kinds: rule = neutral, ai = teal, human = navy, manual = muted.
+   No brass here: brass means cost (DESIGN.md). */
 
 /* Shared frame */
 .article-prose figure.fig {
@@ -60,9 +61,9 @@
   --fig-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='3' width='7' height='7' rx='1.5'/%3E%3Crect x='14' y='14' width='7' height='7' rx='1.5'/%3E%3Cpath d='M10 6.5h4.5a2 2 0 0 1 2 2V14'/%3E%3C/svg%3E");
 }
 .article-prose figure.fig [data-kind="human"] {
-  --fig-tone: var(--amF);
-  --fig-ink: var(--am);
-  --fig-wash: var(--amBg);
+  --fig-tone: var(--tx3);
+  --fig-ink: var(--tx);
+  --fig-wash: var(--bg);
   --fig-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='9' cy='7.5' r='3.5'/%3E%3Cpath d='M2.5 20.5c0-3.6 2.9-6.5 6.5-6.5 1.6 0 3 .5 4.1 1.4'/%3E%3Cpath d='m15 17.5 2.2 2.2 4.3-4.4'/%3E%3C/svg%3E");
 }
 .article-prose figure.fig [data-kind="manual"] {

@@ -22,14 +22,26 @@ function files(dir: string): string[] {
 // Legal copy is prose, so any bracketed text that is not a Markdown link [text](url) is an open item.
 const ANY_BRACKET = /\[[^\]\n]+\](?!\()/g;
 
+// In code (src/lib) only text inside string literals is copy; `words[n]` or `a[1]` is indexing,
+// and so is code inside a template literal's ${...}.
+const INTERPOLATION = /\$\{[^}]*\}/g;
+const STRING_LITERAL = /'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`/g;
+
 function open(dir: string): string[] {
-  const re = dir === 'src/content/legal' ? ANY_BRACKET : GLOBAL;
-  return files(dir).flatMap((f) =>
-    [...readFileSync(f, 'utf8').matchAll(re)].map((m) => `${relative(ROOT, f)}: ${m[0]}`),
-  );
+  return files(dir).flatMap((f) => {
+    const text = readFileSync(f, 'utf8');
+    const where = `${relative(ROOT, f)}: `;
+    if (dir === 'src/content/legal') return [...text.matchAll(ANY_BRACKET)].map((m) => where + m[0]);
+    if (dir === 'src/lib') {
+      return [...text.matchAll(STRING_LITERAL)].flatMap((lit) =>
+        [...lit[0].replace(INTERPOLATION, '').matchAll(GLOBAL)].map((m) => where + m[0]),
+      );
+    }
+    return [...text.matchAll(GLOBAL)].map((m) => where + m[0]);
+  });
 }
 
-test.each(['src/content/legal', 'src/components', 'src/pages', 'src/config'])(
+test.each(['src/content/legal', 'src/components', 'src/pages', 'src/config', 'src/lib'])(
   'no open placeholders in %s',
   (dir) => {
     const found = open(dir);
@@ -55,5 +67,21 @@ test('legal text does not promise a cookie banner or "Cookie settings" link the 
     offending,
     `These legal sentences mention a cookie banner or "Cookie settings" footer link, but the site has none.\n` +
       `Either add the banner and the footer link, or edit those sentences:\n  ${offending.join('\n  ')}\n`,
+  ).toEqual([]);
+});
+
+// v1 articles still claim case studies, fixed-price packages that no longer exist and workflows
+// "we build" (PRODUCT.md forbids invented proof and that phrase). Rewrite or unpublish them.
+const V1_CLAIMS = /case stud(?:y|ies)|we build|inbox desk|team answers|doc intake/gi;
+
+test('insights articles make no case-study, v1 package or "we build" claims', () => {
+  const found = files('src/content/insights').flatMap((f) =>
+    readFileSync(f, 'utf8')
+      .split('\n')
+      .flatMap((line, i) => [...line.matchAll(V1_CLAIMS)].map((m) => `${relative(ROOT, f)}:${i + 1}: "${m[0]}"`)),
+  );
+  expect(
+    found,
+    `Insights articles with v1 claims (case studies, Inbox Desk / Team Answers / Doc Intake, "we build"):\n  ${found.join('\n  ')}\n`,
   ).toEqual([]);
 });

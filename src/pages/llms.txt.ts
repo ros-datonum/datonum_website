@@ -1,12 +1,12 @@
 // /llms.txt — a plain-Markdown summary of the site for AI assistants (llmstxt.org format):
 // what Datonum does, the offer and prices, then one described link per page. Facts follow
 // PRODUCT.md; prices come from src/config/pricing.ts so the file cannot drift from the site.
+// Insights articles are left out until they are rewritten for v2 (docs/launch.md, section 1).
 import type { APIRoute } from 'astro';
 import { PRICES } from '../config/pricing.ts';
 import { SIZES, SIZE_COPY, formatPrice } from '../lib/quoteView.ts';
 import { routes } from '../lib/routes.ts';
 import { siteIdentity } from '../data/site.ts';
-import { getInsights, insightPath } from '../data/insights.ts';
 
 interface DescribedLink {
   label: string;
@@ -35,7 +35,7 @@ const legal: readonly DescribedLink[] = [
   { label: 'Data terms for inputs', href: '/data-terms', description: 'How the inputs used to test a fix are handled.' },
 ];
 
-export const GET: APIRoute = async ({ site }) => {
+export const GET: APIRoute = ({ site }) => {
   const section = (heading: string, links: readonly DescribedLink[]): string =>
     [
       `## ${heading}`,
@@ -45,12 +45,6 @@ export const GET: APIRoute = async ({ site }) => {
     ].join('\n');
 
   const sizes = SIZES.map((size) => `- ${size}: ${formatPrice(PRICES[size].USD, 'USD')} for ${SIZE_COPY[size].range} in one workflow.`);
-
-  const insights: DescribedLink[] = (await getInsights()).map((insight) => ({
-    label: insight.data.title,
-    href: insightPath(insight.id),
-    description: insight.data.description,
-  }));
 
   const body = [
     `# ${siteIdentity.name}`,
@@ -79,7 +73,6 @@ export const GET: APIRoute = async ({ site }) => {
     `Based in ${siteIdentity.city}, Spain. Contact: ${siteIdentity.contactEmail}`,
     '',
     section('Pages', pages),
-    ...(insights.length > 0 ? [section('Insights', insights)] : []),
     section('Legal', legal),
   ].join('\n');
 

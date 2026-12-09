@@ -51,6 +51,20 @@ test('robots.txt points at the sitemap and llms.txt states the prices', async ({
   expect(await (await request.get('/robots.txt')).text()).toContain('Sitemap: https://datonum.com/sitemap-index.xml');
   const llms = await (await request.get('/llms.txt')).text();
   for (const s of ['$199', '$690', '$1,690', 'n8n']) expect(llms).toContain(s);
+  // Insights stay out until they are rewritten for v2 (docs/launch.md).
+  expect(llms).not.toContain('/insights/');
+});
+
+test('the Worker redirects file sends every removed v1 path home with a 301', async ({ request }) => {
+  const rules = (await (await request.get('/_redirects')).text())
+    .split('\n')
+    .filter((l) => l && !l.startsWith('#'))
+    .map((l) => l.split(/\s+/));
+  const from = rules.map((r) => r[0]);
+  for (const p of ['/about', '/approach', '/ai-vs-automation', '/what-we-automate', '/contact', '/case-studies', '/case-studies/*', '/services', '/services/*', '/packages', '/packages/*', '/onboarding/*', '/service-terms']) {
+    expect(from).toContain(p);
+  }
+  expect(rules.every((r) => r[1] === '/' && r[2] === '301')).toBe(true);
 });
 
 test('insights articles link nowhere that no longer exists', async ({ page }) => {

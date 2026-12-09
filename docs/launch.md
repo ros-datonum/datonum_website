@@ -47,8 +47,30 @@ until it is replaced.
 **EUR and GBP prices** (not a guard failure today: both are unset, so the site shows USD only)
 - `src/config/pricing.ts`: fill in all three sizes for a currency to switch it on.
 
-Not checked by the guard, still open: `src/lib/quoteView.ts`, the L size scope
-"up to [n] connected workflows" (the guard does not scan `src/lib/`).
+**L size scope**
+- `src/lib/quoteView.ts`: "7–15 AI nodes · up to [n] connected workflows".
+
+**Insights articles: rewrite or unpublish (case-study, package and "we build" claims)**
+
+The eight articles in `src/content/insights/` are v1 writing. They cite case studies, sell
+fixed-price packages that no longer exist (Inbox Desk, Team Answers, Doc Intake) and talk about
+workflows "we build". PRODUCT.md allows none of that. The launch guard lists every line
+(test "insights articles make no case-study, v1 package or "we build" claims"):
+- `ai-document-processing.md`
+- `ai-knowledge-assistant.md`
+- `human-in-the-loop-ai.md`
+- `recruitment-job-intake-automation.md`
+- `shared-inbox-ai-triage.md`
+- `temp-agency-timesheet-automation.md`
+- `what-is-ai-workflow-automation.md`
+- `what-to-automate-with-ai.md`
+
+Links in them that pointed to removed v1 pages now go to `/`, but their link text still names
+the old pages. Until you decide, the articles stay out of `/llms.txt`. They are still built,
+listed at `/insights` and in the sitemap. Decide one of:
+- publish as they are (and accept the claims),
+- noindex them and drop them from the sitemap until they are rewritten, or
+- delete the files (an empty folder noindexes `/insights` and drops it from the sitemap by itself).
 
 ## 2. HubSpot
 
@@ -73,6 +95,12 @@ The site posts to the HubSpot Forms API from the browser (no tracking script, no
    - `PUBLIC_HUBSPOT_CUSTOM_FORM` (custom request form GUID)
 4. After the preview deploy, run one scan with your own email and send one custom request;
    check both contacts and their properties in HubSpot.
+
+**Who sends the full report.** The site says "the report comes to your inbox", but in plan 1
+nothing sends it automatically: a scan only creates or updates the HubSpot contact with the
+scan summary. You send the report by hand from HubSpot (from the contact's `scan_*`
+properties) until plan 3 adds the emails. Contacts with `scan_request = link` asked for the
+link to the scan by email instead.
 
 ## 3. Umami
 
@@ -104,14 +132,31 @@ Before the cutover, also decide:
 - **Short links.** `/go/*` redirects live in the VPS Caddy (`deploy/go-links.caddy`). After
   the switch, Caddy is no longer in the path and those links 404. Move them to a Worker rule
   or a `_redirects` file first.
-- **Old v1 URLs.** `/services`, `/packages`, `/case-studies/...`, `/about`, `/contact` and the
-  other v1 pages are gone and return 404. Add redirects if any of them still get traffic.
+- **Old v1 URLs.** `public/_redirects` sends the removed v1 pages (`/about`, `/approach`,
+  `/ai-vs-automation`, `/what-we-automate`, `/contact`, `/case-studies/*`, `/services/*`,
+  `/packages/*`, `/onboarding/*`, `/service-terms`) to `/` with a 301 on the Worker. nginx
+  ignores this file, so on the VPS those URLs return 404 until the cutover.
 - **Deployment marker and checks.** `deploy/verify-site.mjs` and the GitHub workflow check
   `/deployment.json`, which only the nginx image writes. Update CI when it moves to the Worker.
 
 ## 5. Until the cutover
 
-Pushing `main` still runs CI and deploys the nginx container to the VPS. Merging `site-v2`
-into `main` therefore puts v2 live on the Hetzner site straight away (served by nginx;
-`/api/geo` is missing there, so prices fall back to USD). Merge only when the launch guard
-passes, or keep `site-v2` unmerged until the Worker cutover.
+Pushing `main` still runs CI and deploys the nginx container to the VPS
+(`deploy/github-deploy.sh`). Merging `site-v2` into `main` therefore puts v2 live on the
+Hetzner site straight away, served by nginx. From that moment:
+- `/api/geo` is missing there, so prices fall back to USD;
+- the old v1 URLs return 404 (`_redirects` works only on the Worker);
+- lead capture depends on the VPS `.env`, see below.
+
+**Before merging, update the production `.env` on the VPS.** The deploy builds from the `.env`
+already on the server, and the Dockerfile bakes it into the pages. That file still has the v1
+names (see `deploy/README.md`, also v1). Without the new names every scan email and custom
+request fails.
+1. Add `PUBLIC_HUBSPOT_SCAN_FORM` and `PUBLIC_HUBSPOT_CUSTOM_FORM` (keep `PUBLIC_HUBSPOT_PORTAL_ID`).
+2. Set `PUBLIC_UMAMI_SRC=https://umami.datonum.com/script.js`, `PUBLIC_UMAMI_WEBSITE_ID` and
+   `PUBLIC_UMAMI_DOMAINS=datonum.com`.
+3. Remove the v1 ones: `PUBLIC_HUBSPOT_FORM_GUID`, `PUBLIC_HUBSPOT_REGION`,
+   `PUBLIC_UMAMI_RECORDER_SRC`, `PUBLIC_LINKEDIN_PARTNER_ID`.
+
+Merge only when the launch guard passes and the VPS `.env` is updated, or keep `site-v2`
+unmerged until the Worker cutover.
