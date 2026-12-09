@@ -32,17 +32,25 @@ function canonical(v: unknown): string {
 }
 
 /**
- * Duplicate key of one workflow: its n8n `id`, else a hash of the sanitized content (nodes as
- * name, type and parameters, in name order, plus connections). Two exports that differ only in
- * a secret or a webhook path get the same key; two different workflows with the same nodes do not.
+ * Duplicate key of one workflow: a hash of the sanitized content (nodes as name, type and
+ * parameters, in name order, plus connections), prefixed with the n8n `id` when there is one
+ * (`id:hash`). Two exports that differ only in a secret or a webhook path get the same key; two
+ * different workflows with the same nodes do not. An edited re-export keeps its id but gets a new
+ * hash, so the scan can replace the earlier result instead of calling it a duplicate.
  */
 export function workflowKey(wf: N8nWorkflow): string {
-  if (typeof wf.id === 'string' && wf.id) return wf.id;
   const clean = sanitizeWorkflow(wf);
   const nodes = clean.nodes
     .map((n) => ({ name: n.name, type: n.type, parameters: n.parameters ?? {} }))
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  return 'h' + fnv1a(canonical({ nodes, connections: clean.connections ?? {} }));
+  const hash = fnv1a(canonical({ nodes, connections: clean.connections ?? {} }));
+  return typeof wf.id === 'string' && wf.id ? `${wf.id}:${hash}` : 'h' + hash;
+}
+
+/** The n8n id part of a workflow key, or null for a key without an id. */
+export function keyId(key: string): string | null {
+  const i = key.lastIndexOf(':');
+  return i > 0 ? key.slice(0, i) : null;
 }
 
 export function parseWorkflowFiles(files: { name: string; text: string; bytes: number }[]): ParsedFile[] {
@@ -135,7 +143,7 @@ function clean(v: unknown): unknown {
         continue;
       }
       if (secretEntry && k === 'value') continue;
-      if (k === 'model' || k === 'modelId') { out[k] = cleanModel(x); continue; }
+      if (k === 'model' || k === 'modelId' || k === 'modelName') { out[k] = cleanModel(x); continue; }
       if ((k === 'jsonBody' || k === 'body') && typeof x === 'string') {
         const m = MODEL_PAIR.exec(x);
         if (m) out[k] = `{"model":"${redactString(m[1], true)}"}`;

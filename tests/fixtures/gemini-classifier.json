@@ -1,0 +1,44 @@
+{
+  "id": "Xk3dLq9PzR2mT8vA",
+  "name": "Ticket router",
+  "nodes": [
+    {
+      "id": "1b0c9a52-2f4e-4c2b-9d6e-1a1f0b6c7d01",
+      "name": "Every hour",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 0],
+      "parameters": { "rule": { "interval": [{ "field": "hours", "hoursInterval": 1 }] } }
+    },
+    {
+      "id": "1b0c9a52-2f4e-4c2b-9d6e-1a1f0b6c7d02",
+      "name": "Classify ticket",
+      "type": "@n8n/n8n-nodes-langchain.textClassifier",
+      "typeVersion": 1,
+      "position": [240, 0],
+      "parameters": {
+        "inputText": "={{ $json.body }}",
+        "categories": {
+          "categories": [
+            { "category": "billing", "description": "Invoices, refunds, payment problems" },
+            { "category": "bug", "description": "Something in the product is broken" },
+            { "category": "other", "description": "Anything else" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "1b0c9a52-2f4e-4c2b-9d6e-1a1f0b6c7d03",
+      "name": "Gemini",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [240, 200],
+      "parameters": { "modelName": "models/gemini-2.5-pro", "options": {} },
+      "credentials": { "googlePalmApi": { "id": "c1", "name": "Google Gemini account" } }
+    }
+  ],
+  "connections": {
+    "Every hour": { "main": [[{ "node": "Classify ticket", "type": "main", "index": 0 }]] },
+    "Gemini": { "ai_languageModel": [[{ "node": "Classify ticket", "type": "ai_languageModel", "index": 0 }]] }
+  }
+}

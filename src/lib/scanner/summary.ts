@@ -17,7 +17,7 @@ export function quote(results: Entry[], currency: Currency): Quote {
   const priced = lines.filter((l) => l.price !== null);
   const subtotal = priced.reduce((s, l) => s + (l.price as number), 0);
   const discountPct = DISCOUNTS.reduce((p, d) => (priced.length >= d.from ? d.pct : p), 0);
-  const total = Math.round(subtotal * (1 - discountPct / 100));
+  const total = Math.round((subtotal * (100 - discountPct)) / 100);
   return { lines, subtotal, discountPct, total, custom: lines.some((l) => l.size === 'custom' && l.hotspots > 0) };
 }
 

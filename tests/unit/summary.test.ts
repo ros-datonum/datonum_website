@@ -47,3 +47,8 @@ test('lead summary shape', () => {
   const s = leadSummary([r('M', 1), r(null, 0)]);
   expect(s).toEqual({ workflows: 2, aiNodes: 1, sizes: 'M,none', rules: 'large-model' });
 });
+test('the discount is rounded in whole-number arithmetic (half up)', () => {
+  // 5 × M = 3450; 15% off is 2932.5, rounded to 2933.
+  const q = quote([r('M', 1), r('M', 1), r('M', 1), r('M', 1), r('M', 1)], 'USD');
+  expect(q.subtotal).toBe(3450); expect(q.total).toBe(2933);
+});

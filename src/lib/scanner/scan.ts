@@ -68,7 +68,11 @@ export const LLM_HOST = /(api\.openai\.com|api\.anthropic\.com|openrouter\.ai|ge
 const isHttpLlm = (n: N8nNode) => n.type === 'n8n-nodes-base.httpRequest' && LLM_HOST.test(String(n.parameters?.url || ''));
 const isRoot = (n: N8nNode) => (n.type.startsWith(LC) && AI_ROOT.includes(short(n.type))) || DIRECT_BASE.includes(n.type) || isHttpLlm(n);
 const text = (v: any): string => typeof v === 'string' ? v : (v && typeof v === 'object') ? Object.values(v).map(text).join('\n') : '';
-const modelName = (n: N8nNode): string => { const m = n.parameters?.model ?? n.parameters?.modelId; return typeof m === 'string' ? m : (m?.value ?? m?.cachedResultName ?? ''); };
+// `model` (OpenAI, Anthropic, ...), `modelId` (resource locator on newer nodes), `modelName` (Google Gemini / Vertex chat models).
+const modelName = (n: N8nNode): string => {
+  const m = n.parameters?.model ?? n.parameters?.modelId ?? n.parameters?.modelName;
+  return typeof m === 'string' ? m : (m?.value ?? m?.cachedResultName ?? '');
+};
 
 function graph(wf: N8nWorkflow) {
   const byName = Object.fromEntries(wf.nodes.map(n => [n.name, n]));

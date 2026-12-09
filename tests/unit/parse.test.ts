@@ -1,5 +1,5 @@
-import { parseWorkflowFiles, sanitizeWorkflow, MAX_FILE_BYTES } from '../../src/lib/scanner/parse';
-import { file, parse } from './helpers';
+import { parseWorkflowFiles, sanitizeWorkflow, workflowKey, keyId, MAX_FILE_BYTES } from '../../src/lib/scanner/parse';
+import { file, load, parse } from './helpers';
 import { scanWorkflow } from '../../src/lib/scanner/scan';
 
 test('CLI array export gives several workflows', () => expect(parse('cli-export-array').workflows.length).toBe(3));
@@ -48,9 +48,33 @@ test('sanitize copies connections with only node, type and index', () => {
   expect(s.connections).not.toBe(raw.connections);
   expect(s.connections!.A).not.toBe(raw.connections.A);
 });
-test('workflow id is the key when present', () => {
+test('the key is the workflow id plus a content hash when an id is present', () => {
   const t = JSON.stringify({ id: 'wf-42', nodes: [], connections: {} });
-  expect((parseWorkflowFiles([{ name: 'a.json', text: t, bytes: t.length }])[0] as any).key).toBe('wf-42');
+  const key = (parseWorkflowFiles([{ name: 'a.json', text: t, bytes: t.length }])[0] as any).key;
+  expect(key).toMatch(/^wf-42:[0-9a-f]{8}$/);
+  expect(keyId(key)).toBe('wf-42');
+  const noId = JSON.stringify({ nodes: [], connections: {} });
+  expect(keyId((parseWorkflowFiles([{ name: 'b.json', text: noId, bytes: noId.length }])[0] as any).key)).toBeNull();
+});
+test('an edited re-export keeps its id but gets a new key; a secret-only change does not', () => {
+  const wf = load('gemini-classifier');
+  const edited = structuredClone(wf);
+  edited.nodes[2].parameters!.modelName = 'models/gemini-2.5-flash-lite';
+  const secret = structuredClone(wf);
+  (secret.nodes[1].parameters as any).apiKey = 'sk-live-aaaaaaaaaaaaaaaa';
+  const [a, b, c] = [wf, edited, secret].map(workflowKey);
+  expect(a).toMatch(/^Xk3dLq9PzR2mT8vA:/);
+  expect(keyId(b)).toBe(keyId(a));
+  expect(b).not.toBe(a);
+  expect(c).toBe(a);
+});
+test('sanitize keeps a Gemini modelName whole (string and resource locator)', () => {
+  const rl = { __rl: true, mode: 'list', value: 'models/gemini-2.5-pro-preview-06-05', cachedResultName: 'models/gemini-2.5-pro-preview-06-05' };
+  const wf = { nodes: [{ name: 'G', type: '@n8n/n8n-nodes-langchain.lmChatGoogleGemini', parameters: { modelName: rl } },
+    { name: 'V', type: '@n8n/n8n-nodes-langchain.lmChatGoogleVertex', parameters: { modelName: 'gemini-2.5-pro' } }] } as any;
+  const s = sanitizeWorkflow(wf);
+  expect(s.nodes[0].parameters!.modelName).toEqual(rl);
+  expect(s.nodes[1].parameters!.modelName).toBe('gemini-2.5-pro');
 });
 test('sanitize strips secrets', () => {
   const s = JSON.stringify(sanitizeWorkflow(parse('with-secrets').workflows[0]));
