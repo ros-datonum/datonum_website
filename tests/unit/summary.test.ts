@@ -1,0 +1,36 @@
+import { quote, leadSummary } from '../../src/lib/scanner/summary';
+import { scanWorkflow } from '../../src/lib/scanner/scan';
+import type { ScanResult, Size } from '../../src/lib/scanner/scan';
+import { load } from './helpers';
+
+const r = (size: Size | null, hotspots: number) => ({
+  name: 'w.json',
+  result: {
+    aiRootNodes: size ? 1 : 0, sizePoints: 0, size, roots: [], notes: [],
+    hotspots: Array.from({ length: hotspots }, () => ({ rule: 'large-model', node: 'n', effect: 'high', found: '', fix: '' })),
+  } as ScanResult,
+});
+
+test('three workflows get 10% off', () => {
+  const q = quote([r('M', 4), r('M', 4), r('S', 1)], 'USD');
+  expect(q.subtotal).toBe(1579); expect(q.discountPct).toBe(10); expect(q.total).toBe(1421);
+});
+test('five priced workflows get 15% off', () => {
+  const q = quote([r('S', 1), r('S', 1), r('S', 1), r('S', 1), r('S', 1)], 'USD');
+  expect(q.discountPct).toBe(15); expect(q.total).toBe(846);
+});
+test('no AI nodes is free and not priced', () => expect(quote([r(null, 0)], 'USD').lines[0].price).toBeNull());
+test('custom size flips the quote to custom', () => expect(quote([r('custom', 3)], 'USD').custom).toBe(true));
+test('EUR without prices returns null totals', () => expect(quote([r('S', 1)], 'EUR').lines[0].price).toBeNull());
+test('unpriced lines do not count toward the discount', () => {
+  const q = quote([r('S', 1), r('S', 1), r(null, 0)], 'USD');
+  expect(q.discountPct).toBe(0); expect(q.total).toBe(398);
+});
+test('lead summary carries no node names or prompts', () => {
+  const s = JSON.stringify(leadSummary([{ name: 'support-inbox.json', result: scanWorkflow(load('demo-1-before')) }]));
+  expect(s).not.toMatch(/Triage agent|Northwind|lookup_customer|support-inbox/);
+});
+test('lead summary shape', () => {
+  const s = leadSummary([r('M', 1), r(null, 0)]);
+  expect(s).toEqual({ workflows: 2, aiNodes: 1, sizes: 'M,none', rules: 'large-model' });
+});
