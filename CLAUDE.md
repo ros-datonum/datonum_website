@@ -13,9 +13,12 @@ copy or UI.
 - Cloudflare Worker with static assets (`wrangler.jsonc`, `worker/index.ts`). The Worker only
   answers `/api/geo` (the visitor's country); everything else is a static asset, and unknown
   paths get `404.html`. `npm run deploy:preview` builds and deploys to `*.workers.dev`.
-- Until the DNS cutover, CI still builds the nginx container (`Dockerfile`, `nginx.conf`,
-  `.github/`, `deploy/`) and pushing `main` deploys it to the VPS. Do not edit those files
-  as part of site work. `deploy/verify-site.mjs` checks the live routes after a deploy.
+- The primary deploy is the nginx container on the VPS (`Dockerfile`, `nginx.conf`,
+  `docker-compose.yml`, `.github/`, `deploy/`), behind the shared Caddy and Cloudflare: pushing
+  `main` deploys it. It must have every feature: `nginx.conf` answers `/api/geo` from the
+  `CF-IPCountry` header and 301s the removed v1 URLs (same list as `public/_redirects`). Do not
+  edit `.github/` or the Dockerfile as part of site work. `deploy/verify-site.mjs` checks the
+  live routes after a deploy.
 - Launch and cutover steps: `docs/launch.md`.
 
 ## Design tokens

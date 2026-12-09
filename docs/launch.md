@@ -145,10 +145,11 @@ Before the cutover, also decide:
 - **Short links.** `/go/*` redirects live in the VPS Caddy (`deploy/go-links.caddy`). After
   the switch, Caddy is no longer in the path and those links 404. Move them to a Worker rule
   or a `_redirects` file first.
-- **Old v1 URLs.** `public/_redirects` sends the removed v1 pages (`/about`, `/approach`,
-  `/ai-vs-automation`, `/what-we-automate`, `/contact`, `/case-studies/*`, `/services/*`,
-  `/packages/*`, `/onboarding/*`, `/service-terms`) to `/` with a 301 on the Worker. nginx
-  ignores this file, so on the VPS those URLs return 404 until the cutover.
+- **Old v1 URLs.** The removed v1 pages (`/about`, `/approach`, `/ai-vs-automation`,
+  `/what-we-automate`, `/contact`, `/case-studies/*`, `/services/*`, `/packages/*`,
+  `/onboarding/*`, `/service-terms`) and the eight unpublished v1 articles go to `/` with a 301,
+  from `public/_redirects` on the Worker and from the same list in `nginx.conf` on the VPS.
+  Keep the two lists in step.
 - **Deployment marker and checks.** `deploy/verify-site.mjs` and the GitHub workflow check
   `/deployment.json`, which only the nginx image writes. Update CI when it moves to the Worker.
 
@@ -156,10 +157,10 @@ Before the cutover, also decide:
 
 Pushing `main` still runs CI and deploys the nginx container to the VPS
 (`deploy/github-deploy.sh`). Merging `site-v2` into `main` therefore puts v2 live on the
-Hetzner site straight away, served by nginx. From that moment:
-- `/api/geo` is missing there, so prices fall back to USD;
-- the old v1 URLs return 404 (`_redirects` works only on the Worker);
-- lead capture depends on the VPS `.env`, see below.
+Hetzner site straight away, served by nginx. nginx has every feature the Worker has:
+`/api/geo` answers from Cloudflare's `CF-IPCountry` header (passed through Caddy; `XX` when it
+is missing), and the old v1 URLs 301 to `/`. Lead capture and the trackers depend on the VPS
+`.env`, see below.
 
 **Before merging, update the production `.env` on the VPS.** The deploy builds from the `.env`
 already on the server, and the Dockerfile bakes it into the pages. That file still has the v1
