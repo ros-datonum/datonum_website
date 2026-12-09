@@ -1,0 +1,44 @@
+---
+// Design-system v2 document shell: navy/teal/brass tokens, light/dark themes.
+// No analytics, HubSpot, LinkedIn or consent scripts here (Plan 1 sets no marketing cookies).
+import '../styles/tokens.css';
+import '../styles/base.css';
+import { toRoutePath } from '../data/navigation.ts';
+import { siteIdentity } from '../data/site.ts';
+
+interface Props {
+  title: string;
+  description?: string;
+}
+
+const { title, description } = Astro.props;
+const canonical = new URL(toRoutePath(Astro.url.pathname), Astro.site).href;
+---
+
+<!doctype html>
+<html lang={siteIdentity.language} class="t-dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <script is:inline>
+      (function () {
+        var t = null;
+        try {
+          t = localStorage.getItem('theme');
+        } catch (e) {}
+        if (t !== 'light' && t !== 'dark') {
+          t = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+        }
+        var c = document.documentElement.classList;
+        c.remove('t-dark', 't-light');
+        c.add('t-' + t);
+      })();
+    </script>
+    <link rel="canonical" href={canonical} />
+    <title>{title}</title>
+    {description && <meta name="description" content={description} />}
+  </head>
+  <body>
+    <slot />
+  </body>
+</html>

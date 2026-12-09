@@ -1,0 +1,36 @@
+/* Shared rules lifted from the design boards (Concept-6-Combined). Colours via tokens only. */
+*,*::before,*::after{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--tx);font-family:var(--font-sans);font-size:16px;line-height:1.6;-webkit-font-smoothing:antialiased}
+::selection{background:var(--ac);color:var(--acT)}
+a{color:var(--acx);text-underline-offset:4px}
+img,svg{max-width:100%}
+h1,h2,h3{text-wrap:balance;margin:0}
+
+.wrap{max-width:1200px;margin:0 auto;padding-left:var(--sp-xl);padding-right:var(--sp-xl)}
+@media (max-width:640px){.wrap{padding-left:20px;padding-right:20px}}
+.mono{font-family:var(--font-mono);font-variant-numeric:tabular-nums}
+.disp{font-weight:300;letter-spacing:-.03em}
+.disp b{font-weight:500}
+.sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+
+/* type scale (DESIGN.md) */
+.t-display{font-size:66px;font-weight:300;line-height:1.04;letter-spacing:-.03em}
+.t-h2{font-size:48px;font-weight:300;line-height:1.08;letter-spacing:-.03em}
+.t-h3{font-size:19px;font-weight:600;line-height:1.3}
+.t-small{font-size:13.5px;line-height:1.5}
+.t-figure{font-family:var(--font-mono);font-size:15px;line-height:1.4;font-variant-numeric:tabular-nums}
+@media (max-width:640px){.t-display{font-size:40px}.t-h2{font-size:32px}}
+
+/* buttons */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:var(--sp-xs);min-height:44px;border-radius:var(--r-md);padding:0 18px;font:600 15px var(--font-sans);text-decoration:none;cursor:pointer;border:0;white-space:nowrap;transition:transform .2s var(--ease-out),box-shadow .2s ease-out}
+.btn:hover{transform:translateY(-1px)}
+.btn:focus-visible,button:focus-visible,a:focus-visible{outline:2px solid var(--acx);outline-offset:3px}
+.bp{color:var(--acT);background:var(--ac);box-shadow:var(--hi),var(--bpSh)}
+.btnq{color:var(--tx);background:var(--sf);box-shadow:var(--e1)}
+.bs{color:var(--tx);background:var(--sf2);box-shadow:var(--e1)}
+.card{border-radius:var(--r-lg);background:var(--sf);box-shadow:var(--e2)}
+.lnk{color:var(--acx);text-decoration:none;font-weight:600}
+.lnk:hover{text-decoration:underline}
+
+@media (prefers-reduced-motion:reduce){.btn{transition:none}.btn:hover{transform:none}}
