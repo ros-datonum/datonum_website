@@ -1,0 +1,4 @@
+{
+  "name": "Truncated",
+  "nodes": [
+    { "name": "Start", "type": "n8n-nodes-base.manualTrigger", "param
