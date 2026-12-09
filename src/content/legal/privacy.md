@@ -2,7 +2,7 @@
 
 Last updated: [date]. The controller of your personal data is Rostyslav Bachyk (Datonum), Avenida Fabraquer 3, 17J, 03560 El Campello (Alicante), Spain, legal@datonum.com.
 
-### What we collect and why
+## What we collect and why
 
 | Data | When | Why | Legal basis (GDPR art. 6) |
 | --- | --- | --- | --- |
@@ -18,7 +18,7 @@ Last updated: [date]. The controller of your personal data is Rostyslav Bachyk (
 
 We never see your card number: Stripe handles payments.
 
-### Who processes data for us
+## Who processes data for us
 
 | Provider | Purpose | Location |
 | --- | --- | --- |
@@ -32,7 +32,7 @@ We never see your card number: Stripe handles payments.
 
 Transfers outside the EU rely on the EU–US Data Privacy Framework or the European Commission's standard contractual clauses.
 
-### How long we keep it
+## How long we keep it
 
 - Account data: while your account is active, and deleted 12 months after your last sign-in.
 - Scans and reports: until you delete them or your account.
@@ -41,14 +41,14 @@ Transfers outside the EU rely on the EU–US Data Privacy Framework or the Europ
 - Invoices and payment records: 6 years, as Spanish commercial law requires.
 - Messages: 2 years.
 
-### Automated decisions
+## Automated decisions
 
 The scan sets a workflow's size, and so its price, automatically from the number of AI nodes. This affects the price offered to a business, not your legal rights as a person. You can ask for a custom quote instead.
 
-### Your rights
+## Your rights
 
 You can ask to see, correct, delete or export your data, to restrict or object to its use, and to withdraw consent at any time. Write to legal@datonum.com; we answer within one month. You can also complain to the Spanish data protection authority (AEPD, aepd.es), or to the ICO if you are in the UK.
 
-### Changes
+## Changes
 
 We will post changes here and email account holders about important ones.

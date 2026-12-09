@@ -13,17 +13,18 @@ export async function getStaticPaths() {
 
 const { entry } = Astro.props;
 const { Content } = await render(entry);
-const titles: Record<string, string> = {
-  legal: 'Legal notice',
-  terms: 'Terms of Service',
-  privacy: 'Privacy Policy',
-  dpa: 'Data Processing Agreement',
-  'data-terms': 'Data terms for inputs',
-  cookies: 'Cookies',
+const pages: Record<string, { title: string; description: string }> = {
+  legal: { title: 'Legal notice', description: 'Who runs datonum.com: the business owner, address, tax ID and contact, as Spanish law (LSSI) requires.' },
+  terms: { title: 'Terms of Service', description: 'The terms for the free n8n scan, the client account and fixed-price workflow fixes on datonum.com.' },
+  privacy: { title: 'Privacy Policy', description: 'What personal data Datonum collects, why, who receives it, how long we keep it and your rights.' },
+  dpa: { title: 'Data Processing Agreement', description: 'How Datonum processes personal data on your behalf while fixing your n8n workflows, under the GDPR and UK GDPR.' },
+  'data-terms': { title: 'Data terms for inputs', description: 'What you confirm when you send past inputs to test a fix: what we need, what to remove first and what we do with it.' },
+  cookies: { title: 'Cookies', description: 'Which cookies and local storage datonum.com uses, what each one does and how long it is kept.' },
 };
+const page = pages[entry.id] ?? { title: entry.id, description: `Datonum · ${entry.id}` };
 ---
 
-<Base title={`Datonum · ${titles[entry.id] ?? entry.id}`}>
+<Base title={`Datonum · ${page.title}`} description={page.description}>
   <Header base="/" />
   <main class="page">
     <article class="wrap prose">
@@ -32,6 +33,10 @@ const titles: Record<string, string> = {
   </main>
   <Footer />
 </Base>
+
+<script>
+  import '../islands/ScrollableTables';
+</script>
 
 <style is:global>
   .prose {
@@ -47,7 +52,7 @@ const titles: Record<string, string> = {
     letter-spacing: -0.03em;
     margin-bottom: var(--sp-md);
   }
-  .prose h3 {
+  .prose h2 {
     font-size: 19px;
     font-weight: 600;
     line-height: 1.3;

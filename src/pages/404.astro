@@ -1,0 +1,42 @@
+---
+// Not-found page. The Worker serves it for unknown paths (wrangler.jsonc not_found_handling),
+// and nginx serves the built /404.html until the cutover. Kept out of search results.
+import Base from '../layouts/Base.astro';
+import Header from '../components/v2/Header.astro';
+import Footer from '../components/v2/Footer.astro';
+---
+
+<Base
+  title="Datonum · Page not found"
+  description="We couldn't find that page. Go to the Datonum home page or run a free n8n cost scan."
+  noindex
+>
+  <Header base="/" />
+  <main class="page">
+    <div class="wrap inner">
+      <p class="mono code">404</p>
+      <h1 class="disp">We couldn’t find <b>that page.</b></h1>
+      <p class="lead">The address may be mistyped, or the page has moved.</p>
+      <div class="actions">
+        <a href="/#scan" class="btn bp">Get a free scan</a>
+        <a href="/" class="btn btnq">Go to the home page</a>
+      </div>
+    </div>
+  </main>
+  <Footer />
+</Base>
+
+<style>
+  .page { background: var(--bg2); border-bottom: 1px solid var(--line); }
+  .inner { padding-top: var(--sp-section); padding-bottom: var(--sp-section); display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-md); }
+  .code { margin: 0; font-size: 15px; color: var(--tx3); }
+  h1 { font-size: 48px; line-height: 1.08; }
+  .lead { margin: 0; font-size: 17px; line-height: 1.6; color: var(--tx2); }
+  .actions { display: flex; flex-wrap: wrap; gap: var(--sp-sm); margin-top: var(--sp-xs); }
+  .actions .btn { min-height: 50px; padding: 0 22px; }
+  @media (max-width: 640px) {
+    .inner { padding-top: 64px; padding-bottom: 72px; }
+    h1 { font-size: 34px; }
+    .actions { flex-direction: column; align-self: stretch; }
+  }
+</style>

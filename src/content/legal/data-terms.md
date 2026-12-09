@@ -2,11 +2,11 @@
 
 This is what you confirm when you tick the box before sending past inputs.
 
-### What we need
+## What we need
 
 10–20 past inputs per workflow: the messages, records or payloads the workflow received. We use them only to check that the fixed copy gives the same results as the original.
 
-### What to remove first
+## What to remove first
 
 Before sending, remove or replace with made-up values:
 
@@ -17,11 +17,11 @@ Before sending, remove or replace with made-up values:
 
 Keep the shape of the data: field names, lengths and the kind of content. That is what the test needs.
 
-### What you confirm
+## What you confirm
 
 By ticking the box, you confirm that the inputs contain no personal or sensitive data, or that you have removed or anonymised it, and that you have the right to share them with us for this purpose. You are responsible for what you send.
 
-### What we do
+## What we do
 
 - We flag uploads that look like they contain email addresses or phone numbers, so you can fix them before sending. This check can miss things and does not replace your review.
 - If we find personal data anyway, we stop using that input, delete it and tell you.

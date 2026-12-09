@@ -10,11 +10,13 @@ import Safety from '../components/v2/Safety.astro';
 import Faq from '../components/v2/Faq.astro';
 import Close from '../components/v2/Close.astro';
 import Footer from '../components/v2/Footer.astro';
+import { serviceSchema } from '../data/structuredData.ts';
 ---
 
 <Base
   title="Datonum · Free n8n cost scan and fixed-price workflow fixes"
   description="Drop an n8n workflow export and see which nodes drive your model costs. Then get a tested fix at a fixed price."
+  structuredData={[serviceSchema(Astro.site)]}
 >
   <Header />
   <main>

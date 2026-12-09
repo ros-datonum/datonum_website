@@ -2,19 +2,19 @@
 
 Last updated: [date]. These terms apply to the free scan, the client account and fixed-price workflow fixes on datonum.com. You accept them when you tick the box before payment.
 
-### 1. Who we are and who we work with
+## 1. Who we are and who we work with
 
 Datonum is run by Rostyslav Bachyk, self-employed, at the address in the Legal notice. We sell to businesses only. By ordering, you confirm you act for a business, not as a consumer.
 
-### 2. The free scan
+## 2. The free scan
 
 The scan reads an n8n workflow export in your browser and looks for six patterns that raise model cost. It is informational. It can miss things, and it does not judge whether your workflow is correct. Using the scan does not create a contract for any paid work.
 
-### 3. Your account
+## 3. Your account
 
 You sign in with a one-time code sent to your email, or with Google or Microsoft. You are responsible for access to that email and for what is done in your account.
 
-### 4. What a fix includes
+## 4. What a fix includes
 
 For each workflow you order, we:
 
@@ -25,25 +25,25 @@ For each workflow you order, we:
 
 A fix does not include new features, changes to business logic, other platforms (Make, Zapier), hosting your workflows, or holding your production credentials.
 
-### 5. Size and price
+## 5. Size and price
 
 The scan sets each workflow's size (S, M or L) from the number of AI nodes, and the size sets the price shown before payment. Larger jobs get a written custom quote. Prices exclude VAT.
 
-### 6. Payment, VAT and invoices
+## 6. Payment, VAT and invoices
 
 You pay the full price upfront by card through Stripe. We issue an invoice for each payment. VAT is charged under Spanish and EU rules: EU businesses with a valid VAT number are invoiced under reverse charge, and businesses outside the EU are invoiced without Spanish VAT. [Confirm with your gestor.]
 
-### 7. Your inputs and timing
+## 7. Your inputs and timing
 
 Work starts when we have your past inputs. Delivery takes [n] working days for S, [n] for M and [n] for L from that day. If we get no inputs within 60 days of payment, we close the order and refund it in full. [Proposal: confirm.]
 
 You must remove personal and sensitive data from inputs before sending them, as set out in the Data terms.
 
-### 8. Delivery and corrections
+## 8. Delivery and corrections
 
 An order is delivered when the fixed files are available in your account. You import the workflow into your n8n and add your credentials. If, within 14 days of delivery, the fixed workflow gives different results from the original on the inputs we tested, we correct it at no charge.
 
-### 9. 90-day payback guarantee
+## 9. 90-day payback guarantee
 
 If a fix does not save its price within 90 days of going live, we refund the price of that fix. These conditions apply:
 
@@ -55,23 +55,23 @@ If a fix does not save its price within 90 days of going live, we refund the pri
 
 How we measure the saving: cost per run in the 7 days before go-live, minus cost per run in each week after, multiplied by the runs in that week, added up over the 90 days. Using cost per run keeps the result fair when your volume goes up or down. You keep the fixed workflow after a refund. [Confirm the method and the threshold.]
 
-### 10. Cancelling
+## 10. Cancelling
 
 You can cancel an order until you send your inputs and get a full refund. After that, refunds are only given under section 8 or the guarantee in section 9.
 
-### 11. Ownership
+## 11. Ownership
 
 The fixed workflow and report belong to you once the order is paid. We keep our general methods and know-how, and may reuse them for other clients, but never your workflow, data or prompts.
 
-### 12. Confidentiality and data
+## 12. Confidentiality and data
 
 We keep your workflows, inputs and business information confidential and use them only to do the work you ordered. Personal data we process for you is covered by the Data Processing Agreement, which is part of these terms.
 
-### 13. Liability
+## 13. Liability
 
 You are responsible for testing the fixed workflow in your own environment before relying on it, and for keeping backups. Our total liability for an order is limited to the price you paid for it. We are not liable for indirect losses, such as lost profit, lost data or business interruption. Nothing here limits liability that cannot be limited by law.
 
-### 14. Changes and law
+## 14. Changes and law
 
 We may update these terms; the version you accepted applies to your order. Spanish law applies, and the courts of Alicante, Spain, have jurisdiction.
 

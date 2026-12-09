@@ -11,7 +11,7 @@ export async function verifySite({origin='https://datonum.com',commit,fetcher=fe
       const response=await fetcher(`${base.origin}/deployment.json`,{redirect:'error',signal:AbortSignal.timeout(15000)});
       if(!response.ok)throw new Error(`Deployment marker HTTP ${response.status}`);
       const marker=await response.json();if(marker.commit!==commit)throw new Error('Public deployment marker does not match this commit');
-      for(const route of ['/','/services','/insights','/robots.txt','/sitemap-index.xml','/BingSiteAuth.xml']){
+      for(const route of ['/','/custom','/insights','/terms','/robots.txt','/sitemap-index.xml','/BingSiteAuth.xml']){
         const page=await fetcher(`${base.origin}${route}`,{redirect:'error',signal:AbortSignal.timeout(15000)});
         if(page.status!==200)throw new Error(`${route}: HTTP ${page.status}`);
         const body=await page.text();
