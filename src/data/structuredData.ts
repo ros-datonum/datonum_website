@@ -2,7 +2,7 @@
 // Base.astro, which renders them in <head>. `site` is Astro.site, so every URL is absolute
 // and follows the configured origin.
 import { PRICES } from '../config/pricing.ts';
-import { SIZES, SIZE_COPY } from '../lib/quoteView.ts';
+import { SIZES, SIZE_COPY, availableCurrencies } from '../lib/quoteView.ts';
 import { routes } from '../lib/routes.ts';
 import { siteIdentity, founder, socialProfiles, shareImage, logoPath } from './site.ts';
 
@@ -64,7 +64,8 @@ export function webSiteSchema(site: SiteOrigin): StructuredDataNode {
 }
 
 // The one thing Datonum sells: a tested fix of one n8n workflow, priced by its size.
-// One Offer per size, USD only (EUR and GBP are unset; see src/config/pricing.ts).
+// One Offer per size and currency (USD, EUR, GBP: every currency whose prices are all set in
+// src/config/pricing.ts).
 export function serviceSchema(site: SiteOrigin): StructuredDataNode {
   const url = absoluteUrl(site, routes.home);
   return {
@@ -77,20 +78,22 @@ export function serviceSchema(site: SiteOrigin): StructuredDataNode {
       'We find the n8n workflow nodes that drive your AI bill, fix a copy of the workflow, test it on 10–20 of your past inputs and compare a week of cost before and after on your invoice.',
     url,
     provider: organizationReference(site),
-    offers: SIZES.map((size) => ({
-      '@type': 'Offer',
-      name: `Size ${size}`,
-      description: `${SIZE_COPY[size].range} in one workflow. One-time price, excluding VAT.`,
-      url,
-      price: PRICES[size].USD,
-      priceCurrency: 'USD',
-      priceSpecification: {
-        '@type': 'PriceSpecification',
-        price: PRICES[size].USD,
-        priceCurrency: 'USD',
-        valueAddedTaxIncluded: false,
-      },
-    })),
+    offers: SIZES.flatMap((size) =>
+      availableCurrencies().map((currency) => ({
+        '@type': 'Offer',
+        name: `Size ${size}`,
+        description: `${SIZE_COPY[size].range} in one workflow. Delivery in ${SIZE_COPY[size].delivery}. One-time price, excluding VAT.`,
+        url,
+        price: PRICES[size][currency],
+        priceCurrency: currency,
+        priceSpecification: {
+          '@type': 'PriceSpecification',
+          price: PRICES[size][currency],
+          priceCurrency: currency,
+          valueAddedTaxIncluded: false,
+        },
+      })),
+    ),
   };
 }
 

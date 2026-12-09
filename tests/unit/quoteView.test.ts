@@ -1,18 +1,51 @@
-import { availableCurrencies, pickCurrency, formatPrice } from '../../src/lib/quoteView';
+import { DELIVERY_LINE, GUARANTEE, SIZE_COPY, availableCurrencies, pickCurrency, formatPrice, hasGuarantee } from '../../src/lib/quoteView';
+import { PRICES } from '../../src/config/pricing';
 
 const partial = { S: { USD: 199, EUR: 180, GBP: null }, M: { USD: 690, EUR: null, GBP: null }, L: { USD: 1690, EUR: 1500, GBP: null } };
-const full = { S: { USD: 199, EUR: 180, GBP: 160 }, M: { USD: 690, EUR: 640, GBP: 550 }, L: { USD: 1690, EUR: 1500, GBP: 1350 } };
+const usdOnly = { S: { USD: 199, EUR: null, GBP: null }, M: { USD: 690, EUR: null, GBP: null }, L: { USD: 1690, EUR: null, GBP: null } };
 
-test('only USD is offered while EUR and GBP are unset', () => expect(availableCurrencies()).toEqual(['USD']));
+test('all three currencies are offered, USD first', () => expect(availableCurrencies()).toEqual(['USD', 'EUR', 'GBP']));
 test('a currency with one unset price is not offered', () => expect(availableCurrencies(partial)).toEqual(['USD']));
-test('all set: all three offered', () => expect(availableCurrencies(full)).toEqual(['USD', 'EUR', 'GBP']));
-test('EUR visitor falls back to USD when EUR prices are unset', () => expect(pickCurrency('EUR')).toBe('USD'));
-test('EUR visitor gets EUR when set', () => expect(pickCurrency('EUR', full)).toBe('EUR'));
-test('no preference gives USD', () => expect(pickCurrency(null, full)).toBe('USD'));
+test('only USD while EUR and GBP are unset', () => expect(availableCurrencies(usdOnly)).toEqual(['USD']));
+test('EUR visitor falls back to USD when EUR prices are unset', () => expect(pickCurrency('EUR', usdOnly)).toBe('USD'));
+test('EUR and GBP visitors get their currency', () => {
+  expect(pickCurrency('EUR')).toBe('EUR');
+  expect(pickCurrency('GBP')).toBe('GBP');
+});
+test('no preference gives USD', () => expect(pickCurrency(null)).toBe('USD'));
 test('formats en-US without decimals', () => {
   expect(formatPrice(1690, 'USD')).toBe('$1,690');
   expect(formatPrice(199, 'USD')).toBe('$199');
   expect(formatPrice(0, 'USD')).toBe('$0');
   expect(formatPrice(1500, 'EUR')).toBe('€1,500');
   expect(formatPrice(1350, 'GBP')).toBe('£1,350');
+});
+test('the configured prices format per currency', () => {
+  const f = (c: 'USD' | 'EUR' | 'GBP') => (['S', 'M', 'L'] as const).map((s) => formatPrice(PRICES[s][c] as number, c));
+  expect(f('USD')).toEqual(['$199', '$690', '$1,690']);
+  expect(f('EUR')).toEqual(['€179', '€639', '€1,549']);
+  expect(f('GBP')).toEqual(['£149', '£529', '£1,299']);
+});
+test('delivery per size, in working days', () => {
+  expect(SIZE_COPY.S.delivery).toBe('5 working days');
+  expect(SIZE_COPY.M.delivery).toBe('10 working days');
+  expect(SIZE_COPY.L.delivery).toBe('14–21 working days');
+  expect(DELIVERY_LINE).toBe('5 working days for S, 10 for M and 14–21 for L');
+});
+test('size copy has no open placeholders', () => {
+  for (const c of Object.values(SIZE_COPY)) expect(JSON.stringify(c)).not.toMatch(/\[[^\]]*\]/);
+});
+test('the payback guarantee covers S and M only', () => {
+  expect(hasGuarantee('S')).toBe(true);
+  expect(hasGuarantee('M')).toBe(true);
+  expect(hasGuarantee('L')).toBe(false);
+  expect(hasGuarantee('custom')).toBe(false);
+  expect(hasGuarantee(null)).toBe(false);
+});
+test('guarantee copy states both spend conditions', () => {
+  expect(GUARANTEE.title).toBe('90-day payback guarantee on S and M.');
+  expect(GUARANTEE.body).toBe(
+    'If the fix doesn’t save its price in 90 days, we refund it. It applies when you spend $300+ a month on models for S, or $1,000+ for M. L has no payback guarantee.',
+  );
+  expect(GUARANTEE.none).toBe('No payback guarantee on L.');
 });

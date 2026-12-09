@@ -5,7 +5,7 @@ import { quote } from '../../src/lib/scanner/summary';
 import { scanWorkflow } from '../../src/lib/scanner/scan';
 import { DISCOUNTS_CONFIRMED } from '../../src/config/pricing';
 import {
-  applyCollected, CALM_CHECK, checkLine, checkNotes, collect, countLine, discountNote, errorCopy, fileLine, hotspotCards, hotspotLabel, iconFor, initialState, kindOf, layoutMap, nextState,
+  applyCollected, CALM_CHECK, guaranteeNote, checkLine, checkNotes, collect, countLine, discountNote, errorCopy, fileLine, hotspotCards, hotspotLabel, iconFor, initialState, kindOf, layoutMap, nextState,
   nodeList, reportNote, rowViews, showsCustom, skippedLine, totalLabel, workflowsScanned,
 } from '../../src/lib/scanView';
 
@@ -203,6 +203,26 @@ describe('results', () => {
     expect(rows[2]).toMatchObject({ hotspots: 'No AI nodes', size: '—', price: '—', hot: false });
     expect(rows[3]).toMatchObject({ hotspots: 'No cost hotspots', size: 'S', price: '—', hot: false });
     expect(q.total).toBe(889);
+    expect(rows.map((r) => r.guarantee)).toEqual([true, true, false, false]);
+  });
+  test('rows and totals in EUR and GBP', () => {
+    const { entries } = collect(parse('demo-1-before.json', 'demo-3-before.json'), new Set());
+    const at = (c: 'EUR' | 'GBP') => {
+      const q = quote(entries.map((e) => ({ name: e.name, result: e.result })), c);
+      return { prices: rowViews(entries, q, c).map((r) => r.price), total: q.total };
+    };
+    expect(at('EUR')).toEqual({ prices: ['€639', '€179'], total: 818 });
+    expect(at('GBP')).toEqual({ prices: ['£529', '£149'], total: 678 });
+  });
+  test('the guarantee note shows only for priced S and M rows', () => {
+    const line = (size: 'S' | 'M' | 'L' | 'custom' | null, price: number | null) => ({ name: 'x', size, hotspots: price ? 1 : 0, price });
+    const q = (...lines: ReturnType<typeof line>[]) => ({ lines, subtotal: 0, discountPct: 0, total: 0, custom: false });
+    const cond = 'It applies when you spend $300+ a month on models for S, or $1,000+ for M.';
+    expect(guaranteeNote(q(line('M', 690)))).toBe(`The 90-day payback guarantee covers this fix. ${cond}`);
+    expect(guaranteeNote(q(line('S', 199), line('M', 690)))).toBe(`The 90-day payback guarantee covers these fixes. ${cond}`);
+    expect(guaranteeNote(q(line('S', 199), line('L', 1690)))).toBe(`The 90-day payback guarantee covers the S and M fixes. ${cond}`);
+    expect(guaranteeNote(q(line('L', 1690)))).toBeNull();
+    expect(guaranteeNote(q(line('S', null)))).toBeNull();
   });
   test('custom path when a workflow is custom size or more than 10 workflows', () => {
     expect(showsCustom({ lines: [], subtotal: 0, discountPct: 0, total: 0, custom: true })).toBe(true);

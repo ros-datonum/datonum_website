@@ -21,7 +21,16 @@ test('five priced workflows get 15% off', () => {
 });
 test('no AI nodes is free and not priced', () => expect(quote([r(null, 0)], 'USD').lines[0].price).toBeNull());
 test('custom size flips the quote to custom', () => expect(quote([r('custom', 3)], 'USD').custom).toBe(true));
-test('EUR without prices returns null totals', () => expect(quote([r('S', 1)], 'EUR').lines[0].price).toBeNull());
+test('EUR and GBP lines use their own prices', () => {
+  expect(quote([r('S', 1), r('M', 2), r('L', 3)], 'EUR').lines.map((l) => l.price)).toEqual([179, 639, 1549]);
+  expect(quote([r('S', 1), r('M', 2), r('L', 3)], 'GBP').lines.map((l) => l.price)).toEqual([149, 529, 1299]);
+});
+test('the volume discount applies in EUR and GBP', () => {
+  const eur = quote([r('M', 4), r('M', 4), r('S', 1)], 'EUR');
+  expect(eur.subtotal).toBe(1457); expect(eur.discountPct).toBe(10); expect(eur.total).toBe(1311);
+  const gbp = quote([r('S', 1), r('S', 1), r('S', 1), r('S', 1), r('S', 1)], 'GBP');
+  expect(gbp.subtotal).toBe(745); expect(gbp.discountPct).toBe(15); expect(gbp.total).toBe(633);
+});
 test('unpriced lines do not count toward the discount', () => {
   const q = quote([r('S', 1), r('S', 1), r(null, 0)], 'USD');
   expect(q.discountPct).toBe(0); expect(q.total).toBe(398);

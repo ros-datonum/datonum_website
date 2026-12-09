@@ -1,6 +1,7 @@
 ---
 // Steps 1-2-3 (board Concept-6-Combined). The next step lights up in sequence; with
-// prefers-reduced-motion every step is shown lit and nothing moves.
+// prefers-reduced-motion every step is shown lit and nothing moves. The two prices render in USD
+// and follow the currency picked on the price card (src/scripts/prices.ts).
 import Ico from './Ico.astro';
 import { PRICES } from '../../config/pricing';
 import { formatPrice } from '../../lib/quoteView';
@@ -32,7 +33,7 @@ const pM = formatPrice(PRICES.M.USD, 'USD');
         <div class="prev">
           <div class="prev-meta"><span class="mono">support-inbox.json</span><span class="mono">scanned in 2 s</span></div>
           <div class="prev-res">
-            <span class="big">4 cost hotspots</span><span class="kv">Size <b>M</b></span><span class="kv">Fix <b class="mono">{pM}</b></span>
+            <span class="big">4 cost hotspots</span><span class="kv">Size <b>M</b></span><span class="kv">Fix <b class="mono" data-price-size="M" data-testid="step-price-m">{pM}</b></span>
           </div>
         </div>
         <div class="act"><a href="#scan" class="btn bp full">Get a free scan</a></div>
@@ -68,14 +69,14 @@ const pM = formatPrice(PRICES.M.USD, 'USD');
         <div class="main">
           <div class="sh">
             <span class="mono num">3<span class="numfill n3">3</span></span>
-            <div class="st"><h3>The fix</h3><span class="tag">From {pS} · one price per size</span></div>
+            <div class="st"><h3>The fix</h3><span class="tag">From <span data-price-size="S" data-testid="step-price-s">{pS}</span> · one price per size</span></div>
           </div>
           <p class="desc">We fix a copy of your workflow, and you import it.</p>
           <ul class="ticks">
             <li><Ico name="check" size={16} class="ok" /><span>A fixed workflow, ready to import</span></li>
             <li><Ico name="check" size={16} class="ok" /><span>Tested on 10–20 of your past inputs</span></li>
             <li><Ico name="check" size={16} class="ok" /><span>Cost before and after, on your invoice</span></li>
-            <li><Ico name="check" size={16} class="ok" /><span>90-day payback guarantee</span></li>
+            <li><Ico name="check" size={16} class="ok" /><span>90-day payback guarantee on S and M</span></li>
           </ul>
         </div>
         <div class="prev">
@@ -90,6 +91,10 @@ const pM = formatPrice(PRICES.M.USD, 'USD');
     </div>
   </div>
 </section>
+
+<script>
+  import '../../scripts/prices';
+</script>
 
 <style>
   .sec {

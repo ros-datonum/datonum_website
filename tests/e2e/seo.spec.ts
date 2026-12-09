@@ -26,11 +26,13 @@ for (const path of PAGES) {
   });
 }
 
-test('the homepage carries the n8n AI cost fix offers in USD', async ({ page }) => {
+test('the homepage carries the n8n AI cost fix offers in USD, EUR and GBP', async ({ page }) => {
   await page.goto('/');
   const nodes = await page.locator('script[type="application/ld+json"]').evaluateAll((n) => n.map((x) => JSON.parse(x.textContent ?? '{}')));
   const service = nodes.find((n) => n['@type'] === 'Service');
-  expect(service.offers.map((o: { price: number; priceCurrency: string }) => `${o.priceCurrency} ${o.price}`)).toEqual(['USD 199', 'USD 690', 'USD 1690']);
+  expect(service.offers.map((o: { price: number; priceCurrency: string }) => `${o.priceCurrency} ${o.price}`)).toEqual([
+    'USD 199', 'EUR 179', 'GBP 149', 'USD 690', 'EUR 639', 'GBP 529', 'USD 1690', 'EUR 1549', 'GBP 1299',
+  ]);
 });
 
 test('unknown paths get the noindex 404 page with links home and to the scan', async ({ page }) => {
@@ -55,7 +57,7 @@ test('the sitemap lists only v2 routes and leaves out the 404 page', async ({ re
 test('robots.txt points at the sitemap and llms.txt states the prices', async ({ request }) => {
   expect(await (await request.get('/robots.txt')).text()).toContain('Sitemap: https://datonum.com/sitemap-index.xml');
   const llms = await (await request.get('/llms.txt')).text();
-  for (const s of ['$199', '$690', '$1,690', 'n8n']) expect(llms).toContain(s);
+  for (const s of ['$199', '$690', '$1,690', '€179', '€639', '€1,549', '£149', '£529', '£1,299', 'n8n']) expect(llms).toContain(s);
   // Insights stay out until they are rewritten for v2 (docs/launch.md).
   expect(llms).not.toContain('/insights/');
 });

@@ -4,7 +4,7 @@
 import { keyId, parseWorkflowFiles, sanitizeWorkflow, MAX_FILE_BYTES, type ParsedFile } from './scanner/parse';
 import { scanWorkflow, type N8nWorkflow, type Note, type ScanResult, type Size } from './scanner/scan';
 import type { Currency, Quote } from './scanner/summary';
-import { formatPrice } from './quoteView';
+import { GUARANTEE, formatPrice, hasGuarantee } from './quoteView';
 import { DISCOUNTS_CONFIRMED } from '../config/pricing';
 import { patternFor } from '../data/patterns';
 import type { IconName } from './icons';
@@ -188,7 +188,8 @@ export function kindOf(r: ScanResult): Kind {
   return 'no-hotspots';
 }
 
-export interface RowView { name: string; nodes: string; hotspots: string; hot: boolean; size: string; price: string }
+/** `guarantee`: a priced S or M row, which the 90-day payback guarantee covers. */
+export interface RowView { name: string; nodes: string; hotspots: string; hot: boolean; size: string; price: string; guarantee: boolean }
 export function rowViews(entries: Entry[], q: Quote, currency: Currency): RowView[] {
   return entries.map((e, i) => {
     const line = q.lines[i];
@@ -197,8 +198,23 @@ export function rowViews(entries: Entry[], q: Quote, currency: Currency): RowVie
       : kind === 'no-ai' ? 'No AI nodes' : kind === 'sub-workflow' ? 'AI may run in a sub-workflow' : 'No cost hotspots';
     const size = e.result.size === 'custom' ? 'Custom' : e.result.size ?? '—';
     const price = line.price !== null ? formatPrice(line.price, currency) : line.size === 'custom' && line.hotspots > 0 ? 'Custom' : '—';
-    return { name: e.name, nodes: `${e.wf.nodes.length} ${plural(e.wf.nodes.length, 'node', 'nodes')}`, hotspots, hot: kind === 'hotspots', size, price };
+    const guarantee = line.price !== null && hasGuarantee(line.size);
+    return { name: e.name, nodes: `${e.wf.nodes.length} ${plural(e.wf.nodes.length, 'node', 'nodes')}`, hotspots, hot: kind === 'hotspots', size, price, guarantee };
   });
+}
+
+/** Marks a guaranteed row next to its price. */
+export const ROW_GUARANTEE = '90-day guarantee';
+/**
+ * The footnote under the total when at least one priced row is S or M (null otherwise): which rows
+ * the guarantee covers and its spend condition.
+ */
+export function guaranteeNote(q: Quote): string | null {
+  const covered = q.lines.filter((l) => l.price !== null && hasGuarantee(l.size));
+  if (covered.length === 0) return null;
+  const priced = q.lines.filter((l) => l.price !== null).length;
+  const which = covered.length === priced ? (priced === 1 ? 'this fix' : 'these fixes') : 'the S and M fixes';
+  return `The 90-day payback guarantee covers ${which}. ${GUARANTEE.condition}`;
 }
 
 /** Custom-size path instead of a total: a custom-size workflow to fix, or more than 10 workflows to fix at once. */

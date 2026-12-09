@@ -7,11 +7,12 @@
 import { MAX_FILE_BYTES, parseWorkflowFiles, type ParsedFile } from '../lib/scanner/parse';
 import { leadSummary, quote, type Currency } from '../lib/scanner/summary';
 import { submitScanLead } from '../lib/hubspot';
-import { formatPrice, pickCurrency } from '../lib/quoteView';
+import { formatPrice } from '../lib/quoteView';
+import { currentCurrency, initCurrency, onCurrencyChange } from '../lib/currencyChoice';
 import { iconSvg } from '../lib/icons';
 import {
-  ACCURACY_NOTE, CALM_CHECK, checkLine, checkNotes, collect, countLine, coverLine, discountNote, errorCopy, fileLine, hotspotCards, hotspotLabel, initialState, kindOf,
-  layoutMap, nextState, nodeList, reportNote, rowViews, showsCustom, totalLabel, workflowsScanned,
+  ACCURACY_NOTE, CALM_CHECK, ROW_GUARANTEE, checkLine, checkNotes, collect, countLine, coverLine, discountNote, errorCopy, fileLine, guaranteeNote, hotspotCards,
+  hotspotLabel, initialState, kindOf, layoutMap, nextState, nodeList, reportNote, rowViews, showsCustom, totalLabel, workflowsScanned,
   applyCollected, type BlockEvent, type BlockState, type Entry, type FileStatus, type Replacement,
 } from '../lib/scanView';
 
@@ -102,6 +103,9 @@ class ScanBlock extends HTMLElement {
     });
 
     if (window.matchMedia('(pointer: coarse)').matches) this.querySelector<HTMLElement>('[data-touch]')!.hidden = false;
+    // Prices follow the currency picked on the price card, also on a result already shown.
+    void initCurrency();
+    onCurrencyChange(() => this.refreshPrices());
     this.show();
   }
 
@@ -222,18 +226,29 @@ class ScanBlock extends HTMLElement {
   /* ---------- result ---------- */
 
   private currency(): Currency {
-    try {
-      const v = localStorage.getItem('currency');
-      return pickCurrency(v === 'USD' || v === 'EUR' || v === 'GBP' ? v : null);
-    } catch {
-      return 'USD';
-    }
+    return currentCurrency();
+  }
+
+  private quoteNow(cur: Currency): ReturnType<typeof quote> {
+    return quote(this.entries.map((e) => ({ name: e.name, result: e.result })), cur);
+  }
+
+  /** New currency: rewrite the row prices and the totals in place (a typed email stays). */
+  private refreshPrices(): void {
+    if (this.state.base !== 'result' || !this.querySelector('[data-totals]')) return;
+    const cur = this.currency();
+    const q = this.quoteNow(cur);
+    rowViews(this.entries, q, cur).forEach((r, i) => {
+      const el = this.querySelector<HTMLElement>(`[data-row="${i}"] [data-row-price]`);
+      if (el) el.textContent = r.price;
+    });
+    this.querySelector<HTMLElement>('[data-totals]')!.innerHTML = this.totalsHtml(q, cur);
   }
 
   private renderResult(): void {
     const box = this.querySelector<HTMLElement>('[data-view=result]')!;
     const cur = this.currency();
-    const q = quote(this.entries.map((e) => ({ name: e.name, result: e.result })), cur);
+    const q = this.quoteNow(cur);
     const failedNow = this.lastFiles.some((f) => f.error);
     const partial = failedNow ? `
       <div class="partial">
@@ -298,25 +313,30 @@ class ScanBlock extends HTMLElement {
       </div>`;
   }
 
-  private listHtml(q: ReturnType<typeof quote>, cur: Currency): string {
-    const rows = rowViews(this.entries, q, cur);
+  /** The total (or the custom-size path) under the rows, with the guarantee footnote. */
+  private totalsHtml(q: ReturnType<typeof quote>, cur: Currency): string {
     const priced = q.lines.filter((l) => l.price !== null).length;
-    let totals = '';
     if (showsCustom(q)) {
-      totals = `
+      return `
         <div class="custom">
           <p class="custom-h">Need a custom size?</p>
           <p class="custom-p">16+ AI nodes in one workflow, or more than 10 workflows at once. We price it from your scan.</p>
           <a href="/custom" class="btn btnq">Send request ${iconSvg('arrow', 18)}</a>
         </div>`;
-    } else if (priced > 0) {
-      const disc = q.discountPct > 0 ? `
-        <div class="sub-line"><span>Subtotal <b class="mono">${esc(formatPrice(q.subtotal, cur))}</b></span><span>${priced} workflows <b class="mono acx">−${esc(formatPrice(q.subtotal - q.total, cur))}</b> <span class="dim">${esc(discountNote(q.discountPct))}</span></span></div>` : '';
-      totals = `
-        <div class="totals">${disc}
-          <div class="total-line"><span class="total-l">${esc(totalLabel(priced))}</span><span class="mono total-v">${esc(formatPrice(q.total, cur))}</span><span class="dim small">one-time · ex. VAT</span></div>
-        </div>`;
     }
+    if (priced === 0) return '';
+    const disc = q.discountPct > 0 ? `
+        <div class="sub-line"><span>Subtotal <b class="mono">${esc(formatPrice(q.subtotal, cur))}</b></span><span>${priced} workflows <b class="mono acx">−${esc(formatPrice(q.subtotal - q.total, cur))}</b> <span class="dim">${esc(discountNote(q.discountPct))}</span></span></div>` : '';
+    const note = guaranteeNote(q);
+    return `
+        <div class="totals">${disc}
+          <div class="total-line"><span class="total-l">${esc(totalLabel(priced))}</span><span class="mono total-v" data-testid="scan-total">${esc(formatPrice(q.total, cur))}</span><span class="dim small">one-time · ex. VAT</span></div>${note ? `
+          <p class="g-note" data-testid="scan-guarantee">${esc(note)}</p>` : ''}
+        </div>`;
+  }
+
+  private listHtml(q: ReturnType<typeof quote>, cur: Currency): string {
+    const rows = rowViews(this.entries, q, cur);
     return `
       <div class="res-card" data-testid="scan-summary">
         <div class="res-head">
@@ -328,10 +348,10 @@ class ScanBlock extends HTMLElement {
             <span class="r-name">${iconSvg('file', 18)}<span class="mono r-file">${esc(r.name)}</span><span class="r-nodes">${esc(r.nodes)}</span></span>
             <span class="r-hot${r.hot ? ' wn' : ''}">${esc(r.hotspots)}</span>
             <span class="r-size">Size <b>${esc(r.size)}</b></span>
-            <span class="mono r-price">${esc(r.price)}</span>
+            <span class="r-price"><span class="mono" data-row-price>${esc(r.price)}</span>${r.guarantee ? `<span class="r-g" data-testid="row-guarantee">${esc(ROW_GUARANTEE)}</span>` : ''}</span>
           </button>`).join('')}
         </div>
-        <div class="res-foot">${totals}<div class="res-mail">${this.mailHtml()}</div></div>
+        <div class="res-foot"><div data-totals>${this.totalsHtml(q, cur)}</div><div class="res-mail">${this.mailHtml()}</div></div>
         <p class="acc">${esc(ACCURACY_NOTE)}</p>
       </div>
       <div class="map-card" data-map-card></div>

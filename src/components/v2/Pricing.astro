@@ -1,13 +1,16 @@
 ---
 // Pricing quote (board Concept-6-Combined). Server renders size M in USD; <pricing-quote> updates it.
+// The currency switch here is the only one on the site; the step prices and the scan follow it.
 import Ico from './Ico.astro';
 import { PRICES } from '../../config/pricing';
-import { SIZES, SIZE_COPY, formatPrice } from '../../lib/quoteView';
+import { GUARANTEE, SIZES, SIZE_COPY, availableCurrencies, formatPrice, hasGuarantee } from '../../lib/quoteView';
 
 const initial = 'M' as const;
 const price = formatPrice(PRICES[initial].USD, 'USD');
 const zero = formatPrice(0, 'USD');
 const sizeIcon = { S: 'sizeS', M: 'sizeM', L: 'sizeL' } as const;
+const currencies = availableCurrencies();
+const guaranteed = hasGuarantee(initial);
 ---
 
 <section id="pricing" class="sec">
@@ -58,7 +61,17 @@ const sizeIcon = { S: 'sizeS', M: 'sizeM', L: 'sizeL' } as const;
               <p class="q-title">Your quote · size <span data-q="size">{initial}</span></p>
               <p class="mono q-scope" data-q="scope">{SIZE_COPY[initial].scope}</p>
             </div>
-            <span class="cur-label mono" data-currency>USD</span>
+            {
+              currencies.length > 1 ? (
+                <span class="cur-group" role="group" aria-label="Currency" data-currency>
+                  {currencies.map((c) => (
+                    <button type="button" class="seg" data-cur={c} aria-pressed={String(c === 'USD')}>{c}</button>
+                  ))}
+                </span>
+              ) : (
+                <span class="cur-label mono" data-currency>USD</span>
+              )
+            }
           </div>
           <ul class="lines">
             <li><Ico name="search" size={20} stroke={1.4} class="li-ico" /><span class="ln"><span class="d-only">Free scan and the full issue list</span><span class="m-only">Free scan and full issue list</span></span><span class="mono lv" data-q="zero">{zero}</span></li>
@@ -66,7 +79,7 @@ const sizeIcon = { S: 'sizeS', M: 'sizeM', L: 'sizeL' } as const;
             <li><Ico name="flask" size={20} stroke={1.4} class="li-ico" /><span class="ln"><span class="d-only">Tested on 10–20 of your past inputs</span><span class="m-only">Tested on 10–20 past inputs</span></span><span class="inc">included</span></li>
             <li><Ico name="doc" size={20} stroke={1.4} class="li-ico" /><span class="ln"><span class="d-only">Short report: what changed and why</span><span class="m-only">Short report</span></span><span class="inc">included</span></li>
             <li><Ico name="bars" size={20} stroke={1.4} class="li-ico" /><span class="ln"><span class="d-only">Cost before and after, checked on your invoice</span><span class="m-only">Cost before and after</span></span><span class="inc">included</span></li>
-            <li><Ico name="calendar" size={20} stroke={1.4} class="li-ico" /><span class="ln">Delivery</span><span class="inc">[n] working days</span></li>
+            <li><Ico name="calendar" size={20} stroke={1.4} class="li-ico" /><span class="ln">Delivery</span><span class="inc" data-q="delivery">{SIZE_COPY[initial].delivery}</span></li>
           </ul>
           <div class="total">
             <div><p class="t-h">Total, one-time</p><p class="t-s">ex. VAT</p></div>
@@ -75,9 +88,12 @@ const sizeIcon = { S: 'sizeS', M: 'sizeM', L: 'sizeL' } as const;
           <a href="#scan" class="btn bp go">Scan free to get your size</a>
           <p class="note">The scan picks your package automatically.</p>
         </div>
-        <div class="guarantee">
+        <div class="guarantee" data-g="on" data-testid="quote-guarantee" hidden={!guaranteed}>
           <span class="g-ico"><Ico name="shield" size={18} /></span>
-          <p><b>90-day payback guarantee.</b> If the fix doesn’t save its price within 90 days, you get your money back. <span class="dim">[Terms to agree, incl. the $300+ monthly spend condition]</span></p>
+          <p><b>{GUARANTEE.title}</b> {GUARANTEE.body}</p>
+        </div>
+        <div class="guarantee" data-g="off" data-testid="quote-no-guarantee" hidden={guaranteed}>
+          <p>{GUARANTEE.none}</p>
         </div>
         <p class="excl">Not included: building new workflows, Make or Zapier.</p>
       </div>
@@ -396,6 +412,9 @@ const sizeIcon = { S: 'sizeS', M: 'sizeM', L: 'sizeL' } as const;
     color: var(--amT);
     background: var(--amF);
   }
+  .guarantee[hidden] {
+    display: none;
+  }
   .guarantee p {
     margin: 0;
     font-size: 14px;
@@ -405,9 +424,6 @@ const sizeIcon = { S: 'sizeS', M: 'sizeM', L: 'sizeL' } as const;
   .guarantee b {
     color: var(--tx);
     font-weight: 600;
-  }
-  .dim {
-    color: var(--tx3);
   }
   .excl {
     margin: 0;
@@ -545,7 +561,10 @@ const sizeIcon = { S: 'sizeS', M: 'sizeM', L: 'sizeL' } as const;
       padding: 16px 20px;
       gap: 12px;
     }
-    .guarantee p {
+    .guarantee[hidden] {
+    display: none;
+  }
+  .guarantee p {
       font-size: 13.5px;
     }
     .excl {

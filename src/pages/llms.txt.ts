@@ -4,7 +4,7 @@
 // Insights articles are left out until they are rewritten for v2 (docs/launch.md, section 1).
 import type { APIRoute } from 'astro';
 import { PRICES } from '../config/pricing.ts';
-import { SIZES, SIZE_COPY, formatPrice } from '../lib/quoteView.ts';
+import { SIZES, SIZE_COPY, availableCurrencies, formatPrice } from '../lib/quoteView.ts';
 import { routes } from '../lib/routes.ts';
 import { siteIdentity } from '../data/site.ts';
 
@@ -44,7 +44,12 @@ export const GET: APIRoute = ({ site }) => {
       '',
     ].join('\n');
 
-  const sizes = SIZES.map((size) => `- ${size}: ${formatPrice(PRICES[size].USD, 'USD')} for ${SIZE_COPY[size].range} in one workflow.`);
+  const currencies = availableCurrencies();
+  const sizes = SIZES.map((size) => {
+    const prices = currencies.map((c) => formatPrice(PRICES[size][c] as number, c)).join(' / ');
+    return `- ${size}: ${prices} for ${SIZE_COPY[size].range} in one workflow. Delivery in ${SIZE_COPY[size].delivery}.`;
+  });
+  const inCurrencies = currencies.length === 1 ? 'in USD' : `in ${currencies.slice(0, -1).join(', ')} or ${currencies.at(-1)}`;
 
   const body = [
     `# ${siteIdentity.name}`,
@@ -61,12 +66,14 @@ export const GET: APIRoute = ({ site }) => {
     '',
     '## Prices',
     '',
-    'One price per workflow size, set by the scan. One-time, in USD, excluding VAT.',
+    `One price per workflow size, set by the scan. One-time, ${inCurrencies}, excluding VAT.`,
     '',
     ...sizes,
     '- Custom size: above 15 AI nodes, or more than 10 workflows at once, priced from the scan.',
     '',
-    'Payback guarantee: if the fix does not save its price within 90 days, we refund it. It applies when the account spends $300 or more a month on models. The exact terms are still being written.',
+    'Delivery times count from the day we have your past inputs.',
+    '',
+    'Payback guarantee (S and M only): if the fix does not save its price within 90 days, we refund it. It applies when you spend $300 or more a month on models for an S fix, or $1,000 or more for an M fix. L has no payback guarantee. Full conditions: section 9 of the Terms of Service.',
     '',
     'Not included: building new workflows, Make or Zapier, holding production credentials.',
     '',

@@ -1,5 +1,5 @@
 // Pure helpers for the pricing quote island (kept free of DOM so they can be unit-tested).
-import { PRICES } from '../config/pricing';
+import { DELIVERY_DAYS, GUARANTEE_MIN_SPEND, PRICES } from '../config/pricing';
 import type { Currency } from './scanner/summary';
 
 export type Size = 'S' | 'M' | 'L';
@@ -21,13 +21,31 @@ export function formatPrice(amount: number, currency: Currency): string {
   return new Intl.NumberFormat('en-US', { style: 'currency', currency, maximumFractionDigits: 0, minimumFractionDigits: 0 }).format(amount);
 }
 
-/** Copy from board Concept-6-Combined (renderVals: fits, scope). */
-export const SIZE_COPY: Record<Size, { range: string; fits: string; scope: string }> = {
-  S: { range: '0–2 AI nodes', fits: 'S fits one AI step that costs more than it should.', scope: '0–2 AI nodes · 1 workflow' },
+/** Copy from board Concept-6-Combined (renderVals: fits, scope), plus the delivery time. */
+export const SIZE_COPY: Record<Size, { range: string; fits: string; scope: string; delivery: string }> = {
+  S: { range: '0–2 AI nodes', fits: 'S fits one AI step that costs more than it should.', scope: '0–2 AI nodes · 1 workflow', delivery: `${DELIVERY_DAYS.S} working days` },
   M: {
     range: '3–6 AI nodes',
     fits: 'M fits an AI Agent with tools, or a chain of AI steps. If your workflow has an agent with tools, this is most likely your size.',
     scope: '3–6 AI nodes · 1 workflow',
+    delivery: `${DELIVERY_DAYS.M} working days`,
   },
-  L: { range: '7–15 AI nodes', fits: 'L fits several agents or connected workflows.', scope: '7–15 AI nodes · up to [n] connected workflows' },
+  L: { range: '7–15 AI nodes', fits: 'L fits several agents or connected workflows.', scope: '7–15 AI nodes · 1 workflow', delivery: `${DELIVERY_DAYS.L} working days` },
+};
+
+/** "5 working days for S, 10 for M and 14–21 for L" (FAQ and llms.txt). */
+export const DELIVERY_LINE = `${DELIVERY_DAYS.S} working days for S, ${DELIVERY_DAYS.M} for M and ${DELIVERY_DAYS.L} for L`;
+
+/** Sizes the 90-day payback guarantee covers (S and M). */
+export const hasGuarantee = (size: string | null | undefined): boolean =>
+  (size === 'S' || size === 'M' || size === 'L') && GUARANTEE_MIN_SPEND[size] != null;
+
+const spend = (s: Size) => `${formatPrice(GUARANTEE_MIN_SPEND[s] ?? 0, 'USD')}+`;
+/** The guarantee in one wording for the price card, the scan result and the other short mentions. */
+export const GUARANTEE = {
+  title: '90-day payback guarantee on S and M.',
+  body: `If the fix doesn’t save its price in 90 days, we refund it. It applies when you spend ${spend('S')} a month on models for S, or ${spend('M')} for M. L has no payback guarantee.`,
+  /** The scan result footnote: the same conditions, without the L sentence. */
+  condition: `It applies when you spend ${spend('S')} a month on models for S, or ${spend('M')} for M.`,
+  none: 'No payback guarantee on L.',
 };

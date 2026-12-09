@@ -1,13 +1,12 @@
 // <pricing-quote>: size preview (S/M/L) and currency for the homepage quote.
 // The server renders size M in USD; this element only updates text that is already there.
-// Currency: /api/geo picks the default; on any failure, or when that currency's prices are
-// not all set, USD is used. A manual switch appears only when more than one currency is set.
+// Currency: the shared choice in src/lib/currencyChoice.ts (stored switch, else /api/geo, else
+// USD). The switch buttons ([data-cur]) render only when more than one currency is set; a pick
+// here is remembered and moves every other price on the page with it.
 import { PRICES } from '../config/pricing';
-import { currencyFor } from '../lib/currency';
 import type { Currency } from '../lib/scanner/summary';
-import { SIZES, SIZE_COPY, availableCurrencies, formatPrice, pickCurrency, type Size } from '../lib/quoteView';
-
-const STORE_KEY = 'currency';
+import { chooseCurrency, currentCurrency, initCurrency, onCurrencyChange } from '../lib/currencyChoice';
+import { SIZES, SIZE_COPY, formatPrice, hasGuarantee, type Size } from '../lib/quoteView';
 
 class PricingQuote extends HTMLElement {
   private size: Size = 'M';
@@ -19,34 +18,16 @@ class PricingQuote extends HTMLElement {
     this.querySelectorAll<HTMLButtonElement>('[data-size-btn]').forEach((b) =>
       b.addEventListener('click', () => this.setSize(b.dataset.sizeBtn as Size)),
     );
-    this.currency = pickCurrency(this.stored());
-    this.renderCurrencyControl();
-    this.render();
-    if (!this.stored()) void this.fromGeo();
-  }
-
-  private stored(): Currency | null {
-    try {
-      const v = localStorage.getItem(STORE_KEY);
-      return v === 'USD' || v === 'EUR' || v === 'GBP' ? v : null;
-    } catch {
-      return null;
-    }
-  }
-
-  private async fromGeo(): Promise<void> {
-    if (availableCurrencies().length < 2) return; // nothing to choose between
-    try {
-      const res = await fetch('/api/geo', { headers: { accept: 'application/json' } });
-      if (!res.ok) return;
-      const { country } = (await res.json()) as { country?: unknown };
-      if (typeof country !== 'string') return;
-      this.currency = pickCurrency(currencyFor(country));
-      this.renderCurrencyControl();
+    this.querySelectorAll<HTMLButtonElement>('[data-cur]').forEach((b) =>
+      b.addEventListener('click', () => chooseCurrency(b.dataset.cur as Currency)),
+    );
+    onCurrencyChange((c) => {
+      this.currency = c;
       this.render();
-    } catch {
-      /* geo unreachable (e.g. served by nginx): stay on USD */
-    }
+    });
+    void initCurrency();
+    this.currency = currentCurrency();
+    this.render();
   }
 
   private setSize(size: Size): void {
@@ -55,57 +36,23 @@ class PricingQuote extends HTMLElement {
     this.render();
   }
 
-  private setCurrency(c: Currency): void {
-    this.currency = pickCurrency(c);
-    try {
-      localStorage.setItem(STORE_KEY, this.currency);
-    } catch {
-      /* storage unavailable */
-    }
-    this.renderCurrencyControl();
-    this.render();
-  }
-
-  /** One currency: a plain label. Several: a segmented switch. */
-  private renderCurrencyControl(): void {
-    const slot = this.querySelector<HTMLElement>('[data-currency]');
-    if (!slot) return;
-    const options = availableCurrencies();
-    if (options.length < 2) {
-      slot.replaceChildren();
-      slot.removeAttribute('role');
-      slot.removeAttribute('aria-label');
-      slot.className = 'cur-label mono';
-      slot.textContent = this.currency;
-      return;
-    }
-    slot.className = 'cur-group';
-    slot.setAttribute('role', 'group');
-    slot.setAttribute('aria-label', 'Currency');
-    slot.replaceChildren(
-      ...options.map((c) => {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'seg';
-        b.textContent = c;
-        b.setAttribute('aria-pressed', String(c === this.currency));
-        b.addEventListener('click', () => this.setCurrency(c));
-        return b;
-      }),
-    );
-  }
-
   private render(): void {
     const copy = SIZE_COPY[this.size];
     const price = formatPrice(PRICES[this.size][this.currency] ?? PRICES[this.size].USD, this.currency);
     this.querySelectorAll<HTMLButtonElement>('[data-size-btn]').forEach((b) =>
       b.setAttribute('aria-pressed', String(b.dataset.sizeBtn === this.size)),
     );
+    this.querySelectorAll<HTMLButtonElement>('[data-cur]').forEach((b) =>
+      b.setAttribute('aria-pressed', String(b.dataset.cur === this.currency)),
+    );
     this.setText('[data-q="size"]', this.size);
     this.setText('[data-q="fits"]', copy.fits);
     this.setText('[data-q="scope"]', copy.scope);
+    this.setText('[data-q="delivery"]', copy.delivery);
     this.setText('[data-q="price"]', price);
     this.setText('[data-q="zero"]', formatPrice(0, this.currency));
+    const g = hasGuarantee(this.size);
+    this.querySelectorAll<HTMLElement>('[data-g]').forEach((el) => (el.hidden = (el.dataset.g === 'on') !== g));
   }
 
   private setText(selector: string, text: string): void {
