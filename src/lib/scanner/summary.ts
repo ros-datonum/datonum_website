@@ -26,7 +26,8 @@ export function leadSummary(results: Entry[]): { workflows: number; aiNodes: num
   const rules = [...new Set(results.flatMap((e) => e.result.hotspots.map((h) => h.rule)))].sort();
   return {
     workflows: results.length,
-    aiNodes: results.reduce((s, e) => s + e.result.aiRootNodes, 0),
+    // AI nodes as the size counts them (sizePoints), summed over the workflows: HubSpot scan_ai_nodes.
+    aiNodes: results.reduce((s, e) => s + e.result.sizePoints, 0),
     sizes: results.map((e) => e.result.size ?? 'none').join(','),
     rules: rules.join(','),
   };

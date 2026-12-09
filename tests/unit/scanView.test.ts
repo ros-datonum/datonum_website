@@ -175,7 +175,8 @@ describe('copy', () => {
     expect(totalLabel(12)).toBe('Total to fix all 12');
     expect(reportNote(3)).toBe('The full report covers all three workflows and comes to your email.');
     expect(reportNote(1)).toBe('The full report covers this workflow and comes to your email.');
-    expect(discountNote(10)).toBe(DISCOUNTS_CONFIRMED ? '−10%' : '[−10%, to confirm]');
+    expect(DISCOUNTS_CONFIRMED).toBe(true);
+    expect(discountNote(10)).toBe('−10%');
   });
   test('errors, with the 5 MB limit filled in', () => {
     expect(errorCopy('not-workflow').title).toBe('This isn’t an n8n workflow file');

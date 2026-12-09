@@ -44,8 +44,15 @@ test('lead summary carries no node names or prompts', () => {
   expect(s).not.toMatch(/Triage agent|Northwind|lookup_customer|support-inbox/);
 });
 test('lead summary shape', () => {
-  const s = leadSummary([r('M', 1), r(null, 0)]);
-  expect(s).toEqual({ workflows: 2, aiNodes: 1, sizes: 'M,none', rules: 'large-model' });
+  const m = r('M', 1); m.result.sizePoints = 4;
+  const s = leadSummary([m, r(null, 0)]);
+  expect(s).toEqual({ workflows: 2, aiNodes: 4, sizes: 'M,none', rules: 'large-model' });
+});
+test('lead summary counts AI nodes the way the size does, not AI steps', () => {
+  const result = scanWorkflow(load('demo-1-before'));
+  expect(result.aiRootNodes).toBe(1);
+  expect(result.sizePoints).toBe(3);
+  expect(leadSummary([{ name: 'w.json', result }]).aiNodes).toBe(3);
 });
 test('the discount is rounded in whole-number arithmetic (half up)', () => {
   // 5 × M = 3450; 15% off is 2932.5, rounded to 2933.

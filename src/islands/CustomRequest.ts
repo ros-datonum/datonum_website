@@ -104,7 +104,7 @@ class CustomRequest extends HTMLElement {
       note.className = 'fnote';
       if (s.error || s.duplicate) note.textContent = fileLine(s);
       else {
-        const ai = this.entries.filter((e) => e.file === s.name).reduce((n, e) => n + e.result.aiRootNodes, 0);
+        const ai = this.entries.filter((e) => e.file === s.name).reduce((n, e) => n + e.result.sizePoints, 0);
         note.textContent = `${ai} AI ${ai === 1 ? 'node' : 'nodes'}`;
       }
       li.insertAdjacentHTML('afterbegin', iconSvg('file', 18));

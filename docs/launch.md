@@ -9,6 +9,11 @@ fixes); run it again before launch, it must pass.
 `npm run prelaunch` fails with these items. Each bracketed placeholder is visible on the site
 until it is replaced.
 
+Decided on 9 Dec 2026 and no longer open: sizes count AI nodes (each AI step, its model, its
+memory, and one for its tool set; the calm result, the `/custom` file line and HubSpot
+`scan_ai_nodes` use the same count); the volume discount is 10% from 3 workflows and 15% from 5
+(`DISCOUNTS_CONFIRMED = true`).
+
 **Delivery time per size**
 - `src/components/v2/Faq.astro`: "[n] working days for S, [n] for M and [n] for L".
 - `src/components/v2/Pricing.astro`: "Delivery: [n] working days".
@@ -19,28 +24,10 @@ until it is replaced.
 - `src/components/v2/Faq.astro` and `src/components/v2/Safety.astro`: "[Exact terms to confirm]".
 - `src/content/legal/terms.md` §9: "[Confirm the method and the threshold.]".
 
-**Volume discount**
-- `src/components/v2/Pricing.astro`: "[10]%" from 3 workflows and "[15]%" from 5.
-- `src/config/pricing.ts`: `DISCOUNTS` and `DISCOUNTS_CONFIRMED = false`. While the flag is false
-  the scan result shows the saving as "[−10%, to confirm]" (built in code, so the placeholder
-  search cannot see it; the guard test "the volume discount is confirmed" fails instead). Set it to
-  `true` once the percentages are final: the label then reads "−10%".
-
-**Size unit: AI size points or plain AI nodes** (guard test "the size unit is decided")
-- The copy prices S, M and L by "0–2 / 3–6 / 7–15 AI nodes" (Pricing, the quote, `/custom`,
-  `/llms.txt`, terms). The scanner sizes a workflow by size points: each root AI node, plus its
-  chat models, plus its memory, plus 1 when it has tools. A single agent with a model, a memory and tools is 4 points
-  (size M), though it is one AI node.
-- Two places already use root AI nodes only, whatever you decide: the calm result "It has N AI
-  node(s)" and the HubSpot property `scan_ai_nodes` (sum of root AI nodes over the workflows).
-- Decide the unit (PRODUCT.md, Open decisions), align either the copy or the scanner, then set
-  `SIZE_UNIT_CONFIRMED = true` in `src/config/pricing.ts`. The copy is unchanged until then.
-
 **Custom request reply time**
 - `src/pages/custom.astro`: "We reply with a fixed quote within [1] working day."
 
 **Legal facts and dates**
-- `src/content/legal/legal.md`: "[NIF]".
 - `src/content/legal/terms.md`, `privacy.md`, `dpa.md`: "Last updated: [date]".
 - `src/content/legal/terms.md` §6: VAT wording, "[Confirm with your gestor.]".
 - `src/content/legal/terms.md` §7: closing an order after 60 days without inputs, "[Proposal: confirm.]".
@@ -77,8 +64,6 @@ boards and stay until you choose the wording. The guard lists every file and lin
   can follow up by hand from HubSpot (§2).
 - "Switch the currency at the top" (FAQ): only USD is set, and the currency label is in the
   pricing card, not at the top of the page.
-- "Keys and pinned data are removed" (`src/pages/custom.astro` only): on `/custom` the files
-  never leave the browser, so nothing is removed from anything that is sent; only the summary is.
 - "count as one job" (FAQ): the quote prices each workflow separately by its own size; nothing
   joins connected workflows into one job.
 

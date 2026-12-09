@@ -179,7 +179,7 @@ test('the email is trimmed and only the summary is sent', async ({ page }) => {
   await expect(page.getByTestId('hotspot-card')).toHaveCount(3);
   const body = JSON.parse(bodies[0]);
   const fields = Object.fromEntries(body.fields.map((f: { name: string; value: string }) => [f.name, f.value]));
-  expect(fields).toEqual({ email: 'ros@example.com', scan_workflows: '1', scan_ai_nodes: '1', scan_sizes: 'M', scan_rules: 'large-model,many-tools,tool-push' });
+  expect(fields).toEqual({ email: 'ros@example.com', scan_workflows: '1', scan_ai_nodes: '3', scan_sizes: 'M', scan_rules: 'large-model,many-tools,tool-push' });
   expect(bodies[0]).not.toMatch(/Triage agent|demo-1-before|lookup_customer/);
 });
 
@@ -316,4 +316,10 @@ test('a calm result without a note keeps the board text only', async ({ page }) 
   await expect(page.locator('scan-block')).toContainText('none of the six patterns showed up');
   await expect(page.locator('scan-block')).not.toContainText('check the note below');
   await expect(page.getByTestId('scan-check')).toHaveCount(0);
+});
+
+test('the calm result counts AI nodes the way the size does', async ({ page }) => {
+  // demo-3-after: one AI step plus its chat model is 2 AI nodes (size S), not 1.
+  await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-3-after.json');
+  await expect(page.locator('scan-block')).toContainText('It has 2 AI nodes');
 });

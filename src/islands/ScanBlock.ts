@@ -277,7 +277,7 @@ class ScanBlock extends HTMLElement {
       body = `<p class="calm-p">${nodes.map((n) => `<span class="mono">${esc(e.name)} · ${esc(n.node)}</span>`).join('<br>')}</p><p class="calm-p">${esc(nodes[0].fix)}</p>`;
       buttons = again;
     } else {
-      const n = e.result.aiRootNodes;
+      const n = e.result.sizePoints;
       const checks = checkNotes(e.result);
       title = `No cost hotspots in ${e.name}`;
       body = `<p class="calm-p">It has ${n} AI ${n === 1 ? 'node' : 'nodes'}, and none of the six patterns showed up. If the bill still grew, check whether this workflow now runs more often or gets more items per run.${checks.length ? ' ' + esc(CALM_CHECK) : ''}</p>` +

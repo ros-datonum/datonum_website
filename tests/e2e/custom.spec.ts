@@ -13,6 +13,13 @@ test('request sends fields and summary, not files', async ({ page }) => {
   expect(body).toContain('scan_ai_nodes'); expect(body).not.toContain('Northwind');
 });
 
+test('the file line counts AI nodes the way the size does', async ({ page }) => {
+  // demo-1-before: one agent with a chat model and tools is 3 AI nodes (size M).
+  await page.goto('/custom');
+  await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
+  await expect(page.getByTestId('custom-file')).toContainText('3 AI nodes');
+});
+
 test('missing name shows an alert and sends nothing', async ({ page }) => {
   let calls = 0; await page.route(HS, r => { calls++; r.fulfill({ status: 200, body: '{}' }); });
   await page.goto('/custom');

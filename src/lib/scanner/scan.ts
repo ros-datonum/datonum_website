@@ -1,6 +1,7 @@
 // Datonum n8n cost scanner, prototype v0.3.
 // Pure function: workflow JSON in, findings out. No network, runs in the browser.
 // scanWorkflow(wf) -> { aiRootNodes, sizePoints, size, roots: [...], hotspots: [...], notes: [...] }
+// sizePoints is the AI node count the site shows and prices by; aiRootNodes counts AI steps only.
 import { priceOf, SMALL_ALTERNATIVE, type Provider } from './prices';
 
 export interface N8nNode {
@@ -120,7 +121,8 @@ export function scanWorkflow(wf: N8nWorkflow): ScanResult {
   const roots = wf.nodes.filter(isRoot).filter(n => !n.disabled);
   const sub = (n: N8nNode, t: string) => (g.into[n.name]?.[t] || []).map(x => g.byName[x]);
 
-  // Size points: each root AI node, its model, its memory, and its tool set (one point per agent with tools).
+  // AI nodes, the size unit (PRODUCT.md): each root AI node (AI step), its models, its memory, and one
+  // for its tool set. `aiRootNodes` counts the AI steps alone; every user-visible count uses this one.
   let points = 0;
   for (const r of roots) {
     points += 1;

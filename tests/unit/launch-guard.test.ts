@@ -3,7 +3,7 @@
 // The failure message is Ros's launch checklist: one "file: [placeholder]" line per open item.
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { DISCOUNTS_CONFIRMED, PRICES, SIZE_UNIT_CONFIRMED } from '../../src/config/pricing';
+import { DISCOUNTS_CONFIRMED, PRICES } from '../../src/config/pricing';
 
 const PLACEHOLDER =
   /\[(n|NIF|date|Email provider|region|10|15|5|1|Exact terms to confirm|Proposal: confirm\.|Confirm with your gestor\.|if kept|Terms to agree[^\]]*)\]/;
@@ -85,15 +85,6 @@ test('insights articles make no case-study, v1 package or "we build" claims', ()
     found,
     `Insights articles with v1 claims (case studies, Inbox Desk / Team Answers / Doc Intake, "we build"):\n  ${found.join('\n  ')}\n`,
   ).toEqual([]);
-});
-
-test('the size unit is decided: AI size points or plain AI nodes', () => {
-  expect(
-    SIZE_UNIT_CONFIRMED,
-    'The site prices S/M/L by "0–2 / 3–6 / 7–15 AI nodes", but the scanner counts size points ' +
-      '(root AI node + its models + its memory + 1 for a tool set). Decide the unit (PRODUCT.md Open decisions), ' +
-      'align the copy or the scanner, then set SIZE_UNIT_CONFIRMED = true in src/config/pricing.ts.\n',
-  ).toBe(true);
 });
 
 test('the volume discount is confirmed', () => {
