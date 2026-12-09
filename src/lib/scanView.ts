@@ -1,0 +1,336 @@
+// Pure view logic for the <scan-block> island: state transitions, collecting scanned files,
+// copy (boards Scan-States and Concept-6-Combined), row and card data, and the workflow map
+// layout. No DOM here, so all of it is unit-tested.
+import { parseWorkflowFiles, sanitizeWorkflow, MAX_FILE_BYTES, type ParsedFile } from './scanner/parse';
+import { scanWorkflow, type N8nWorkflow, type ScanResult, type Size } from './scanner/scan';
+import type { Currency, Quote } from './scanner/summary';
+import { formatPrice } from './quoteView';
+import { patternFor } from '../data/patterns';
+import type { IconName } from './icons';
+
+export type ParseError = 'too-large' | 'not-json' | 'not-workflow';
+
+/* ---------- state ---------- */
+
+export type Phase = 'idle' | 'dragging' | 'scanning' | 'result' | 'error';
+type Base = 'idle' | 'result' | 'error';
+export interface BlockState { phase: Phase; base: Base }
+export type BlockEvent =
+  | { type: 'drag-enter' }
+  | { type: 'drag-leave' }
+  | { type: 'start' }
+  | { type: 'done'; rows: number; failed: number }
+  | { type: 'reset' };
+
+export const initialState: BlockState = { phase: 'idle', base: 'idle' };
+
+/**
+ * `base` is what the block shows under a drag or a scan. `rows` in "done" counts every
+ * workflow row the block now holds (earlier drops included).
+ */
+export function nextState(s: BlockState, e: BlockEvent): BlockState {
+  switch (e.type) {
+    case 'drag-enter':
+      if (s.phase === 'scanning' || s.phase === 'dragging') return s;
+      return { phase: 'dragging', base: s.phase as Base };
+    case 'drag-leave':
+      return s.phase === 'dragging' ? { phase: s.base, base: s.base } : s;
+    case 'start':
+      return { phase: 'scanning', base: s.phase === 'dragging' || s.phase === 'scanning' ? s.base : (s.phase as Base) };
+    case 'done': {
+      if (e.rows > 0) return { phase: 'result', base: 'result' };
+      if (e.failed > 0) return { phase: 'error', base: 'error' };
+      return { phase: s.base, base: s.base };
+    }
+    case 'reset':
+      return initialState;
+  }
+}
+
+/* ---------- collecting files ---------- */
+
+export interface Entry { file: string; name: string; wf: N8nWorkflow; result: ScanResult }
+export interface FileStatus { name: string; error?: ParseError; workflows: number; hotspots: number; size: Size | null; kind: Kind | null }
+
+/** Reads, sanitizes and scans. Files whose key is in `seen` are dropped; new keys are added to it. */
+export function collect(parsed: ParsedFile[], seen: Set<string>): { entries: Entry[]; files: FileStatus[] } {
+  const entries: Entry[] = [];
+  const files: FileStatus[] = [];
+  for (const p of parsed) {
+    if (!p.ok) {
+      files.push({ name: p.name, error: p.error, workflows: 0, hotspots: 0, size: null, kind: null });
+      continue;
+    }
+    if (seen.has(p.key)) continue;
+    seen.add(p.key);
+    const mine = p.workflows.map((raw, i): Entry => {
+      const wf = sanitizeWorkflow(raw);
+      const name = p.workflows.length === 1 ? p.name : (typeof wf.name === 'string' && wf.name.trim()) || `${p.name} · ${i + 1}`;
+      return { file: p.name, name, wf, result: scanWorkflow(wf) };
+    });
+    entries.push(...mine);
+    files.push({
+      name: p.name,
+      workflows: mine.length,
+      hotspots: mine.reduce((s, e) => s + e.result.hotspots.length, 0),
+      size: mine.length === 1 ? mine[0].result.size : null,
+      kind: mine.length === 1 ? kindOf(mine[0].result) : null,
+    });
+  }
+  return { entries, files };
+}
+
+export { parseWorkflowFiles };
+
+/* ---------- copy ---------- */
+
+const WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
+const word = (n: number) => WORDS[n] ?? String(n);
+const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
+
+export const hotspotLabel = (n: number) => `${n} ${plural(n, 'cost hotspot', 'cost hotspots')}`;
+export const workflowsScanned = (n: number) => `${n} ${plural(n, 'workflow', 'workflows')} scanned`;
+export const countLine = (files: FileStatus[]) => `${files.filter((f) => !f.error).length} of ${files.length} files scanned`;
+export const coverLine = (n: number) => `The results below cover the ${n} ${plural(n, 'workflow', 'workflows')} we could read.`;
+export const totalLabel = (n: number) => (n === 1 ? 'Total to fix it' : n === 2 ? 'Total to fix both' : `Total to fix all ${word(n)}`);
+export const reportNote = (n: number) =>
+  `The full report covers ${n === 1 ? 'this workflow' : n === 2 ? 'both workflows' : `all ${word(n)} workflows`} and comes to your email.`;
+export const discountNote = (pct: number) => `[−${pct}%, to confirm]`;
+export const ACCURACY_NOTE =
+  "The scan reads your workflow's settings, not your bills, so it can miss something or flag a node that is fine. We check every hotspot against your real runs before the fix.";
+
+const MB = Math.round(MAX_FILE_BYTES / (1024 * 1024));
+const ERRORS: Record<ParseError, { title: string; text: string; skipped: string }> = {
+  'not-workflow': {
+    title: 'This isn’t an n8n workflow file',
+    text: 'We expected the .json you get from the ⋯ menu › Download in the n8n editor. Credentials and execution exports won’t work.',
+    skipped: 'Not an n8n workflow file. Skipped.',
+  },
+  'not-json': {
+    title: 'We couldn’t read this file',
+    text: 'The file looks damaged or cut off. Download the workflow from n8n again and drop the new file.',
+    skipped: 'We couldn’t read this file. Skipped.',
+  },
+  'too-large': {
+    title: 'This file is too large',
+    text: `The limit is ${MB} MB per file. Download one workflow at a time, without pinned data.`,
+    skipped: 'This file is too large. Skipped.',
+  },
+};
+export const errorCopy = (e: ParseError) => ({ title: ERRORS[e].title, text: ERRORS[e].text });
+export const skippedLine = (e: ParseError) => ERRORS[e].skipped;
+
+/** The "2 of 3 files scanned" line for a file that was read. */
+export function fileLine(f: FileStatus): string {
+  if (f.error) return skippedLine(f.error);
+  if (f.workflows > 1) return `${f.workflows} workflows · ${hotspotLabel(f.hotspots)}`;
+  if (f.kind === 'no-ai') return 'No AI nodes';
+  if (f.kind === 'sub-workflow') return 'AI may run in a sub-workflow';
+  return `${hotspotLabel(f.hotspots)} · size ${f.size === 'custom' ? 'custom' : f.size}`;
+}
+
+/* ---------- result kinds and rows ---------- */
+
+export type Kind = 'hotspots' | 'no-ai' | 'sub-workflow' | 'no-hotspots';
+export function kindOf(r: ScanResult): Kind {
+  if (r.hotspots.length > 0) return 'hotspots';
+  if (r.aiRootNodes === 0) return r.notes.some((n) => n.rule === 'sub-workflow') ? 'sub-workflow' : 'no-ai';
+  return 'no-hotspots';
+}
+
+export interface RowView { name: string; nodes: string; hotspots: string; hot: boolean; size: string; price: string }
+export function rowViews(entries: Entry[], q: Quote, currency: Currency): RowView[] {
+  return entries.map((e, i) => {
+    const line = q.lines[i];
+    const kind = kindOf(e.result);
+    const hotspots = kind === 'hotspots' ? hotspotLabel(e.result.hotspots.length)
+      : kind === 'no-ai' ? 'No AI nodes' : kind === 'sub-workflow' ? 'AI may run in a sub-workflow' : 'No cost hotspots';
+    const size = e.result.size === 'custom' ? 'Custom' : e.result.size ?? '—';
+    const price = line.price !== null ? formatPrice(line.price, currency) : line.size === 'custom' ? 'Custom' : '—';
+    return { name: e.name, nodes: `${e.wf.nodes.length} ${plural(e.wf.nodes.length, 'node', 'nodes')}`, hotspots, hot: kind === 'hotspots', size, price };
+  });
+}
+
+/** Custom-size path instead of a total: a custom-size workflow, or more than 10 workflows at once. */
+export const showsCustom = (q: Quote) => q.custom || q.lines.length > 10;
+
+/* ---------- nodes ---------- */
+
+const LC = '@n8n/n8n-nodes-langchain.';
+export function iconFor(type: string): IconName {
+  const t = type.startsWith(LC) ? type.slice(LC.length) : type.replace(/^n8n-nodes-base\./, '');
+  if (/^(scheduleTrigger|cron|interval)$/.test(t)) return 'clock';
+  if (/webhook/i.test(t)) return 'upload';
+  if (type.startsWith(LC)) {
+    if (/^(lm|embeddings)/.test(t)) return 'brain';
+    if (/^memory/.test(t)) return 'chat';
+    if (/^tool/.test(t)) return 'wrench';
+    if (/outputParser/.test(t)) return 'doc';
+    if (/vectorStore|retriever|document|textSplitter/.test(t)) return 'box';
+    return 'brain';
+  }
+  if (/^(openAi|anthropic|mistralAi|perplexity)$/.test(t)) return 'brain';
+  if (/^(if|filter|switch|limit|removeDuplicates|compareDatasets)$/.test(t)) return 'filter';
+  if (t === 'splitInBatches') return 'loop';
+  if (t === 'code' || t === 'function' || t === 'functionItem') return 'doc';
+  if (t === 'httpRequest') return 'box';
+  if (/gmail|emailSend|emailReadImap|microsoftOutlook/i.test(t)) return 'mail';
+  if (/slack|telegram|discord|mattermost|microsoftTeams/i.test(t)) return 'chat';
+  if (t === 'executeWorkflow') return 'copy';
+  if (/trigger/i.test(t)) return 'arrow';
+  return 'file';
+}
+
+export interface NodeItem { name: string; icon: IconName; hot: boolean; note?: string }
+/** Every node in file order. Hotspot nodes carry the pattern name only; the details open after the email. */
+export function nodeList(e: Entry): NodeItem[] {
+  const titles = new Map<string, string[]>();
+  for (const h of e.result.hotspots) {
+    const t = patternFor(h.rule).title;
+    const list = titles.get(h.node) ?? [];
+    if (!list.includes(t)) list.push(t);
+    titles.set(h.node, list);
+  }
+  const subNotes = new Map(e.result.notes.filter((n) => n.rule === 'sub-workflow').map((n) => [n.node, n.found]));
+  return e.wf.nodes.map((n) => {
+    const hot = titles.get(n.name);
+    const note = hot ? hot.join(' · ') : subNotes.get(n.name);
+    return { name: n.name, icon: iconFor(n.type), hot: !!hot, ...(note ? { note } : {}) };
+  });
+}
+
+export interface HotspotCard { title: string; icon: IconName; effect: string; found: string; why: string; fix: string }
+export function hotspotCards(e: Entry): HotspotCard[] {
+  return e.result.hotspots.map((h, i) => {
+    const p = patternFor(h.rule);
+    return {
+      title: `${i + 1}. ${h.node}`,
+      icon: p.icon,
+      effect: h.effect === 'high' ? 'High effect on cost' : 'Medium effect on cost',
+      found: h.found,
+      why: p.body,
+      fix: h.fix,
+    };
+  });
+}
+
+/* ---------- workflow map layout ---------- */
+
+export interface MapNode { label: string; icon: IconName; x: number; y: number; w: number; wide: boolean; hot: boolean }
+export interface MapEdge { d: string; hot: boolean; dashed: boolean }
+export interface MapLayout { nodes: MapNode[]; edges: MapEdge[]; width: number; height: number }
+
+const TILE = 64, WIDE = 170, LABEL_W = 124, COL_GAP = 44, SUB_PITCH = 100, SUB_DROP = 180, ROW = 150, MARGIN_X = 30, MARGIN_Y = 40, LABEL_H = 44;
+const SUB_ORDER = ['ai_languageModel', 'ai_memory', 'ai_tool'];
+
+type Conns = NonNullable<N8nWorkflow['connections']>;
+function targets(conns: Conns | undefined, src: string): { type: string; node: string }[] {
+  const out: { type: string; node: string }[] = [];
+  for (const [type, arr] of Object.entries(conns?.[src] ?? {}))
+    for (const c of (arr ?? []).flat()) if (c && typeof c.node === 'string') out.push({ type, node: c.node });
+  return out;
+}
+
+/**
+ * Main nodes run left to right in columns (shortest path from a source); several nodes in one
+ * column stack downwards. AI sub-nodes (model, memory, tools) sit in a row under their root;
+ * more than two tools fold into one "Tools ×N" tile. Back edges (loops) are not drawn.
+ */
+export function layoutMap(wf: N8nWorkflow, hot: Set<string>): MapLayout {
+  const names = new Set(wf.nodes.map((n) => n.name));
+  const byName = new Map(wf.nodes.map((n) => [n.name, n]));
+  const order = new Map(wf.nodes.map((n, i) => [n.name, i]));
+
+  // Sub-nodes: every outgoing connection is an ai_* one.
+  const subOf = new Map<string, { root: string; type: string }>();
+  for (const n of wf.nodes) {
+    const t = targets(wf.connections, n.name).filter((x) => names.has(x.node));
+    if (t.length && t.every((x) => x.type.startsWith('ai_'))) subOf.set(n.name, { root: t[0].node, type: t[0].type });
+  }
+  // A sub-node of a sub-node (e.g. a model for an agent tool) is drawn as a main node.
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const [k, v] of subOf) if (subOf.has(v.root)) { subOf.delete(k); changed = true; }
+  }
+  const main = wf.nodes.filter((n) => !subOf.has(n.name)).map((n) => n.name);
+  const mainSet = new Set(main);
+  const next = new Map<string, string[]>(main.map((m) => [m, []]));
+  const hasParent = new Set<string>();
+  for (const m of main)
+    for (const t of targets(wf.connections, m))
+      if (t.type === 'main' && mainSet.has(t.node) && t.node !== m) { next.get(m)!.push(t.node); hasParent.add(t.node); }
+
+  // Columns by BFS; anything left (pure cycles) starts a new BFS at column 0.
+  const col = new Map<string, number>();
+  const bfs = (starts: string[]) => {
+    const q = [...starts];
+    for (const s of starts) col.set(s, 0);
+    while (q.length) {
+      const cur = q.shift()!;
+      for (const nx of next.get(cur)!) if (!col.has(nx)) { col.set(nx, col.get(cur)! + 1); q.push(nx); }
+    }
+  };
+  bfs(main.filter((m) => !hasParent.has(m)));
+  for (const m of main) if (!col.has(m)) bfs([m]);
+
+  // Sub tiles per root.
+  type SubTile = { label: string; icon: IconName; hot: boolean; members: string[] };
+  const subsFor = (root: string): SubTile[] => {
+    const mine = [...subOf.entries()].filter(([, v]) => v.root === root)
+      .sort((a, b) => ((SUB_ORDER.indexOf(a[1].type) + 9) % 9) - ((SUB_ORDER.indexOf(b[1].type) + 9) % 9) || order.get(a[0])! - order.get(b[0])!);
+    const tools = mine.filter(([, v]) => v.type === 'ai_tool');
+    const tiles: SubTile[] = [];
+    for (const [name, v] of mine) {
+      if (v.type === 'ai_tool' && tools.length > 2) {
+        if (name !== tools[0][0]) continue;
+        tiles.push({ label: `Tools ×${tools.length}`, icon: 'wrench', hot: tools.some(([t]) => hot.has(t)), members: tools.map(([t]) => t) });
+      } else tiles.push({ label: name, icon: iconFor(byName.get(name)!.type), hot: hot.has(name), members: [name] });
+    }
+    return tiles;
+  };
+
+  const columns: string[][] = [];
+  for (const m of main) (columns[col.get(m)!] ??= []).push(m);
+  const widthOf = (m: string) => (byName.get(m)!.type === `${LC}agent` ? WIDE : TILE);
+  const subs = new Map(main.map((m) => [m, subsFor(m)]));
+  const span = (k: number) => (k ? (k - 1) * SUB_PITCH + TILE : 0);
+
+  const nodes: MapNode[] = [];
+  const edges: MapEdge[] = [];
+  const pos = new Map<string, { x: number; y: number; w: number }>();
+  let x = MARGIN_X, height = 0;
+  for (const c of columns) {
+    if (!c) continue;
+    const colW = Math.max(LABEL_W, ...c.map((m) => Math.max(widthOf(m), span(subs.get(m)!.length))));
+    let y = MARGIN_Y;
+    for (const m of c) {
+      const w = widthOf(m);
+      const nx = x + (colW - w) / 2;
+      pos.set(m, { x: nx, y, w });
+      nodes.push({ label: m, icon: iconFor(byName.get(m)!.type), x: nx, y, w, wide: w === WIDE, hot: hot.has(m) });
+      const tiles = subs.get(m)!;
+      if (tiles.length) {
+        const sy = y + SUB_DROP;
+        const sx0 = x + (colW - span(tiles.length)) / 2;
+        tiles.forEach((t, i) => {
+          const sx = sx0 + i * SUB_PITCH;
+          nodes.push({ label: t.label, icon: t.icon, x: sx, y: sy, w: TILE, wide: false, hot: t.hot });
+          const rx = nx + (w * (i + 1)) / (tiles.length + 1);
+          const ry = y + TILE, tx = sx + TILE / 2;
+          edges.push({ d: `M${rx} ${ry} C${rx} ${ry + 56} ${tx} ${sy - 56} ${tx} ${sy}`, hot: t.hot, dashed: true });
+        });
+        y = sy + ROW;
+      } else y += ROW;
+    }
+    height = Math.max(height, y - ROW + TILE + LABEL_H);
+    x += colW + COL_GAP;
+  }
+  for (const m of main)
+    for (const t of next.get(m)!) {
+      if (col.get(t)! <= col.get(m)!) continue; // loop back or same column
+      const a = pos.get(m)!, b = pos.get(t)!;
+      const x1 = a.x + a.w, y1 = a.y + TILE / 2, x2 = b.x, y2 = b.y + TILE / 2, dx = Math.max(24, (x2 - x1) / 2);
+      edges.push({ d: `M${x1} ${y1} C${x1 + dx} ${y1} ${x2 - dx} ${y2} ${x2} ${y2}`, hot: hot.has(t), dashed: false });
+    }
+  return { nodes, edges, width: x - COL_GAP + MARGIN_X, height: height + MARGIN_Y / 2 };
+}

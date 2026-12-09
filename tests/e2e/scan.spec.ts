@@ -1,0 +1,195 @@
+import { test, expect } from '@playwright/test';
+
+const HS = '**/api.hsforms.com/**';
+
+test('demo 1 before shows 3 hotspots, size M, $690', async ({ page }) => {
+  await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
+  await expect(page.getByTestId('scan-summary')).toContainText('3 cost hotspots');
+  await expect(page.getByTestId('scan-summary')).toContainText('Size M');
+  await expect(page.getByTestId('scan-summary')).toContainText('$690');
+});
+test('same file twice counts once', async ({ page }) => {
+  await page.goto('/'); await page.setInputFiles('input[type=file]', ['tests/fixtures/demo-1-before.json', 'tests/fixtures/demo-1-before.json']);
+  await expect(page.getByTestId('workflow-row')).toHaveCount(1);
+});
+test('credentials file shows the right error', async ({ page }) => {
+  await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/credentials.json');
+  await expect(page.getByRole('alert')).toContainText('This isn’t an n8n workflow file');
+});
+test('details open only after email', async ({ page }) => {
+  await page.route('**/api.hsforms.com/**', r => r.fulfill({ status: 200, body: '{}' }));
+  await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
+  await expect(page.getByTestId('hotspot-card')).toHaveCount(0);
+  await page.getByLabel('Work email').fill('ros@example.com'); await page.getByRole('button', { name: 'Send me the full report' }).click();
+  await expect(page.getByTestId('hotspot-card')).toHaveCount(3);
+});
+test('nothing secret leaves the page', async ({ page }) => {
+  const bodies: string[] = []; await page.route('**/api.hsforms.com/**', r => { bodies.push(r.request().postData() || ''); r.fulfill({ status: 200, body: '{}' }); });
+  await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/with-secrets.json');
+  await page.getByLabel('Work email').fill('ros@example.com'); await page.getByRole('button', { name: 'Send me the full report' }).click();
+  expect(bodies.join()).not.toMatch(/sk-test-123|Bearer abc|hook-path-xyz/);
+});
+
+// Controller additions
+
+test('sub-workflow file shows the calm sub-workflow result', async ({ page }) => {
+  await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/sub-workflow.json');
+  const block = page.locator('scan-block');
+  await expect(block).toHaveAttribute('data-state', 'result');
+  await expect(block).toContainText('AI may run in a sub-workflow');
+  await expect(block).toContainText('Scan that workflow file too.');
+  await expect(block).not.toContainText('No AI nodes');
+});
+
+test('three files with one credentials export: 2 of 3 files scanned', async ({ page }) => {
+  await page.goto('/');
+  await page.setInputFiles('input[type=file]', ['tests/fixtures/demo-1-before.json', 'tests/fixtures/demo-3-before.json', 'tests/fixtures/credentials.json']);
+  await expect(page.locator('scan-block')).toContainText('2 of 3 files scanned');
+  await expect(page.locator('scan-block')).toContainText('Not an n8n workflow file. Skipped.');
+  await expect(page.getByTestId('workflow-row')).toHaveCount(2);
+});
+
+test('the accuracy note is visible on a result', async ({ page }) => {
+  await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
+  await expect(page.getByText(
+    "The scan reads your workflow's settings, not your bills, so it can miss something or flag a node that is fine. We check every hotspot against your real runs before the fix.",
+  )).toBeVisible();
+});
+
+test('no horizontal scroll on a result at 390px', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/');
+  await page.setInputFiles('input[type=file]', ['tests/fixtures/demo-1-before.json', 'tests/fixtures/demo-2-before.json', 'tests/fixtures/credentials.json']);
+  await expect(page.getByTestId('workflow-row')).toHaveCount(2);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+// Further behaviour from the brief and the boards
+
+test('broken JSON and too-large files show their errors with "Choose another file"', async ({ page }) => {
+  const chooser = new Promise((resolve) => page.once('filechooser', resolve));
+  await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/broken.json');
+  await expect(page.locator('scan-block')).toHaveAttribute('data-state', 'error');
+  await expect(page.getByRole('alert')).toContainText('We couldn’t read this file');
+  await page.setInputFiles('input[type=file]', { name: 'huge.json', mimeType: 'application/json', buffer: Buffer.alloc(5 * 1024 * 1024 + 10, 32) });
+  await expect(page.getByRole('alert')).toContainText('This file is too large');
+  await expect(page.getByRole('alert')).toContainText('The limit is 5 MB per file.');
+  await page.getByRole('button', { name: 'Choose another file' }).click();
+  await chooser;
+});
+
+test('clicking a workflow row switches the node list', async ({ page }) => {
+  await page.goto('/');
+  await page.setInputFiles('input[type=file]', ['tests/fixtures/demo-1-before.json', 'tests/fixtures/demo-3-before.json']);
+  const rows = page.getByTestId('workflow-row');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('node-list')).toContainText('Triage agent');
+  await rows.nth(1).click();
+  await expect(rows.nth(1)).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('node-list')).toContainText('Every 1 minute');
+  await expect(page.getByTestId('node-list')).not.toContainText('Triage agent');
+});
+
+test('hotspot details stay locked before the email', async ({ page }) => {
+  await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
+  await expect(page.getByTestId('scan-summary')).toBeVisible();
+  // the fix text of the large-model rule must not be on the page yet
+  await expect(page.locator('scan-block')).not.toContainText('Use a small model such as gpt-5-mini');
+  await expect(page.locator('scan-block')).not.toContainText('What to change');
+});
+
+test('a failed submit shows an alert and keeps the details locked', async ({ page }) => {
+  await page.route(HS, r => r.fulfill({ status: 500, body: '{}' }));
+  await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
+  await page.getByLabel('Work email').fill('  ros@example.com  ');
+  await page.getByRole('button', { name: 'Send me the full report' }).click();
+  await expect(page.getByRole('alert')).toBeVisible();
+  await expect(page.getByTestId('hotspot-card')).toHaveCount(0);
+});
+
+test('the email is trimmed and only the summary is sent', async ({ page }) => {
+  const bodies: string[] = [];
+  await page.route(HS, r => { bodies.push(r.request().postData() || ''); r.fulfill({ status: 200, body: '{}' }); });
+  await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
+  await page.getByLabel('Work email').fill('  ros@example.com ');
+  await page.getByRole('button', { name: 'Send me the full report' }).click();
+  await expect(page.getByTestId('hotspot-card')).toHaveCount(3);
+  const body = JSON.parse(bodies[0]);
+  const fields = Object.fromEntries(body.fields.map((f: { name: string; value: string }) => [f.name, f.value]));
+  expect(fields).toEqual({ email: 'ros@example.com', scan_workflows: '1', scan_ai_nodes: '1', scan_sizes: 'M', scan_rules: 'large-model,many-tools,tool-push' });
+  expect(bodies[0]).not.toMatch(/Triage agent|demo-1-before|lookup_customer/);
+});
+
+test('an invalid email shows an alert without sending', async ({ page }) => {
+  let sent = 0;
+  await page.route(HS, r => { sent++; r.fulfill({ status: 200, body: '{}' }); });
+  await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
+  await page.getByLabel('Work email').fill('not-an-email');
+  await page.getByRole('button', { name: 'Send me the full report' }).click();
+  await expect(page.getByRole('alert')).toBeVisible();
+  expect(sent).toBe(0);
+});
+
+for (const key of ['Enter', ' ']) {
+  test(`keyboard: the drop zone opens the picker with ${key === ' ' ? 'Space' : key}`, async ({ page }) => {
+    // Listen before the page loads: Playwright turns on file-chooser interception when the
+    // first listener is added, and a chooser opened before that is missed.
+    const chooser = new Promise<import('@playwright/test').FileChooser>((resolve) => page.once('filechooser', resolve));
+    await page.goto('/');
+    const zone = page.locator('[data-drop]');
+    await zone.focus();
+    await expect(zone).toBeFocused();
+    await page.keyboard.press(key);
+    await (await chooser).setFiles('tests/fixtures/demo-1-before.json');
+    await expect(page.getByTestId('scan-summary')).toContainText('3 cost hotspots');
+  });
+}
+
+test('drag-over highlights the block', async ({ page }) => {
+  await page.goto('/');
+  const block = page.locator('scan-block');
+  const dt = await page.evaluateHandle(() => { const d = new DataTransfer(); d.items.add(new File(['{}'], 'a.json', { type: 'application/json' })); return d; });
+  await page.locator('[data-drop]').dispatchEvent('dragenter', { dataTransfer: dt });
+  await expect(block).toHaveAttribute('data-state', 'dragging');
+  await expect(block).toContainText('Drop to scan');
+  await page.locator('[data-drop]').dispatchEvent('dragleave', { dataTransfer: dt });
+  await expect(block).toHaveAttribute('data-state', 'idle');
+});
+
+test('dropping a file scans it', async ({ page }) => {
+  await page.goto('/');
+  const text = (await import('node:fs')).readFileSync('tests/fixtures/demo-3-before.json', 'utf8');
+  const dt = await page.evaluateHandle((t) => { const d = new DataTransfer(); d.items.add(new File([t], 'content-digest.json', { type: 'application/json' })); return d; }, text);
+  await page.locator('[data-drop]').dispatchEvent('dragenter', { dataTransfer: dt });
+  await page.locator('[data-drop]').dispatchEvent('drop', { dataTransfer: dt });
+  await expect(page.getByTestId('scan-summary')).toContainText('1 cost hotspot');
+  await expect(page.getByTestId('scan-summary')).toContainText('$199');
+});
+
+test('only theme and currency are stored', async ({ page }) => {
+  await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
+  await expect(page.getByTestId('scan-summary')).toBeVisible();
+  const keys = await page.evaluate(() => [Object.keys(localStorage), Object.keys(sessionStorage)]);
+  expect(keys[0].filter((k) => k !== 'theme' && k !== 'currency')).toEqual([]);
+  expect(keys[1]).toEqual([]);
+});
+
+test.describe('touch devices', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+  test('offer to email the link', async ({ page }) => {
+    const bodies: string[] = [];
+    await page.route(HS, r => { bodies.push(r.request().postData() || ''); r.fulfill({ status: 200, body: '{}' }); });
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Not at your computer? Email me the link' }).click();
+    await page.getByLabel('Your email').fill('ros@example.com');
+    await page.getByRole('button', { name: 'Email me the link', exact: true }).click();
+    await expect(page.locator('scan-block')).toContainText('We’ll email you the link');
+    expect(JSON.parse(bodies[0]).fields).toContainEqual({ objectTypeId: '0-1', name: 'scan_request', value: 'link' });
+  });
+});
+
+test('no email-me-the-link offer on a desktop pointer', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: 'Not at your computer? Email me the link' })).toBeHidden();
+});
