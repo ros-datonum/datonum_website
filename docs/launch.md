@@ -12,7 +12,8 @@ until it is replaced.
 Decided on 9 Dec 2026 and no longer open: sizes count AI nodes (each AI step, its model, its
 memory, and one for its tool set; the calm result, the `/custom` file line and HubSpot
 `scan_ai_nodes` use the same count); the volume discount is 10% from 3 workflows and 15% from 5
-(`DISCOUNTS_CONFIRMED = true`).
+(`DISCOUNTS_CONFIRMED = true`); the legal notice shows the NIE; on `/custom` the files stay in
+the browser and only the counts are sent.
 
 **Delivery time per size**
 - `src/components/v2/Faq.astro`: "[n] working days for S, [n] for M and [n] for L".

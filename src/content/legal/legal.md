@@ -6,7 +6,7 @@ Spanish law (LSSI, Ley 34/2002, art. 10) requires a website that sells services 
 | --- | --- |
 | Business name | Datonum |
 | Operated by | Rostyslav Bachyk, self-employed (autónomo) |
-| NIF | [NIF] |
+| NIE | Z0041311P |
 | Address | Avenida Fabraquer 3, 17J, 03560 El Campello (Alicante), Spain |
 | Email | legal@datonum.com |
 | Website | datonum.com |

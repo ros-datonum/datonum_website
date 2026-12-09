@@ -1,14 +1,15 @@
 ---
 // Custom size request (board Custom-Request): where "Send request" on the homepage leads.
 // Files picked here are scanned in the browser by the <custom-request> island; only leadSummary
-// is sent with the form fields. Copy verbatim from the board, except the confirmation (see below).
+// is sent with the form fields. Files reach us only later, when a client orders a fix and uploads
+// inputs (plan 3). Copy verbatim from the board, except the confirmation (see below).
 import Base from '../layouts/Base.astro';
 import Header from '../components/v2/Header.astro';
 import Footer from '../components/v2/Footer.astro';
 import Ico from '../components/v2/Ico.astro';
 
 const steps = [
-  'You send the files, or tell us what you have.',
+  'You add the files, or tell us what you have.',
   'We scan them and send a fixed price, with what is included.',
   'You accept it in your account and pay the same way as a standard size.',
 ];
@@ -66,7 +67,7 @@ const reply = 'We reply with a fixed quote within [1] working day.';
               <span class="drop-ico"><Ico name="upload" size={20} /></span>
               <div class="drop-text" data-drop-text>
                 <p class="drop-h">Drop the .json files, if you can</p>
-                <p class="drop-s">We scan them first and quote from the result. Keys and pinned data are removed.</p>
+                <p class="drop-s">We scan them in your browser and send only the counts.</p>
               </div>
               <button type="button" class="btn btnq pick" data-pick>Choose files</button>
               <input class="sr" type="file" multiple accept=".json,application/json" tabindex="-1" aria-label="Choose workflow .json files" />

@@ -96,15 +96,14 @@ test('the volume discount is confirmed', () => {
 });
 
 // Live copy that promises what plan 1 does not have (accounts, the n8n API, emailed reports,
-// a currency switch, browser-only files on /custom, connected workflows as one job). Wording is
+// a currency switch, connected workflows as one job). Wording is
 // Ros's call; see docs/launch.md §1 "Copy that promises plan 2/3 features".
-const PROMISES: { phrase: RegExp; only?: string }[] = [
+const PROMISES: { phrase: RegExp }[] = [
   { phrase: /switch the currency at the top/i },
   { phrase: /\byour account\b/i },
   { phrase: /\bn8n API\b/i },
   { phrase: /comes to your email/i },
   { phrase: /to your inbox/i },
-  { phrase: /keys and pinned data are removed/i, only: 'src/pages/custom.astro' },
   { phrase: /count as one job/i },
 ];
 
@@ -112,7 +111,7 @@ test('no copy promises accounts, the n8n API, emailed reports or other plan 2/3 
   const found = files('src', /\.(md|astro|ts)$/).flatMap((f) => {
     const rel = relative(ROOT, f);
     return readFileSync(f, 'utf8').split('\n').flatMap((line, i) =>
-      PROMISES.filter((p) => (!p.only || p.only === rel) && p.phrase.test(line))
+      PROMISES.filter((p) => p.phrase.test(line))
         .map((p) => `${rel}:${i + 1}: "${p.phrase.exec(line)![0]}"`));
   });
   expect(
