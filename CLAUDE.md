@@ -39,7 +39,7 @@ copy or UI.
   results. Example or demo data is labelled "Example".
 - Prices come from `src/config/pricing.ts` (S $199, M $690, L $1,690, one-time, ex. VAT).
   EUR and GBP are unset until decided; the currency switch shows only what is set.
-- Open business decisions stay visible as bracketed placeholders (`[n]`, `[10]%`).
+- Open business decisions stay visible as bracketed placeholders (`[n]`, `[1]`, `[date]`).
 
 ## Scanner and privacy
 - `src/lib/scanner/` parses and scans n8n workflow exports in the browser (`parse.ts`,
