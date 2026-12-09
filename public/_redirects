@@ -1,5 +1,5 @@
 # Cloudflare Workers static assets: removed v1 pages go to the homepage (301).
-# nginx ignores this file, so on the VPS these URLs return 404 until the Cloudflare cutover.
+# nginx has the same list in nginx.conf; keep the two in step.
 /about / 301
 /approach / 301
 /ai-vs-automation / 301
@@ -13,3 +13,13 @@
 /packages/* / 301
 /onboarding/* / 301
 /service-terms / 301
+# The v1 Insights articles, unpublished (drafts in docs/insights-v1-drafts/). Named one by one so
+# new articles under /insights/ are not caught.
+/insights/ai-document-processing / 301
+/insights/ai-knowledge-assistant / 301
+/insights/human-in-the-loop-ai / 301
+/insights/recruitment-job-intake-automation / 301
+/insights/shared-inbox-ai-triage / 301
+/insights/temp-agency-timesheet-automation / 301
+/insights/what-is-ai-workflow-automation / 301
+/insights/what-to-automate-with-ai / 301

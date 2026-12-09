@@ -1,6 +1,9 @@
 import { test, expect } from '@playwright/test';
 
-const PAGES = ['/', '/custom', '/insights', '/insights/what-is-ai-workflow-automation', '/terms', '/privacy', '/legal', '/cookies', '/dpa', '/data-terms'];
+// The eight v1 articles moved to docs/insights-v1-drafts/; their URLs 301 to the homepage.
+const V1_ARTICLES = ['ai-document-processing', 'ai-knowledge-assistant', 'human-in-the-loop-ai', 'recruitment-job-intake-automation', 'shared-inbox-ai-triage', 'temp-agency-timesheet-automation', 'what-is-ai-workflow-automation', 'what-to-automate-with-ai'];
+
+const PAGES = ['/', '/custom', '/terms', '/privacy', '/legal', '/cookies', '/dpa', '/data-terms'];
 
 for (const path of PAGES) {
   test(`${path} has title, description, canonical, Open Graph and JSON-LD`, async ({ page }) => {
@@ -45,7 +48,7 @@ test('the sitemap lists only v2 routes and leaves out the 404 page', async ({ re
   const locs = [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => new URL(m[1]).pathname);
   expect(locs).toContain('/');
   expect(locs).toContain('/custom');
-  expect(locs).toContain('/insights');
+  expect(locs.filter((p) => p.startsWith('/insights'))).toEqual([]);
   expect(locs.filter((p) => /^\/(services|packages|case-studies|onboarding|about|contact|approach)/.test(p) || p === '/404')).toEqual([]);
 });
 
@@ -69,13 +72,18 @@ test('the Worker redirects file sends every removed v1 path home with a 301', as
   expect(rules.every((r) => r[1] === '/' && r[2] === '301')).toBe(true);
 });
 
-test('insights articles link nowhere that no longer exists', async ({ page }) => {
+test('with no articles, /insights is noindexed, has no canonical and stays out of the sitemap', async ({ page, request }) => {
   await page.goto('/insights');
-  const articles = await page.locator('main a[href^="/insights/"]').evaluateAll((a) => a.map((x) => x.getAttribute('href')));
-  expect(articles.length).toBeGreaterThan(0);
-  for (const href of articles) {
-    await page.goto(href!);
-    const links = await page.locator('.article-prose a[href^="/"]').evaluateAll((a) => a.map((x) => x.getAttribute('href')));
-    for (const link of links) expect(link, `${href} links to ${link}`).toMatch(/^\/($|insights\/|downloads\/)/);
-  }
+  await expect(page.locator('meta[name="robots"]')).toHaveAttribute('content', 'noindex');
+  await expect(page.locator('link[rel="canonical"]')).toHaveCount(0);
+  await expect(page.locator('main a[href^="/insights/"]')).toHaveCount(0);
+  const sitemap = await (await request.get('/sitemap-0.xml')).text();
+  expect(sitemap).not.toContain('/insights');
+});
+
+test('the unpublished v1 articles redirect home', async ({ request }) => {
+  const rules = (await (await request.get('/_redirects')).text()).split('\n').map((l) => l.split(/\s+/));
+  const insights = rules.filter((r) => r[0].startsWith('/insights/'));
+  expect(insights.map((r) => r[0]).sort()).toEqual(V1_ARTICLES.map((s) => `/insights/${s}`).sort());
+  expect(insights.every((r) => r[1] === '/' && r[2] === '301')).toBe(true);
 });

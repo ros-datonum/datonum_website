@@ -73,7 +73,9 @@ the sitemap comes from `@astrojs/sitemap`. Share card: `public/og.png`.
   tests/deployment.test.mjs` (deploy scripts, run by CI).
 
 ## Insights articles
-Markdown files in `src/content/insights/`; the filename is the slug
+None are published yet: the eight v1 articles were unpublished on 9 Dec 2026 and live in
+`docs/insights-v1-drafts/` (not built; their URLs 301 to `/`). New ones cover the n8n AI cost
+topic. Markdown files in `src/content/insights/`; the filename is the slug
 (`ai-automation-roi.md` -> `/insights/ai-automation-roi`). Briefs and drafts live in the
 Notion database "Insights — Articles" (under SEO Strategy). A file in that folder is
 published on the next deploy; there is no draft flag. Frontmatter (`src/content.config.ts`):

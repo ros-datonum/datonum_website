@@ -64,29 +64,13 @@ boards and stay until you choose the wording. The guard lists every file and lin
 - "count as one job" (FAQ): the quote prices each workflow separately by its own size; nothing
   joins connected workflows into one job.
 
-**Insights articles: rewrite or unpublish (case-study, package and "we build" claims)**
+**Insights**
+- New Insights articles on the n8n AI cost topic (to write).
 
-The eight articles in `src/content/insights/` are v1 writing. They cite case studies, sell
-fixed-price packages that no longer exist (Inbox Desk, Team Answers, Doc Intake) and talk about
-workflows "we build". PRODUCT.md allows none of that. The launch guard lists every line
-(test "insights articles make no case-study, v1 package or "we build" claims"):
-- `ai-document-processing.md`
-- `ai-knowledge-assistant.md`
-- `human-in-the-loop-ai.md`
-- `recruitment-job-intake-automation.md`
-- `shared-inbox-ai-triage.md`
-- `temp-agency-timesheet-automation.md`
-- `what-is-ai-workflow-automation.md`
-- `what-to-automate-with-ai.md`
-
-Links in them that pointed to removed v1 pages now go to `/`, but their link text still names
-the old pages. Until you decide, the articles stay out of `/llms.txt`. They are still built,
-listed at `/insights` and in the sitemap. Decide one of:
-- publish as they are (and accept the claims),
-- noindex them and drop them from the sitemap until they are rewritten, or
-- delete the files (an empty folder noindexes `/insights` and drops it from the sitemap by itself).
-  A noindexed page has no canonical link, and `deploy/verify-site.mjs` requires one on `/insights`
-  after an nginx deploy: drop `/insights` from its route list in the same change.
+The eight v1 articles are in `docs/insights-v1-drafts/` (not built); their URLs 301 to `/` on the
+Worker (`public/_redirects`) and on nginx. While `src/content/insights/` is empty, `/insights` is
+noindexed, has no canonical and stays out of the sitemap. The launch guard still checks any new
+article for case-study, v1 package and "we build" claims.
 
 ## 2. HubSpot
 

@@ -72,7 +72,7 @@ gh run watch RUN_ID --exit-status
 5. Preserve the running image and resolved Compose configuration; build with the server's
    production `.env`. Recreate only `datonum-website`, then check its origin version marker.
 6. Purge the Datonum zone's cache and verify the **canonical public** `/deployment.json`
-   commit plus `/`, `/services`, `/insights`, robots, sitemap and Bing verification. No cache-busting query is
+   commit plus `/`, `/custom`, `/privacy`, `/terms`, robots, sitemap and Bing verification. No cache-busting query is
    used to hide stale canonical content.
 7. Submit IndexNow only after the website is verified. HTTP202 is pending verification,
    not indexing success. IndexNow failure produces a warning; it does not roll back a
