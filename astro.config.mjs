@@ -15,6 +15,7 @@ const hasInsights = readdirSync(INSIGHTS_DIRECTORY).some((file) => file.endsWith
 // https://astro.build/config
 export default defineConfig({
   site: 'https://datonum.com',
+  output: 'static',
   trailingSlash: 'never',
   build: { format: 'file' },
   integrations: [

@@ -11,11 +11,20 @@
     "build": "astro build",
     "preview": "astro preview",
     "astro": "astro",
-    "indexnow": "node scripts/indexnow.mjs"
+    "indexnow": "node scripts/indexnow.mjs",
+    "test": "vitest run",
+    "test:e2e": "playwright test",
+    "deploy:preview": "npm run build && wrangler deploy"
   },
   "dependencies": {
     "@astrojs/sitemap": "^3.7.4",
     "astro": "^7.2.0",
     "vanilla-cookieconsent": "3.1.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261208.1",
+    "@playwright/test": "^1.65.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.172.1"
   }
 }
