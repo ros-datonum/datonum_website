@@ -52,11 +52,11 @@ const PAIR_LISTS = new Set(['queryParameters', 'headerParameters', 'bodyParamete
 const MODEL_PAIR = /"model"\s*:\s*"([^"]+)"/;
 
 /** Removes secret-looking content from a free-text string. */
-export function redactString(s: string): string {
+export function redactString(s: string, keepLongRuns = false): string {
   return s
     // URLs: keep scheme and host only (no userinfo, path or query).
     .replace(/https?:\/\/[^\s"'`<>)\]}]+/gi, u => {
-      const m = /^(https?:\/\/)(?:[^/@?#]*@)?([^/?#]*)/i.exec(u);
+      const m = /^(https?:\/\/)(?:[^\s@]*@)?([^/?#]*)/i.exec(u);
       return m ? m[1] + m[2] : '[redacted]';
     })
     .replace(/\bBearer\s+[^\s"',;]+/gi, 'Bearer [redacted]')
@@ -65,19 +65,28 @@ export function redactString(s: string): string {
     .replace(/\bgh[pousr]_\w{8,}/g, '[redacted]')
     .replace(/\bAIza[\w-]{20,}/g, '[redacted]')
     .replace(/\b(api[_-]?key|key|token|secret|password|authorization)(["']?\s*[:=]\s*)["']?[^\s"',;&}]+["']?/gi, '$1$2[redacted]')
-    .replace(/[A-Za-z0-9+/_-]{32,}={0,2}/g, '[redacted]');
+    .replace(keepLongRuns ? /$^/g : /[A-Za-z0-9+/_-]{32,}={0,2}/g, '[redacted]');
 }
 
 // The scanner recognises HTTP Request nodes that call a model API by host, so such a URL
 // is reduced to its public origin. Any other URL is dropped.
 function publicOrigin(v: string): string | undefined {
   if (!LLM_HOST.test(v)) return undefined;
-  const m = /https?:\/\/(?:[^/@?#\s]*@)?[^/?#\s"']+/i.exec(v);
+  const m = /https?:\/\/(?:[^\s@]*@)?[^/?#\s"']+/i.exec(v);
   return m ? redactString(m[0]) : undefined;
 }
 
 // A session key can be a secret, but the scanner needs to know whether it is fixed or an expression.
 const reduceSessionKey = (v: unknown) => (typeof v === 'string' ? (v.trim().startsWith('=') ? '=' : 'fixed') : undefined);
+
+// Model names (also inside a resource locator) can be long, e.g. 'anthropic/claude-3-5-sonnet-20241022': keep them whole.
+function cleanModel(v: unknown): unknown {
+  if (typeof v === 'string') return redactString(v, true);
+  if (v && typeof v === 'object' && !Array.isArray(v))
+    return Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) =>
+      [k, k === 'value' || k === 'cachedResultName' ? cleanModel(x) : clean(x)]).filter(([, x]) => x !== undefined));
+  return clean(v);
+}
 
 function clean(v: unknown): unknown {
   if (Array.isArray(v)) return v.map(clean).filter(x => x !== undefined);
@@ -95,9 +104,10 @@ function clean(v: unknown): unknown {
         continue;
       }
       if (secretEntry && k === 'value') continue;
+      if (k === 'model' || k === 'modelId') { out[k] = cleanModel(x); continue; }
       if ((k === 'jsonBody' || k === 'body') && typeof x === 'string') {
         const m = MODEL_PAIR.exec(x);
-        if (m) out[k] = `{"model":"${redactString(m[1])}"}`;
+        if (m) out[k] = `{"model":"${redactString(m[1], true)}"}`;
         continue;
       }
       const c = k === 'url' && typeof x === 'string' ? publicOrigin(x) : clean(x);

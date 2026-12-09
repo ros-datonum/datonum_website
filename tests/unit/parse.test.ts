@@ -1,5 +1,6 @@
 import { parseWorkflowFiles, sanitizeWorkflow, MAX_FILE_BYTES } from '../../src/lib/scanner/parse';
 import { file, parse } from './helpers';
+import { scanWorkflow } from '../../src/lib/scanner/scan';
 
 test('CLI array export gives several workflows', () => expect(parse('cli-export-array').workflows.length).toBe(3));
 test('single workflow object is accepted', () => expect(parse('demo-1-before').workflows.length).toBe(1));
@@ -85,4 +86,26 @@ test('nodes that are not objects with string name and type are not a workflow', 
   expect((parseWorkflowFiles([{ name: 'a.json', text: t, bytes: t.length }])[0] as any).error).toBe('not-workflow');
   const t2 = JSON.stringify({ nodes: [{ name: 'A' }] });
   expect((parseWorkflowFiles([{ name: 'a.json', text: t2, bytes: t2.length }])[0] as any).error).toBe('not-workflow');
+});
+
+test('long model ids survive and keep the large-model hotspot', () => {
+  const model = 'anthropic/claude-3-5-sonnet-20241022';
+  const wf: any = {
+    nodes: [
+      { name: 'Classify', type: '@n8n/n8n-nodes-langchain.textClassifier', parameters: { text: 'Return only the category.' } },
+      { name: 'LM', type: '@n8n/n8n-nodes-langchain.lmChatOpenRouter', parameters: { model: { __rl: true, value: model, mode: 'list', cachedResultName: model } } },
+      { name: 'LM2', type: '@n8n/n8n-nodes-langchain.lmChatOpenRouter', parameters: { model } },
+    ],
+    connections: { LM: { ai_languageModel: [[{ node: 'Classify', type: 'ai_languageModel', index: 0 }]] } },
+  };
+  const s = sanitizeWorkflow(wf);
+  expect(s.nodes[1].parameters!.model.value).toBe(model);
+  expect(s.nodes[2].parameters!.model).toBe(model);
+  expect(scanWorkflow(s).hotspots.map(h => h.rule)).toEqual(['large-model']);
+  expect(scanWorkflow(s).hotspots.map(h => h.rule)).toEqual(scanWorkflow(wf).hotspots.map(h => h.rule));
+});
+test('userinfo containing a slash is fully removed', () => {
+  const w = sanitizeWorkflow({ nodes: [{ name: 'N', type: 'n8n-nodes-base.httpRequest', parameters: { url: 'https://user:pa/ss@api.openai.com/v1', other: 'see https://user:pa/ss@host.example/x' } }], connections: {} });
+  expect(w.nodes[0].parameters!.url).toBe('https://api.openai.com');
+  expect(JSON.stringify(w)).not.toMatch(/user:pa|ss@/);
 });
