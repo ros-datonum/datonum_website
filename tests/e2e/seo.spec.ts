@@ -34,6 +34,7 @@ test('unknown paths get the noindex 404 page with links home and to the scan', a
   expect(response?.status()).toBe(404);
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('We couldn’t find that page.');
   await expect(page.locator('meta[name="robots"]')).toHaveAttribute('content', 'noindex');
+  await expect(page.locator('link[rel="canonical"]')).toHaveCount(0);
   await expect(page.locator('main a[href="/"]')).toBeVisible();
   await expect(page.locator('main a[href="/#scan"]')).toBeVisible();
 });

@@ -17,3 +17,20 @@ test('no horizontal scroll at 390px', async ({ page }) => {
   await page.goto('/');
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+
+test('the steps sequence plays three times and rests lit; reduced motion turns it off', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto('/');
+  const anim = (sel: string) => page.locator(sel).first().evaluate((el) => {
+    const s = getComputedStyle(el);
+    return { name: s.animationName, count: s.animationIterationCount, fill: s.animationFillMode };
+  });
+  for (const sel of ['.f1', '.f2', '.r2', '.n3']) {
+    const a = await anim(sel);
+    expect(a.name).not.toBe('none');
+    expect(Number(a.count)).toBeLessThanOrEqual(3);
+    expect(a.fill).toBe('forwards');
+  }
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  expect((await anim('.f1')).name).toBe('none');
+});

@@ -39,8 +39,9 @@ describe.each(['t-dark', 't-light'])('%s', (theme) => {
       expect(v[k], k).toBeTruthy();
   });
   test('text tokens pass AA on every ground', () => {
-    for (const fg of ['--tx', '--tx2', '--tx3'])
-      for (const bg of ['--bg', '--bg2', '--sf'])
+    // --ac, --acx, --wn and --am are also used as text (links, prices, hotspot notes).
+    for (const fg of ['--tx', '--tx2', '--tx3', '--ac', '--acx', '--wn', '--am'])
+      for (const bg of ['--bg', '--bg2', '--sf', '--sf2'])
         expect(contrast(v[fg], v[bg]), `${fg} on ${bg}`).toBeGreaterThanOrEqual(4.5);
   });
   test('button text passes AA on the action colour', () => {
