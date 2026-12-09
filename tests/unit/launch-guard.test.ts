@@ -30,8 +30,11 @@ const ANY_BRACKET = /\[(?!date\])[^\]\n]+\](?!\()/g;
 const INTERPOLATION = /\$\{[^}]*\}/g;
 const STRING_LITERAL = /'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`/g;
 
+// src/config/legal.ts holds the code that fills in "[date]"; its own test is LEGAL_PUBLISHED below.
+const MECHANISM = new Set([join(ROOT, 'src/config/legal.ts')]);
+
 function open(dir: string): string[] {
-  return files(dir).flatMap((f) => {
+  return files(dir).filter((f) => !MECHANISM.has(f)).flatMap((f) => {
     const text = readFileSync(f, 'utf8');
     const where = `${relative(ROOT, f)}: `;
     if (dir === 'src/content/legal') return [...text.matchAll(ANY_BRACKET)].map((m) => where + m[0]);

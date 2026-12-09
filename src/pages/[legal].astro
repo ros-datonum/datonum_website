@@ -1,7 +1,8 @@
 ---
 // Legal pages (/legal, /terms, /privacy, /dpa, /data-terms, /cookies), one Markdown file each in
 // src/content/legal/. The file name is the route; the first line of each file is the H1.
-// "[date]" in the Markdown becomes LEGAL_PUBLISHED (src/config/legal.ts) once it is set.
+// The "Last updated" date placeholder in the Markdown becomes LEGAL_PUBLISHED (src/config/legal.ts)
+// once it is set.
 import { getCollection } from 'astro:content';
 import { withLegalDate } from '../config/legal';
 import Base from '../layouts/Base.astro';
