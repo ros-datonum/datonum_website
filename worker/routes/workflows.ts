@@ -82,7 +82,8 @@ function priceText(size: 'S' | 'M' | 'L', currency: Currency): string {
 const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
 export const cleanFileName = (s: string): string => s.replace(HIDDEN, '').trim();
 
-const r2Key = (userId: string, id: string) => `u/${userId}/workflows/${id}.json`;
+/** A new object name for every write: a failed save can then remove exactly what it wrote, and the old copy stays until the row points at the new one. */
+const r2Key = (userId: string) => `u/${userId}/workflows/${randomId()}.json`;
 
 /**
  * POST /api/workflows { items: [{ fileName, workflow }], source: 'upload', currency?, origin?: 'scan' | 'portal' }.
@@ -127,25 +128,36 @@ workflows.post('/', requireUser(), async (c) => {
   const saved: DbRow[] = [];
   const replaced: string[] = [];
   for (const w of clean) {
-    const existing = await c.env.DB.prepare('select id, created_at as createdAt from workflows where user_id = ? and key = ?')
+    const existing = await c.env.DB.prepare('select id, created_at as createdAt, r2_key as r2Key from workflows where user_id = ? and key = ?')
       .bind(user.id, w.key)
-      .first<{ id: string; createdAt: number }>();
+      .first<{ id: string; createdAt: number; r2Key: string | null }>();
     const id = existing?.id ?? randomId();
-    const key = r2Key(user.id, id);
+    // R2 first, under a new name; then the row. If the row fails (account deleted mid-save, the same key saved twice at once),
+    // the new object is removed again and the old row and object stay as they were. After the row points at the new object,
+    // the old one is removed.
+    const key = r2Key(user.id);
     await c.env.FILES.put(key, JSON.stringify(w.wf), { httpMetadata: { contentType: 'application/json' } });
     const row: DbRow = {
       id, key: w.key, name: w.name, source: 'upload', fileName: w.fileName, nodes: w.wf.nodes.length, aiNodes: w.result.sizePoints,
       size: w.result.size, hotspots: w.result.hotspots.length, scannedAt: now, createdAt: existing?.createdAt ?? now,
     };
+    try {
+      if (existing) {
+        await c.env.DB.prepare('update workflows set name = ?, source = ?, file_name = ?, nodes = ?, ai_nodes = ?, size = ?, hotspots = ?, result_json = ?, r2_key = ?, scanned_at = ? where id = ? and user_id = ?')
+          .bind(row.name, row.source, row.fileName, row.nodes, row.aiNodes, row.size, row.hotspots, JSON.stringify(w.result), key, now, id, user.id)
+          .run();
+      } else {
+        await c.env.DB.prepare('insert into workflows (id, user_id, key, name, source, file_name, nodes, ai_nodes, size, hotspots, result_json, r2_key, scanned_at, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+          .bind(id, user.id, w.key, row.name, row.source, row.fileName, row.nodes, row.aiNodes, row.size, row.hotspots, JSON.stringify(w.result), key, now, now)
+          .run();
+      }
+    } catch (err) {
+      await c.env.FILES.delete(key).catch(() => {});
+      throw err;
+    }
     if (existing) {
-      await c.env.DB.prepare('update workflows set name = ?, source = ?, file_name = ?, nodes = ?, ai_nodes = ?, size = ?, hotspots = ?, result_json = ?, r2_key = ?, scanned_at = ? where id = ? and user_id = ?')
-        .bind(row.name, row.source, row.fileName, row.nodes, row.aiNodes, row.size, row.hotspots, JSON.stringify(w.result), key, now, id, user.id)
-        .run();
+      if (existing.r2Key && existing.r2Key !== key) await c.env.FILES.delete(existing.r2Key).catch(() => {});
       if (!replaced.includes(id)) replaced.push(id);
-    } else {
-      await c.env.DB.prepare('insert into workflows (id, user_id, key, name, source, file_name, nodes, ai_nodes, size, hotspots, result_json, r2_key, scanned_at, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .bind(id, user.id, w.key, row.name, row.source, row.fileName, row.nodes, row.aiNodes, row.size, row.hotspots, JSON.stringify(w.result), key, now, now)
-        .run();
     }
     const at = saved.findIndex((s) => s.id === id);
     if (at >= 0) saved[at] = row;

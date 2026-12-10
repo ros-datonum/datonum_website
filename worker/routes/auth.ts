@@ -20,7 +20,7 @@ import {
   readCookie,
   safeReturn,
 } from '../lib/oauth';
-import { clearCookie, createSession, destroySession, requireUser } from '../lib/session';
+import { clearCookie, destroySession, replaceSession, requireUser } from '../lib/session';
 import { findOrCreateUser, findUserById } from '../lib/users';
 
 export const auth = new Hono<AppEnv>();
@@ -62,8 +62,7 @@ auth.post('/verify', async (c) => {
     c.header('Set-Cookie', clearPendingCookie(), { append: true });
   }
 
-  c.header('Set-Cookie', await createSession(c.env, user.id, c.req.raw), { append: true });
-  c.header('Cache-Control', 'no-store');
+  c.header('Set-Cookie', await replaceSession(c.env, user.id, c.req.raw), { append: true });
   return json(c, { user: { id: user.id, email: user.email, name: user.name, company: user.company }, created });
 });
 
@@ -74,7 +73,6 @@ auth.post('/sign-out', async (c) => {
 });
 
 auth.get('/me', requireUser(), (c) => {
-  c.header('Cache-Control', 'no-store');
   return json(c, { user: c.get('user') });
 });
 
@@ -90,7 +88,6 @@ auth.get('/:provider/start', async (c) => {
   const returnPath = safeReturn(c.req.query('return'));
   const { url, cookie } = await beginAuthorization(c.env, provider, { returnPath, link, userId: user?.id ?? null });
   c.header('Set-Cookie', cookie, { append: true });
-  c.header('Cache-Control', 'no-store');
   return c.redirect(url, 302);
 });
 
@@ -99,7 +96,6 @@ auth.get('/:provider/callback', async (c) => {
   if (!isProvider(provider)) return fail(c, 404, 'not_found');
   // The cookie is single use whatever happens next.
   c.header('Set-Cookie', clearOauthCookie(), { append: true });
-  c.header('Cache-Control', 'no-store');
 
   const st = await openState(c.env, readCookie(c.req.raw, OAUTH_COOKIE), provider);
   const code = c.req.query('code');
@@ -142,6 +138,6 @@ auth.get('/:provider/callback', async (c) => {
     if ((await linkIdentity(c.env, provider, claims.subject, user.id, claims.email)) === 'in_use') return errorPage(c);
   }
 
-  c.header('Set-Cookie', await createSession(c.env, user.id, c.req.raw), { append: true });
+  c.header('Set-Cookie', await replaceSession(c.env, user.id, c.req.raw), { append: true });
   return c.redirect(st.r, 302);
 });

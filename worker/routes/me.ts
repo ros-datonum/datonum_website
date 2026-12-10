@@ -48,7 +48,6 @@ async function profileOf(c: { env: AppEnv['Bindings'] }, userId: string) {
 me.get('/', requireUser(), async (c) => {
   const p = await profileOf(c, c.get('user')!.id);
   if (!p) return fail(c, 401, 'signed_out');
-  c.header('Cache-Control', 'no-store');
   return json(c, p);
 });
 
@@ -75,7 +74,6 @@ me.patch('/', requireUser(), async (c) => {
   if (sets.length) await c.env.DB.prepare(`update users set ${sets.join(', ')} where id = ?`).bind(...vals, id).run();
   const p = await profileOf(c, id);
   if (!p) return fail(c, 401, 'signed_out');
-  c.header('Cache-Control', 'no-store');
   return json(c, p);
 });
 
@@ -153,7 +151,6 @@ me.get('/sessions', requireUser(), async (c) => {
       current: r.id_hash === mine,
     })),
   );
-  c.header('Cache-Control', 'no-store');
   return json(c, out);
 });
 
@@ -169,6 +166,5 @@ me.delete('/sessions', requireUser(), async (c) => {
 me.delete('/', requireUser(), async (c) => {
   await deleteAccount(c.env, c.get('user')!.id);
   c.header('Set-Cookie', clearCookie());
-  c.header('Cache-Control', 'no-store');
   return c.body(null, 204);
 });

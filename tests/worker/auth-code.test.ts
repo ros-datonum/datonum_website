@@ -412,6 +412,34 @@ describe('POST /api/auth/verify', () => {
   });
 });
 
+describe('signing in again replaces the browser\'s session (Ruling AK)', () => {
+  it('the code sign-in destroys the session the browser sent, and creates one new row', async () => {
+    const email = fresh();
+    const a = await signIn(email);
+    const before = (await env.DB.prepare('select id_hash from sessions').all<{ id_hash: string }>()).results;
+    expect(before).toHaveLength(1);
+    const ip = freshIp();
+    await env.DB.prepare('update rate_events set at = at - 3600000').run();
+    await post('/api/auth/code', { email, purpose: 'sign-in' }, { ip });
+    const res = await post('/api/auth/verify', { email, code: lastCode() }, { ip, cookie: a.cookie });
+    expect(res.status).toBe(200);
+    const after = (await env.DB.prepare('select id_hash from sessions').all<{ id_hash: string }>()).results;
+    expect(after).toHaveLength(1);
+    expect(after[0]!.id_hash).not.toBe(before[0]!.id_hash);
+    expect((await get('/api/auth/me', a.cookie)).status).toBe(401);
+    expect((await get('/api/auth/me', cookieOf(res))).status).toBe(200);
+  });
+
+  it('another device\'s session is not touched', async () => {
+    const email = fresh();
+    await signIn(email);
+    await env.DB.prepare('update rate_events set at = at - 3600000').run();
+    await signIn(email);
+    const c = await env.DB.prepare('select count(*) as c from sessions').first<{ c: number }>();
+    expect(c!.c).toBe(2);
+  });
+});
+
 describe('sessions', () => {
   it('stores a device label from the user agent and city, country', async () => {
     await signIn(fresh(), { ua: CHROME_MAC, cf: { city: 'Madrid', country: 'ES' } });

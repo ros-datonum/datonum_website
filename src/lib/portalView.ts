@@ -109,6 +109,13 @@ export const EMPTY = {
   },
 } as const;
 
+/** The empty-state text of a page. The board text mentions n8n and billing details: it applies once those features are on (same rule as Ruling W). */
+export const emptyText = (page: keyof typeof EMPTY, features: { orders: boolean; billing: boolean; n8n: boolean } = FEATURES): string => {
+  if (page === 'workflows' && !features.n8n) return 'Upload a workflow export. Each one gets a free scan.';
+  if (page === 'billing' && !features.billing) return 'Invoices appear here after your first payment.';
+  return EMPTY[page].text;
+};
+
 export type PageId = 'workflows' | 'orders' | 'billing' | 'n8n' | 'profile';
 export interface NavItem { id: PageId; label: string; href: string; icon: 'grid' | 'bag' | 'receipt' | 'plug' | 'person'; feature?: keyof typeof FEATURES; count?: boolean }
 export const NAV: NavItem[] = [

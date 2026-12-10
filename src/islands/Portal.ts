@@ -8,7 +8,7 @@ import { collect, saveItems, skippedLine } from '../lib/scanView';
 import { currentCurrency, initCurrency, onCurrencyChange } from '../lib/currencyChoice';
 import { iconSvg } from '../lib/icons';
 import { FEATURES } from '../config/features';
-import { EMPTY, canSelect, orderLabel, quoteFor, rowsFor, selectionLine, toggleLabel, type RowView } from '../lib/portalView';
+import { EMPTY, canSelect, emptyText, orderLabel, quoteFor, rowsFor, selectionLine, toggleLabel, type RowView } from '../lib/portalView';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const LOAD_FAILED = 'We couldn’t load your workflows. Try again in a minute.';
@@ -123,7 +123,7 @@ class PortalApp extends HTMLElement {
       host.innerHTML = `<section class="card empty">
         <span class="tile">${iconSvg('grid', 24, 1.5)}</span>
         <h2>${esc(EMPTY.workflows.title)}</h2>
-        <p>${esc(EMPTY.workflows.text)}</p>
+        <p>${esc(emptyText('workflows'))}</p>
         <div class="acts">
           <button type="button" class="btn bp" data-upload${this.busy ? ' disabled' : ''}>${iconSvg('upload', 18, 1.5)}${esc(EMPTY.workflows.action)}</button>
           ${FEATURES.n8n ? `<a href="/account/n8n" class="btn btnq">${iconSvg('plug', 18, 1.5)}${esc(EMPTY.workflows.second)}</a>` : ''}

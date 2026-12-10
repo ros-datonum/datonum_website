@@ -18,7 +18,6 @@
     "deploy:preview": "npm run build && wrangler deploy",
     "test:unit": "vitest run",
     "test:worker": "vitest run --config vitest.worker.config.ts",
-    "db:generate": "drizzle-kit generate",
     "db:migrate:remote": "wrangler d1 migrations apply DB --remote --env route",
     "deploy:api": "npm run build && wrangler deploy --env route",
     "test:e2e:portal": "playwright test --config playwright.portal.config.ts"

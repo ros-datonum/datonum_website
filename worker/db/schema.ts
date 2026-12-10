@@ -1,5 +1,7 @@
 import { index, integer, primaryKey, sqliteTable, text, unique } from 'drizzle-orm/sqlite-core';
 
+// Documentation only: this file describes the tables for readers and for typed queries. It does NOT generate migrations.
+// Migrations are hand-written SQL in worker/db/migrations (applied by wrangler); change the SQL first, then update this file.
 // Mirrors worker/db/migrations/0001_init.sql. Ids are random 16-byte base32 text; times are epoch ms.
 export const users = sqliteTable('users', {
   id: text('id').primaryKey(),

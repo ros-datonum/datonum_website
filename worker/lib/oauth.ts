@@ -219,7 +219,6 @@ export function errorPage(c: Context, status = 400): Response {
   const text = "Sign-in didn't finish. Go back and try again.";
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Sign-in</title></head><body style="font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem"><p>${text}</p><p><a href="/sign-in">Back to sign in</a></p></body></html>`;
   c.header('Content-Type', 'text/html; charset=utf-8');
-  c.header('Cache-Control', 'no-store');
   return c.body(html, status as never);
 }
 

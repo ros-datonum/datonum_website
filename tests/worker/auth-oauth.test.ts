@@ -81,6 +81,23 @@ async function meWith(cookie: string) {
   return r.status === 200 ? ((await r.json()) as { user: { id: string; email: string } }).user : null;
 }
 
+describe('signing in again replaces the browser\'s session (Ruling AK)', () => {
+  it('a provider sign-in destroys the session the browser sent', async () => {
+    const { res: first } = await signInVia('google', { sub: 'g-1', email: 'ros@acme.io', email_verified: true });
+    const old = cookieNamed(first, '__Host-dn_session')!;
+    expect(old).toBeTruthy();
+    const before = (await env.DB.prepare('select id_hash from sessions').all<{ id_hash: string }>()).results;
+    expect(before).toHaveLength(1);
+    const { res } = await signInVia('google', { sub: 'g-1', email: 'ros@acme.io', email_verified: true }, '', old);
+    const fresh = cookieNamed(res, '__Host-dn_session')!;
+    const after = (await env.DB.prepare('select id_hash from sessions').all<{ id_hash: string }>()).results;
+    expect(after).toHaveLength(1);
+    expect(after[0]!.id_hash).not.toBe(before[0]!.id_hash);
+    expect(await meWith(old)).toBeNull();
+    expect(await meWith(fresh)).toMatchObject({ email: 'ros@acme.io' });
+  });
+});
+
 describe('start', () => {
   it('google: redirects to Google with PKCE S256 and sets a signed 10-minute cookie', async () => {
     const { res, url, oauthCookie } = await start('google', '?return=/account/report?id=abc');

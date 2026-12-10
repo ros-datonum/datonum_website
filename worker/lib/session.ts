@@ -97,6 +97,12 @@ export async function destroySession(env: Env, req: Request): Promise<void> {
   if (token) await env.DB.prepare('delete from sessions where id_hash = ?').bind(await sha256Hex(token)).run();
 }
 
+/** Signing in again in a browser that already holds a session: that old session ends, a new one starts. Returns the Set-Cookie value. */
+export async function replaceSession(env: Env, userId: string, req: Request): Promise<string> {
+  await destroySession(env, req);
+  return createSession(env, userId, req);
+}
+
 /** Sets c.var.user from the session cookie (null when absent, unknown or expired); renews sessions with under 15 days left. */
 export function loadUser(): MiddlewareHandler<{ Bindings: Env; Variables: { user: SessionUser | null } }> {
   return async (c, next) => {

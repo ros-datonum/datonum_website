@@ -35,7 +35,7 @@ test('an empty account shows the three empty states and no n8n or order buttons'
   await signedIn(page);
   await expect(page.getByRole('heading', { name: 'Workflows', level: 1 })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'No workflows yet' })).toBeVisible();
-  await expect(page.getByText('Upload a workflow export, or connect n8n and we pull them in. Each one gets a free scan.')).toBeVisible();
+  await expect(page.getByText('Upload a workflow export. Each one gets a free scan.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Upload files' })).toHaveCount(1);
   await expect(page.getByRole('link', { name: /Connect n8n|Sync n8n|n8n connection/ })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /Order \d+ fix/ })).toHaveCount(0);
@@ -51,7 +51,7 @@ test('an empty account shows the three empty states and no n8n or order buttons'
   await page.getByRole('link', { name: 'Invoices and billing' }).click();
   await expect(page).toHaveURL(/\/account\/billing$/);
   await expect(page.getByRole('heading', { name: 'No invoices yet' })).toBeVisible();
-  await expect(page.getByText('Invoices appear here after your first payment. Add your company details now so they come out right.')).toBeVisible();
+  await expect(page.getByText('Invoices appear here after your first payment.', { exact: true })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Add billing details' })).toHaveCount(0);
 });
 

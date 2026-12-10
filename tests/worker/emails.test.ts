@@ -145,6 +145,18 @@ describe('BrevoMailer', () => {
     expect(String(err.message)).not.toContain('secret-key');
   });
 
+  it('gives the request a 10 second timeout, and a timeout is a MailError', async () => {
+    let signal: AbortSignal | undefined;
+    vi.stubGlobal('fetch', vi.fn(async (_u: string, init: RequestInit) => {
+      signal = init.signal as AbortSignal;
+      throw new DOMException('The operation timed out.', 'TimeoutError');
+    }));
+    const err = await new BrevoMailer('k', 'hello@datonum.com').send(msg).catch((x) => x);
+    expect(err).toBeInstanceOf(MailError);
+    expect(err.status).toBe(0);
+    expect(signal).toBeInstanceOf(AbortSignal);
+  });
+
   it('throws MailError when the network fails', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('down'); }));
     await expect(new BrevoMailer('k', 'hello@datonum.com').send(msg)).rejects.toBeInstanceOf(MailError);

@@ -59,6 +59,8 @@ export class BrevoMailer implements Mailer {
         method: 'POST',
         headers: { 'api-key': this.apiKey, 'content-type': 'application/json', accept: 'application/json' },
         body: JSON.stringify(body),
+        // A mail provider that never answers must not hold a sign-in or a save open: a timeout is a MailError.
+        signal: AbortSignal.timeout(10_000),
       });
     } catch {
       throw new MailError('Mail provider unreachable', 0);

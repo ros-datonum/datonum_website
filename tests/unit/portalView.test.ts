@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest';
 import { quote } from '../../src/lib/scanner/summary';
 import type { ScanResult } from '../../src/lib/scanner/scan';
 import type { WorkflowRow } from '../../src/lib/api';
-import { EMPTY, NAV, canSelect, workflowsSub, navItems, orderLabel, quoteFor, rowsFor, selectionLine, shortDate, toggleLabel } from '../../src/lib/portalView';
+import { EMPTY, emptyText, NAV, canSelect, workflowsSub, navItems, orderLabel, quoteFor, rowsFor, selectionLine, shortDate, toggleLabel } from '../../src/lib/portalView';
 import { FEATURES } from '../../src/config/features';
 
 const T = Date.UTC(2026, 11, 4, 10, 0);
@@ -119,5 +119,25 @@ describe('copy and navigation', () => {
     expect(workflowsSub({ orders: true, n8n: true })).toBe('From your n8n and from uploads. Select several to order the fixes together.');
     expect(workflowsSub({ ...FEATURES, n8n: false })).not.toMatch(/n8n/);
     expect(workflowsSub()).toBe(workflowsSub({ ...FEATURES }));
+  });
+});
+
+describe('empty-state copy follows FEATURES (Ruling AK)', () => {
+  it('no n8n on the Workflows empty state while n8n is off, the board text once it is on', () => {
+    const off = emptyText('workflows', { orders: false, billing: false, n8n: false });
+    expect(off).toBe('Upload a workflow export. Each one gets a free scan.');
+    expect(off).not.toMatch(/n8n/i);
+    expect(emptyText('workflows', { orders: false, billing: false, n8n: true })).toBe(EMPTY.workflows.text);
+  });
+  it('no "add your company details" on the invoices empty state while billing is off, the board text once it is on', () => {
+    const off = emptyText('billing', { orders: false, billing: false, n8n: false });
+    expect(off).toBe('Invoices appear here after your first payment.');
+    expect(off).not.toMatch(/company details/i);
+    expect(emptyText('billing', { orders: false, billing: true, n8n: false })).toBe(EMPTY.billing.text);
+  });
+  it('the orders text does not depend on a feature, and the default is today\'s FEATURES', () => {
+    expect(emptyText('orders', { orders: false, billing: false, n8n: false })).toBe(EMPTY.orders.text);
+    expect(emptyText('workflows')).toBe(emptyText('workflows', { ...FEATURES }));
+    expect(emptyText('billing')).toBe(emptyText('billing', { ...FEATURES }));
   });
 });

@@ -16,6 +16,11 @@ export const app = new Hono<AppEnv>();
 
 app.onError(jsonError);
 
+// Nothing under /api is cacheable: it all depends on the session, the visitor's country or a one-time code.
+app.use('/api/*', async (c, next) => {
+  await next();
+  c.res.headers.set('Cache-Control', 'no-store');
+});
 app.use('/api/*', sameOrigin());
 app.use('/api/*', loadUser());
 

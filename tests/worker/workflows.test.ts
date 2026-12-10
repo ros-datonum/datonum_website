@@ -241,3 +241,63 @@ describe('GET /api/workflows/:id and PATCH /api/workflows/:id', () => {
     expect((await call('PATCH', `/api/workflows/${id}`, { runsPerMonth: 5 })).status).toBe(401);
   });
 });
+
+describe('R2 and D1 stay consistent when a save fails', () => {
+  const rows = async () => (await env.DB.prepare('select id, file_name as f, r2_key as r2 from workflows').all<{ id: string; f: string; r2: string }>()).results;
+  const objects = async () => (await env.FILES.list({ prefix: 'u/' })).objects.map((o) => o.key);
+  const failOn = (op: 'insert' | 'update') => env.DB.prepare(`create trigger fail_${op} before ${op} on workflows begin select raise(abort, 'boom'); end`).run();
+  const dropTrigger = (op: 'insert' | 'update') => env.DB.prepare(`drop trigger if exists fail_${op}`).run();
+
+  it('a new workflow whose row cannot be inserted (account deleted mid-save, same key saved twice) leaves no object in R2', async () => {
+    const { cookie } = await signIn();
+    await failOn('insert');
+    try {
+      const res = await upload(cookie, { fileName: 'a.json', workflow: demo1 });
+      expect(res.status).toBe(500);
+    } finally {
+      await dropTrigger('insert');
+    }
+    expect(await rows()).toEqual([]);
+    expect(await objects()).toEqual([]);
+  });
+
+  it('a replacement whose row cannot be updated keeps the old row and the old object, and leaves no new object', async () => {
+    const { cookie } = await signIn();
+    expect((await upload(cookie, { fileName: 'first.json', workflow: withId(demo1, 'same-id') })).status).toBe(200);
+    const [before] = await rows();
+    const oldText = await (await env.FILES.get(before!.r2))!.text();
+    await failOn('update');
+    try {
+      expect((await upload(cookie, { fileName: 'second.json', workflow: { ...withId(demo1, 'same-id'), name: 'Renamed' } })).status).toBe(500);
+    } finally {
+      await dropTrigger('update');
+    }
+    expect(await rows()).toEqual([before]);
+    expect(await objects()).toEqual([before!.r2]);
+    expect(await (await env.FILES.get(before!.r2))!.text()).toBe(oldText);
+  });
+
+  it('an R2 failure stores no row', async () => {
+    const { cookie } = await signIn();
+    const orig = env.FILES.put.bind(env.FILES);
+    (env.FILES as unknown as { put: unknown }).put = async () => { throw new Error('r2 down'); };
+    try {
+      expect((await upload(cookie, { fileName: 'a.json', workflow: demo1 })).status).toBe(500);
+    } finally {
+      (env.FILES as unknown as { put: unknown }).put = orig;
+    }
+    expect(await rows()).toEqual([]);
+    expect(await objects()).toEqual([]);
+  });
+
+  it('a replacement points the row at the new object and removes the old one', async () => {
+    const { cookie } = await signIn();
+    await upload(cookie, { fileName: 'first.json', workflow: demo1 });
+    const [before] = await rows();
+    expect((await upload(cookie, { fileName: 'second.json', workflow: demo1 })).status).toBe(200);
+    const [after] = await rows();
+    expect(after!.id).toBe(before!.id);
+    expect(after!.f).toBe('second.json');
+    expect(await objects()).toEqual([after!.r2]);
+  });
+});

@@ -19,7 +19,7 @@ const pages: readonly DescribedLink[] = [
     label: 'Free n8n cost scan',
     href: routes.home,
     description:
-      'Drop an n8n workflow export (.json). The scan is rule-based and runs in the browser; the file is not uploaded. It shows the cost hotspots, the workflow size and the price of the fix.',
+      'Drop an n8n workflow export (.json). The scan is rule-based and runs in the browser; the file is not uploaded during the free scan. It shows the cost hotspots, the workflow size and the price of the fix.',
   },
   {
     label: 'Custom size request',
