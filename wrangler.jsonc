@@ -26,7 +26,7 @@
   "r2_buckets": [
     { "binding": "FILES", "bucket_name": "datonum-files", "jurisdiction": "eu" }
   ],
-  "triggers": { "crons": ["17 3 * * *"] },
+  // The retention cron lives only in env.route: a preview deploy (this top level) shares the production D1 and must never run deletions.
   "env": {
     // Deploys only the API on datonum.com/api/*; the nginx container keeps serving the site. No assets here.
     "route": {

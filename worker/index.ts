@@ -3,6 +3,7 @@ import type { AppEnv } from './env';
 import { fail, json, jsonError, sameOrigin } from './lib/http';
 import { loadUser } from './lib/session';
 import { auth } from './routes/auth';
+import { runRetention } from './cron';
 import { geo } from './routes/geo';
 import { me } from './routes/me';
 import { scans } from './routes/scans';
@@ -42,4 +43,7 @@ app.all('*', (c) => (c.env.ASSETS ? c.env.ASSETS.fetch(c.req.raw) : fail(c, 404,
 
 export default {
   fetch: app.fetch,
+  scheduled: async (controller, env, ctx) => {
+    ctx.waitUntil(runRetention(env, controller.scheduledTime));
+  },
 } satisfies ExportedHandler<import('./env').Env>;
