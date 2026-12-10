@@ -63,14 +63,14 @@ describe('POST /api/scans/anonymous', () => {
 
 describe('POST /api/workflows', () => {
   it('needs a session', async () => {
-    const res = await post('/api/workflows', { items: [item('a.json', demo1)], source: 'upload' });
+    const res = await post('/api/workflows', { items: [item('a.json', demo1)], source: 'upload', origin: 'scan' });
     expect(res.status).toBe(401);
   });
 
   it('re-sanitizes and re-scans, stores the row and the R2 object, sends the report email', async () => {
     const { email, cookie } = await signIn();
     // A client that "forgets" to sanitize: the secret must not reach R2.
-    const res = await post('/api/workflows', { items: [{ fileName: 'ai-with-secrets.json', workflow: secrets }], source: 'upload', currency: 'EUR' }, cookie);
+    const res = await post('/api/workflows', { items: [{ fileName: 'ai-with-secrets.json', workflow: secrets }], source: 'upload', currency: 'EUR', origin: 'scan' }, cookie);
     expect(res.status).toBe(200);
     const body = (await res.json()) as { saved: { id: string; hotspots: number; size: string; fileName: string }[]; replaced: string[] };
     expect(body.replaced).toEqual([]);
@@ -95,7 +95,7 @@ describe('POST /api/workflows', () => {
 
   it('does not trust a client-claimed result: the numbers come from the server scan', async () => {
     const { cookie } = await signIn();
-    const res = await post('/api/workflows', { items: [{ ...item('d.json', demo1), hotspots: 0, size: 'L' }], source: 'upload' }, cookie);
+    const res = await post('/api/workflows', { items: [{ ...item('d.json', demo1), hotspots: 0, size: 'L' }], source: 'upload', origin: 'scan' }, cookie);
     const { saved } = (await res.json()) as { saved: { hotspots: number; size: string }[] };
     expect(saved[0]!.hotspots).toBe(3);
     expect(saved[0]!.size).toBe('M');
@@ -104,8 +104,8 @@ describe('POST /api/workflows', () => {
 
   it('a second upload with the same key replaces the row and the object instead of adding one', async () => {
     const { cookie } = await signIn();
-    const first = (await (await post('/api/workflows', { items: [item('a.json', demo1)], source: 'upload' }, cookie)).json()) as { saved: { id: string }[] };
-    const second = (await (await post('/api/workflows', { items: [item('a-again.json', demo1)], source: 'upload' }, cookie)).json()) as { saved: { id: string; fileName: string }[]; replaced: string[] };
+    const first = (await (await post('/api/workflows', { items: [item('a.json', demo1)], source: 'upload', origin: 'scan' }, cookie)).json()) as { saved: { id: string }[] };
+    const second = (await (await post('/api/workflows', { items: [item('a-again.json', demo1)], source: 'upload', origin: 'scan' }, cookie)).json()) as { saved: { id: string; fileName: string }[]; replaced: string[] };
     expect(second.replaced).toEqual([first.saved[0]!.id]);
     expect(second.saved).toHaveLength(1);
     const c = await env.DB.prepare('select count(*) as c from workflows').first<{ c: number }>();
@@ -120,24 +120,17 @@ describe('POST /api/workflows', () => {
   it('a different workflow is a new row; one user cannot replace another user\'s row', async () => {
     const a = await signIn();
     const b = await signIn();
-    await post('/api/workflows', { items: [item('a.json', demo1)], source: 'upload' }, a.cookie);
-    await post('/api/workflows', { items: [item('b.json', demo1After)], source: 'upload' }, a.cookie);
-    const other = (await (await post('/api/workflows', { items: [item('a.json', demo1)], source: 'upload' }, b.cookie)).json()) as { replaced: string[] };
+    await post('/api/workflows', { items: [item('a.json', demo1)], source: 'upload', origin: 'scan' }, a.cookie);
+    await post('/api/workflows', { items: [item('b.json', demo1After)], source: 'upload', origin: 'scan' }, a.cookie);
+    const other = (await (await post('/api/workflows', { items: [item('a.json', demo1)], source: 'upload', origin: 'scan' }, b.cookie)).json()) as { replaced: string[] };
     expect(other.replaced).toEqual([]);
     const c = await env.DB.prepare('select count(*) as c from workflows').first<{ c: number }>();
     expect(c!.c).toBe(3);
   });
 
-  it('emails the first saved workflow that has hotspots', async () => {
-    const { cookie } = await signIn();
-    await post('/api/workflows', { items: [item('calm.json', demo1After), item('hot.json', demo1)], source: 'upload' }, cookie);
-    expect(testMailer.sent).toHaveLength(1);
-    expect(testMailer.sent[0]!.subject).toContain('in hot');
-  });
-
   it('sends no email when nothing has hotspots', async () => {
     const { cookie } = await signIn();
-    const res = await post('/api/workflows', { items: [item('calm.json', demo1After)], source: 'upload' }, cookie);
+    const res = await post('/api/workflows', { items: [item('calm.json', demo1After)], source: 'upload', origin: 'scan' }, cookie);
     expect(res.status).toBe(200);
     expect(testMailer.sent).toHaveLength(0);
   });
@@ -147,7 +140,7 @@ describe('POST /api/workflows', () => {
     const orig = testMailer.send.bind(testMailer);
     testMailer.send = async () => { throw new Error('boom'); };
     try {
-      const res = await post('/api/workflows', { items: [item('a.json', demo1)], source: 'upload' }, cookie);
+      const res = await post('/api/workflows', { items: [item('a.json', demo1)], source: 'upload', origin: 'scan' }, cookie);
       expect(res.status).toBe(200);
       const c = await env.DB.prepare('select count(*) as c from workflows').first<{ c: number }>();
       expect(c!.c).toBe(1);
@@ -159,11 +152,13 @@ describe('POST /api/workflows', () => {
   it('rejects bad bodies', async () => {
     const { cookie } = await signIn();
     for (const body of [
-      { items: [], source: 'upload' },
-      { items: [{ fileName: 'a.json', workflow: { nodes: 'x' } }], source: 'upload' },
+      { items: [], source: 'upload', origin: 'scan' },
+      { items: [{ fileName: 'a.json', workflow: { nodes: 'x' } }], source: 'upload', origin: 'scan' },
       { items: [item('a.json', demo1)], source: 'other' },
       { items: [item('a.json', demo1)], source: 'upload', currency: 'JPY' },
-      { items: [{ fileName: 5, workflow: demo1 }], source: 'upload' },
+      { items: [item('a.json', demo1)], source: 'upload', origin: 'email' },
+      { items: [item('a.json', demo1)], source: 'upload', origin: 5 },
+      { items: [{ fileName: 5, workflow: demo1 }], source: 'upload', origin: 'scan' },
       'not json',
     ]) {
       expect((await post('/api/workflows', body, cookie)).status).toBe(400);
@@ -173,47 +168,91 @@ describe('POST /api/workflows', () => {
   });
 });
 
-describe('report email, once per workflow row (ruling T) and custom size (ruling U)', () => {
-  it('two saves in a row send one email; a later workflow with hotspots gets its own', async () => {
+describe('report email: one per save from the scan block, none for the portal (Ruling AI)', () => {
+  const SITE = 'https://datonum.com';
+  const stampedCount = async () => (await env.DB.prepare('select count(*) as c from workflows where report_emailed_at is not null').first<{ c: number }>())!.c;
+
+  it('a save from the portal, or one that names no origin, sends no email and stamps nothing', async () => {
     const { cookie } = await signIn();
-    await post('/api/workflows', { items: [item('a.json', demo1)], source: 'upload' }, cookie);
-    await post('/api/workflows', { items: [item('a.json', demo1)], source: 'upload' }, cookie);
-    expect(testMailer.sent).toHaveLength(1);
-    const row = await env.DB.prepare('select report_emailed_at as at from workflows').first<{ at: number | null }>();
-    expect(row!.at).toBeGreaterThan(0);
-    await post('/api/workflows', { items: [item('a.json', demo1), item('b.json', secrets)], source: 'upload' }, cookie);
-    expect(testMailer.sent).toHaveLength(2);
-    expect(testMailer.sent[1]!.subject).toContain('in b');
-    const stamped = await env.DB.prepare('select count(*) as c from workflows where report_emailed_at is not null').first<{ c: number }>();
-    expect(stamped!.c).toBe(2);
+    await post('/api/workflows', { items: [item('a.json', demo1)], source: 'upload', origin: 'portal' }, cookie);
+    await post('/api/workflows', { items: [item('b.json', secrets)], source: 'upload' }, cookie);
+    expect(testMailer.sent).toHaveLength(0);
+    expect(await stampedCount()).toBe(0);
   });
 
-  it('a failed send leaves the row unstamped, so the next save sends it', async () => {
+  it('one save with one workflow: the single-workflow subject and its own report link', async () => {
+    const { cookie } = await signIn();
+    const res = await post('/api/workflows', { items: [item('calm.json', demo1After), item('hot.json', demo1)], source: 'upload', origin: 'scan' }, cookie);
+    const { saved } = (await res.json()) as { saved: { id: string; fileName: string }[] };
+    expect(testMailer.sent).toHaveLength(1);
+    expect(testMailer.sent[0]!.subject).toBe('Full report: 3 cost hotspots in hot');
+    expect(testMailer.sent[0]!.text).toContain(`${SITE}/account/report?id=${saved.find((r) => r.fileName === 'hot.json')!.id}`);
+    expect(await stampedCount()).toBe(1);
+  });
+
+  it('one save with several workflows with hotspots: one email, K in the subject, the account link, every row stamped', async () => {
+    const { cookie } = await signIn();
+    await post('/api/workflows', { items: [item('calm.json', demo1After), item('a.json', demo1), item('b.json', secrets)], source: 'upload', origin: 'scan' }, cookie);
+    expect(testMailer.sent).toHaveLength(1);
+    const m = testMailer.sent[0]!;
+    const total = (await env.DB.prepare('select sum(hotspots) as h from workflows where hotspots > 0').first<{ h: number }>())!.h;
+    expect(m.subject).toBe(`Full report: ${total} cost hotspots in 2 workflows`);
+    expect(m.text).toContain(`${SITE}/account`);
+    expect(m.text).not.toContain('/account/report');
+    expect(m.html.match(/Open the report/g)).toHaveLength(1);
+    expect(m.html).toContain(`href="${SITE}/account"`);
+    expect(await stampedCount()).toBe(2);
+  });
+
+  it('a workflow already stamped is not covered again; a new one is', async () => {
+    const { cookie } = await signIn();
+    await post('/api/workflows', { items: [item('a.json', demo1)], source: 'upload', origin: 'scan' }, cookie);
+    await post('/api/workflows', { items: [item('a.json', demo1)], source: 'upload', origin: 'scan' }, cookie);
+    expect(testMailer.sent).toHaveLength(1);
+    await post('/api/workflows', { items: [item('a.json', demo1), item('b.json', secrets)], source: 'upload', origin: 'scan' }, cookie);
+    expect(testMailer.sent).toHaveLength(2);
+    expect(testMailer.sent[1]!.subject).toContain('in b');
+    expect(await stampedCount()).toBe(2);
+  });
+
+  it('a failed send leaves every covered row unstamped, so the next scan save sends them', async () => {
     const { cookie } = await signIn();
     const orig = testMailer.send.bind(testMailer);
     testMailer.send = async () => { throw new Error('boom'); };
-    try { await post('/api/workflows', { items: [item('a.json', demo1)], source: 'upload' }, cookie); } finally { testMailer.send = orig; }
-    const row = await env.DB.prepare('select report_emailed_at as at from workflows').first<{ at: number | null }>();
-    expect(row!.at).toBeNull();
-    await post('/api/workflows', { items: [item('a.json', demo1)], source: 'upload' }, cookie);
+    try { await post('/api/workflows', { items: [item('a.json', demo1), item('b.json', secrets)], source: 'upload', origin: 'scan' }, cookie); } finally { testMailer.send = orig; }
+    expect(await stampedCount()).toBe(0);
+    await post('/api/workflows', { items: [item('a.json', demo1), item('b.json', secrets)], source: 'upload', origin: 'scan' }, cookie);
     expect(testMailer.sent).toHaveLength(1);
+    expect(testMailer.sent[0]!.subject).toMatch(/in 2 workflows$/);
+    expect(await stampedCount()).toBe(2);
   });
 
-  it('a custom-size workflow with hotspots gets the report email with the custom-size line', async () => {
+  it('a custom-size workflow with hotspots gets the custom-size line, with the URL on its own line', async () => {
     const { cookie } = await signIn();
-    const res = await post('/api/workflows', { items: [item('big.json', customWorkflow())], source: 'upload' }, cookie);
-    const { saved } = (await res.json()) as { saved: { size: string; hotspots: number; id: string }[] };
+    const res = await post('/api/workflows', { items: [item('big.json', customWorkflow())], source: 'upload', origin: 'scan' }, cookie);
+    const { saved } = (await res.json()) as { saved: { size: string; id: string }[] };
     expect(saved[0]!.size).toBe('custom');
-    expect(testMailer.sent).toHaveLength(1);
     const m = testMailer.sent[0]!;
     expect(m.subject).toBe('Full report: 3 cost hotspots in big');
     for (const body of [m.text, m.html]) {
       expect(body).toContain('bigger than our L size');
-      expect(body).toContain('https://datonum.com/custom');
       expect(body).toContain('within 1 working day');
-      expect(body).toContain(`https://datonum.com/account/report?id=${saved[0]!.id}`);
+      expect(body).toContain(`${SITE}/account/report?id=${saved[0]!.id}`);
     }
+    expect(m.text).toMatch(/^https:\/\/datonum\.com\/custom$/m);
+    expect(m.text).not.toMatch(/\/custom\./);
     expect(m.text).not.toMatch(/the fix for this size is/);
+  });
+
+  it('a custom-size and a priced workflow in one save: one email with both lines', async () => {
+    const { cookie } = await signIn();
+    await post('/api/workflows', { items: [item('big.json', customWorkflow()), item('a.json', demo1)], source: 'upload', origin: 'scan' }, cookie);
+    expect(testMailer.sent).toHaveLength(1);
+    const m = testMailer.sent[0]!;
+    expect(m.subject).toMatch(/in 2 workflows$/);
+    expect(m.text).toContain('the price of each fix is in the report');
+    expect(m.text).toContain('Workflows bigger than our L size get a quote instead.');
+    expect(m.text).toMatch(/^https:\/\/datonum\.com\/custom$/m);
   });
 });
 
@@ -221,17 +260,17 @@ describe('file names and workflow text fields (ruling V)', () => {
   it('strips control and bidi characters from the file name; empty after stripping is refused', async () => {
     const { cookie } = await signIn();
     const dirty = 'a\u202Eb\u200Bc\u0000d\u009Fe\uFEFF\u2066f.json';
-    const res = await post('/api/workflows', { items: [item(dirty, demo1)], source: 'upload' }, cookie);
+    const res = await post('/api/workflows', { items: [item(dirty, demo1)], source: 'upload', origin: 'scan' }, cookie);
     const { saved } = (await res.json()) as { saved: { fileName: string }[] };
     expect(saved[0]!.fileName).toBe('abcdef.json');
     expect(testMailer.sent[0]!.subject).toBe('Full report: 3 cost hotspots in abcdef');
-    expect((await post('/api/workflows', { items: [item('\u200B\u202E \u0001', demo1)], source: 'upload' }, cookie)).status).toBe(400);
+    expect((await post('/api/workflows', { items: [item('\u200B\u202E \u0001', demo1)], source: 'upload', origin: 'scan' }, cookie)).status).toBe(400);
   });
 
   it('id and name are kept only as text', async () => {
     const { cookie } = await signIn();
     const wf = { ...JSON.parse(JSON.stringify(demo1)), id: { evil: true }, name: ['x'] };
-    const res = await post('/api/workflows', { items: [{ fileName: 'w.json', workflow: wf }], source: 'upload' }, cookie);
+    const res = await post('/api/workflows', { items: [{ fileName: 'w.json', workflow: wf }], source: 'upload', origin: 'scan' }, cookie);
     expect(res.status).toBe(200);
     const { saved } = (await res.json()) as { saved: { name: string }[] };
     expect(saved[0]!.name).toBe('w');

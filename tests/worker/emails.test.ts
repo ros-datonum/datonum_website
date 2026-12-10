@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:workers';
-import { fullReportEmail, signInCodeEmail } from '../../worker/lib/emails';
+import { fullReportEmail, fullReportsEmail, signInCodeEmail } from '../../worker/lib/emails';
 import { BrevoMailer, MailError, MemoryMailer, mailerFor } from '../../worker/lib/mailer';
 
 const FOOTER = 'You got this because you scanned a workflow on datonum.com and asked for the report.';
@@ -57,6 +57,56 @@ describe('fullReportEmail', () => {
     const e = fullReportEmail({ ...base, fileName: '<script>x</script>.json' });
     expect(e.html).not.toContain('<script>');
     expect(e.html).toContain('&lt;script&gt;');
+  });
+});
+
+describe('fullReportEmail, custom size, plain text', () => {
+  it('puts the request URL on its own line, never followed by a period', () => {
+    const e = fullReportEmail({ ...base, size: 'custom', price: '', customUrl: 'https://datonum.com/custom' });
+    expect(e.text).toMatch(/^https:\/\/datonum\.com\/custom$/m);
+    expect(e.text).not.toMatch(/\/custom\./);
+    expect(e.text).toContain('We reply with a fixed quote within 1 working day.');
+  });
+});
+
+describe('fullReportsEmail (several workflows in one save)', () => {
+  const account = 'https://datonum.com/account';
+  const two = {
+    reports: [
+      { fileName: 'a.json', hotspots: 3, size: 'M' as const },
+      { fileName: 'b.json', hotspots: 2, size: 'S' as const },
+    ],
+    accountUrl: account,
+    customUrl: 'https://datonum.com/custom',
+  };
+  it('counts hotspots and workflows in the subject and preheader', () => {
+    const e = fullReportsEmail(two);
+    expect(e.subject).toBe('Full report: 5 cost hotspots in 2 workflows');
+    expect(e.preheader).toBe('2 workflows, 5 cost hotspots.');
+  });
+  it('has one Open the report button to the account page, the intro and the footer', () => {
+    const e = fullReportsEmail(two);
+    expect(e.html.match(/Open the report/g)).toHaveLength(1);
+    expect(e.html).toContain(`href="${account}"`);
+    expect(e.text).toContain(`Open the report: ${account}`);
+    for (const body of [e.text, e.html]) {
+      expect(body).toContain('Here is the full report for the 2 workflows you scanned. For each hotspot it shows the node, why it adds to your bill and what to change.');
+      expect(body).toContain('You can make the changes yourself from the report. If you’d rather we do it, the price of each fix is in the report. We test every fix on your past inputs.');
+      expect(body).toContain(FOOTER);
+      expect(body).not.toContain('Workflows bigger than our L size');
+    }
+  });
+  it('adds the custom-size line when a workflow is custom, with the URL on its own line', () => {
+    const e = fullReportsEmail({ ...two, reports: [two.reports[0]!, { fileName: 'big.json', hotspots: 3, size: 'custom' as const }] });
+    expect(e.text).toContain('Workflows bigger than our L size get a quote instead.');
+    expect(e.text).toMatch(/^https:\/\/datonum\.com\/custom$/m);
+    expect(e.html).toContain('href="https://datonum.com/custom"');
+    expect(e.text).toContain('the price of each fix is in the report');
+  });
+  it('when every workflow is custom there is no price line', () => {
+    const e = fullReportsEmail({ ...two, reports: two.reports.map((r) => ({ ...r, size: 'custom' as const })) });
+    expect(e.text).not.toContain('the price of each fix');
+    expect(e.text).toContain('Workflows bigger than our L size get a quote instead.');
   });
 });
 

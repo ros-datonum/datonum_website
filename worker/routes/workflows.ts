@@ -5,7 +5,7 @@ import { keyHash, parseWorkflowFiles, sanitizeWorkflow, workflowKey } from '../.
 import { priceOf } from '../../src/lib/scanner/prices';
 import { scanWorkflow, type ScanResult } from '../../src/lib/scanner/scan';
 import { formatPrice } from '../../src/lib/quoteView';
-import { fullReportEmail } from '../lib/emails';
+import { fullReportEmail, fullReportsEmail } from '../lib/emails';
 import { fail, json } from '../lib/http';
 import { randomId } from '../lib/ids';
 import { MailError, mailerFor } from '../lib/mailer';
@@ -84,13 +84,19 @@ export const cleanFileName = (s: string): string => s.replace(HIDDEN, '').trim()
 
 const r2Key = (userId: string, id: string) => `u/${userId}/workflows/${id}.json`;
 
-/** POST /api/workflows { items: [{ fileName, workflow }], source: 'upload', currency? }. The Worker sanitizes and scans again. */
+/**
+ * POST /api/workflows { items: [{ fileName, workflow }], source: 'upload', currency?, origin?: 'scan' | 'portal' }.
+ * The Worker sanitizes and scans again. Only a save from the scan block (`origin: 'scan'`) sends the report email; a portal
+ * upload, or a request that names no origin, sends none (Ruling AI).
+ */
 workflows.post('/', requireUser(), async (c) => {
   if (Number(c.req.header('content-length') ?? 0) > MAX_BODY) return fail(c, 413, 'too_large');
   const b = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
   if (!b || typeof b !== 'object' || b.source !== 'upload') return fail(c, 400, 'bad_request');
   const currency = (b.currency === undefined ? 'USD' : b.currency) as Currency;
   if (!CURRENCIES.includes(currency)) return fail(c, 400, 'bad_request');
+  if (b.origin !== undefined && b.origin !== 'scan' && b.origin !== 'portal') return fail(c, 400, 'bad_request');
+  const origin = (b.origin ?? 'portal') as 'scan' | 'portal';
   if (!Array.isArray(b.items) || b.items.length < 1 || b.items.length > MAX_ITEMS) return fail(c, 400, 'bad_request');
 
   type Clean = { fileName: string; key: string; name: string; wf: ReturnType<typeof sanitizeWorkflow>; result: ScanResult };
@@ -146,24 +152,37 @@ workflows.post('/', requireUser(), async (c) => {
     else saved.push(row);
   }
 
-  // Email 2: the full report, once per workflow row. The first saved workflow with hotspots that has not been emailed
-  // yet gets it, then the row is stamped. A failed send leaves the row unstamped and never fails the save.
-  for (const row of saved) {
-    if ((row.hotspots ?? 0) < 1) continue;
-    const done = await c.env.DB.prepare('select report_emailed_at as at from workflows where id = ? and user_id = ?').bind(row.id, user.id).first<{ at: number | null }>();
-    if (!done || done.at !== null) continue;
-    try {
-      const size = row.size as 'S' | 'M' | 'L' | 'custom';
-      const mail = fullReportEmail({
-        fileName: row.fileName ?? row.name, hotspots: row.hotspots ?? 0, size, price: size === 'custom' ? '' : priceText(size, currency),
-        reportUrl: `${c.env.SITE_URL}/account/report?id=${row.id}`, customUrl: `${c.env.SITE_URL}/custom`,
-      });
-      await mailerFor(c.env).send({ to: user.email, subject: mail.subject, html: mail.html, text: mail.text, tags: ['full-report'] });
-      await c.env.DB.prepare('update workflows set report_emailed_at = ? where id = ? and user_id = ?').bind(Date.now(), row.id, user.id).run();
-    } catch (err) {
-      console.error('report email failed', err instanceof MailError ? err.status : 'unknown');
+  // Email 2 (Ruling AI): one email for the whole save, covering every workflow of it that has hotspots and has not been
+  // emailed yet. One workflow: its own report link. Several: the account page. Every covered row is stamped after the send.
+  // A failed send leaves the rows unstamped and never fails the save.
+  if (origin === 'scan') {
+    const covered: DbRow[] = [];
+    for (const row of saved) {
+      if ((row.hotspots ?? 0) < 1) continue;
+      const done = await c.env.DB.prepare('select report_emailed_at as at from workflows where id = ? and user_id = ?').bind(row.id, user.id).first<{ at: number | null }>();
+      if (done && done.at === null) covered.push(row);
     }
-    break;
+    if (covered.length) {
+      try {
+        const sizeOf = (r: DbRow) => r.size as 'S' | 'M' | 'L' | 'custom';
+        const customUrl = `${c.env.SITE_URL}/custom`;
+        const one = covered[0]!;
+        const mail = covered.length === 1
+          ? fullReportEmail({
+              fileName: one.fileName ?? one.name, hotspots: one.hotspots ?? 0, size: sizeOf(one), price: sizeOf(one) === 'custom' ? '' : priceText(sizeOf(one) as 'S' | 'M' | 'L', currency),
+              reportUrl: `${c.env.SITE_URL}/account/report?id=${one.id}`, customUrl,
+            })
+          : fullReportsEmail({
+              reports: covered.map((r) => ({ fileName: r.fileName ?? r.name, hotspots: r.hotspots ?? 0, size: sizeOf(r) })),
+              accountUrl: `${c.env.SITE_URL}/account`, customUrl,
+            });
+        await mailerFor(c.env).send({ to: user.email, subject: mail.subject, html: mail.html, text: mail.text, tags: ['full-report'] });
+        const at = Date.now();
+        await c.env.DB.batch(covered.map((r) => c.env.DB.prepare('update workflows set report_emailed_at = ? where id = ? and user_id = ?').bind(at, r.id, user.id)));
+      } catch (err) {
+        console.error('report email failed', err instanceof MailError ? err.status : 'unknown');
+      }
+    }
   }
   const dup = duplicates(await accountRows(c.env.DB, user.id));
   return json(c, { saved: saved.map((r) => toRow(r, dup)), replaced });

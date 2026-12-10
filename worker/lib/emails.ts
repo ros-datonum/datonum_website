@@ -110,6 +110,16 @@ If you didn’t do this, reply to this email and we’ll help you secure the acc
   return { subject: 'Your Datonum email was changed', preheader, html, text };
 }
 
+const MONO = "font-family:'DM Mono',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;";
+const FULL_FOOTER = 'You got this because you scanned a workflow on datonum.com and asked for the report.';
+const OWN = 'You can make the changes yourself from the report. If you’d rather we do it, ';
+const CUSTOM_ASK = 'We reply with a fixed quote within 1 working day.';
+
+/** The custom-size request: the link in HTML, the bare URL on its own line in plain text (no period glued to it). */
+const customAskHtml = (lead: string, url: string) => p(`${lead} <a href="${esc(url)}" style="color:${TEAL};">Send a custom-size request</a>. ${CUSTOM_ASK}`);
+const customAskText = (lead: string, url: string) => `${lead} Send a custom-size request:\n\n${url}\n\n${CUSTOM_ASK}`;
+
+/** One workflow with hotspots: the report link goes to that workflow. */
 export function fullReportEmail(o: {
   fileName: string;
   hotspots: number;
@@ -125,22 +135,15 @@ export function fullReportEmail(o: {
   const each = o.hotspots === 1 ? 'the hotspot' : `each of the ${o.hotspots} hotspots`;
   const custom = o.size === 'custom';
   const preheader = custom ? 'Bigger than our L size. We quote the fix.' : `Size ${o.size}. The fix is ${o.price}.`;
-  const footer = 'You got this because you scanned a workflow on datonum.com and asked for the report.';
   const intro = `Here is the full report for ${o.fileName}. For ${each} it shows the node, why it adds to your bill and what to change.`;
-  const own = 'You can make the changes yourself from the report. If you’d rather we do it, ';
   const customUrl = o.customUrl ?? '';
-  const fixLine = custom
-    ? `${own}this workflow is bigger than our L size, so we price the fix from your scan. Send a custom-size request: ${customUrl}. We reply with a fixed quote within 1 working day.`
-    : `${own}the fix for this size is ${o.price}, tested on your past inputs.`;
+  const customLead = `${OWN}this workflow is bigger than our L size, so we price the fix from your scan.`;
+  const priceLine = `${OWN}the fix for this size is ${o.price}, tested on your past inputs.`;
   const html = layout(preheader, [
-    p(
-      `Here is the full report for <span style="font-family:'DM Mono',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;">${esc(o.fileName)}</span>. For ${esc(each)} it shows the node, why it adds to your bill and what to change.`,
-    ),
+    p(`Here is the full report for <span style="${MONO}">${esc(o.fileName)}</span>. For ${esc(each)} it shows the node, why it adds to your bill and what to change.`),
     button('Open the report', o.reportUrl),
-    custom
-      ? p(`${esc(own)}this workflow is bigger than our L size, so we price the fix from your scan. <a href="${esc(customUrl)}" style="color:${TEAL};">Send a custom-size request</a>. We reply with a fixed quote within 1 working day.`)
-      : p(esc(fixLine)),
-    small(footer),
+    custom ? customAskHtml(esc(customLead), customUrl) : p(esc(priceLine)),
+    small(FULL_FOOTER),
   ]);
   const text = `Datonum
 
@@ -148,9 +151,35 @@ ${intro}
 
 Open the report: ${o.reportUrl}
 
-${fixLine}
+${custom ? customAskText(customLead, customUrl) : priceLine}
 
-${footer}
+${FULL_FOOTER}
 `;
   return { subject: `Full report: ${o.hotspots} ${noun} in ${name}`, preheader, html, text };
+}
+
+/** Several workflows with hotspots saved together: one email, one button to the account page where they all are. */
+export function fullReportsEmail(o: {
+  reports: { fileName: string; hotspots: number; size: Size | 'custom' }[];
+  accountUrl: string;
+  customUrl: string;
+}): Email {
+  const k = o.reports.length;
+  const n = o.reports.reduce((sum, r) => sum + r.hotspots, 0);
+  const anyCustom = o.reports.some((r) => r.size === 'custom');
+  const anyPriced = o.reports.some((r) => r.size !== 'custom');
+  const preheader = `${k} workflows, ${n} cost hotspots.`;
+  const intro = `Here is the full report for the ${k} workflows you scanned. For each hotspot it shows the node, why it adds to your bill and what to change.`;
+  const priceLine = `${OWN}the price of each fix is in the report. We test every fix on your past inputs.`;
+  const quoteLead = anyPriced ? 'Workflows bigger than our L size get a quote instead.' : 'You can make the changes yourself from the report. Workflows bigger than our L size get a quote instead.';
+  const blocks: Block[] = [p(esc(intro)), button('Open the report', o.accountUrl)];
+  if (anyPriced) blocks.push(p(esc(priceLine)));
+  if (anyCustom) blocks.push(customAskHtml(esc(quoteLead), o.customUrl));
+  blocks.push(small(FULL_FOOTER));
+  const html = layout(preheader, blocks);
+  const parts = [`Datonum`, intro, `Open the report: ${o.accountUrl}`];
+  if (anyPriced) parts.push(priceLine);
+  if (anyCustom) parts.push(customAskText(quoteLead, o.customUrl));
+  parts.push(FULL_FOOTER);
+  return { subject: `Full report: ${n} cost hotspots in ${k} workflows`, preheader, html, text: parts.join('\n\n') + '\n' };
 }

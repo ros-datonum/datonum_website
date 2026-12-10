@@ -67,6 +67,24 @@ test('with a live session the scan block skips the email step', async ({ page })
   await expect.poll(async () => (await lastMail(page, email))?.subject).toMatch(/^Full report: 1 cost hotspot in demo-3-before$/);
 });
 
+test('two workflows scanned together come in one email that opens the account page', async ({ page }) => {
+  const { email, ip } = unique();
+  await asVisitor(page, ip);
+  await page.goto('/sign-in');
+  await page.getByLabel('Work email').fill(email);
+  await page.getByRole('button', { name: 'Email me a code' }).click();
+  const code = await lastCode(page, email);
+  for (let i = 0; i < 6; i++) await digit(page, i + 1).fill(code[i]!);
+  await expect(page).toHaveURL(/\/account$/);
+
+  await upload(page, 'demo-1-before.json', 'demo-3-before.json');
+  await expect(page.getByTestId('workflow-row')).toHaveCount(2);
+  await expect.poll(async () => (await lastMail(page, email))?.subject).toBe('Full report: 4 cost hotspots in 2 workflows');
+  const mail = await lastMail(page, email);
+  expect(mail!.text).toMatch(/Open the report: https?:\/\/[^\s]+\/account\n/);
+  expect(mail!.text).not.toContain("/account/report");
+});
+
 test('the same workflow uploaded again replaces the saved one', async ({ page }) => {
   const { email, ip } = unique();
   await asVisitor(page, ip);
