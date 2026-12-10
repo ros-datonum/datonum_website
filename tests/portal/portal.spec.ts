@@ -90,23 +90,14 @@ test('Upload files in the portal scans in the browser and saves through /api/wor
   await expect(page.getByRole('heading', { name: 'No workflows yet' })).toHaveCount(0);
 });
 
-test('the selection line follows the selection; the order button stays hidden', async ({ page }) => {
+test('while ordering is off there are no checkboxes, no selection bar and no "select several" line', async ({ page }) => {
   await signedIn(page);
   await upload(page, 'demo-1-before.json', 'demo-2-before.json', 'demo-3-before.json');
   await expect(page.locator('tr[data-row]')).toHaveCount(3);
+  await expect(page.getByRole('checkbox')).toHaveCount(0);
   await expect(page.locator('[data-selection]')).toHaveCount(0);
-  const priceOf = async (file: string) =>
-    Number((await page.locator('tr[data-row]', { hasText: file }).locator('td.c-price').innerText()).replace(/[^0-9]/g, ''));
-  const [a, b, c] = [await priceOf('demo-1-before.json'), await priceOf('demo-2-before.json'), await priceOf('demo-3-before.json')];
-  const money = (n: number) => '$' + n.toLocaleString('en-US');
-
-  await page.getByLabel('Select demo-1-before.json').check();
-  await page.getByLabel('Select demo-2-before.json').check();
-  await expect(page.locator('[data-selection]')).toHaveText(`2 selected · ${money(a! + b!)} · volume discount starts at 3 workflows`);
-  await page.getByLabel('Select demo-3-before.json').check();
-  await expect(page.locator('[data-selection]')).toHaveText(`3 selected · ${money(Math.round(((a! + b! + c!) * 90) / 100))} · 10% volume discount applied`);
-  await page.getByLabel('Select demo-3-before.json').uncheck();
-  await expect(page.locator('[data-selection]')).toContainText('2 selected');
+  await expect(page.getByText('Select several')).toHaveCount(0);
+  await expect(page.getByText('From your n8n and from uploads.', { exact: true })).toBeVisible();
   await expect(page.getByRole('link', { name: /Order \d+ fix/ })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /Order \d+ fix/ })).toHaveCount(0);
 });
@@ -119,7 +110,7 @@ test('prices follow the visitor currency', async ({ page }) => {
   await expect(page.locator('tr[data-row] td.c-price')).toHaveText('€639');
 });
 
-test('a second row with the same content warns, cannot be selected, and its upload can be removed', async ({ page }) => {
+test('a second row with the same content warns, and its upload can be removed from the keyboard', async ({ page }) => {
   await signedIn(page);
   const origin = new URL(page.url()).origin;
   const demo = JSON.parse(await (await import('node:fs/promises')).readFile('tests/fixtures/demo-1-before.json', 'utf8'));
@@ -130,12 +121,13 @@ test('a second row with the same content warns, cannot be selected, and its uplo
   await page.reload();
   const dup = page.locator('tr[data-row]', { hasText: 'support-inbox.json' });
   await expect(dup).toContainText('Same workflow as support-inbox. Remove this upload');
-  await expect(page.getByLabel('Select support-inbox.json')).toBeDisabled();
-  await expect(page.getByLabel('Select support-inbox', { exact: true })).toBeEnabled();
-  await dup.getByRole('button', { name: 'Remove this upload' }).click();
+  await dup.getByRole('button', { name: 'Remove this upload' }).focus();
+  await page.keyboard.press('Enter');
   await expect(page.locator('tr[data-row]')).toHaveCount(1);
   await expect(page.getByText('Same workflow as')).toHaveCount(0);
   await expect(page.getByRole('status')).toContainText('Upload removed.');
+  // Focus did not fall back to the page body.
+  expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
 });
 
 test('workflows with no AI nodes sit behind a toggle', async ({ page }) => {
@@ -144,9 +136,31 @@ test('workflows with no AI nodes sit behind a toggle', async ({ page }) => {
   await expect(page.locator('tr[data-row]').first()).toBeVisible();
   const toggle = page.getByRole('button', { name: /^Show \d+ workflows? with no AI nodes$/ });
   const before = await page.locator('tr[data-row]').count();
-  await toggle.click();
+  await toggle.focus();
+  await page.keyboard.press('Enter');
   expect(await page.locator('tr[data-row]').count()).toBeGreaterThan(before);
-  await expect(page.getByRole('button', { name: /^Hide \d+ workflows? with no AI nodes$/ })).toHaveAttribute('aria-expanded', 'true');
+  const hide = page.getByRole('button', { name: /^Hide \d+ workflows? with no AI nodes$/ });
+  await expect(hide).toHaveAttribute('aria-expanded', 'true');
+  await expect(hide).toBeFocused();
+  await page.keyboard.press('Space');
+  await expect(page.getByRole('button', { name: /^Show \d+ workflows? with no AI nodes$/ })).toBeFocused();
+});
+
+test('Try again keeps keyboard focus when the list fails to load again', async ({ page }) => {
+  await signedIn(page);
+  let calls = 0;
+  await page.route('**/api/workflows', (route) => (route.request().method() === 'GET' && calls++ < 2 ? route.abort() : route.continue()));
+  await page.reload();
+  const retry = page.getByRole('button', { name: 'Try again' });
+  await expect(retry).toBeVisible();
+  await retry.focus();
+  await page.keyboard.press('Enter');
+  await expect(retry).toBeVisible();
+  await expect(retry).toBeFocused();
+  expect(calls).toBe(2);
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: 'No workflows yet' })).toBeVisible();
+  expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
 });
 
 const variants = [
@@ -171,8 +185,6 @@ for (const v of variants) {
 
       await upload(page, 'demo-1-before.json', 'demo-3-before.json', 'calm-with-note.json');
       await expect(page.locator('tr[data-row]').first()).toBeVisible();
-      await page.getByLabel('Select demo-1-before.json').check();
-      await expect(page.locator('[data-selection]')).toBeVisible();
       expect(await noSideways(page)).toBe(true);
       await page.screenshot({ path: `test-results/portal-list-${v.name.replace(/ /g, '-')}.png`, fullPage: true });
 

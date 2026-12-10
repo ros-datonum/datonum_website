@@ -3,13 +3,14 @@
 import Portal from '../../layouts/Portal.astro';
 import Ico from '../../components/v2/Ico.astro';
 import { FEATURES } from '../../config/features';
+import { workflowsSub } from '../../lib/portalView';
 ---
 
 <Portal title="Workflows" active="workflows">
   <div class="head">
     <div class="head-text">
       <h1>Workflows</h1>
-      <p>From your n8n and from uploads. Select several to order the fixes together.</p>
+      <p>{workflowsSub()}</p>
     </div>
     <div class="head-acts" data-head-acts hidden>
       {FEATURES.n8n && <a href="/account/n8n" class="btn btnq"><Ico name="sync" size={18} stroke={1.5} />Sync n8n</a>}

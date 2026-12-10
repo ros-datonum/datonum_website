@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest';
 import { quote } from '../../src/lib/scanner/summary';
 import type { ScanResult } from '../../src/lib/scanner/scan';
 import type { WorkflowRow } from '../../src/lib/api';
-import { EMPTY, NAV, navItems, orderLabel, quoteFor, rowsFor, selectionLine, shortDate, toggleLabel } from '../../src/lib/portalView';
+import { EMPTY, NAV, canSelect, workflowsSub, navItems, orderLabel, quoteFor, rowsFor, selectionLine, shortDate, toggleLabel } from '../../src/lib/portalView';
 import { FEATURES } from '../../src/config/features';
 
 const T = Date.UTC(2026, 11, 4, 10, 0);
@@ -108,5 +108,13 @@ describe('copy and navigation', () => {
     expect(NAV.map((n) => n.label)).toEqual(['Workflows', 'Orders', 'Invoices and billing', 'n8n connection', 'Profile']);
     expect(navItems({ ...FEATURES }).map((n) => n.label)).toEqual(['Workflows', 'Orders', 'Invoices and billing', 'Profile']);
     expect(navItems({ ...FEATURES, n8n: true }).map((n) => n.label)).toContain('n8n connection');
+  });
+  test('selection is off until ordering is on (Ruling W)', () => {
+    expect(canSelect()).toBe(false);
+    expect(canSelect({ orders: false })).toBe(false);
+    expect(canSelect({ orders: true })).toBe(true);
+    expect(workflowsSub({ orders: false })).toBe('From your n8n and from uploads.');
+    expect(workflowsSub({ orders: true })).toBe('From your n8n and from uploads. Select several to order the fixes together.');
+    expect(workflowsSub()).toBe(workflowsSub({ orders: FEATURES.orders }));
   });
 });

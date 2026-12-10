@@ -107,6 +107,7 @@
   .wf tr{display:grid;grid-template-columns:36px minmax(0,1fr) auto;grid-template-areas:'chk wf price' 'chk src src' 'chk found size' 'chk act act';gap:6px 0;padding:14px 16px;border-top:1px solid var(--line)}
   .wf tr:first-child{border-top:0}
   .wf td{display:block;padding:0;border:0}
+  .wf.no-select tr{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:'wf price' 'src src' 'found size' 'act act'}
   .wf td.chk{grid-area:chk;padding-top:2px}
   .wf td.c-wf{grid-area:wf}
   .wf td.c-src{grid-area:src}

@@ -8,7 +8,7 @@ import { collect, saveItems, skippedLine } from '../lib/scanView';
 import { currentCurrency, initCurrency, onCurrencyChange } from '../lib/currencyChoice';
 import { iconSvg } from '../lib/icons';
 import { FEATURES } from '../config/features';
-import { EMPTY, orderLabel, quoteFor, rowsFor, selectionLine, toggleLabel, type RowView } from '../lib/portalView';
+import { EMPTY, canSelect, orderLabel, quoteFor, rowsFor, selectionLine, toggleLabel, type RowView } from '../lib/portalView';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const CHUNK = 50;
@@ -98,7 +98,17 @@ class PortalApp extends HTMLElement {
 
   /* ---------- rendering ---------- */
 
+  /** Redraws the list and keeps keyboard focus: on the same control (by data-focus-key), else on the list itself. */
   private renderList(): void {
+    const host = this.$<HTMLElement>('[data-list]');
+    const key = (host?.querySelector<HTMLElement>(':focus') ?? null)?.getAttribute('data-focus-key') ?? null;
+    this.draw();
+    if (!host || !key) return;
+    const again = host.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(key)}"]`);
+    (again ?? host).focus();
+  }
+
+  private draw(): void {
     const host = this.$('[data-list]');
     if (!host || this.page !== 'workflows') return;
     const acts = this.$('[data-head-acts]');
@@ -106,7 +116,7 @@ class PortalApp extends HTMLElement {
     if (this.loaded === 'loading') return;
     if (this.loaded === 'error') {
       if (acts) acts.hidden = true;
-      host.innerHTML = `<p class="note err" role="alert">${esc(LOAD_FAILED)} <button type="button" class="linkbtn" data-retry>Try again</button></p>`;
+      host.innerHTML = `<p class="note err" role="alert">${esc(LOAD_FAILED)} <button type="button" class="linkbtn" data-retry data-focus-key="retry">Try again</button></p>`;
       return;
     }
     if (!this.rows.length) {
@@ -126,12 +136,13 @@ class PortalApp extends HTMLElement {
       for (const b of acts.querySelectorAll<HTMLButtonElement>('[data-upload]')) b.disabled = this.busy;
     }
     const { shown, noAi } = rowsFor(this.rows, currency);
-    const picked = this.rows.filter((r) => this.selected.has(r.id));
-    let html = `<div class="card table"><table class="wf"><thead><tr><th scope="col"><span class="sr">Select</span></th><th scope="col">Workflow</th><th scope="col">Source</th><th scope="col">Found</th><th scope="col">Size</th><th scope="col" class="r nw">Fix price</th><th scope="col"><span class="sr">Report</span></th></tr></thead><tbody>`;
-    html += shown.map((r) => this.rowHtml(r)).join('');
-    if (this.noAiOpen) html += noAi.map((r) => this.rowHtml(r)).join('');
+    const select = canSelect();
+    const picked = select ? this.rows.filter((r) => this.selected.has(r.id)) : [];
+    let html = `<div class="card table"><table class="wf${select ? '' : ' no-select'}"><thead><tr>${select ? '<th scope="col"><span class="sr">Select</span></th>' : ''}<th scope="col">Workflow</th><th scope="col">Source</th><th scope="col">Found</th><th scope="col">Size</th><th scope="col" class="r nw">Fix price</th><th scope="col"><span class="sr">Report</span></th></tr></thead><tbody>`;
+    html += shown.map((r) => this.rowHtml(r, select)).join('');
+    if (this.noAiOpen) html += noAi.map((r) => this.rowHtml(r, select)).join('');
     html += '</tbody></table>';
-    if (noAi.length) html += `<div class="more"><button type="button" class="linkbtn" data-toggle-noai aria-expanded="${this.noAiOpen}">${esc(toggleLabel(noAi.length, this.noAiOpen))}</button></div>`;
+    if (noAi.length) html += `<div class="more"><button type="button" class="linkbtn" data-toggle-noai data-focus-key="toggle-noai" aria-expanded="${this.noAiOpen}">${esc(toggleLabel(noAi.length, this.noAiOpen))}</button></div>`;
     if (picked.length) {
       const q = quoteFor(picked, currency);
       html += `<div class="bar"><span data-selection>${selectionLineHtml(selectionLine(picked.length, q, currency))}</span>${
@@ -139,17 +150,14 @@ class PortalApp extends HTMLElement {
       }</div>`;
     }
     html += '</div>';
-    const keep = this.querySelector<HTMLElement>('[data-list] :focus') ?? null;
-    const focusKey = keep?.getAttribute('data-focus-key') ?? null;
     host.innerHTML = html;
-    if (focusKey) host.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus();
   }
 
-  private rowHtml(r: RowView): string {
+  private rowHtml(r: RowView, select: boolean): string {
     const dup = r.duplicate;
     const icon = r.source.startsWith('n8n') ? 'plug' : 'upload';
     return `<tr class="${dup ? 'is-dup' : ''}" data-row="${esc(r.id)}">
-      <td class="chk"><input type="checkbox" data-pick="${esc(r.id)}" data-focus-key="pick-${esc(r.id)}" aria-label="Select ${esc(r.name)}"${this.selected.has(r.id) ? ' checked' : ''}${r.selectable ? '' : ' disabled'}></td>
+      ${select ? `<td class="chk"><input type="checkbox" data-pick="${esc(r.id)}" data-focus-key="pick-${esc(r.id)}" aria-label="Select ${esc(r.name)}"${this.selected.has(r.id) ? ' checked' : ''}${r.selectable ? '' : ' disabled'}></td>` : ''}
       <td class="c-wf"><div class="name"><b>${esc(r.name)}</b><small>${esc(r.nodes)}</small></div>${
         dup
           ? `<p class="dup">${iconSvg('alert', 15, 1.5)}Same workflow as <span class="mono">${esc(dup.of)}</span>. <button type="button" class="linkbtn" data-remove="${esc(r.id)}">Remove this upload</button></p>`

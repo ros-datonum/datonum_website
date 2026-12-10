@@ -118,3 +118,10 @@ export const NAV: NavItem[] = [
   { id: 'profile', label: 'Profile', href: '/account/profile', icon: 'person' },
 ];
 export const navItems = (features: Record<string, boolean> = FEATURES): NavItem[] => NAV.filter((n) => !n.feature || features[n.feature]);
+
+/** Row checkboxes, the selection bar and the order button exist only once ordering does (Ruling W). */
+export const canSelect = (features: { orders: boolean } = FEATURES): boolean => features.orders;
+
+/** The Workflows page subtitle: the "select several" sentence is dropped while there is nothing to order. */
+export const workflowsSub = (features: { orders: boolean } = FEATURES): string =>
+  `From your n8n and from uploads.${canSelect(features) ? ' Select several to order the fixes together.' : ''}`;
