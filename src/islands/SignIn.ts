@@ -227,10 +227,10 @@ class SignInFlow extends HTMLElement {
     // Focus follows the step.
     if (before && before.step !== s.step) {
       if (s.step === 'email' && before.step !== 'sending') $.email.focus();
-      else if ((s.step === 'wrong' || s.step === 'expired') && before.step === 'verifying') {
+      else if (before.step === 'verifying' && (s.step === 'wrong' || s.step === 'expired' || s.step === 'code')) {
+        // The result is in: start the next try from an empty row, so no old digit can complete a code by itself.
+        $.digits.forEach((d) => (d.value = ''));
         $.digits[0]!.focus();
-      } else if (s.step === 'code' && before.step === 'verifying') {
-        $.digits[5]!.focus();
       }
     }
   }

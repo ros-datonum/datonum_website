@@ -90,6 +90,32 @@ for (const v of variants) {
   });
 }
 
+test('after a wrong code the row is empty: the right code typed digit by digit costs one more verify request', async ({ page }) => {
+  const { email, ip } = unique();
+  await asVisitor(page, ip);
+  let verifies = 0;
+  page.on('request', (r) => { if (r.url().endsWith('/api/auth/verify')) verifies += 1; });
+  await page.goto('/sign-in');
+  await requestCodeFor(page, email);
+  const code = await lastCode(page, email);
+  const wrong = code === '000000' ? '111111' : '000000';
+  await digit(page, 1).click();
+  await page.keyboard.type(wrong);
+  await expect(page.getByRole('alert')).toContainText('That code doesn’t match');
+  for (let i = 1; i <= 6; i++) await expect(digit(page, i)).toHaveValue('');
+  await expect(digit(page, 1)).toBeFocused();
+  // "Send a new code" is a clickable link in this state, with the board's link font (token family, 600).
+  const font = await page.getByRole('button', { name: 'Send a new code' }).evaluate((el) => {
+    const c = getComputedStyle(el);
+    return { family: c.fontFamily, weight: c.fontWeight, rootFamily: getComputedStyle(document.body).fontFamily };
+  });
+  expect(font.family).toBe(font.rootFamily);
+  expect(font.weight).toBe('600');
+  for (const ch of code) await page.keyboard.type(ch);
+  await expect(page).toHaveURL(/\/account$/);
+  expect(verifies).toBe(2);
+});
+
 test('return to where you were: /account?probe=1 signed out -> /sign-in?return=… -> back after the code', async ({ page }) => {
   const { email, ip } = unique();
   await asVisitor(page, ip);
