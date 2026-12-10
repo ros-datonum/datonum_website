@@ -17,8 +17,10 @@
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "datonum",
-      // PLACEHOLDER: Ros creates the real database at launch (npx wrangler d1 create datonum) and pastes its id here.
+      "database_name": "datonum-preview",
+      // PREVIEW database, never production (Ruling AJ). The top level serves workers.dev previews, which have no secrets and are
+      // for UI checks only. PLACEHOLDER: create it with `npx wrangler d1 create datonum-preview --jurisdiction eu` and paste its id here.
+      // The production database id goes only in env.route below.
       "database_id": "00000000-0000-0000-0000-000000000000",
       "migrations_dir": "worker/db/migrations"
     }
@@ -26,7 +28,7 @@
   "r2_buckets": [
     { "binding": "FILES", "bucket_name": "datonum-files", "jurisdiction": "eu" }
   ],
-  // The retention cron lives only in env.route: a preview deploy (this top level) shares the production D1 and must never run deletions.
+  // The retention cron lives only in env.route: a preview deploy (this top level) has its own preview D1 and never runs deletions.
   "env": {
     // Deploys only the API on datonum.com/api/*; the nginx container keeps serving the site. The static assets binding is inherited from the top level (Ruling I), so this Worker can also serve the built pages, but the route sends it only /api/*.
     "route": {
@@ -44,7 +46,7 @@
         {
           "binding": "DB",
           "database_name": "datonum",
-          // PLACEHOLDER: same id as above.
+          // PLACEHOLDER: Ros creates the production database at launch (`npx wrangler d1 create datonum --jurisdiction eu`) and pastes its id here, and only here.
           "database_id": "00000000-0000-0000-0000-000000000000",
           "migrations_dir": "worker/db/migrations"
         }

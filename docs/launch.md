@@ -148,11 +148,21 @@ The Worker `datonum-api` answers `/api/*` on datonum.com through a Cloudflare ro
 nginx (`wrangler.jsonc`, `env.route`). It holds the D1 database, the R2 bucket (EU) and the
 daily retention cron. No secret or real id goes into Git.
 
-1. Create the database and the bucket:
-   - `npx wrangler d1 create datonum`, then replace the `database_id` placeholder
-     (`00000000-...`) in both places in `wrangler.jsonc` (top level and `env.route`).
+**The Worker needs the Workers Paid plan.** A server re-scan of a 5 MB workflow takes about
+82 ms of CPU, and the Free plan allows 10 ms per request, so saving a scan would fail there.
+Paid allows 30 s by default; to set a ceiling, add `"limits": { "cpu_ms": 1000 }` to `env.route`.
+
+1. Create the databases and the bucket:
+   - Production: `npx wrangler d1 create datonum --jurisdiction eu` (the EU jurisdiction is
+     fixed at creation), then paste its `database_id` in `env.route` of `wrangler.jsonc`,
+     and only there.
+   - Previews: `npx wrangler d1 create datonum-preview --jurisdiction eu`, then paste that id in
+     the top-level `d1_databases`. The top level never points at production data, so a
+     `deploy:preview` cannot touch it. Previews have no secrets (no mail, no sign-in provider):
+     use them for UI checks only. Apply the migrations to it with
+     `npx wrangler d1 migrations apply DB --remote`.
    - `npx wrangler r2 bucket create datonum-files --jurisdiction eu`.
-2. Run the migrations 0001 to 0004 on the remote database:
+2. Run the migrations 0001 to 0004 on the production database:
    `npx wrangler d1 migrations apply datonum --remote --env route`.
 3. Email provider. Brevo (confirmed; Sendinblue SAS, France, EU hosting), already named in
    `privacy.md` and `dpa.md`.
@@ -174,6 +184,15 @@ daily retention cron. No secret or real id goes into Git.
 8. Check that Cloudflare sends `/api/*` to the Worker before nginx:
    `curl -sI https://datonum.com/api/health` must return `200` from the Worker (not nginx's 404).
    Then sign in with your own address, run a scan, and check the report email arrives.
+
+9. Rate limits. In Cloudflare → Security → WAF → Rate limiting rules, add two rules for
+   `datonum.com` (the Worker also limits codes per address and per network, but this stops
+   floods before they reach it). Suggested thresholds, adjust with real traffic:
+   - `POST /api/auth/code`: 5 requests per 10 minutes per IP, then block for 10 minutes.
+   - `POST /api/scans/anonymous`: 30 requests per minute per IP, then block for 10 minutes.
+10. Mail quota. Brevo's free plan sends 300 emails a day, and every sign-in code and report
+   email counts. Watch the Brevo dashboard in the first weeks and move to a paid plan before
+   the quota becomes a reason for a visitor not to get a code.
 
 `TEST_HOOKS` is for local and e2e runs only (`wrangler dev`). Never set it in production: it
 exposes sign-in codes.
@@ -201,8 +220,10 @@ request fails.
 3. Keep (or set) the consent-gated trackers: `PUBLIC_UMAMI_RECORDER_SRC`,
    `PUBLIC_LINKEDIN_PARTNER_ID`. Remove the v1 `PUBLIC_HUBSPOT_FORM_GUID`.
 
-Merge only when the launch guard passes and the VPS `.env` is updated, or keep `site-v2`
-unmerged until the Worker cutover.
+Merge only when the launch guard passes, the VPS `.env` is updated, **and the Accounts steps
+above are done**: `curl -sI https://datonum.com/api/health` must return `200` from the Worker.
+nginx has no `/api/auth`, so without the Worker route the live scan's code step breaks.
+Otherwise keep `site-v2` unmerged until the Worker cutover.
 
 ## Changes from the boards
 
