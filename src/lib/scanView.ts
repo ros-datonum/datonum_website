@@ -1,9 +1,9 @@
 // Pure view logic for the <scan-block> island: state transitions, collecting scanned files,
 // copy (boards Scan-States and Concept-6-Combined), row and card data, and the workflow map
 // layout. No DOM here, so all of it is unit-tested.
-import { keyId, parseWorkflowFiles, sanitizeWorkflow, MAX_FILE_BYTES, type ParsedFile } from './scanner/parse';
+import { keyId, parseWorkflowFiles, sanitizeWorkflow, workflowKey, MAX_FILE_BYTES, type ParsedFile } from './scanner/parse';
 import { scanWorkflow, type N8nWorkflow, type Note, type ScanResult, type Size } from './scanner/scan';
-import type { Currency, Quote } from './scanner/summary';
+import { leadSummary, type Currency, type Quote } from './scanner/summary';
 import { GUARANTEE, formatPrice, hasGuarantee } from './quoteView';
 import { DISCOUNTS_CONFIRMED } from '../config/pricing';
 import { patternFor } from '../data/patterns';
@@ -419,4 +419,45 @@ export function layoutMap(wf: N8nWorkflow, hot: Set<string>): MapLayout {
       edges.push({ d: `M${x1} ${y1} C${x1 + dx} ${y1} ${x2 - dx} ${y2} ${x2} ${y2}`, hot: hot.has(t), dashed: false });
     }
   return { nodes, edges, width: x - COL_GAP + MARGIN_X, height: height + MARGIN_Y / 2 };
+}
+
+/* ---------- code step, saving, OAuth return (board Auth, state 4) ---------- */
+
+export const OPEN_REPORT = 'Open the report';
+export const codeStepLine = (email: string) => `Enter the code we sent to ${email} to open the full report.`;
+/** Where a provider sign-in started from the scan block comes back to: the home page, with a marker. */
+export const SCAN_RETURN = '/?scan=report';
+export const PENDING_KEY = 'datonum:pending-scan';
+
+/** The four numbers of one scan result, and nothing else: the only scan data sent without an email. */
+export function anonymousSummary(entries: readonly Entry[]): { workflows: number; hotspots: number; sizes: string; aiNodes: number } {
+  const s = leadSummary(entries.map((e) => ({ name: e.name, result: e.result })));
+  return { workflows: s.workflows, hotspots: entries.reduce((n, e) => n + e.result.hotspots.length, 0), sizes: s.sizes, aiNodes: s.aiNodes };
+}
+
+/** What the browser sends to save: the file name and the sanitized workflow (`Entry.wf` is sanitized). */
+export const saveItems = (entries: readonly Entry[]) => entries.map((e) => ({ fileName: e.file, workflow: e.wf }));
+
+/** The scan kept in sessionStorage while the visitor is away at Google or Microsoft. Sanitized workflows only. */
+export function packPending(entries: readonly Entry[]): string {
+  return JSON.stringify({ v: 1, items: entries.map((e) => ({ file: e.file, name: e.name, wf: e.wf })) });
+}
+
+/** Rebuilds the rows from packPending() text (re-sanitized and re-scanned); null if it is not one. */
+export function unpackPending(text: string | null): Entry[] | null {
+  if (!text) return null;
+  try {
+    const d = JSON.parse(text) as { v?: number; items?: { file?: unknown; name?: unknown; wf?: unknown }[] };
+    if (d?.v !== 1 || !Array.isArray(d.items) || d.items.length === 0) return null;
+    return d.items.map((i) => {
+      if (typeof i.file !== 'string' || typeof i.name !== 'string') throw new Error('bad item');
+      const text = JSON.stringify(i.wf);
+      const [p] = parseWorkflowFiles([{ name: i.file, text, bytes: text.length }]);
+      if (!p.ok) throw new Error('bad workflow');
+      const wf = sanitizeWorkflow(p.workflows[0]);
+      return { file: i.file, name: i.name, key: workflowKey(wf), wf, result: scanWorkflow(wf) };
+    });
+  } catch {
+    return null;
+  }
 }

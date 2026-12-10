@@ -5,6 +5,8 @@ import { loadUser } from './lib/session';
 import { auth } from './routes/auth';
 import { geo } from './routes/geo';
 import { me } from './routes/me';
+import { scans } from './routes/scans';
+import { workflows } from './routes/workflows';
 import { testHooks } from './routes/test-hooks';
 
 export type { AppEnv };
@@ -29,6 +31,8 @@ app.get('/api/health', async (c) => {
 app.route('/api/geo', geo);
 app.route('/api/auth', auth);
 app.route('/api/me', me);
+app.route('/api/scans', scans);
+app.route('/api/workflows', workflows);
 app.route('/api/test', testHooks);
 
 app.all('/api/*', (c) => fail(c, 404, 'not_found'));

@@ -1,18 +1,25 @@
 // <scan-block>: the in-browser n8n cost scan on the homepage.
-// Files are read and scanned here; only sanitized workflows and scan results stay in memory,
-// and nothing is written to storage. The only data that leaves the page is the email plus
-// leadSummary() (counts, sizes, rule ids), sent by submitScanLead().
+// Files are read and scanned here; only sanitized workflows and scan results stay in memory.
+// Before the visitor confirms an email (6-digit code) or signs in, the only data that leaves the page is
+// numbers: the four-number anonymous summary and, once the email is confirmed, leadSummary() (counts,
+// sizes, rule ids) via submitScanLead(). After that the sanitized workflows are saved to the account
+// (the Worker sanitizes and scans them again). The one local write is sessionStorage while the visitor
+// is away at Google or Microsoft: the sanitized workflows, removed as soon as the page is back.
 // States (data-state): idle | dragging | scanning | result | error. Copy: boards Scan-States,
 // Concept-6-Combined and Concept-6-Mobile; pure logic lives in src/lib/scanView.ts.
 import { MAX_FILE_BYTES, parseWorkflowFiles, type ParsedFile } from '../lib/scanner/parse';
 import { leadSummary, quote, type Currency } from '../lib/scanner/summary';
 import { submitScanLead } from '../lib/hubspot';
+import { ApiError, me, requestCode, saveWorkflows, sendAnonymousScan, verifyCode, type SessionUser } from '../lib/api';
+import { clearCode, codeValue, wireCodeInput } from '../lib/codeInput';
+import { COPY as AUTH_COPY, noticeCopy, type Notice } from '../lib/authView';
 import { formatPrice } from '../lib/quoteView';
 import { currentCurrency, initCurrency, onCurrencyChange } from '../lib/currencyChoice';
 import { iconSvg } from '../lib/icons';
 import {
   ACCURACY_NOTE, CALM_CHECK, ROW_GUARANTEE, checkLine, checkNotes, collect, countLine, coverLine, discountNote, errorCopy, fileLine, guaranteeNote, hotspotCards,
   hotspotLabel, initialState, kindOf, layoutMap, nextState, nodeList, reportNote, rowViews, showsCustom, totalLabel, workflowsScanned,
+  OPEN_REPORT, PENDING_KEY, SCAN_RETURN, anonymousSummary, codeStepLine, packPending, saveItems, unpackPending,
   applyCollected, type BlockEvent, type BlockState, type Entry, type FileStatus, type Replacement,
 } from '../lib/scanView';
 
@@ -25,6 +32,8 @@ const EMAIL_INVALID = 'Enter your work email, for example you@company.com.';
 // HubSpot down) is not their fault.
 const SEND_INVALID = 'We couldn’t send that. Check the address and try again.';
 const SEND_FAILED = 'We couldn’t send it just now. Try again in a minute.';
+const SAVE_FAILED = 'We couldn’t save your scan just now. Try again in a minute.';
+const SESSION_WAIT_MS = 3000;
 const looksLikeEmail = (e: string) => /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/.test(e);
 const ZOOM_MIN = 0.7, ZOOM_MAX = 1.5, ZOOM_STEP = 0.1;
 
@@ -38,6 +47,15 @@ class ScanBlock extends HTMLElement {
   private unlockedUpTo = 0;
   private lastEmail = '';
   private sending = false;
+  /** The email step of the report: the field, or the code step once a code was sent. */
+  private mail: 'email' | 'code' = 'email';
+  /** The signed-in visitor: undefined until checked, null when signed out. */
+  private user: SessionUser | null | undefined;
+  /** Keys of the rows already saved to the account. */
+  private savedKeys = new Set<string>();
+  private saving = false;
+  private saveFailed = false;
+  private codeNotice = '';
   private zoom = 1;
   private dragDepth = 0;
   private input!: HTMLInputElement;
@@ -107,6 +125,7 @@ class ScanBlock extends HTMLElement {
     void initCurrency();
     onCurrencyChange(() => this.refreshPrices());
     this.show();
+    void this.restorePending();
   }
 
   /* ---------- state ---------- */
@@ -182,12 +201,18 @@ class ScanBlock extends HTMLElement {
       else if (replaced.length) this.sel = replaced[replaced.length - 1].index;
       this.entries = applyCollected(this.entries, { entries, replaced });
       this.lastFiles = statuses;
+      // The four numbers of this result, once per scan. Nothing from the file.
+      const fresh = [...entries, ...replaced.map((r) => r.entry)];
+      if (fresh.length) void sendAnonymousScan(anonymousSummary(fresh));
+      // A signed-in visitor skips the email step: know before the result renders.
+      if (this.entries.some((e) => e.result.hotspots.length > 0)) await this.loadUser();
       this.dispatch({ type: 'done', rows: this.entries.length, failed });
       try {
         if (this.state.phase === 'error') this.renderError();
         if (this.state.phase === 'result') {
           this.renderResult();
           this.querySelector<HTMLElement>('[data-focus]')?.focus({ preventScroll: true });
+          if (this.user && this.hasLocked()) void this.unlock(this.user.email);
         }
       } catch {
         /* a render failure must not leave the block stuck; the state is already set */
@@ -259,14 +284,28 @@ class ScanBlock extends HTMLElement {
     const single = this.entries.length === 1 && kindOf(this.entries[0].result) !== 'hotspots';
     box.innerHTML = partial + (single ? this.calmHtml(this.entries[0]) : this.listHtml(q, cur));
     if (!single) this.renderSelection();
+    if (this.mail === 'code') this.wireCode(false);
   }
 
-  /** The email step for rows with hotspots: a form while any of them is locked, else a thank-you line. */
+  private hasLocked(): boolean {
+    return this.entries.some((e, i) => i >= this.unlockedUpTo && e.result.hotspots.length > 0);
+  }
+
+  /** The email step for rows with hotspots: the field, then the code step (board Auth, state 4), then a thank-you line. */
   private mailHtml(): string {
     const withHotspots = this.entries.filter((e) => e.result.hotspots.length > 0).length;
     if (withHotspots === 0) return '';
-    const locked = this.entries.some((e, i) => i >= this.unlockedUpTo && e.result.hotspots.length > 0);
-    if (!locked) return `<p class="mail-ok" role="status">Thanks. The full report is open below.</p>`;
+    if (!this.hasLocked()) return `<p class="mail-ok" role="status">Thanks. The full report is open below.</p>`;
+    if (this.user) {
+      // Signed in: nothing to confirm. A failed save can be tried again.
+      if (!this.saveFailed) return '';
+      return `
+      <div class="mail">
+        <p class="msg err" role="alert">${esc(SAVE_FAILED)}</p>
+        <button type="button" class="btn bp" data-act="retry-save">${esc(OPEN_REPORT)}</button>
+      </div>`;
+    }
+    if (this.mail === 'code') return this.codeHtml(withHotspots);
     return `
       <form class="mail" data-form="report" novalidate>
         <div class="mail-row">
@@ -276,6 +315,44 @@ class ScanBlock extends HTMLElement {
         <p class="mail-note">${esc(reportNote(withHotspots))}</p>
         <p class="msg err" role="alert" data-mail-err hidden></p>
       </form>`;
+  }
+
+  /** Board Auth state 4: the field turns into the code step in the same place. */
+  private codeHtml(withHotspots: number): string {
+    const ret = encodeURIComponent(SCAN_RETURN);
+    const wrong = !!this.codeNotice;
+    return `
+      <form class="mail code" data-form="code" novalidate>
+        <span class="code-line">${esc(codeStepLine(this.lastEmail)).replace(esc(this.lastEmail), `<b>${esc(this.lastEmail)}</b>`)}</span>
+        <div class="code-digits" role="group" aria-label="6-digit code">${[1, 2, 3, 4, 5, 6].map((n) => `
+          <input class="inp mono dig" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" autocomplete="${n === 1 ? 'one-time-code' : 'off'}" aria-label="Digit ${n}" data-digit${wrong ? ' aria-invalid="true"' : ''} />`).join('')}
+        </div>
+        <p class="msg err" role="alert" data-code-err${wrong ? '' : ' hidden'}>${esc(this.codeNotice)}</p>
+        <div class="code-act">
+          <button type="submit" class="btn bp" data-code-cta>${esc(OPEN_REPORT)}</button>
+          <span class="code-or">or <a class="lnk" href="/api/auth/google/start?return=${ret}" data-provider="google">Google</a> · <a class="lnk" href="/api/auth/microsoft/start?return=${ret}" data-provider="microsoft">Microsoft</a></span>
+        </div>
+        <p class="mail-note">${esc(reportNote(withHotspots))}</p>
+        <span class="code-links"><button type="button" class="lnk linkbtn" data-act="code-back">${esc(AUTH_COPY.back)}</button>${wrong ? `<button type="button" class="lnk linkbtn" data-act="code-new">${esc(AUTH_COPY.sendNew)}</button>` : ''}</span>
+      </form>`;
+  }
+
+  /** Called after the code step is drawn: boxes empty, wired, first box focused. */
+  private wireCode(focus: boolean): void {
+    const digits = [...this.querySelectorAll<HTMLInputElement>('[data-digit]')];
+    if (!digits.length) return;
+    wireCodeInput(digits, {
+      onEdit: () => {
+        if (!this.codeNotice) return;
+        this.codeNotice = '';
+        digits.forEach((d) => d.removeAttribute('aria-invalid'));
+        const err = this.querySelector<HTMLElement>('[data-code-err]');
+        if (err) err.hidden = true;
+        this.querySelector('[data-act=code-new]')?.remove();
+      },
+      onComplete: () => void this.submitCode(),
+    });
+    if (focus) digits[0]!.focus();
   }
 
   private calmHtml(e: Entry): string {
@@ -444,8 +521,21 @@ class ScanBlock extends HTMLElement {
       this.renderSelection();
       return;
     }
+    const provider = t.closest<HTMLElement>('[data-provider]');
+    if (provider) {
+      // Keep the scan (sanitized workflows) in this tab while the visitor is at the provider; the page removes it on return.
+      try { sessionStorage.setItem(PENDING_KEY, packPending(this.entries)); } catch { /* storage full or blocked: the scan can be run again */ }
+      return;
+    }
     const act = t.closest<HTMLElement>('[data-act]')?.dataset.act;
-    if (act === 'pick') this.openPicker();
+    if (act === 'retry-save') void this.unlock(this.user!.email);
+    else if (act === 'code-back') {
+      this.mail = 'email';
+      this.codeNotice = '';
+      this.renderResult();
+      this.querySelector<HTMLInputElement>('input[type=email]')?.focus();
+    } else if (act === 'code-new') void this.sendCode(this.lastEmail, true);
+    else if (act === 'pick') this.openPicker();
     else if (act === 'reset' || act === 'again') {
       this.reset();
       if (act === 'again') this.openPicker();
@@ -468,6 +558,10 @@ class ScanBlock extends HTMLElement {
     this.seen.clear();
     this.lastFiles = [];
     this.unlockedUpTo = 0;
+    this.savedKeys.clear();
+    this.mail = 'email';
+    this.codeNotice = '';
+    this.saveFailed = false;
     this.sel = 0;
     this.zoom = 1;
     this.querySelector<HTMLElement>('[data-view=result]')!.innerHTML = '';
@@ -477,6 +571,7 @@ class ScanBlock extends HTMLElement {
   private async onSubmit(ev: SubmitEvent): Promise<void> {
     const form = ev.target as HTMLFormElement;
     ev.preventDefault();
+    if (form.dataset.form === 'code') return void this.submitCode();
     if (this.sending) return;
     const touch = form.hasAttribute('data-touch-form');
     const input = form.querySelector<HTMLInputElement>('input[type=email]')!;
@@ -496,27 +591,132 @@ class ScanBlock extends HTMLElement {
     this.sending = true;
     button.disabled = true;
     form.setAttribute('aria-busy', 'true');
-    const summary = touch ? null : leadSummary(this.entries.map((e) => ({ name: e.name, result: e.result })));
-    const res = await submitScanLead(email, summary, PAGE());
+    if (!touch) {
+      // The report step: a code goes to the address; nothing about the workflows is sent yet.
+      this.lastEmail = email;
+      const problem = await this.sendCode(email, false);
+      this.sending = false;
+      button.disabled = false;
+      form.removeAttribute('aria-busy');
+      if (problem) fail(problem);
+      return;
+    }
+    const res = await submitScanLead(email, null, PAGE());
     this.sending = false;
     button.disabled = false;
     form.removeAttribute('aria-busy');
     if (res === 'invalid') return fail(SEND_INVALID);
     if (res !== 'ok') return fail(SEND_FAILED);
-    if (touch) {
-      form.hidden = true;
-      this.querySelector<HTMLElement>('[data-touch-open]')!.hidden = true;
-      const ok = this.querySelector<HTMLElement>('[data-touch-ok]')!;
-      ok.textContent = 'Thanks. We’ll email you the link.';
-      ok.hidden = false;
+    form.hidden = true;
+    this.querySelector<HTMLElement>('[data-touch-open]')!.hidden = true;
+    const ok = this.querySelector<HTMLElement>('[data-touch-ok]')!;
+    ok.textContent = 'Thanks. We’ll email you the link.';
+    ok.hidden = false;
+  }
+
+  /** Asks for a code. On success the field turns into the code step; otherwise returns the line to show. */
+  private async sendCode(email: string, again: boolean): Promise<string | null> {
+    try {
+      await requestCode(email);
+    } catch (err) {
+      const e = err instanceof ApiError ? err : null;
+      const kind: Notice['kind'] = e?.code === 'too_many' || e?.code === 'bad_email' || e?.code === 'mail_failed' ? e.code : 'network';
+      if (kind === 'bad_email') return EMAIL_INVALID;
+      const line = noticeCopy({ kind }, Math.ceil(e?.retryAfter ?? 30));
+      if (again) { this.codeNotice = line; this.renderResult(); }
+      return line;
+    }
+    this.mail = 'code';
+    this.codeNotice = '';
+    this.renderResult();
+    this.wireCode(true);
+    return null;
+  }
+
+  private async submitCode(): Promise<void> {
+    if (this.sending) return;
+    const digits = [...this.querySelectorAll<HTMLInputElement>('[data-digit]')];
+    const code = codeValue(digits);
+    if (code.length !== 6) return void digits[Math.max(0, code.length)]?.focus();
+    this.sending = true;
+    const cta = this.querySelector<HTMLButtonElement>('[data-code-cta]');
+    if (cta) { cta.disabled = true; cta.setAttribute('aria-busy', 'true'); }
+    digits.forEach((d) => (d.disabled = true));
+    let user: SessionUser | null = null;
+    let problem = '';
+    try {
+      user = (await verifyCode(this.lastEmail, code)).user;
+    } catch (err) {
+      const c = err instanceof ApiError ? err.code : 'network';
+      problem = c === 'wrong_code' ? AUTH_COPY.wrong : c === 'expired' ? AUTH_COPY.expired : noticeCopy({ kind: 'network' }, 0);
+    }
+    this.sending = false;
+    if (!user) {
+      this.codeNotice = problem;
+      this.renderResult();
+      // A wrong or expired code starts again from an empty row.
+      const fresh = [...this.querySelectorAll<HTMLInputElement>('[data-digit]')];
+      clearCode(fresh, true);
       return;
     }
+    this.user = user;
+    await this.unlock(user.email);
+  }
+
+  /** The email is confirmed or the visitor is signed in: post the lead, save the scan, open the report. */
+  private async unlock(email: string): Promise<void> {
+    if (this.saving) return;
+    this.saving = true;
+    this.saveFailed = false;
     this.lastEmail = email;
-    this.unlockedUpTo = this.entries.length;
+    // The lead summary (counts, sizes, rule ids) goes to HubSpot now, not before. Its answer does not hold anything up.
+    void submitScanLead(email, leadSummary(this.entries.map((e) => ({ name: e.name, result: e.result }))), PAGE()).catch(() => {});
+    const todo = this.entries.filter((e) => !this.savedKeys.has(e.key));
+    try {
+      if (todo.length) {
+        await saveWorkflows(saveItems(todo), this.currency());
+        todo.forEach((e) => this.savedKeys.add(e.key));
+      }
+      this.unlockedUpTo = this.entries.length;
+      this.mail = 'email';
+    } catch {
+      this.saveFailed = true;
+    }
+    this.saving = false;
     this.renderResult();
+    if (this.saveFailed) return;
     const h = this.querySelector<HTMLElement>('[data-cards-h]') ?? this.querySelector<HTMLElement>('.mail-ok');
     h?.setAttribute('tabindex', '-1');
     h?.focus();
+  }
+
+  private async loadUser(): Promise<void> {
+    if (this.user !== undefined) return;
+    const timeout = new Promise<null>((r) => setTimeout(() => r(null), SESSION_WAIT_MS));
+    this.user = await Promise.race([me().catch(() => null), timeout]);
+  }
+
+  /** Back from Google or Microsoft: the scan kept in sessionStorage opens as a result; signed in, it is saved and the report opens. */
+  private async restorePending(): Promise<void> {
+    const q = new URLSearchParams(location.search);
+    if (q.get('scan') !== 'report') return;
+    let text: string | null = null;
+    try {
+      text = sessionStorage.getItem(PENDING_KEY);
+      sessionStorage.removeItem(PENDING_KEY);
+    } catch { /* blocked: nothing to restore */ }
+    history.replaceState(null, '', location.pathname + location.hash);
+    const rows = unpackPending(text);
+    if (!rows) return;
+    this.entries = rows;
+    rows.forEach((e) => this.seen.add(e.key));
+    this.lastFiles = [];
+    this.dispatch({ type: 'start' });
+    await this.loadUser();
+    this.dispatch({ type: 'done', rows: rows.length, failed: 0 });
+    this.renderResult();
+    this.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth' });
+    if (this.user && this.hasLocked()) await this.unlock(this.user.email);
   }
 
   private setText(sel: string, text: string): void {

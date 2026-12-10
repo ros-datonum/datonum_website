@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
+import { confirm, digits, stubApi } from './api-stub';
 
 const HS = /^https:\/\/api(-eu1)?\.hsforms\.com\//;
-
 test('demo 1 before shows 3 hotspots, size M, $690', async ({ page }) => {
   await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
   await expect(page.getByTestId('scan-summary')).toContainText('3 cost hotspots');
@@ -16,22 +16,129 @@ test('credentials file shows the right error', async ({ page }) => {
   await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/credentials.json');
   await expect(page.getByRole('alert')).toContainText('This isn’t an n8n workflow file');
 });
-test('details open only after email', async ({ page }) => {
+test('details open only after the code', async ({ page }) => {
+  // Changed with the flow: the email step is now a code step (board Auth, state 4).
   await page.route(HS, r => r.fulfill({ status: 200, body: '{}' }));
+  const calls = await stubApi(page);
   await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
   await expect(page.getByTestId('hotspot-card')).toHaveCount(0);
   await page.getByLabel('Work email').fill('ros@example.com'); await page.getByRole('button', { name: 'Send me the full report' }).click();
+  await expect(page.getByText('Enter the code we sent to ros@example.com to open the full report.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Open the report' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Google' })).toHaveAttribute('href', '/api/auth/google/start?return=%2F%3Fscan%3Dreport');
+  await expect(page.getByRole('link', { name: 'Microsoft' })).toHaveAttribute('href', '/api/auth/microsoft/start?return=%2F%3Fscan%3Dreport');
+  await expect(page.getByText('comes to your email')).toBeVisible();
+  await expect(page.getByTestId('hotspot-card')).toHaveCount(0);
+  expect(calls.save).toHaveLength(0);
+  await digits(page, '123456');
+  await expect(page.getByTestId('hotspot-card')).toHaveCount(3);
+  expect(calls.verify).toEqual([{ email: 'ros@example.com', code: '123456' }]);
+  expect(calls.save).toHaveLength(1);
+});
+
+test('a wrong code keeps the report closed and empties the boxes', async ({ page }) => {
+  const hs: string[] = []; await page.route(HS, r => { hs.push(r.request().postData() || ''); r.fulfill({ status: 200, body: '{}' }); });
+  const calls = await stubApi(page);
+  await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
+  await page.getByLabel('Work email').fill('ros@example.com'); await page.getByRole('button', { name: 'Send me the full report' }).click();
+  await digits(page, '000000');
+  await expect(page.getByRole('alert').filter({ hasText: 'That code doesn’t match' })).toBeVisible();
+  for (let i = 1; i <= 6; i++) await expect(page.getByLabel(`Digit ${i}`)).toHaveValue('');
+  await expect(page.getByLabel('Digit 1')).toBeFocused();
+  await expect(page.getByTestId('hotspot-card')).toHaveCount(0);
+  expect(hs).toHaveLength(0); expect(calls.save).toHaveLength(0);
+  await digits(page, '123456');
   await expect(page.getByTestId('hotspot-card')).toHaveCount(3);
 });
+
+test('the HubSpot lead is posted only after the code is confirmed, with the plan-1 fields', async ({ page }) => {
+  const hs: any[] = []; await page.route(HS, r => { hs.push(JSON.parse(r.request().postData() || '{}')); r.fulfill({ status: 200, body: '{}' }); });
+  await stubApi(page);
+  await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
+  await page.getByLabel('Work email').fill('ros@example.com'); await page.getByRole('button', { name: 'Send me the full report' }).click();
+  await expect(page.getByLabel('Digit 1')).toBeVisible();
+  await digits(page, '000000');
+  await expect(page.getByRole('alert').filter({ hasText: 'doesn’t match' })).toBeVisible();
+  expect(hs).toHaveLength(0);
+  await digits(page, '123456');
+  await expect.poll(() => hs.length).toBe(1);
+  expect(hs[0].fields.map((f: any) => f.name).sort()).toEqual(['email', 'scan_ai_nodes', 'scan_rules', 'scan_sizes', 'scan_workflows']);
+});
+
+test('a live session skips the email step and saves straight away', async ({ page }) => {
+  const hs: any[] = []; await page.route(HS, r => { hs.push(1); r.fulfill({ status: 200, body: '{}' }); });
+  const calls = await stubApi(page, { signedIn: true });
+  await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
+  await expect(page.getByTestId('hotspot-card')).toHaveCount(3);
+  await expect(page.getByLabel('Work email')).toHaveCount(0);
+  await expect(page.getByText('Thanks. The full report is open below.')).toBeVisible();
+  expect(calls.code).toHaveLength(0);
+  expect(calls.save).toHaveLength(1);
+  expect(calls.save[0]).toMatchObject({ source: 'upload', currency: 'USD', items: [{ fileName: 'demo-1-before.json' }] });
+  // A second file is saved on its own, without asking again.
+  await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-3-before.json');
+  await expect(page.getByTestId('workflow-row')).toHaveCount(2);
+  await expect.poll(() => calls.save.length).toBe(2);
+  expect(calls.save[1].items.map((i: any) => i.fileName)).toEqual(['demo-3-before.json']);
+});
+
+test('one anonymous summary per scan result: the four numbers and nothing else', async ({ page }) => {
+  const calls = await stubApi(page);
+  await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
+  await expect(page.getByTestId('scan-summary')).toBeVisible();
+  await expect.poll(() => calls.anon.length).toBe(1);
+  expect(Object.keys(calls.anon[0]).sort()).toEqual(['aiNodes', 'hotspots', 'sizes', 'workflows']);
+  expect(calls.anon[0]).toMatchObject({ workflows: 1, hotspots: 3, sizes: 'M' });
+  // Nothing else left the page, and nothing before confirmation but the numbers.
+  expect(calls.all.filter((c) => !c.includes('/api/auth/me') && !c.includes('/api/geo') && !c.includes('/api/scans/anonymous'))).toEqual([]);
+});
+
+test('the Google link keeps the scan in sessionStorage, never in the URL', async ({ page }) => {
+  await page.route(HS, r => r.fulfill({ status: 200, body: '{}' }));
+  await stubApi(page);
+  await page.route('**/api/auth/google/start*', (r) => r.fulfill({ status: 200, contentType: 'text/html', body: '<html>provider</html>' }));
+  await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
+  await page.getByLabel('Work email').fill('ros@example.com'); await page.getByRole('button', { name: 'Send me the full report' }).click();
+  await page.getByRole('link', { name: 'Google' }).click();
+  await expect(page).toHaveURL(/\/api\/auth\/google\/start\?return=%2F%3Fscan%3Dreport$/);
+  const stored = await page.evaluate(() => sessionStorage.getItem('datonum:pending-scan'));
+  expect(stored).toContain('Pick 3 tickets');
+});
+
+test('back from the provider the scan is restored, saved, opened, and sessionStorage is cleared', async ({ page }) => {
+  await page.route(HS, r => r.fulfill({ status: 200, body: '{}' }));
+  await stubApi(page);
+  await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
+  await page.getByLabel('Work email').fill('ros@example.com'); await page.getByRole('button', { name: 'Send me the full report' }).click();
+  // The provider sign-in sets the session cookie and sends the visitor back to /?scan=report: stub that trip, signed in.
+  await page.unroute('**/api/**');
+  const back = await stubApi(page, { signedIn: true });
+  await page.route('**/api/auth/google/start*', (r) => r.fulfill({ status: 302, headers: { location: '/?scan=report' } }));
+  await page.getByRole('link', { name: 'Google' }).click();
+  await expect(page.getByTestId('hotspot-card')).toHaveCount(3);
+  expect(back.save).toHaveLength(1);
+  expect(back.save[0].items[0].fileName).toBe('demo-1-before.json');
+  expect(await page.evaluate(() => sessionStorage.getItem('datonum:pending-scan'))).toBeNull();
+  expect(page.url()).not.toContain('scan=');
+  expect(back.anon).toHaveLength(0); // restoring is not a new scan result
+});
+
 test('nothing secret leaves the page', async ({ page }) => {
   // Changed from the plan's verbatim test (controller ruling): the fixture has an AI node with a
   // hotspot, so the email step exists, and the check waits until the request was made.
   const bodies: string[] = []; await page.route(HS, r => { bodies.push(r.request().postData() || ''); r.fulfill({ status: 200, body: '{}' }); });
+  const calls = await stubApi(page);
   await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/ai-with-secrets.json');
   await page.getByLabel('Work email').fill('ros@example.com'); await page.getByRole('button', { name: 'Send me the full report' }).click();
+  await expect(page.getByLabel('Digit 1')).toBeVisible();
+  // Before the code is confirmed nothing but numbers has left: no workflow save, no HubSpot post.
+  expect(calls.save).toHaveLength(0); expect(bodies).toHaveLength(0);
+  await digits(page, '123456');
   await expect.poll(() => bodies.length).toBe(1);
   await expect(page.getByTestId('hotspot-card')).toHaveCount(1);
-  expect(bodies.join()).not.toMatch(/sk-test-123|Bearer abc|hook-path-xyz/);
+  // The saved workflow is the sanitized one.
+  expect(calls.save).toHaveLength(1);
+  expect(bodies.join() + calls.all.join()).not.toMatch(/sk-test-123|Bearer abc|hook-path-xyz/);
 });
 
 // Controller additions
@@ -95,25 +202,24 @@ test('a malformed workflow does not leave the block scanning', async ({ page }) 
   await expect(page.getByRole('alert')).toContainText('This isn’t an n8n workflow file');
 });
 
-test('workflows added after the email are locked again, with the email prefilled', async ({ page }) => {
+test('workflows added after the code are saved straight away, the session is live', async ({ page }) => {
+  // Changed with the flow: the code step creates a session, so later files skip the email.
   const bodies: string[] = [];
   await page.route(HS, r => { bodies.push(r.request().postData() || ''); r.fulfill({ status: 200, body: '{}' }); });
+  const calls = await stubApi(page);
   await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
-  await page.getByLabel('Work email').fill('ros@example.com');
-  await page.getByRole('button', { name: 'Send me the full report' }).click();
+  await confirm(page);
   await expect(page.getByTestId('hotspot-card')).toHaveCount(3);
   await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-3-before.json');
   await expect(page.getByTestId('workflow-row')).toHaveCount(2);
   await expect(page.getByTestId('workflow-row').nth(1)).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByTestId('hotspot-card')).toHaveCount(0);
-  await expect(page.getByLabel('Work email')).toHaveValue('ros@example.com');
-  await page.getByTestId('workflow-row').nth(0).click();
-  await expect(page.getByTestId('hotspot-card')).toHaveCount(3); // the first one stays open
-  await page.getByRole('button', { name: 'Send me the full report' }).click();
+  await expect(page.getByLabel('Work email')).toHaveCount(0);
+  await expect(page.getByTestId('hotspot-card')).toHaveCount(1);
   await expect.poll(() => bodies.length).toBe(2);
   expect(JSON.parse(bodies[1]).fields).toContainEqual({ objectTypeId: '0-1', name: 'scan_workflows', value: '2' });
-  await page.getByTestId('workflow-row').nth(1).click();
-  await expect(page.getByTestId('hotspot-card')).toHaveCount(1);
+  expect(calls.save).toHaveLength(2);
+  await page.getByTestId('workflow-row').nth(0).click();
+  await expect(page.getByTestId('hotspot-card')).toHaveCount(3);
 });
 
 test('broken JSON and too-large files show their errors with "Choose another file"', async ({ page }) => {
@@ -149,34 +255,39 @@ test('hotspot details stay locked before the email', async ({ page }) => {
   await expect(page.locator('scan-block')).not.toContainText('What to change');
 });
 
-test('a failed submit shows an alert and keeps the details locked', async ({ page }) => {
-  await page.route(HS, r => r.fulfill({ status: 500, body: '{}' }));
+test('a failed code request shows an alert and keeps the details locked', async ({ page }) => {
+  // Changed with the flow: the email step now asks for a code, so the failure is the code request's.
+  await stubApi(page);
+  await page.route('**/api/auth/code', r => r.fulfill({ status: 502, contentType: 'application/json', body: '{"error":"mail_failed"}' }));
   await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
   await page.getByLabel('Work email').fill('  ros@example.com  ');
   await page.getByRole('button', { name: 'Send me the full report' }).click();
-  await expect(page.getByRole('alert')).toBeVisible();
-  // A send failure is not the visitor's fault: no "check the address".
-  await expect(page.getByRole('alert')).toHaveText('We couldn’t send it just now. Try again in a minute.');
+  await expect(page.getByRole('alert')).toHaveText('We couldn’t send the email. Try again in a minute, or continue with Google or Microsoft.');
   await expect(page.getByTestId('hotspot-card')).toHaveCount(0);
   await expect(page.locator('scan-block')).not.toContainText('What to change');
 });
 
-test('a network failure on submit gives the same retry message and keeps the details locked', async ({ page }) => {
-  await page.route(HS, r => r.abort('failed'));
+test('a network failure on the code request gives a retry message and keeps the details locked', async ({ page }) => {
+  await stubApi(page);
+  await page.route('**/api/auth/code', r => r.abort('failed'));
   await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
   await page.getByLabel('Work email').fill('ros@example.com');
   await page.getByRole('button', { name: 'Send me the full report' }).click();
-  await expect(page.getByRole('alert')).toHaveText('We couldn’t send it just now. Try again in a minute.');
+  await expect(page.getByRole('alert')).toHaveText('We couldn’t reach the server. Check your connection and try again.');
   await expect(page.getByTestId('hotspot-card')).toHaveCount(0);
 });
 
-test('the email is trimmed and only the summary is sent', async ({ page }) => {
+test('the email is trimmed and only the summary goes to HubSpot, after the code', async ({ page }) => {
   const bodies: string[] = [];
   await page.route(HS, r => { bodies.push(r.request().postData() || ''); r.fulfill({ status: 200, body: '{}' }); });
+  const calls = await stubApi(page);
   await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
   await page.getByLabel('Work email').fill('  ros@example.com ');
   await page.getByRole('button', { name: 'Send me the full report' }).click();
+  await digits(page, '123456');
   await expect(page.getByTestId('hotspot-card')).toHaveCount(3);
+  expect(calls.code).toEqual([{ email: 'ros@example.com', purpose: 'sign-in' }]);
+  await expect.poll(() => bodies.length).toBe(1);
   const body = JSON.parse(bodies[0]);
   const fields = Object.fromEntries(body.fields.map((f: { name: string; value: string }) => [f.name, f.value]));
   expect(fields).toEqual({ email: 'ros@example.com', scan_workflows: '1', scan_ai_nodes: '3', scan_sizes: 'M', scan_rules: 'large-model,many-tools,tool-push' });

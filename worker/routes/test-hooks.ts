@@ -21,3 +21,12 @@ testHooks.get('/last-code', (c) => {
   c.header('Cache-Control', 'no-store');
   return json(c, { code: m[1]! + m[2]! });
 });
+
+// The last message the in-memory mailer "sent" to an address: lets the e2e suite check the report email.
+testHooks.get('/last-mail', (c) => {
+  const email = normalizeEmail(c.req.query('email'));
+  const mail = email ? [...testMailer.sent].reverse().find((m) => m.to.toLowerCase() === email && !/sign-in code/.test(m.subject)) : undefined;
+  if (!mail) return fail(c, 404, 'not_found');
+  c.header('Cache-Control', 'no-store');
+  return json(c, { subject: mail.subject, text: mail.text });
+});

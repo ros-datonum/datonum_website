@@ -55,7 +55,13 @@ copy or UI.
 - `src/lib/scanner/` parses and scans n8n workflow exports in the browser (`parse.ts`,
   `scan.ts`, `estimate.ts`, `prices.ts`, `summary.ts`); `src/lib/scanView.ts` and the islands
   in `src/islands/` render it.
-- Privacy promise: the workflow file never leaves the browser. Only `leadSummary()` (workflow
+- Since the accounts work, the scan's email step is a 6-digit code step (`src/lib/codeInput.ts` is
+  shared with the sign-in page). Before the code is confirmed (or with no session) only numbers leave
+  the page: `POST /api/scans/anonymous` (workflows, hotspots, sizes, aiNodes). After it the browser
+  sends the sanitized workflows to `POST /api/workflows`; the Worker sanitizes and scans them again,
+  stores them in R2 and emails the full report. Provider sign-in from the scan block keeps the
+  sanitized workflows in `sessionStorage` (`datonum:pending-scan`) until the page is back at `/?scan=report`.
+- Privacy promise: the workflow file never leaves the browser before the visitor confirms an email or signs in. Only `leadSummary()` (workflow
   count, AI node count, sizes, matched rule ids) plus the form fields is sent, through the
   HubSpot Forms API (`src/lib/hubspot.ts`, env `PUBLIC_HUBSPOT_PORTAL_ID`,
   `PUBLIC_HUBSPOT_SCAN_FORM`, `PUBLIC_HUBSPOT_CUSTOM_FORM`).

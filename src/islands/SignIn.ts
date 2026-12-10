@@ -1,6 +1,7 @@
 import { ApiError, me, requestCode, verifyCode } from '../lib/api';
+import { codeValue, wireCodeInput } from '../lib/codeInput';
 import {
-  authStep, codeDigits, codeSentLine, COPY, initialAuth, noticeCopy, resendLine, safeReturnPath,
+  authStep, codeSentLine, COPY, initialAuth, noticeCopy, resendLine, safeReturnPath,
   type AuthEvent, type AuthState,
 } from '../lib/authView';
 
@@ -61,7 +62,7 @@ class SignInFlow extends HTMLElement {
     $.back.addEventListener('click', () => this.send({ type: 'change-email' }));
     $.action.addEventListener('click', () => this.resend());
     $.sendNew.addEventListener('click', () => this.resend());
-    $.digits.forEach((d, i) => this.wireDigit(d, i));
+    wireCodeInput($.digits, { onEdit: () => this.send({ type: 'edit' }), onComplete: () => this.submitCode() });
 
     // OAuth callback with an unconfirmed provider email: confirm it by code, here, before anything is linked.
     const email = q.get('email');
@@ -82,47 +83,6 @@ class SignInFlow extends HTMLElement {
     const before = this.state;
     this.state = authStep(before, e);
     this.render(before);
-  }
-
-  private wireDigit(d: HTMLInputElement, i: number): void {
-    const { digits } = this.$;
-    d.addEventListener('input', () => {
-      this.send({ type: 'edit' });
-      const typed = codeDigits(d.value);
-      if (typed.length === 0) { d.value = ''; return; }
-      // A paste, an autofill or a fast typist can put several digits in one box: spread them from here on.
-      this.fill(i, typed);
-    });
-    d.addEventListener('paste', (e) => {
-      e.preventDefault();
-      this.send({ type: 'edit' });
-      // A pasted code ("482 913") fills the boxes from the first, whichever box had focus.
-      this.fill(0, codeDigits(e.clipboardData?.getData('text') ?? ''));
-    });
-    d.addEventListener('keydown', (e) => {
-      if (e.key === 'Backspace' && d.value === '' && i > 0) {
-        digits[i - 1]!.value = '';
-        digits[i - 1]!.focus();
-        e.preventDefault();
-      } else if (e.key === 'ArrowLeft' && i > 0) {
-        digits[i - 1]!.focus();
-        e.preventDefault();
-      } else if (e.key === 'ArrowRight' && i < 5) {
-        digits[i + 1]!.focus();
-        e.preventDefault();
-      }
-    });
-    d.addEventListener('focus', () => d.select());
-  }
-
-  private fill(from: number, text: string): void {
-    const { digits } = this.$;
-    if (!text) return;
-    for (let k = 0; k < text.length && from + k < 6; k++) digits[from + k]!.value = text[k]!;
-    const next = Math.min(from + text.length, 5);
-    digits[next]!.focus();
-    const code = digits.map((d) => d.value).join('');
-    if (code.length === 6) this.submitCode();
   }
 
   private submitEmail(value: string): void {
@@ -149,7 +109,7 @@ class SignInFlow extends HTMLElement {
   }
 
   private submitCode(): void {
-    const code = this.$.digits.map((d) => d.value).join('');
+    const code = codeValue(this.$.digits);
     if (code.length !== 6) {
       this.$.digits[Math.max(0, code.length)]?.focus();
       return;

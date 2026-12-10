@@ -315,3 +315,44 @@ test('demo-3-after keeps a seen-list, so it has no note', () => {
   const [e] = collect(parse('demo-3-after.json'), new Set()).entries;
   expect(e.result.notes).toEqual([]);
 });
+
+describe('code step and saving (Auth board state 4)', () => {
+  const rows = () => collect(parse('demo-1-before.json', 'demo-3-before.json'), new Set()).entries;
+
+  test('copy is the board text', async () => {
+    const v = await import('../../src/lib/scanView');
+    expect(v.codeStepLine('ros@acme.io')).toBe('Enter the code we sent to ros@acme.io to open the full report.');
+    expect(v.OPEN_REPORT).toBe('Open the report');
+    expect(reportNote(1)).toContain('comes to your email');
+  });
+
+  test('anonymousSummary has exactly the four numbers, nothing from the file', async () => {
+    const v = await import('../../src/lib/scanView');
+    const s = v.anonymousSummary(rows());
+    expect(Object.keys(s).sort()).toEqual(['aiNodes', 'hotspots', 'sizes', 'workflows']);
+    expect(s.workflows).toBe(2);
+    expect(s.hotspots).toBe(rows().reduce((n, e) => n + e.result.hotspots.length, 0));
+    expect(s.sizes).toMatch(/^(S|M|L|custom|none)(,(S|M|L|custom|none))*$/);
+    expect(JSON.stringify(s)).not.toMatch(/demo|Triage|json/i);
+  });
+
+  test('saveItems carries the file name and the sanitized workflow', async () => {
+    const v = await import('../../src/lib/scanView');
+    const items = v.saveItems(rows());
+    expect(items.map((i) => i.fileName)).toEqual(['demo-1-before.json', 'demo-3-before.json']);
+    expect(Array.isArray(items[0].workflow.nodes)).toBe(true);
+  });
+
+  test('a pending scan survives a round trip with the same keys, names and results', async () => {
+    const v = await import('../../src/lib/scanView');
+    const before = rows();
+    const back = v.unpackPending(v.packPending(before))!;
+    expect(back.map((e) => [e.file, e.name, e.key])).toEqual(before.map((e) => [e.file, e.name, e.key]));
+    expect(back[0].result.hotspots.length).toBe(before[0].result.hotspots.length);
+  });
+
+  test('unpackPending refuses anything that is not a pending scan', async () => {
+    const v = await import('../../src/lib/scanView');
+    for (const bad of [null, '', 'x', '{}', '{"v":2,"items":[]}', '{"v":1,"items":[]}', '{"v":1,"items":[{"file":1}]}']) expect(v.unpackPending(bad)).toBeNull();
+  });
+});

@@ -85,3 +85,24 @@ export async function requireSession(): Promise<SessionUser> {
   location.replace(signInUrl(location.pathname + location.search));
   return new Promise<never>(() => {});
 }
+
+export type SavedWorkflow = { id: string; key: string; name: string; fileName: string; hotspots: number; size: string | null };
+
+/** Saves the scanned workflows (sanitized in the browser, sanitized and scanned again by the Worker) to the signed-in account. */
+export async function saveWorkflows(
+  items: { fileName: string; workflow: unknown }[],
+  currency: 'USD' | 'EUR' | 'GBP',
+): Promise<{ saved: SavedWorkflow[]; replaced: string[] }> {
+  const { status, body } = await post<{ saved?: SavedWorkflow[]; replaced?: string[]; error?: string }>('/api/workflows', { items, source: 'upload', currency });
+  if (status === 200 && body.saved) return { saved: body.saved, replaced: body.replaced ?? [] };
+  return fail(status, body);
+}
+
+/** The four numbers of a scan result. Best effort: a failure is ignored. */
+export async function sendAnonymousScan(summary: { workflows: number; hotspots: number; sizes: string; aiNodes: number }): Promise<void> {
+  try {
+    await post('/api/scans/anonymous', summary);
+  } catch {
+    /* numbers only, nobody waits for it */
+  }
+}

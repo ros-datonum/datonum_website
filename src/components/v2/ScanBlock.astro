@@ -1018,6 +1018,61 @@ const exampleList = [
     font-size: 13px;
     color: var(--tx3);
   }
+  /* code step in the report slot (board Auth, state 4) */
+  scan-block .code-line {
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--tx2);
+  }
+  scan-block .code-line b {
+    color: var(--tx);
+  }
+  scan-block .code-digits {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 8px;
+  }
+  scan-block .inp.dig {
+    min-height: 56px;
+    padding: 0;
+    text-align: center;
+    font-size: 22px;
+  }
+  scan-block .inp.dig:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 2px var(--ac);
+  }
+  scan-block .inp.dig[aria-invalid='true']:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--err);
+  }
+  scan-block .code-act {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  scan-block .code-act .btn {
+    min-height: 48px;
+  }
+  scan-block .code-or {
+    font-size: 13px;
+    color: var(--tx3);
+  }
+  scan-block .code-or .lnk {
+    font-weight: 500;
+  }
+  scan-block .code-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 18px;
+  }
+  scan-block .linkbtn {
+    min-height: 44px;
+    padding: 0;
+    border: 0;
+    background: none;
+    font: 500 14px var(--font-sans);
+    cursor: pointer;
+  }
   scan-block .acc {
     margin: 0;
     font-size: 13px;
