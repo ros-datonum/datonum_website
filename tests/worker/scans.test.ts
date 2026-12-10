@@ -26,6 +26,13 @@ async function signIn(email = fresh()) {
   return { email, cookie: res.headers.get('set-cookie')!.split(';')[0]! };
 }
 
+/** demo 1 with extra agents: 23 AI nodes, size custom, still 3 hotspots. */
+const customWorkflow = () => {
+  const wf = JSON.parse(JSON.stringify(demo1));
+  const agent = wf.nodes.find((n: { type: string }) => /agent$/i.test(n.type));
+  for (let i = 0; i < 20; i++) wf.nodes.push({ ...agent, name: `Agent ${i}`, id: `x${i}` });
+  return wf;
+};
 const item = (fileName: string, workflow: unknown) => ({ fileName, workflow: sanitizeWorkflow(workflow as never) });
 
 beforeEach(async () => {
@@ -163,5 +170,74 @@ describe('POST /api/workflows', () => {
     }
     const c = await env.DB.prepare('select count(*) as c from workflows').first<{ c: number }>();
     expect(c!.c).toBe(0);
+  });
+});
+
+describe('report email, once per workflow row (ruling T) and custom size (ruling U)', () => {
+  it('two saves in a row send one email; a later workflow with hotspots gets its own', async () => {
+    const { cookie } = await signIn();
+    await post('/api/workflows', { items: [item('a.json', demo1)], source: 'upload' }, cookie);
+    await post('/api/workflows', { items: [item('a.json', demo1)], source: 'upload' }, cookie);
+    expect(testMailer.sent).toHaveLength(1);
+    const row = await env.DB.prepare('select report_emailed_at as at from workflows').first<{ at: number | null }>();
+    expect(row!.at).toBeGreaterThan(0);
+    await post('/api/workflows', { items: [item('a.json', demo1), item('b.json', secrets)], source: 'upload' }, cookie);
+    expect(testMailer.sent).toHaveLength(2);
+    expect(testMailer.sent[1]!.subject).toContain('in b');
+    const stamped = await env.DB.prepare('select count(*) as c from workflows where report_emailed_at is not null').first<{ c: number }>();
+    expect(stamped!.c).toBe(2);
+  });
+
+  it('a failed send leaves the row unstamped, so the next save sends it', async () => {
+    const { cookie } = await signIn();
+    const orig = testMailer.send.bind(testMailer);
+    testMailer.send = async () => { throw new Error('boom'); };
+    try { await post('/api/workflows', { items: [item('a.json', demo1)], source: 'upload' }, cookie); } finally { testMailer.send = orig; }
+    const row = await env.DB.prepare('select report_emailed_at as at from workflows').first<{ at: number | null }>();
+    expect(row!.at).toBeNull();
+    await post('/api/workflows', { items: [item('a.json', demo1)], source: 'upload' }, cookie);
+    expect(testMailer.sent).toHaveLength(1);
+  });
+
+  it('a custom-size workflow with hotspots gets the report email with the custom-size line', async () => {
+    const { cookie } = await signIn();
+    const res = await post('/api/workflows', { items: [item('big.json', customWorkflow())], source: 'upload' }, cookie);
+    const { saved } = (await res.json()) as { saved: { size: string; hotspots: number; id: string }[] };
+    expect(saved[0]!.size).toBe('custom');
+    expect(testMailer.sent).toHaveLength(1);
+    const m = testMailer.sent[0]!;
+    expect(m.subject).toBe('Full report: 3 cost hotspots in big');
+    for (const body of [m.text, m.html]) {
+      expect(body).toContain('bigger than our L size');
+      expect(body).toContain('https://datonum.com/custom');
+      expect(body).toContain('within 1 working day');
+      expect(body).toContain(`https://datonum.com/account/report?id=${saved[0]!.id}`);
+    }
+    expect(m.text).not.toMatch(/the fix for this size is/);
+  });
+});
+
+describe('file names and workflow text fields (ruling V)', () => {
+  it('strips control and bidi characters from the file name; empty after stripping is refused', async () => {
+    const { cookie } = await signIn();
+    const dirty = 'a\u202Eb\u200Bc\u0000d\u009Fe\uFEFF\u2066f.json';
+    const res = await post('/api/workflows', { items: [item(dirty, demo1)], source: 'upload' }, cookie);
+    const { saved } = (await res.json()) as { saved: { fileName: string }[] };
+    expect(saved[0]!.fileName).toBe('abcdef.json');
+    expect(testMailer.sent[0]!.subject).toBe('Full report: 3 cost hotspots in abcdef');
+    expect((await post('/api/workflows', { items: [item('\u200B\u202E \u0001', demo1)], source: 'upload' }, cookie)).status).toBe(400);
+  });
+
+  it('id and name are kept only as text', async () => {
+    const { cookie } = await signIn();
+    const wf = { ...JSON.parse(JSON.stringify(demo1)), id: { evil: true }, name: ['x'] };
+    const res = await post('/api/workflows', { items: [{ fileName: 'w.json', workflow: wf }], source: 'upload' }, cookie);
+    expect(res.status).toBe(200);
+    const { saved } = (await res.json()) as { saved: { name: string }[] };
+    expect(saved[0]!.name).toBe('w');
+    const r2 = await env.DB.prepare('select r2_key as k from workflows').first<{ k: string }>();
+    const stored = JSON.parse(await (await env.FILES.get(r2!.k))!.text());
+    expect('id' in stored).toBe(false);
+    expect('name' in stored).toBe(false);
   });
 });

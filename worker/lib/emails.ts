@@ -66,23 +66,33 @@ You didn’t ask for a code? Ignore this email. Nobody can sign in without it.
 export function fullReportEmail(o: {
   fileName: string;
   hotspots: number;
-  size: Size;
+  size: Size | 'custom';
+  /** Price of the fix for S, M and L. Not used for a custom size. */
   price: string;
   reportUrl: string;
+  /** The custom-size request page, for a custom size. */
+  customUrl?: string;
 }): Email {
   const name = o.fileName.replace(/\.json$/i, '');
   const noun = o.hotspots === 1 ? 'cost hotspot' : 'cost hotspots';
   const each = o.hotspots === 1 ? 'the hotspot' : `each of the ${o.hotspots} hotspots`;
-  const preheader = `Size ${o.size}. The fix is ${o.price}.`;
+  const custom = o.size === 'custom';
+  const preheader = custom ? 'Bigger than our L size. We quote the fix.' : `Size ${o.size}. The fix is ${o.price}.`;
   const footer = 'You got this because you scanned a workflow on datonum.com and asked for the report.';
   const intro = `Here is the full report for ${o.fileName}. For ${each} it shows the node, why it adds to your bill and what to change.`;
-  const fixLine = `You can make the changes yourself from the report. If you’d rather we do it, the fix for this size is ${o.price}, tested on your past inputs.`;
+  const own = 'You can make the changes yourself from the report. If you’d rather we do it, ';
+  const customUrl = o.customUrl ?? '';
+  const fixLine = custom
+    ? `${own}this workflow is bigger than our L size, so we price the fix from your scan. Send a custom-size request: ${customUrl}. We reply with a fixed quote within 1 working day.`
+    : `${own}the fix for this size is ${o.price}, tested on your past inputs.`;
   const html = layout(preheader, [
     p(
       `Here is the full report for <span style="font-family:'DM Mono',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;">${esc(o.fileName)}</span>. For ${esc(each)} it shows the node, why it adds to your bill and what to change.`,
     ),
     button('Open the report', o.reportUrl),
-    p(esc(fixLine)),
+    custom
+      ? p(`${esc(own)}this workflow is bigger than our L size, so we price the fix from your scan. <a href="${esc(customUrl)}" style="color:${TEAL};">Send a custom-size request</a>. We reply with a fixed quote within 1 working day.`)
+      : p(esc(fixLine)),
     small(footer),
   ]);
   const text = `Datonum

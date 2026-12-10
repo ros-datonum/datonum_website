@@ -205,14 +205,14 @@ class ScanBlock extends HTMLElement {
       const fresh = [...entries, ...replaced.map((r) => r.entry)];
       if (fresh.length) void sendAnonymousScan(anonymousSummary(fresh));
       // A signed-in visitor skips the email step: know before the result renders.
-      if (this.entries.some((e) => e.result.hotspots.length > 0)) await this.loadUser();
+      if (this.entries.length) await this.loadUser();
       this.dispatch({ type: 'done', rows: this.entries.length, failed });
       try {
         if (this.state.phase === 'error') this.renderError();
         if (this.state.phase === 'result') {
           this.renderResult();
           this.querySelector<HTMLElement>('[data-focus]')?.focus({ preventScroll: true });
-          if (this.user && this.hasLocked()) void this.unlock(this.user.email);
+          if (this.user) void this.syncSaved();
         }
       } catch {
         /* a render failure must not leave the block stuck; the state is already set */
@@ -528,7 +528,7 @@ class ScanBlock extends HTMLElement {
       return;
     }
     const act = t.closest<HTMLElement>('[data-act]')?.dataset.act;
-    if (act === 'retry-save') void this.unlock(this.user!.email);
+    if (act === 'retry-save') void this.syncSaved();
     else if (act === 'code-back') {
       this.mail = 'email';
       this.codeNotice = '';
@@ -660,31 +660,49 @@ class ScanBlock extends HTMLElement {
       return;
     }
     this.user = user;
-    await this.unlock(user.email);
+    await this.syncSaved();
   }
 
-  /** The email is confirmed or the visitor is signed in: post the lead, save the scan, open the report. */
-  private async unlock(email: string): Promise<void> {
-    if (this.saving) return;
+  /**
+   * The visitor is signed in (a live session, or the code just confirmed): save every row that is not saved yet, however
+   * it got here (new, a newer export replacing a row, dropped while a save was running, a calm result). Rows with hotspots
+   * open. A file added during a save is picked up by the next round of the loop.
+   */
+  private async syncSaved(): Promise<void> {
+    if (this.saving || !this.user) return;
     this.saving = true;
     this.saveFailed = false;
-    this.lastEmail = email;
-    // The lead summary (counts, sizes, rule ids) goes to HubSpot now, not before. Its answer does not hold anything up.
-    void submitScanLead(email, leadSummary(this.entries.map((e) => ({ name: e.name, result: e.result }))), PAGE()).catch(() => {});
-    const todo = this.entries.filter((e) => !this.savedKeys.has(e.key));
+    let hotspotsOpened = false;
     try {
-      if (todo.length) {
-        await saveWorkflows(saveItems(todo), this.currency());
+      for (;;) {
+        const todo = this.entries.filter((e) => !this.savedKeys.has(e.key));
+        if (!todo.length) break;
+        const covered = this.entries.length;
+        const withHotspots = todo.some((e) => e.result.hotspots.length > 0);
+        if (withHotspots) {
+          // The lead summary (counts, sizes, rule ids) goes to HubSpot now, not before. Its answer holds nothing up.
+          this.lastEmail = this.user.email;
+          void submitScanLead(this.user.email, leadSummary(this.entries.map((e) => ({ name: e.name, result: e.result }))), PAGE()).catch(() => {});
+        }
+        try {
+          await saveWorkflows(saveItems(todo), this.currency());
+        } catch {
+          this.saveFailed = true;
+          break;
+        }
         todo.forEach((e) => this.savedKeys.add(e.key));
+        this.unlockedUpTo = Math.max(this.unlockedUpTo, covered);
+        this.mail = 'email';
+        hotspotsOpened ||= withHotspots;
       }
-      this.unlockedUpTo = this.entries.length;
-      this.mail = 'email';
-    } catch {
-      this.saveFailed = true;
+    } finally {
+      this.saving = false;
     }
-    this.saving = false;
+    if (this.state.phase !== 'result') return;
+    const hasMail = this.entries.some((e) => e.result.hotspots.length > 0);
+    if (!hasMail) return;
     this.renderResult();
-    if (this.saveFailed) return;
+    if (this.saveFailed || !hotspotsOpened) return;
     const h = this.querySelector<HTMLElement>('[data-cards-h]') ?? this.querySelector<HTMLElement>('.mail-ok');
     h?.setAttribute('tabindex', '-1');
     h?.focus();
@@ -716,7 +734,7 @@ class ScanBlock extends HTMLElement {
     this.dispatch({ type: 'done', rows: rows.length, failed: 0 });
     this.renderResult();
     this.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth' });
-    if (this.user && this.hasLocked()) await this.unlock(this.user.email);
+    if (this.user) await this.syncSaved();
   }
 
   private setText(sel: string, text: string): void {

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 
 // The scan block against the real Worker (wrangler dev): code step, saving, the report email, a live session, the OAuth return.
@@ -99,4 +100,77 @@ test('Google from the scan block: back on the home page the report is open and s
   expect(await page.evaluate(() => sessionStorage.getItem('datonum:pending-scan'))).toBeNull();
   expect(page.url()).not.toContain('scan=');
   await expect.poll(async () => (await lastMail(page, email))?.subject).toBe('Full report: 3 cost hotspots in demo-1-before');
+});
+
+// Saving follows "unsaved rows", not "locked rows" (review round 1).
+async function signedIn(page: Page, email: string, ip: string) {
+  const origin = new URL(page.url() === 'about:blank' ? 'http://localhost:8788' : page.url()).origin;
+  const headers = { origin, 'cf-connecting-ip': ip };
+  expect((await page.request.post('/api/auth/code', { headers, data: { email, purpose: 'sign-in' } })).status()).toBe(202);
+  const code = await lastCode(page, email);
+  expect((await page.request.post('/api/auth/verify', { headers, data: { email, code } })).status()).toBe(200);
+}
+const posts = (page: Page) => {
+  const bodies: { items: { fileName: string }[] }[] = [];
+  page.on('request', (r) => { if (r.method() === 'POST' && r.url().endsWith('/api/workflows')) bodies.push(JSON.parse(r.postData() || '{}')); });
+  return bodies;
+};
+const demo = (name: string) => require_(name);
+function require_(name: string) {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  return JSON.parse(readFileSync(`tests/fixtures/${name}`, 'utf8'));
+}
+const asFile = (name: string, wf: unknown) => ({ name, mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(wf)) });
+
+test('signed in: a newer export of a workflow already on screen is saved too', async ({ page }) => {
+  const { email, ip } = unique();
+  await asVisitor(page, ip);
+  await signedIn(page, email, ip);
+  const sent = posts(page);
+  const v1 = { ...demo('demo-1-before.json'), id: 'wf-9' };
+  const v2 = JSON.parse(JSON.stringify(v1));
+  v2.nodes.find((n: { type: string }) => /agent$/i.test(n.type)).parameters.options = { systemMessage: 'Be brief. Answer in one line.' };
+  await page.goto('/');
+  await page.setInputFiles('input[type=file]', asFile('first.json', v1));
+  await expect(page.getByTestId('hotspot-card')).toHaveCount(3);
+  await expect.poll(() => sent.length).toBe(1);
+  await page.setInputFiles('input[type=file]', asFile('second.json', v2));
+  await expect(page.getByTestId('workflow-row')).toHaveCount(1);
+  await expect.poll(() => sent.length).toBe(2);
+  expect(sent[1]!.items.map((i) => i.fileName)).toEqual(['second.json']);
+});
+
+test('signed in: a scan with no hotspots is saved too', async ({ page }) => {
+  const { email, ip } = unique();
+  await asVisitor(page, ip);
+  await signedIn(page, email, ip);
+  const sent = posts(page);
+  await page.goto('/');
+  await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-after.json');
+  await expect(page.locator('scan-block')).toContainText('No cost hotspots');
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0]!.items.map((i) => i.fileName)).toEqual(['demo-1-after.json']);
+});
+
+test('signed in: a file dropped while a save is running is saved by the next round', async ({ page }) => {
+  const { email, ip } = unique();
+  await asVisitor(page, ip);
+  await signedIn(page, email, ip);
+  const sent = posts(page);
+  let first = true;
+  await page.route('**/api/workflows', async (route) => {
+    if (first) { first = false; await new Promise((r) => setTimeout(r, 1200)); }
+    await route.continue();
+  });
+  await page.goto('/');
+  await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
+  await expect(page.getByTestId('workflow-row')).toHaveCount(1);
+  await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-3-before.json');
+  await expect(page.getByTestId('workflow-row')).toHaveCount(2);
+  await expect.poll(() => sent.length, { timeout: 10000 }).toBe(2);
+  expect(sent[0]!.items.map((i) => i.fileName)).toEqual(['demo-1-before.json']);
+  expect(sent[1]!.items.map((i) => i.fileName)).toEqual(['demo-3-before.json']);
+  await page.getByTestId('workflow-row').nth(1).click();
+  await expect(page.getByTestId('hotspot-card')).toHaveCount(1);
+  await expect(page.getByLabel('Work email')).toHaveCount(0);
 });

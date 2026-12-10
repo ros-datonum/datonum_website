@@ -28,6 +28,10 @@ function priceText(size: 'S' | 'M' | 'L', currency: Currency): string {
   return amount === null ? formatPrice(PRICES[size].USD as number, 'USD') : formatPrice(amount, currency);
 }
 
+/** Control characters (C0, DEL, C1) and bidi or zero-width format characters: never part of a file name we store or email. */
+const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
+export const cleanFileName = (s: string): string => s.replace(HIDDEN, '').trim();
+
 const r2Key = (userId: string, id: string) => `u/${userId}/workflows/${id}.json`;
 
 /** POST /api/workflows { items: [{ fileName, workflow }], source: 'upload', currency? }. The Worker sanitizes and scans again. */
@@ -43,15 +47,17 @@ workflows.post('/', requireUser(), async (c) => {
   const clean: Clean[] = [];
   for (const raw of b.items as unknown[]) {
     const it = raw as { fileName?: unknown; workflow?: unknown } | null;
-    if (!it || typeof it.fileName !== 'string' || !it.fileName || it.fileName.length > 200) return fail(c, 400, 'bad_request');
+    if (!it || typeof it.fileName !== 'string' || it.fileName.length > 400) return fail(c, 400, 'bad_request');
+    const fileName = cleanFileName(it.fileName);
+    if (!fileName || fileName.length > 200) return fail(c, 400, 'bad_request');
     if (!it.workflow || typeof it.workflow !== 'object' || Array.isArray(it.workflow)) return fail(c, 400, 'bad_request');
     const text = JSON.stringify(it.workflow);
-    const [parsed] = parseWorkflowFiles([{ name: it.fileName, text, bytes: text.length }]);
+    const [parsed] = parseWorkflowFiles([{ name: fileName, text, bytes: text.length }]);
     if (!parsed || !parsed.ok) return fail(c, 400, 'bad_request');
     try {
       const wf = sanitizeWorkflow(parsed.workflows[0]!);
-      const name = (typeof wf.name === 'string' && wf.name.trim().slice(0, 200)) || it.fileName.replace(/\.json$/i, '');
-      clean.push({ fileName: it.fileName, key: workflowKey(wf), name, wf, result: scanWorkflow(wf) });
+      const name = (typeof wf.name === 'string' && wf.name.trim().slice(0, 200)) || fileName.replace(/\.json$/i, '');
+      clean.push({ fileName, key: workflowKey(wf), name, wf, result: scanWorkflow(wf) });
     } catch {
       return fail(c, 400, 'bad_request');
     }
@@ -87,19 +93,24 @@ workflows.post('/', requireUser(), async (c) => {
     else saved.push(row);
   }
 
-  // Email 2: the full report for the first saved workflow with hotspots. A failed send never fails the save.
-  const first = saved.find((s) => s.hotspots > 0 && (s.size === 'S' || s.size === 'M' || s.size === 'L'));
-  if (first) {
+  // Email 2: the full report, once per workflow row. The first saved workflow with hotspots that has not been emailed
+  // yet gets it, then the row is stamped. A failed send leaves the row unstamped and never fails the save.
+  for (const row of saved) {
+    if (row.hotspots < 1) continue;
+    const done = await c.env.DB.prepare('select report_emailed_at as at from workflows where id = ? and user_id = ?').bind(row.id, user.id).first<{ at: number | null }>();
+    if (!done || done.at !== null) continue;
     try {
-      const size = first.size as 'S' | 'M' | 'L';
+      const size = row.size as 'S' | 'M' | 'L' | 'custom';
       const mail = fullReportEmail({
-        fileName: first.fileName, hotspots: first.hotspots, size, price: priceText(size, currency),
-        reportUrl: `${c.env.SITE_URL}/account/report?id=${first.id}`,
+        fileName: row.fileName, hotspots: row.hotspots, size, price: size === 'custom' ? '' : priceText(size, currency),
+        reportUrl: `${c.env.SITE_URL}/account/report?id=${row.id}`, customUrl: `${c.env.SITE_URL}/custom`,
       });
       await mailerFor(c.env).send({ to: user.email, subject: mail.subject, html: mail.html, text: mail.text, tags: ['full-report'] });
+      await c.env.DB.prepare('update workflows set report_emailed_at = ? where id = ? and user_id = ?').bind(Date.now(), row.id, user.id).run();
     } catch (err) {
       console.error('report email failed', err instanceof MailError ? err.status : 'unknown');
     }
+    break;
   }
   return json(c, { saved, replaced });
 });

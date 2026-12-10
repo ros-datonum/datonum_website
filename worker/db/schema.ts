@@ -91,6 +91,8 @@ export const workflows = sqliteTable(
     agentModel: text('agent_model'),
     r2Key: text('r2_key'),
     scannedAt: integer('scanned_at'),
+    // Mirrors worker/db/migrations/0003_report_emailed.sql.
+    reportEmailedAt: integer('report_emailed_at'),
     createdAt: integer('created_at').notNull(),
   },
   (t) => [unique().on(t.userId, t.key)],

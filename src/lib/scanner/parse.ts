@@ -196,7 +196,8 @@ export function sanitizeWorkflow(wf: N8nWorkflow): N8nWorkflow {
     return out;
   });
   const out: N8nWorkflow = { nodes, connections: cleanConnections(wf.connections) };
-  if (wf.id !== undefined) out.id = wf.id;
-  if (wf.name !== undefined) out.name = wf.name;
+  // id and name are kept only as text: anything else (an object, a number) could carry content the scan never needs.
+  if (typeof wf.id === 'string') out.id = wf.id;
+  if (typeof wf.name === 'string') out.name = wf.name;
   return out;
 }

@@ -186,3 +186,13 @@ describe('URLs are reduced with the URL parser', () => {
     expect(sanitizeWorkflow(w).nodes[0].parameters!.model).toBe('');
   });
 });
+
+test('sanitizeWorkflow keeps id and name only when they are strings', () => {
+  const wf: any = { id: { a: 1 }, name: 42, nodes: [], connections: {} };
+  const out = sanitizeWorkflow(wf);
+  expect('id' in out).toBe(false);
+  expect('name' in out).toBe(false);
+  const ok = sanitizeWorkflow({ id: 'wf-1', name: 'Triage', nodes: [], connections: {} } as any);
+  expect(ok.id).toBe('wf-1');
+  expect(ok.name).toBe('Triage');
+});

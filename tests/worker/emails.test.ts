@@ -20,6 +20,21 @@ describe('signInCodeEmail', () => {
   });
 });
 
+describe('fullReportEmail, custom size', () => {
+  const e = fullReportEmail({ ...base, size: 'custom', price: '', customUrl: 'https://datonum.com/custom' });
+  it('keeps the subject and the Open the report button, swaps the price line', () => {
+    expect(e.subject).toBe('Full report: 4 cost hotspots in support-inbox');
+    expect(e.preheader).toBe('Bigger than our L size. We quote the fix.');
+    expect(e.html).toContain('Open the report');
+    for (const body of [e.text, e.html]) {
+      expect(body).toContain('this workflow is bigger than our L size, so we price the fix from your scan.');
+      expect(body).toContain('We reply with a fixed quote within 1 working day.');
+      expect(body).toContain('https://datonum.com/custom');
+      expect(body).not.toContain('the fix for this size is');
+    }
+  });
+});
+
 describe('fullReportEmail', () => {
   it('formats subject and preheader', () => {
     const e = fullReportEmail(base);
