@@ -196,3 +196,48 @@ describe('200 workflows per account', () => {
     expect((await upload(cookie, { fileName: 'c.json', workflow: aiWithSecrets })).status).toBe(409);
   });
 });
+
+describe('GET /api/workflows/:id and PATCH /api/workflows/:id', () => {
+  const saveOne = async (cookie: string) => {
+    const res = await upload(cookie, { fileName: 'demo-1-before.json', workflow: demo1 });
+    return ((await res.json()) as { saved: { id: string }[] }).saved[0]!.id;
+  };
+
+  it('returns the row, the sanitized workflow and the stored scan to the owner only', async () => {
+    const a = await signIn();
+    const b = await signIn();
+    const id = await saveOne(a.cookie);
+    expect((await call('GET', `/api/workflows/${id}`)).status).toBe(401);
+    expect((await call('GET', `/api/workflows/${id}`, undefined, b.cookie)).status).toBe(404);
+    const res = await call('GET', `/api/workflows/${id}`, undefined, a.cookie);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { id: string; fileName: string; workflow: unknown; result: unknown; runsPerMonth: number | null; agentModel: string | null };
+    expect(body).toMatchObject({ id, fileName: 'demo-1-before.json', runsPerMonth: null, agentModel: null });
+    expect(body.workflow).toEqual(clean(demo1));
+    expect(body.result).toEqual(JSON.parse(JSON.stringify(scanWorkflow(clean(demo1)))));
+  });
+
+  it('PATCH saves runs per month and a known agent model, and null clears them', async () => {
+    const a = await signIn();
+    const id = await saveOne(a.cookie);
+    const res = await call('PATCH', `/api/workflows/${id}`, { runsPerMonth: 43200, agentModel: 'gpt-4.1' }, a.cookie);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ runsPerMonth: 43200, agentModel: 'gpt-4.1' });
+    const got = (await (await call('GET', `/api/workflows/${id}`, undefined, a.cookie)).json()) as { runsPerMonth: number; agentModel: string };
+    expect(got).toMatchObject({ runsPerMonth: 43200, agentModel: 'gpt-4.1' });
+    const cleared = await call('PATCH', `/api/workflows/${id}`, { runsPerMonth: null, agentModel: null }, a.cookie);
+    expect(await cleared.json()).toMatchObject({ runsPerMonth: null, agentModel: null });
+  });
+
+  it('PATCH validates: whole runs 1 to 10,000,000, a model with a list price, owner only', async () => {
+    const a = await signIn();
+    const b = await signIn();
+    const id = await saveOne(a.cookie);
+    for (const bad of [{ runsPerMonth: 0 }, { runsPerMonth: -3 }, { runsPerMonth: 1.5 }, { runsPerMonth: 10_000_001 }, { runsPerMonth: '5' }, { agentModel: 'not-a-model' }, { agentModel: 7 }, {}]) {
+      expect((await call('PATCH', `/api/workflows/${id}`, bad, a.cookie)).status, JSON.stringify(bad)).toBe(400);
+    }
+    expect((await call('PATCH', `/api/workflows/${id}`, { runsPerMonth: 10_000_000 }, a.cookie)).status).toBe(200);
+    expect((await call('PATCH', `/api/workflows/${id}`, { runsPerMonth: 5 }, b.cookie)).status).toBe(404);
+    expect((await call('PATCH', `/api/workflows/${id}`, { runsPerMonth: 5 })).status).toBe(401);
+  });
+});

@@ -1,0 +1,139 @@
+/* Full report (boards Portal "Full report" and Portal-Report-Dollars). Tokens only. Operate surface: tonal layers and hairlines, no glow.
+   The map, node list and hotspot cards use the same class names as the scan block (src/lib/reportHtml.ts). */
+.rpt .crumb{display:flex;align-items:center;gap:10px;margin-bottom:var(--sp-md);font-size:14px;color:var(--tx2);min-width:0}
+.rpt .crumb a{color:var(--acx);font-weight:600;text-decoration:none}
+.rpt .crumb a:hover{text-decoration:underline}
+.rpt .crumb a::after{content:'/';margin-left:10px;color:var(--tx3);font-weight:400}
+.rpt .crumb .mono{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rpt .mono-sub{font-family:var(--font-mono);font-size:14px!important}
+.rpt [data-report]:focus{outline:none}
+.rpt .dim{color:var(--tx3)}
+
+.rpt-grid{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:24px;align-items:start}
+.rpt-main{display:flex;flex-direction:column;gap:16px;min-width:0}
+.rpt-aside{position:sticky;top:24px;display:flex;flex-direction:column;gap:16px;min-width:0}
+
+/* workflow map */
+.rpt .map-card{border-radius:var(--r-lg);overflow:hidden;background:radial-gradient(circle at 1px 1px,var(--line) 1px,transparent 1.4px) 0 0/22px 22px,var(--bg2);box-shadow:var(--e2)}
+.rpt .map-head{display:flex;align-items:center;padding:12px 18px;border-bottom:1px solid var(--line);background:var(--bg2)}
+.rpt .map-title{display:flex;gap:10px;align-items:baseline;font-size:13px;font-weight:600;min-width:0}
+.rpt .map-title .mono{font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rpt .map-view{position:relative;overflow:auto;padding:16px;min-height:200px;max-height:640px}
+.rpt .map-size{position:relative;margin:0 auto}
+.rpt .map-canvas{position:absolute;left:0;top:0;transform-origin:0 0}
+.rpt .wires{position:absolute;left:0;top:0}
+.rpt .w-hot{stroke:var(--amF)}
+.rpt .w-cold{stroke:var(--line2)}
+.rpt .m-node{position:absolute;display:flex;flex-direction:column;align-items:center;gap:8px}
+.rpt .m-tile{position:relative;width:64px;height:64px;border-radius:var(--r-lg);background:var(--sf);box-shadow:var(--e2),var(--e1);display:flex;align-items:center;justify-content:center;color:var(--acx)}
+.rpt .m-tile.hot{box-shadow:var(--e2),0 0 0 2px var(--amF);color:var(--amF)}
+.rpt .m-tile.wide{width:170px;justify-content:flex-start;gap:12px;padding:0 16px}
+.rpt .m-wide{font-size:14px;font-weight:600;color:var(--tx);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rpt .m-label{font-size:13px;font-weight:600;text-align:center;max-width:124px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rpt .map-foot{display:flex;align-items:center;padding:12px 18px;border-top:1px solid var(--line);background:var(--sf);font-size:13px}
+.rpt .legend{display:flex;align-items:center;gap:8px;color:var(--tx2)}
+.rpt .badge{width:18px;height:18px;border-radius:50%;flex-shrink:0;background:var(--amF)}
+
+/* node list: screen readers on desktop, visible on phones and in print */
+.rpt .nodes{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;list-style:none}
+.rpt .nodes li{display:grid;grid-template-columns:36px 1fr;gap:12px;align-items:start;padding:12px 0;border-top:1px solid var(--line)}
+.rpt .li-ico{width:36px;height:36px;border-radius:var(--r-md);display:flex;align-items:center;justify-content:center;background:var(--sf);color:var(--acx);box-shadow:var(--e1)}
+.rpt .li-ico.hot{color:var(--amF);box-shadow:var(--e1),0 0 0 2px var(--amF)}
+.rpt .li-text{display:flex;flex-direction:column;gap:2px;min-width:0}
+.rpt .li-name{font-size:15px;font-weight:600;overflow-wrap:anywhere}
+.rpt .li-note{font-size:13.5px;line-height:1.45;color:var(--wn)}
+.rpt .li-note.calm-note{color:var(--tx2)}
+.rpt .li-check{font-size:13.5px;line-height:1.45;color:var(--tx3);overflow-wrap:anywhere}
+.rpt .ck-k{font-weight:600;color:var(--tx2)}
+
+/* hotspot cards */
+.rpt .cards-h{margin:6px 0 0;font-size:18px;font-weight:600;overflow-wrap:anywhere}
+.rpt .cards-h .mono{font-size:15px;font-weight:400;color:var(--tx2)}
+.rpt .cards{display:flex;flex-direction:column;gap:14px}
+.rpt .hcard,.rpt .dcard{border-radius:var(--r-lg);background:var(--sf);box-shadow:var(--e2);padding:22px 24px;display:grid;grid-template-columns:auto 1fr;gap:18px}
+.rpt .h-ico{width:40px;height:40px;border-radius:var(--r-md);display:flex;align-items:center;justify-content:center;color:var(--amT);background:var(--amF)}
+.rpt .h-main{display:flex;flex-direction:column;gap:12px;min-width:0}
+.rpt .h-top{display:flex;justify-content:space-between;align-items:baseline;gap:16px;flex-wrap:wrap}
+.rpt .h-title{margin:0;font-size:18px;font-weight:600;overflow-wrap:anywhere}
+.rpt .h-eff{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;color:var(--wn)}
+.rpt .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--amF)}
+.rpt .h-found{margin:0;font-size:13.5px;line-height:1.5;color:var(--tx);overflow-wrap:anywhere}
+.rpt .h-cols{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+.rpt .h-k{margin:0 0 4px;font-size:12.5px;font-weight:600;color:var(--tx3)}
+.rpt .h-why,.rpt .h-fix{margin:0;font-size:14.5px;line-height:1.55;color:var(--tx2)}
+.rpt .h-fix{color:var(--tx)}
+
+/* dollar cards (board Portal-Report-Dollars) */
+.rpt .dcard{grid-template-columns:40px minmax(0,1fr) 190px;align-items:start}
+.rpt .dc-main{display:flex;flex-direction:column;gap:6px;min-width:0}
+.rpt .dc-main .h-title{font-size:17px}
+.rpt .dc-found{margin:0;font-size:13px;color:var(--tx2);overflow-wrap:anywhere}
+.rpt .dc-change{margin:0;font-size:14px;line-height:1.5;overflow-wrap:anywhere}
+.rpt .dc-fig{display:flex;flex-direction:column;gap:6px;align-items:flex-end;text-align:right}
+.rpt .dc-k{font-size:12.5px;color:var(--tx3)}
+.rpt .dc-nums,.rpt .tot-nums{display:flex;gap:10px;align-items:baseline}
+.rpt .dc-nums svg,.rpt .tot-nums svg{align-self:center;color:var(--tx3);flex-shrink:0}
+.rpt .dc-now{font-size:20px;color:var(--wn)}
+.rpt .dc-after{font-size:20px;color:var(--acx)}
+.rpt .dc-none{font-size:13.5px;color:var(--tx3)}
+
+/* inputs */
+.rpt .inputs{padding:18px 22px}
+.rpt .est-form{display:flex;gap:16px 20px;flex-wrap:wrap;align-items:flex-start}
+.rpt .field{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:600;color:var(--tx2);min-width:0}
+.rpt .inp{min-height:44px;box-sizing:border-box;width:100%;padding:0 14px;border-radius:var(--r-md);border:0;font:15px var(--font-sans);color:var(--tx);background:var(--bg2);box-shadow:inset 0 0 0 1.5px var(--line2);outline-color:var(--acx)}
+.rpt .inp.mono{font-family:var(--font-mono)}
+.rpt .inp[aria-invalid='true']{box-shadow:inset 0 0 0 1.5px var(--err)}
+.rpt .f-err{font-size:12.5px;font-weight:500;color:var(--err);line-height:1.4}
+.rpt .inputs .est-form .field:nth-child(1){width:170px}
+.rpt .inputs .est-form .field:nth-child(2){width:240px}
+.rpt .inputs .est-form .btn{align-self:flex-end}
+
+/* aside cards */
+.rpt .fix,.rpt .totals{padding:22px;display:flex;flex-direction:column;gap:12px}
+.rpt .fix{box-shadow:var(--e3),0 0 0 2px var(--ac)}
+.rpt .fix-h{margin:0;font-size:16px;font-weight:600}
+.rpt .fix-p{margin:0;font-size:14px;line-height:1.5;color:var(--tx2)}
+.rpt .fix-row{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+.rpt .fix-size{font-size:15px;color:var(--tx2)}
+.rpt .fix-size b{color:var(--tx)}
+.rpt .fix-price{font-size:28px;font-weight:500}
+.rpt .fix-list{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:8px;font-size:14px}
+.rpt .fix-list li{display:flex;gap:8px;align-items:flex-start}
+.rpt .fix-list svg{flex-shrink:0;margin-top:2px;color:var(--acx)}
+.rpt .fix-order{min-height:48px}
+.rpt .fix-terms{margin:0;font-size:12.5px;color:var(--tx3)}
+.rpt .totals{box-shadow:var(--e3)}
+.rpt .num-h{margin:0;font-size:14.5px;font-weight:600}
+.rpt .totals .num-h{font-size:13px;color:var(--tx3)}
+.rpt .tot-now{font-size:30px;color:var(--wn)}
+.rpt .tot-after{font-size:30px;color:var(--acx)}
+.rpt .tot-pay{margin:0;font-size:14px;line-height:1.5;color:var(--tx2)}
+.rpt .numbers{padding:18px 20px;display:flex;flex-direction:column;gap:14px}
+.rpt .num-top{display:flex;gap:12px;align-items:flex-start}
+.rpt .num-top>svg{flex-shrink:0;margin-top:2px;color:var(--acx)}
+.rpt .num-p{margin:4px 0 0;font-size:13.5px;line-height:1.5;color:var(--tx2)}
+.rpt .numbers .est-form{flex-direction:column;align-items:stretch}
+.rpt .caveat{padding:18px 20px;display:flex;gap:12px;align-items:flex-start}
+.rpt .caveat svg{flex-shrink:0;margin-top:2px;color:var(--wn)}
+.rpt .caveat p{margin:0;font-size:13.5px;line-height:1.5;color:var(--tx2)}
+
+@media (max-width:1100px){
+  .rpt-grid{grid-template-columns:minmax(0,1fr)}
+  .rpt-aside{position:static}
+}
+@media (max-width:900px){
+  .rpt .map-view{display:none}
+  .rpt .map-card{background:var(--bg2);box-shadow:inset 0 0 0 1px var(--line)}
+  .rpt .map-head{border:0;padding:16px 16px 4px}
+  .rpt .map-foot{display:none}
+  .rpt .nodes{position:static;width:auto;height:auto;margin:0;padding:0 16px 4px;overflow:visible;clip:auto;white-space:normal}
+}
+@media (max-width:640px){
+  .rpt .hcard,.rpt .dcard{padding:18px;grid-template-columns:1fr;gap:12px}
+  .rpt .h-cols{grid-template-columns:1fr;gap:12px}
+  .rpt .dc-fig{align-items:flex-start;text-align:left}
+  .rpt .inputs .est-form .field,.rpt .inputs .est-form .field:nth-child(1),.rpt .inputs .est-form .field:nth-child(2){width:100%}
+  .rpt .inputs .est-form .btn{width:100%}
+  .rpt .head-acts .btn{flex:1}
+}

@@ -3,7 +3,7 @@ import { safeReturnPath } from './authView';
 
 export type SessionUser = { id: string; email: string; name: string | null; company: string | null };
 
-export type ApiErrorCode = 'bad_email' | 'too_many' | 'mail_failed' | 'wrong_code' | 'expired' | 'signed_out' | 'too_many_workflows' | 'not_found' | 'network' | 'server_error';
+export type ApiErrorCode = 'bad_email' | 'too_many' | 'mail_failed' | 'wrong_code' | 'expired' | 'signed_out' | 'too_many_workflows' | 'not_found' | 'bad_request' | 'network' | 'server_error';
 
 /** A failed API call. `network` covers an unreachable API (offline, or the static nginx-only preview that has no /api). */
 export class ApiError extends Error {
@@ -38,7 +38,7 @@ function post<T>(path: string, data?: unknown) {
   });
 }
 
-const KNOWN: ApiErrorCode[] = ['bad_email', 'too_many', 'mail_failed', 'wrong_code', 'expired', 'signed_out', 'too_many_workflows', 'not_found'];
+const KNOWN: ApiErrorCode[] = ['bad_email', 'too_many', 'mail_failed', 'wrong_code', 'expired', 'signed_out', 'too_many_workflows', 'not_found', 'bad_request'];
 
 function fail(status: number, body: { error?: string; retryAfter?: number }): never {
   const code = KNOWN.find((k) => k === body.error) ?? 'server_error';
@@ -96,6 +96,26 @@ export async function listWorkflows(): Promise<WorkflowRow[]> {
   const { status, body } = await call<WorkflowRow[] | { error?: string }>('/api/workflows', { headers: { accept: 'application/json' } });
   if (status === 200 && Array.isArray(body)) return body;
   return fail(status, (Array.isArray(body) ? {} : body) as { error?: string });
+}
+
+/** GET /api/workflows/:id: the row, the sanitized workflow, the stored scan and the saved dollar inputs. */
+export type WorkflowDetail = WorkflowRow & { runsPerMonth: number | null; agentModel: string | null; workflow: unknown; result: unknown };
+
+export async function getWorkflow(id: string): Promise<WorkflowDetail> {
+  const { status, body } = await call<WorkflowDetail & { error?: string }>(`/api/workflows/${encodeURIComponent(id)}`, { headers: { accept: 'application/json' } });
+  if (status === 200 && body.id) return body;
+  return fail(status, body);
+}
+
+/** Saves the dollar inputs of one workflow. `null` clears a value. */
+export async function saveEstimateInputs(id: string, inputs: { runsPerMonth: number | null; agentModel: string | null }): Promise<{ runsPerMonth: number | null; agentModel: string | null }> {
+  const { status, body } = await call<{ runsPerMonth?: number | null; agentModel?: string | null; error?: string }>(`/api/workflows/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(inputs),
+  });
+  if (status === 200) return { runsPerMonth: body.runsPerMonth ?? null, agentModel: body.agentModel ?? null };
+  return fail(status, body);
 }
 
 export async function deleteWorkflow(id: string): Promise<void> {

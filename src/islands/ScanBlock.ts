@@ -16,14 +16,14 @@ import { COPY as AUTH_COPY, noticeCopy, type Notice } from '../lib/authView';
 import { formatPrice } from '../lib/quoteView';
 import { currentCurrency, initCurrency, onCurrencyChange } from '../lib/currencyChoice';
 import { iconSvg } from '../lib/icons';
+import { esc, hotspotCardsMarkup, mapMarkup, nodeListMarkup } from '../lib/reportHtml';
 import {
-  ACCURACY_NOTE, CALM_CHECK, ROW_GUARANTEE, checkLine, checkNotes, collect, countLine, coverLine, discountNote, errorCopy, fileLine, guaranteeNote, hotspotCards,
-  hotspotLabel, initialState, kindOf, layoutMap, nextState, nodeList, reportNote, rowViews, showsCustom, totalLabel, workflowsScanned,
+  ACCURACY_NOTE, CALM_CHECK, ROW_GUARANTEE, checkLine, checkNotes, collect, countLine, coverLine, discountNote, errorCopy, fileLine, guaranteeNote,
+  hotspotLabel, initialState, kindOf, layoutMap, nextState, reportNote, rowViews, showsCustom, totalLabel, workflowsScanned,
   OPEN_REPORT, PENDING_KEY, SCAN_RETURN, anonymousSummary, codeStepLine, packPending, saveItems, unpackPending,
   applyCollected, type BlockEvent, type BlockState, type Entry, type FileStatus, type Replacement,
 } from '../lib/scanView';
 
-const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const PAGE = () => ({ uri: location.origin + location.pathname, name: 'Home' });
@@ -441,7 +441,6 @@ class ScanBlock extends HTMLElement {
     const card = this.querySelector<HTMLElement>('[data-map-card]');
     if (!e || !card) return;
     this.querySelectorAll<HTMLElement>('[data-row]').forEach((b) => b.setAttribute('aria-pressed', String(Number(b.dataset.row) === this.sel)));
-    const items = nodeList(e);
     const open = this.sel < this.unlockedUpTo;
     const legend = open ? 'Cost hotspot. Details below.' : 'Cost hotspot. Details in the full report.';
     card.innerHTML = `
@@ -450,10 +449,7 @@ class ScanBlock extends HTMLElement {
         <span class="zoom"><button type="button" class="btn zb" data-act="zoom-out" aria-label="Zoom out">−</button><span class="mono zl" data-zoom-label></span><button type="button" class="btn zb" data-act="zoom-in" aria-label="Zoom in">+</button></span>
       </div>
       <div class="map-view" data-map aria-hidden="true"></div>
-      <ul class="nodes" data-testid="node-list" aria-label="Nodes in ${esc(e.name)}">${items.map((n) => `
-        <li><span class="li-ico${n.hot ? ' hot' : ''}">${iconSvg(n.icon, 18)}</span>
-          <span class="li-text"><span class="li-name">${esc(n.name)}</span>${n.note ? `<span class="li-note${n.hot ? '' : ' calm-note'}">${esc(n.note)}</span>` : ''}${(n.checks ?? []).map((c) => `<span class="li-check" data-testid="scan-check"><span class="ck-k">Check:</span> ${esc(c)}</span>`).join('')}</span></li>`).join('')}
-      </ul>
+      ${nodeListMarkup(e)}
       <div class="map-foot">
         <span class="legend"><span class="badge">${open ? '' : iconSvg('lock', 12)}</span>${esc(legend)}</span>
         ${this.entries.length > 1 ? '<span class="dim">Pick a workflow above to see its map.</span>' : ''}
@@ -472,20 +468,7 @@ class ScanBlock extends HTMLElement {
     const fit = Math.min(1.1, avail / m.width);
     const s = fit * this.zoom;
     const lock = this.sel < this.unlockedUpTo ? '' : `<span class="badge lock" title="Details in the full report">${iconSvg('lock', 12)}</span>`;
-    view.innerHTML = `
-      <div class="map-size" style="width:${Math.ceil(m.width * s)}px;height:${Math.ceil(m.height * s)}px">
-        <div class="map-canvas" style="width:${m.width}px;height:${m.height}px;transform:scale(${s})">
-          <svg width="${m.width}" height="${m.height}" viewBox="0 0 ${m.width} ${m.height}" class="wires">
-            <g fill="none" stroke-width="2.5" stroke-linecap="round">${m.edges.map((x) =>
-              `<path d="${x.d}" class="${x.hot ? 'w-hot' : 'w-cold'}"${x.dashed ? ' stroke-dasharray="1 6"' : ''}></path>`).join('')}</g>
-          </svg>
-          ${m.nodes.map((n) => `
-            <div class="m-node" style="left:${n.x}px;top:${n.y}px;width:${n.w}px">
-              <div class="m-tile${n.hot ? ' hot' : ''}${n.wide ? ' wide' : ''}">${iconSvg(n.icon, 24)}${n.wide ? `<span class="m-wide">${esc(n.label)}</span>` : ''}${n.hot ? lock : ''}</div>
-              ${n.wide ? '' : `<span class="m-label">${esc(n.label)}</span>`}
-            </div>`).join('')}
-        </div>
-      </div>`;
+    view.innerHTML = mapMarkup(m, s, lock);
     this.setText('[data-zoom-label]', `${Math.round(this.zoom * 100)}%`);
   }
 
@@ -497,18 +480,7 @@ class ScanBlock extends HTMLElement {
       box.innerHTML = '';
       return;
     }
-    box.innerHTML = `<h3 class="cards-h" tabindex="-1" data-cards-h>${esc(hotspotLabel(e.result.hotspots.length))} in <span class="mono">${esc(e.name)}</span></h3>` + hotspotCards(e).map((c) => `
-      <article class="hcard" data-testid="hotspot-card">
-        <span class="h-ico">${iconSvg(c.icon, 20)}</span>
-        <div class="h-main">
-          <div class="h-top"><h4 class="h-title">${esc(c.title)}</h4><span class="h-eff"><span class="dot"></span>${esc(c.effect)}</span></div>
-          <p class="mono h-found">${esc(c.found)}</p>
-          <div class="h-cols">
-            <div><p class="h-k">Why it adds to your bill</p><p class="h-why">${esc(c.why)}</p></div>
-            <div><p class="h-k">What to change</p><p class="h-fix">${esc(c.fix)}</p></div>
-          </div>
-        </div>
-      </article>`).join('');
+    box.innerHTML = `<h3 class="cards-h" tabindex="-1" data-cards-h>${esc(hotspotLabel(e.result.hotspots.length))} in <span class="mono">${esc(e.name)}</span></h3>` + hotspotCardsMarkup(e);
   }
 
   /* ---------- events ---------- */

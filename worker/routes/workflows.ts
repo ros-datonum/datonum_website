@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import type { AppEnv } from '../env';
 import { PRICES } from '../../src/config/pricing';
 import { keyHash, parseWorkflowFiles, sanitizeWorkflow, workflowKey } from '../../src/lib/scanner/parse';
+import { priceOf } from '../../src/lib/scanner/prices';
 import { scanWorkflow, type ScanResult } from '../../src/lib/scanner/scan';
 import { formatPrice } from '../../src/lib/quoteView';
 import { fullReportEmail } from '../lib/emails';
@@ -174,6 +175,58 @@ workflows.get('/', requireUser(), async (c) => {
   const dup = duplicates(rows);
   rows.sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
   return json(c, rows.map((r) => toRow(r, dup)));
+});
+
+export const MAX_RUNS_PER_MONTH = 10_000_000;
+
+type Detail = { runsPerMonth: number | null; agentModel: string | null; resultJson: string | null; r2Key: string | null };
+const DETAIL = 'runs_per_month as runsPerMonth, agent_model as agentModel, result_json as resultJson, r2_key as r2Key';
+
+/** GET /api/workflows/:id: the row, its sanitized workflow, the stored scan and the saved dollar inputs. Owner only. */
+workflows.get('/:id', requireUser(), async (c) => {
+  const user = c.get('user')!;
+  const rows = await accountRows(c.env.DB, user.id);
+  const mine = rows.find((r) => r.id === c.req.param('id'));
+  if (!mine) return fail(c, 404, 'not_found');
+  const d = await c.env.DB.prepare(`select ${DETAIL} from workflows where id = ? and user_id = ?`).bind(mine.id, user.id).first<Detail>();
+  const obj = d?.r2Key ? await c.env.FILES.get(d.r2Key) : null;
+  if (!d || !obj || !d.resultJson) return fail(c, 404, 'not_found');
+  let workflow: unknown;
+  let result: unknown;
+  try {
+    workflow = await obj.json();
+    result = JSON.parse(d.resultJson);
+  } catch {
+    return fail(c, 404, 'not_found');
+  }
+  return json(c, { ...toRow(mine, duplicates(rows)), runsPerMonth: d.runsPerMonth, agentModel: d.agentModel, workflow, result });
+});
+
+/** PATCH /api/workflows/:id { runsPerMonth?: 1..10,000,000 | null, agentModel?: a model with a list price | null }. */
+workflows.patch('/:id', requireUser(), async (c) => {
+  const user = c.get('user')!;
+  const b = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!b || typeof b !== 'object' || Array.isArray(b)) return fail(c, 400, 'bad_request');
+  const sets: string[] = [];
+  const vals: unknown[] = [];
+  if ('runsPerMonth' in b) {
+    const v = b.runsPerMonth;
+    if (v !== null && !(typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= MAX_RUNS_PER_MONTH)) return fail(c, 400, 'bad_request');
+    sets.push('runs_per_month = ?');
+    vals.push(v);
+  }
+  if ('agentModel' in b) {
+    const v = b.agentModel;
+    if (v !== null && (typeof v !== 'string' || v.length > 100 || !priceOf(v))) return fail(c, 400, 'bad_request');
+    sets.push('agent_model = ?');
+    vals.push(v === null ? null : priceOf(v)!.key);
+  }
+  if (!sets.length) return fail(c, 400, 'bad_request');
+  const row = await owned(c, user.id, c.req.param('id'));
+  if (!row) return fail(c, 404, 'not_found');
+  await c.env.DB.prepare(`update workflows set ${sets.join(', ')} where id = ? and user_id = ?`).bind(...vals, row.id, user.id).run();
+  const d = await c.env.DB.prepare(`select ${DETAIL} from workflows where id = ? and user_id = ?`).bind(row.id, user.id).first<Detail>();
+  return json(c, { id: row.id, runsPerMonth: d!.runsPerMonth, agentModel: d!.agentModel });
 });
 
 type Owned = { id: string; r2Key: string | null };

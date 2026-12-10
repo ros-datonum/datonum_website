@@ -1,0 +1,29 @@
+---
+// Full report of one workflow (boards Portal "Full report" and Portal-Report-Dollars). The <report-view> island reads ?id=,
+// loads GET /api/workflows/:id and draws the map, the hotspot cards, the fix card and the dollar estimate.
+import Portal from '../../layouts/Portal.astro';
+import Ico from '../../components/v2/Ico.astro';
+import '../../styles/report.css';
+---
+
+<Portal title="Full report" active="workflows">
+  <report-view class="rpt">
+    <nav class="crumb" aria-label="Breadcrumb"><a href="/account">Workflows</a><span class="mono" data-crumb-name></span></nav>
+    <div class="head">
+      <div class="head-text">
+        <h1>Full report</h1>
+        <p class="mono-sub" data-sub></p>
+      </div>
+      <div class="head-acts" data-head-acts hidden>
+        <button type="button" class="btn btnq" data-r-rescan><Ico name="sync" size={18} stroke={1.5} />Rescan</button>
+        <button type="button" class="btn btnq" data-r-print><Ico name="doc" size={18} stroke={1.5} />Download PDF</button>
+      </div>
+    </div>
+    <p class="note" data-status role="status" aria-live="polite" hidden></p>
+    <div data-report tabindex="-1"><p class="loading">Loading your report.</p></div>
+  </report-view>
+</Portal>
+
+<script>
+  import '../../islands/Report';
+</script>

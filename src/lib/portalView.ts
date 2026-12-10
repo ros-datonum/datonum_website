@@ -1,7 +1,8 @@
 // Pure view logic for the portal (boards Portal and Portal-Empty): table rows, the selection line, empty states and the
 // side navigation. No DOM here, so it is unit-tested; the <portal-app> island renders it.
 import type { WorkflowRow } from './api';
-import { hotspotLabel } from './scanView';
+import { hotspotCards, hotspotLabel, type Entry } from './scanView';
+import type { Estimate } from './scanner/estimate';
 import { quote, type Currency, type Quote } from './scanner/summary';
 import type { ScanResult } from './scanner/scan';
 import { DISCOUNTS, DISCOUNTS_CONFIRMED } from '../config/pricing';
@@ -125,3 +126,100 @@ export const canSelect = (features: { orders: boolean } = FEATURES): boolean => 
 /** The Workflows page subtitle: no n8n and no "select several" sentence while those features are off. */
 export const workflowsSub = (features: { orders: boolean; n8n: boolean } = FEATURES): string =>
   `${features.n8n ? 'From your n8n and from uploads.' : 'The workflows you uploaded.'}${canSelect(features) ? ' Select several to order the fixes together.' : ''}`;
+
+
+/* ---------- report in dollars (board Portal-Report-Dollars) ---------- */
+
+export interface DollarRow { title: string; found: string; change: string; now: number | null; after: number | null }
+export interface Dollars { rows: DollarRow[]; totalNow: number; totalAfter: number; saved: number; priced: number }
+
+/**
+ * One row per hotspot, in card order. A node's monthly cost is shared between its hotspots in proportion to what each fix
+ * saves, so the rows add up to the node's cost now and after all its fixes. A hotspot the estimate cannot price
+ * (no model price, no run count, or a rule that needs execution data) has null `now` and `after`.
+ */
+export function dollarRows(entry: Entry, estimate: Estimate): Dollars {
+  const cards = hotspotCards(entry);
+  const hs = entry.result.hotspots;
+  const figures = new Map<number, { now: number; after: number }>();
+  const used = new Set<number>();
+  for (const n of estimate.nodes) {
+    if (n.nowPerMonth === undefined || n.afterPerMonth === undefined || !n.hotspots) continue;
+    const mine = n.hotspots.map((h) => {
+      const i = hs.findIndex((x, k) => !used.has(k) && x.rule === h.rule && x.node === h.node);
+      if (i >= 0) used.add(i);
+      return { i, save: h.savePerMonth };
+    }).filter((h) => h.i >= 0);
+    const sum = mine.reduce((a, h) => a + h.save, 0);
+    if (sum <= 0) continue;
+    for (const h of mine) {
+      if (h.save <= 0) continue;
+      const now = (n.nowPerMonth * h.save) / sum;
+      figures.set(h.i, { now, after: now - h.save });
+    }
+  }
+  const rows = cards.map((c, i): DollarRow => {
+    const f = figures.get(i);
+    return { title: c.title, found: c.found, change: c.fix, now: f ? f.now : null, after: f ? f.after : null };
+  });
+  const totalNow = rows.reduce((a, r) => a + (r.now ?? 0), 0);
+  const totalAfter = rows.reduce((a, r) => a + (r.after ?? 0), 0);
+  return { rows, totalNow, totalAfter, saved: totalNow - totalAfter, priced: figures.size };
+}
+
+/** "about 4 weeks" up to 12 weeks, else "about 19 months"; null when nothing is saved. */
+export function paybackText(price: number, savedPerMonth: number): string | null {
+  if (!(savedPerMonth > 0) || !(price > 0)) return null;
+  const weeks = ((price / savedPerMonth) * 52) / 12;
+  if (weeks <= 12) {
+    const n = Math.max(1, Math.round(weeks));
+    return `about ${n} ${plural(n, 'week', 'weeks')}`;
+  }
+  const n = Math.max(1, Math.round((weeks * 12) / 52));
+  return `about ${n} ${plural(n, 'month', 'months')}`;
+}
+
+/** The sentence under the totals; `price` and the saving are in USD (list prices). */
+export function paybackSentence(price: number, savedPerMonth: number): string | null {
+  const t = paybackText(price, savedPerMonth);
+  return t ? `The fix costs ${formatPrice(price, 'USD')}, so it would pay back in ${t} at this volume.` : null;
+}
+
+/** Whole dollars; under a dollar reads "under $1" rather than "$0". */
+export const usd = (n: number): string => (n > 0 && n < 0.5 ? 'under $1' : formatPrice(Math.round(n), 'USD'));
+
+/** The scan with `model` as the model of its agent roots (the field "Agent model"); null keeps the workflow's own. */
+export function withAgentModel(result: ScanResult, model: string | null): ScanResult {
+  if (!model) return result;
+  return { ...result, roots: result.roots.map((r) => (/agent/i.test(r.type) ? { ...r, model } : r)) };
+}
+
+/** The estimate caveat, verbatim from the board. */
+export const ESTIMATE_CAVEAT =
+  'This is an estimate from token counts in the workflow, your run count and list prices. Your provider’s invoice is the real number, and that is what we measure after the fix.';
+
+/** "4 Dec 2026" (UTC day). */
+export const longDate = (ms: number): string => `${shortDate(ms)} ${new Date(ms).getUTCFullYear()}`;
+
+/** Parses the "Runs per month" field: "43,200" or "43 200" → 43200; null when it is not a whole number from 1 to 10,000,000. */
+export function parseRuns(text: string): number | null {
+  const t = text.replace(/[\s,]/g, '');
+  if (!/^\d{1,8}$/.test(t)) return null;
+  const n = Number(t);
+  return n >= 1 && n <= 10_000_000 ? n : null;
+}
+
+/** Board Portal (Report page), verbatim; "[n]" is filled from DELIVERY_DAYS. */
+export const REPORT = {
+  fixTitle: 'Fix this workflow',
+  includes: (hotspots: number) => [
+    `${hotspots === 1 ? 'The hotspot' : `All ${hotspots} hotspots`} fixed in a copy`,
+    'Tested on 10–20 of your past inputs',
+    'Cost before and after, on your invoice',
+  ],
+  guarantee: '90-day payback guarantee',
+  terms: (days: string | undefined) => `One-time, ex. VAT. Delivery in ${days ?? '[n]'} working days.`,
+  dollarsTitle: 'Want numbers in dollars?',
+  dollarsText: 'Connect n8n or add your monthly runs, and the report estimates cost per hotspot.',
+  dollarsTextNoN8n: 'Add your monthly runs, and the report estimates cost per hotspot.',
+};
