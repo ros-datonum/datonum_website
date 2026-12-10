@@ -1,0 +1,9 @@
+{
+  "extends": "../node_modules/astro/tsconfigs/strict.json",
+  "compilerOptions": {
+    "lib": ["ES2023"],
+    "types": ["@cloudflare/workers-types", "@cloudflare/vitest-plugin/types"],
+    "noEmit": true
+  },
+  "include": ["./**/*.ts", "../tests/worker/**/*.ts", "../vitest.worker.config.ts", "../drizzle.config.ts"]
+}

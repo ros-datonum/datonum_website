@@ -12,19 +12,28 @@
     "preview": "astro preview",
     "astro": "astro",
     "indexnow": "node scripts/indexnow.mjs",
-    "test": "vitest run",
+    "test": "vitest run && vitest run --config vitest.worker.config.ts",
     "prelaunch": "vitest run --config vitest.prelaunch.config.ts",
     "test:e2e": "playwright test",
-    "deploy:preview": "npm run build && wrangler deploy"
+    "deploy:preview": "npm run build && wrangler deploy",
+    "test:unit": "vitest run",
+    "test:worker": "vitest run --config vitest.worker.config.ts",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate:remote": "wrangler d1 migrations apply DB --remote --env route",
+    "deploy:api": "wrangler deploy --env route"
   },
   "dependencies": {
     "@astrojs/sitemap": "^3.7.4",
     "astro": "^7.2.0",
+    "drizzle-orm": "^0.45.4",
+    "hono": "^5.0.1",
     "vanilla-cookieconsent": "3.1.0"
   },
   "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.11.1",
     "@cloudflare/workers-types": "^5.20261208.1",
     "@playwright/test": "^1.65.2",
+    "drizzle-kit": "^0.31.11",
     "vitest": "^5.1.2",
     "wrangler": "^4.172.1"
   }

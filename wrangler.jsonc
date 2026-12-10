@@ -2,10 +2,57 @@
   "name": "datonum-website",
   "main": "worker/index.ts",
   "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
     "not_found_handling": "404-page",
     "run_worker_first": ["/api/*"]
+  },
+  "vars": {
+    "SITE_URL": "https://datonum.com",
+    "MAIL_FROM": "Datonum <hello@datonum.com>",
+    "ADMIN_EMAILS": "hello@datonum.com"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "datonum",
+      // PLACEHOLDER: Ros creates the real database at launch (npx wrangler d1 create datonum) and pastes its id here.
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "worker/db/migrations"
+    }
+  ],
+  "r2_buckets": [
+    { "binding": "FILES", "bucket_name": "datonum-files", "jurisdiction": "eu" }
+  ],
+  "triggers": { "crons": ["17 3 * * *"] },
+  "env": {
+    // Deploys only the API on datonum.com/api/*; the nginx container keeps serving the site. No assets here.
+    "route": {
+      "name": "datonum-api",
+      "main": "worker/index.ts",
+      "compatibility_date": "2026-12-01",
+      "compatibility_flags": ["nodejs_compat"],
+      "routes": [{ "pattern": "datonum.com/api/*", "zone_name": "datonum.com" }],
+      "vars": {
+        "SITE_URL": "https://datonum.com",
+        "MAIL_FROM": "Datonum <hello@datonum.com>",
+        "ADMIN_EMAILS": "hello@datonum.com"
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "datonum",
+          // PLACEHOLDER: same id as above.
+          "database_id": "00000000-0000-0000-0000-000000000000",
+          "migrations_dir": "worker/db/migrations"
+        }
+      ],
+      "r2_buckets": [
+        { "binding": "FILES", "bucket_name": "datonum-files", "jurisdiction": "eu" }
+      ],
+      "triggers": { "crons": ["17 3 * * *"] }
+    }
   }
 }
