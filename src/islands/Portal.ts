@@ -205,6 +205,7 @@ class PortalApp extends HTMLElement {
     this.selected.delete(id);
     this.status([{ text: 'Upload removed.' }]);
     await this.load();
+    // The removed button is gone and has no focus key: focus goes to the list region, whatever renderList did.
     this.$<HTMLElement>('[data-list]')?.focus();
   }
 

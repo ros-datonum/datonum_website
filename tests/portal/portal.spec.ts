@@ -97,7 +97,8 @@ test('while ordering is off there are no checkboxes, no selection bar and no "se
   await expect(page.getByRole('checkbox')).toHaveCount(0);
   await expect(page.locator('[data-selection]')).toHaveCount(0);
   await expect(page.getByText('Select several')).toHaveCount(0);
-  await expect(page.getByText('From your n8n and from uploads.', { exact: true })).toBeVisible();
+  await expect(page.getByText('The workflows you uploaded.', { exact: true })).toBeVisible();
+  await expect(page.getByText(/from your n8n/i)).toHaveCount(0);
   await expect(page.getByRole('link', { name: /Order \d+ fix/ })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /Order \d+ fix/ })).toHaveCount(0);
 });
@@ -126,8 +127,8 @@ test('a second row with the same content warns, and its upload can be removed fr
   await expect(page.locator('tr[data-row]')).toHaveCount(1);
   await expect(page.getByText('Same workflow as')).toHaveCount(0);
   await expect(page.getByRole('status')).toContainText('Upload removed.');
-  // Focus did not fall back to the page body.
-  expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
+  // Focus moved to the named list region, not the page body.
+  await expect(page.getByRole('region', { name: 'Workflows' })).toBeFocused();
 });
 
 test('workflows with no AI nodes sit behind a toggle', async ({ page }) => {

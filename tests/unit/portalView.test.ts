@@ -113,8 +113,11 @@ describe('copy and navigation', () => {
     expect(canSelect()).toBe(false);
     expect(canSelect({ orders: false })).toBe(false);
     expect(canSelect({ orders: true })).toBe(true);
-    expect(workflowsSub({ orders: false })).toBe('From your n8n and from uploads.');
-    expect(workflowsSub({ orders: true })).toBe('From your n8n and from uploads. Select several to order the fixes together.');
-    expect(workflowsSub()).toBe(workflowsSub({ orders: FEATURES.orders }));
+    expect(workflowsSub({ orders: false, n8n: false })).toBe('The workflows you uploaded.');
+    expect(workflowsSub({ orders: false, n8n: true })).toBe('From your n8n and from uploads.');
+    expect(workflowsSub({ orders: true, n8n: false })).toBe('The workflows you uploaded. Select several to order the fixes together.');
+    expect(workflowsSub({ orders: true, n8n: true })).toBe('From your n8n and from uploads. Select several to order the fixes together.');
+    expect(workflowsSub({ ...FEATURES, n8n: false })).not.toMatch(/n8n/);
+    expect(workflowsSub()).toBe(workflowsSub({ ...FEATURES }));
   });
 });
