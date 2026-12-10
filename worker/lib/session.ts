@@ -115,10 +115,13 @@ export function loadUser(): MiddlewareHandler<{ Bindings: Env; Variables: { user
         const renew = row.expires_at - now < RENEW_BELOW_MS;
         const seen = row.last_seen === null || now - row.last_seen >= SEEN_EVERY_MS;
         if (renew || seen) {
-          // One write covers both; last_seen moves at most once an hour per session.
-          await c.env.DB.prepare('update sessions set expires_at = ?, last_seen = ? where id_hash = ?')
-            .bind(renew ? now + SESSION_MS : row.expires_at, seen ? now : row.last_seen, idHash)
-            .run();
+          // One batch covers both; last_seen moves at most once an hour per session, and the account's
+          // last_seen_at moves with it so the dormant-account job never sees an active user as dormant.
+          const stmts = [
+            c.env.DB.prepare('update sessions set expires_at = ?, last_seen = ? where id_hash = ?').bind(renew ? now + SESSION_MS : row.expires_at, seen ? now : row.last_seen, idHash),
+          ];
+          if (seen) stmts.push(c.env.DB.prepare('update users set last_seen_at = ? where id = ?').bind(now, row.id));
+          await c.env.DB.batch(stmts);
           if (renew) c.header('Set-Cookie', sessionCookie(token));
         }
       } else if (row) {

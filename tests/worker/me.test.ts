@@ -231,6 +231,20 @@ describe('sessions', () => {
     expect(await get()).toBe(bumped - 60_000);
   });
 
+  it('the hourly session bump also moves users.last_seen_at', async () => {
+    const { email, cookie } = await signIn();
+    await env.DB.prepare('update sessions set last_seen = ?').bind(Date.now() - 2 * 3_600_000).run();
+    await env.DB.prepare('update users set last_seen_at = 1 where email = ?').bind(email).run();
+    await call('GET', '/api/me', undefined, cookie);
+    const seen = async () => (await env.DB.prepare('select last_seen_at as v from users where email = ?').bind(email).first<{ v: number }>())!.v;
+    const bumped = await seen();
+    expect(bumped).toBeGreaterThan(Date.now() - 60_000);
+    // Within the hour nothing is written.
+    await env.DB.prepare('update users set last_seen_at = 5 where email = ?').bind(email).run();
+    await call('GET', '/api/me', undefined, cookie);
+    expect(await seen()).toBe(5);
+  });
+
   it('sign out of all devices ends every session including this one, and clears the cookie', async () => {
     const email = fresh();
     const a = await signIn(email);

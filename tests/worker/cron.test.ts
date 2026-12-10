@@ -2,7 +2,7 @@ import { env, createScheduledController, createExecutionContext, waitOnExecution
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../../worker/index';
 import {
-  deleteDormantAccounts, pruneAnonScans, pruneCodes, pruneEmailCodes, pruneIdentities, pruneRateEvents, pruneSessions, runRetention,
+  deleteDormantAccounts, pruneAnonScans, pruneCodes, pruneEmailCodes, pruneIdentities, pruneRateEvents, monthsBefore, pruneSessions, runRetention,
 } from '../../worker/cron';
 import type { Env } from '../../worker/env';
 
@@ -27,6 +27,15 @@ beforeEach(async () => {
     cursor = objs.truncated ? objs.cursor : undefined;
   } while (cursor);
   for (const t of ['workflows', 'sessions', 'email_codes', 'rate_events', 'identities', 'pending_identities', 'anon_scans', 'users']) await env.DB.prepare(`delete from ${t}`).run();
+});
+
+describe('month arithmetic', () => {
+  it('clamps to the last day of the target month', () => {
+    expect(monthsBefore(Date.UTC(2028, 1, 29, 5), 12)).toBe(Date.UTC(2027, 1, 28, 5));
+    expect(monthsBefore(Date.UTC(2027, 2, 31), 1)).toBe(Date.UTC(2027, 1, 28));
+    expect(monthsBefore(Date.UTC(2028, 2, 31), 1)).toBe(Date.UTC(2028, 1, 29));
+    expect(monthsBefore(Date.UTC(2026, 11, 10, 3, 17), 24)).toBe(Date.UTC(2024, 11, 10, 3, 17));
+  });
 });
 
 describe('codes', () => {
@@ -85,9 +94,9 @@ describe('pending identities, rate events, anonymous scans', () => {
 });
 
 describe('dormant accounts', () => {
-  async function seed(id: string, lastSeen: number | null, created?: number) {
+  async function seed(id: string, lastSeen: number | null, created?: number, live = false) {
     await user(id, lastSeen, created);
-    await env.DB.prepare('insert into sessions (id_hash, user_id, created_at, expires_at) values (?, ?, ?, ?)').bind(`s-${id}`, id, NOW, NOW + DAY).run();
+    await env.DB.prepare('insert into sessions (id_hash, user_id, created_at, expires_at) values (?, ?, ?, ?)').bind(`s-${id}`, id, NOW - 2 * DAY, live ? NOW + DAY : NOW - 1).run();
     await env.DB.prepare('insert into identities (provider, subject, user_id, email) values (?, ?, ?, ?)').bind('google', `g-${id}`, id, `${id}@acme.io`).run();
     await env.DB.prepare('insert into workflows (id, user_id, key, name, created_at) values (?, ?, ?, ?, ?)').bind(`w-${id}`, id, 'k', 'n', NOW).run();
     await env.FILES.put(`u/${id}/w-${id}.json`, '{}');
@@ -104,6 +113,42 @@ describe('dormant accounts', () => {
     expect(await count('users')).toBe(2);
     expect((await env.FILES.list({ prefix: 'u/active/' })).objects).toHaveLength(1);
     expect(await count("workflows where user_id = 'active'")).toBe(1);
+  });
+
+  it('never deletes an account that has a live session, even with an old last_seen_at', async () => {
+    await seed('renewing', monthsAgo(20), undefined, true);
+    expect(await deleteDormantAccounts(E, NOW)).toBe(0);
+    expect(await count('users')).toBe(1);
+    expect(await count("sessions where user_id = 'renewing'")).toBe(1);
+  });
+
+  it('re-checks each account right before deleting it: a sign-in in between spares it', async () => {
+    await seed('late-return', monthsAgo(14));
+    await seed('still-dormant', monthsAgo(14));
+    const realPrepare = env.DB.prepare.bind(env.DB);
+    const racing = { ...E, DB: { batch: (s: D1PreparedStatement[]) => env.DB.batch(s), prepare: (sql: string) => {
+      const st = realPrepare(sql);
+      if (!sql.includes('limit ?')) return st;
+      return { bind: (...a: unknown[]) => { const b = st.bind(...a); return { all: async () => { const r = await b.all(); await env.DB.prepare("update users set last_seen_at = ? where id = 'late-return'").bind(NOW).run(); return r; } }; } };
+    } } } as unknown as Env;
+    expect(await deleteDormantAccounts(racing, NOW)).toBe(1);
+    expect(await count("users where id = 'late-return'")).toBe(1);
+    expect(await count("users where id = 'still-dormant'")).toBe(0);
+  });
+
+  it('a failing account does not lose the count of the ones deleted, and logs counts only', async () => {
+    await seed('bad-account', monthsAgo(14));
+    await seed('good-account', monthsAgo(15));
+    const realList = env.FILES.list.bind(env.FILES);
+    const files = { list: (o: R2ListOptions) => { if (o.prefix?.includes('bad-account')) throw new Error('r2 down'); return realList(o); }, delete: (k: string | string[]) => env.FILES.delete(k) };
+    const logs: string[] = [];
+    const spy = vi.spyOn(console, 'error').mockImplementation((...a) => { logs.push(a.map(String).join(' ')); });
+    const n = await deleteDormantAccounts({ ...E, FILES: files } as unknown as Env, NOW);
+    spy.mockRestore();
+    expect(n).toBe(1);
+    expect(await count("users where id = 'bad-account'")).toBe(1);
+    expect(logs.join('\n')).toMatch(/deleted=1 failed=1/);
+    expect(logs.join('\n')).not.toMatch(/bad-account|r2 down/);
   });
 
   it('keeps an account seen exactly 12 months ago', async () => {
