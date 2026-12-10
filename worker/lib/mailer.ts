@@ -77,6 +77,10 @@ export class MemoryMailer implements Mailer {
     this.sent.push({ ...m, id });
     return { id };
   }
+  /** Forgets every message sent so far (the shared testMailer lives as long as the isolate). */
+  reset(): void {
+    this.sent.length = 0;
+  }
 }
 
 /** Shared in-memory mailer used when BREVO_API_KEY is 'test', so tests can inspect `sent`. */

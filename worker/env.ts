@@ -1,3 +1,5 @@
+import type { SessionUser } from './lib/session';
+
 export type Env = {
   DB: D1Database;
   FILES: R2Bucket;
@@ -13,3 +15,5 @@ export type Env = {
   MICROSOFT_CLIENT_ID: string;
   MICROSOFT_CLIENT_SECRET: string;
 };
+
+export type AppEnv = { Bindings: Env; Variables: { user: SessionUser | null } };

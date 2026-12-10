@@ -1,16 +1,18 @@
 import { Hono } from 'hono';
-import type { Env } from './env';
-import type { User } from './db/schema';
+import type { AppEnv } from './env';
 import { fail, json, jsonError, sameOrigin } from './lib/http';
+import { loadUser } from './lib/session';
+import { auth } from './routes/auth';
 import { geo } from './routes/geo';
 
-export type AppEnv = { Bindings: Env; Variables: { user: User | null } };
+export type { AppEnv };
 
 export const app = new Hono<AppEnv>();
 
 app.onError(jsonError);
 
 app.use('/api/*', sameOrigin());
+app.use('/api/*', loadUser());
 
 app.get('/api/health', async (c) => {
   let db = false;
@@ -23,6 +25,7 @@ app.get('/api/health', async (c) => {
   return json(c, { ok: db, db }, db ? 200 : 503);
 });
 app.route('/api/geo', geo);
+app.route('/api/auth', auth);
 
 app.all('/api/*', (c) => fail(c, 404, 'not_found'));
 
@@ -31,4 +34,4 @@ app.all('*', (c) => (c.env.ASSETS ? c.env.ASSETS.fetch(c.req.raw) : fail(c, 404,
 
 export default {
   fetch: app.fetch,
-} satisfies ExportedHandler<Env>;
+} satisfies ExportedHandler<import('./env').Env>;

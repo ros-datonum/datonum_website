@@ -1,0 +1,131 @@
+import type { MiddlewareHandler } from 'hono';
+import type { Env } from '../env';
+import { fail } from './http';
+
+export type SessionUser = { id: string; email: string; name: string | null; company: string | null };
+
+export const COOKIE_NAME = '__Host-dn_session';
+export const SESSION_SECONDS = 2_592_000; // 30 days
+const SESSION_MS = SESSION_SECONDS * 1000;
+const RENEW_BELOW_MS = 15 * 86_400_000;
+
+export async function sha256Hex(s: string): Promise<string> {
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+  return Array.from(new Uint8Array(d), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function base64url(bytes: Uint8Array): string {
+  let s = '';
+  for (const b of bytes) s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+export function sessionCookie(token: string): string {
+  return `${COOKIE_NAME}=${token}; Max-Age=${SESSION_SECONDS}; Path=/; HttpOnly; Secure; SameSite=Lax`;
+}
+
+export function clearCookie(): string {
+  return `${COOKIE_NAME}=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax`;
+}
+
+/** Short human label such as "Chrome on macOS" from a User-Agent string. */
+export function deviceLabel(ua: string | null | undefined): string | null {
+  if (!ua) return null;
+  const browser = /Edg(e|A|iOS)?\//.test(ua)
+    ? 'Edge'
+    : /OPR\/|Opera/.test(ua)
+      ? 'Opera'
+      : /Firefox\/|FxiOS\//.test(ua)
+        ? 'Firefox'
+        : /Chrome\/|CriOS\//.test(ua)
+          ? 'Chrome'
+          : /Safari\//.test(ua)
+            ? 'Safari'
+            : null;
+  const os = /iPhone/.test(ua)
+    ? 'iOS'
+    : /iPad/.test(ua)
+      ? 'iPadOS'
+      : /Android/.test(ua)
+        ? 'Android'
+        : /Windows/.test(ua)
+          ? 'Windows'
+          : /Mac OS X|Macintosh/.test(ua)
+            ? 'macOS'
+            : /CrOS/.test(ua)
+              ? 'ChromeOS'
+              : /Linux/.test(ua)
+                ? 'Linux'
+                : null;
+  if (!browser && !os) return null;
+  return `${browser ?? 'Browser'}${os ? ` on ${os}` : ''}`;
+}
+
+export function placeLabel(cf: { city?: string; country?: string } | undefined): string | null {
+  const parts = [cf?.city, cf?.country].filter((p): p is string => !!p);
+  return parts.length ? parts.join(', ') : null;
+}
+
+/** Creates a session row (token stored only as sha256) and returns the Set-Cookie value. */
+export async function createSession(env: Env, userId: string, req: Request): Promise<string> {
+  const token = base64url(crypto.getRandomValues(new Uint8Array(32)));
+  const now = Date.now();
+  const cf = (req as Request & { cf?: { city?: string; country?: string } }).cf;
+  await env.DB.prepare('insert into sessions (id_hash, user_id, created_at, expires_at, device, place) values (?, ?, ?, ?, ?, ?)')
+    .bind(await sha256Hex(token), userId, now, now + SESSION_MS, deviceLabel(req.headers.get('user-agent')), placeLabel(cf))
+    .run();
+  return sessionCookie(token);
+}
+
+export function readToken(req: Request): string | null {
+  const header = req.headers.get('cookie');
+  if (!header) return null;
+  for (const part of header.split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0 && part.slice(0, i).trim() === COOKIE_NAME) {
+      const v = part.slice(i + 1).trim();
+      return v || null;
+    }
+  }
+  return null;
+}
+
+/** Deletes the session behind the request's cookie, if any. */
+export async function destroySession(env: Env, req: Request): Promise<void> {
+  const token = readToken(req);
+  if (token) await env.DB.prepare('delete from sessions where id_hash = ?').bind(await sha256Hex(token)).run();
+}
+
+/** Sets c.var.user from the session cookie (null when absent, unknown or expired); renews sessions with under 15 days left. */
+export function loadUser(): MiddlewareHandler<{ Bindings: Env; Variables: { user: SessionUser | null } }> {
+  return async (c, next) => {
+    c.set('user', null);
+    const token = readToken(c.req.raw);
+    if (token) {
+      const idHash = await sha256Hex(token);
+      const now = Date.now();
+      const row = await c.env.DB.prepare(
+        'select s.expires_at as expires_at, u.id as id, u.email as email, u.name as name, u.company as company from sessions s join users u on u.id = s.user_id where s.id_hash = ?',
+      )
+        .bind(idHash)
+        .first<{ expires_at: number; id: string; email: string; name: string | null; company: string | null }>();
+      if (row && row.expires_at > now) {
+        c.set('user', { id: row.id, email: row.email, name: row.name, company: row.company });
+        if (row.expires_at - now < RENEW_BELOW_MS) {
+          await c.env.DB.prepare('update sessions set expires_at = ? where id_hash = ?').bind(now + SESSION_MS, idHash).run();
+          c.header('Set-Cookie', sessionCookie(token));
+        }
+      } else if (row) {
+        await c.env.DB.prepare('delete from sessions where id_hash = ?').bind(idHash).run();
+      }
+    }
+    await next();
+  };
+}
+
+export function requireUser(): MiddlewareHandler<{ Bindings: Env; Variables: { user: SessionUser | null } }> {
+  return async (c, next) => {
+    if (!c.get('user')) return fail(c, 401, 'signed_out');
+    await next();
+  };
+}
