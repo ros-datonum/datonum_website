@@ -28,7 +28,7 @@
   ],
   // The retention cron lives only in env.route: a preview deploy (this top level) shares the production D1 and must never run deletions.
   "env": {
-    // Deploys only the API on datonum.com/api/*; the nginx container keeps serving the site. No assets here.
+    // Deploys only the API on datonum.com/api/*; the nginx container keeps serving the site. The static assets binding is inherited from the top level (Ruling I), so this Worker can also serve the built pages, but the route sends it only /api/*.
     "route": {
       "name": "datonum-api",
       "main": "worker/index.ts",

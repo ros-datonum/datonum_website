@@ -183,8 +183,8 @@ class ScanBlock extends HTMLElement {
         parsed.push(p);
         const nodes = p.ok ? p.workflows.reduce((s, w) => s + w.nodes.length, 0) : 0;
         this.setText('[data-scan-note]', nodes
-          ? `Checking ${nodes} ${nodes === 1 ? 'node' : 'nodes'} for the six cost patterns. Nothing leaves your browser.`
-          : 'Nothing leaves your browser.');
+          ? `Checking ${nodes} ${nodes === 1 ? 'node' : 'nodes'} for the six cost patterns. Your file stays in your browser.`
+          : 'Your file stays in your browser.');
         this.setBar((i + 1) / files.length);
         await wait(pause);
       }

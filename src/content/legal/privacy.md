@@ -6,8 +6,8 @@ Last updated: [date]. The controller of your personal data is Rostyslav Bachyk (
 
 | Data | When | Why | Legal basis (GDPR art. 6) |
 | --- | --- | --- | --- |
-| Nothing | You run a free scan without leaving an email | The file is read in your browser only | — |
-| Email, scan results, the workflow file with keys, webhook URLs and pinned data removed | You ask for the full report or sign in | To send the report and keep your scans | Steps before a contract (b) |
+| Counts only (workflows, hotspots, sizes), not linked to you | You run a free scan without leaving an email | The file is read in your browser only. The counts show how the scan is used | — |
+| Email, scan results, the workflow file with keys, webhook URLs and pinned data removed | You confirm your email for the full report, or sign in | To send the report and keep your scans | Steps before a contract (b) |
 | Name, company, email, sign-in method | You create an account | To run your account | Contract (b) |
 | Billing name, address, VAT number, order history | You order | To deliver, invoice and keep tax records | Contract (b), legal obligation (c) |
 | n8n URL and API key, workflows and executions read through it | You connect n8n | To sync and scan your workflows | Contract (b) |
@@ -22,10 +22,10 @@ We never see your card number: Stripe handles payments.
 
 | Provider | Purpose | Location |
 | --- | --- | --- |
-| Cloudflare | Hosting, database and file storage | Global network; EU data region where available |
+| Cloudflare | Hosting of the account service, database (D1) and file storage (R2, EU jurisdiction) | Global network; EU data region where available |
 | Stripe | Payments | EU and US |
 | Holded | Invoices | Spain |
-| [Email provider] | Sign-in codes and order emails | [region] |
+| Brevo (Sendinblue SAS, France) | Sending sign-in codes, reports and account emails | EU |
 | Google, Microsoft | Sign-in, if you choose it | US and EU |
 | HubSpot | Contact records for people who leave an email | EU and US |
 | Hetzner (our own Umami analytics) | Visit counts | Germany |
@@ -34,8 +34,9 @@ Transfers outside the EU rely on the EU–US Data Privacy Framework or the Europ
 
 ## How long we keep it
 
-- Account data: while your account is active, and deleted 12 months after your last sign-in.
+- Account data: while your account is active, and deleted 12 months after you last used your account.
 - Scans and reports: until you delete them or your account.
+- Scan counts without an email: 24 months.
 - Past inputs: deleted 30 days after the order is done or refunded.
 - n8n API key: deleted when you disconnect or the order ends, whichever comes later.
 - Invoices and payment records: 6 years, as Spanish commercial law requires.

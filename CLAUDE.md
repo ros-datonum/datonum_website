@@ -10,9 +10,18 @@ copy or UI.
 - Astro 7, static output, no adapter. `build.format: 'file'` and `trailingSlash: 'never'`:
   pages build to `/custom.html` and are served at `/custom`. Use `toRoutePath()` from
   `src/lib/routes.ts` rather than raw `Astro.url.pathname`.
-- Cloudflare Worker with static assets (`wrangler.jsonc`, `worker/index.ts`). The Worker only
-  answers `/api/geo` (the visitor's country); everything else is a static asset, and unknown
-  paths get `404.html`. `npm run deploy:preview` builds and deploys to `*.workers.dev`.
+- Cloudflare Worker with static assets (`wrangler.jsonc`, `worker/index.ts`, Hono). It answers
+  `/api/*` (geo, sign-in, scans, workflows, the account); everything else is a static asset, and
+  unknown paths get `404.html`. `npm run deploy:preview` builds and deploys to `*.workers.dev`.
+  In production the Worker is deployed as `env.route` (`npm run deploy:api`): a Cloudflare route
+  `datonum.com/api/*` in front of nginx, with D1 (`DB`), R2 EU (`FILES`) and the retention cron
+  (cron only in `env.route`, so a preview never deletes production data). Secrets are
+  `wrangler secret put` only; steps in `docs/launch.md` "Accounts".
+- Portal pages are static Astro pages under `/account` and `/sign-in` (layout
+  `src/layouts/Portal.astro`, islands in `src/islands/`), all `noindex` and out of the sitemap.
+- Tests: `npm test` (unit plus Worker), `npm run test:worker`, `npm run test:e2e` (site, against
+  the static build), `npm run test:e2e:portal` (portal, against `wrangler dev` with local D1 and
+  `TEST_HOOKS`), `npm run prelaunch` (launch guard).
 - The primary deploy is the nginx container on the VPS (`Dockerfile`, `nginx.conf`,
   `docker-compose.yml`, `.github/`, `deploy/`), behind the shared Caddy and Cloudflare: pushing
   `main` deploys it. It must have every feature: `nginx.conf` answers `/api/geo` from the
@@ -61,10 +70,14 @@ copy or UI.
   sends the sanitized workflows to `POST /api/workflows`; the Worker sanitizes and scans them again,
   stores them in R2 and emails the full report. Provider sign-in from the scan block keeps the
   sanitized workflows in `sessionStorage` (`datonum:pending-scan`) until the page is back at `/?scan=report`.
-- Privacy promise: the workflow file never leaves the browser before the visitor confirms an email or signs in. Only `leadSummary()` (workflow
-  count, AI node count, sizes, matched rule ids) plus the form fields is sent, through the
-  HubSpot Forms API (`src/lib/hubspot.ts`, env `PUBLIC_HUBSPOT_PORTAL_ID`,
-  `PUBLIC_HUBSPOT_SCAN_FORM`, `PUBLIC_HUBSPOT_CUSTOM_FORM`).
+- Privacy promise: the workflow file stays in the browser during the free scan. Only counts
+  leave it (`POST /api/scans/anonymous`). After the visitor confirms an email (code) or signs in,
+  a sanitized copy (keys, webhook URLs and pinned data removed, by `sanitizeWorkflow()` in the
+  browser and again in the Worker) is saved to their account. HubSpot gets only
+  `leadSummary()` (workflow count, AI node count, sizes, matched rule ids) plus the form fields,
+  through the Forms API (`src/lib/hubspot.ts`, env `PUBLIC_HUBSPOT_PORTAL_ID`,
+  `PUBLIC_HUBSPOT_SCAN_FORM`, `PUBLIC_HUBSPOT_CUSTOM_FORM`). `/custom` still sends only counts,
+  never files. Keep FAQ, Safety, `llms.txt`, `privacy.md` and the scan notes in line with this.
 - Umami page counts are cookieless and run without consent (`Base.astro`, only when
   `PUBLIC_UMAMI_SRC` and `PUBLIC_UMAMI_WEBSITE_ID` are set; see `.env.example`).
 - Cookie banner: vanilla-cookieconsent 3.1.0 (`src/scripts/consent.ts`, styled with v2 tokens in

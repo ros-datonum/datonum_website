@@ -214,7 +214,7 @@ export function parseRuns(text: string): number | null {
   return n >= 1 && n <= 10_000_000 ? n : null;
 }
 
-/** Board Portal (Report page), verbatim; "[n]" is filled from DELIVERY_DAYS. */
+/** Board Portal (Report page), verbatim; the delivery days come from DELIVERY_DAYS. */
 export const REPORT = {
   fixTitle: 'Fix this workflow',
   includes: (hotspots: number) => [
@@ -223,7 +223,7 @@ export const REPORT = {
     'Cost before and after, on your invoice',
   ],
   guarantee: '90-day payback guarantee',
-  terms: (days: string | undefined) => `One-time, ex. VAT. Delivery in ${days ?? '[n]'} working days.`,
+  terms: (days: string | undefined) => (days ? `One-time, ex. VAT. Delivery in ${days} working days.` : 'One-time, ex. VAT.'),
   dollarsTitle: 'Want numbers in dollars?',
   dollarsText: 'Connect n8n or add your monthly runs, and the report estimates cost per hotspot.',
   dollarsTextNoN8n: 'Add your monthly runs, and the report estimates cost per hotspot.',

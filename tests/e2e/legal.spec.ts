@@ -26,10 +26,10 @@ test('footer links open the legal pages from the homepage', async ({ page }) => 
   }
 });
 
-test('cookies page lists browser storage and the three consent-gated trackers', async ({ page }) => {
+test('cookies page lists the sign-in cookies, browser storage and the three consent-gated trackers', async ({ page }) => {
   await page.goto('/cookies');
-  await expect(page.getByRole('row')).toHaveCount(5);
-  for (const name of ['Theme, currency', 'Session recording', 'hubspotutk and related', 'li_ and related'])
+  await expect(page.getByRole('row')).toHaveCount(8);
+  for (const name of ['__Host-dn_session', '__Host-dn_oauth', '__Host-dn_pending', 'Theme, currency', 'Session recording', 'hubspotutk and related', 'li_ and related'])
     await expect(page.getByRole('cell', { name, exact: true })).toHaveCount(1);
 });
 

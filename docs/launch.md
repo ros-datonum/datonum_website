@@ -38,23 +38,22 @@ the browser and only the counts are sent. Also decided that day:
   without it, EU businesses must be invoiced with Spanish VAT. Not checked by the guard.
 
 **Email provider (sign-in codes and order emails)**
-- `src/content/legal/privacy.md`: "[Email provider]" and its "[region]".
-- `src/content/legal/dpa.md` §5: "[email provider]".
-- Recommended: Brevo (EU company and EU hosting, free plan of 300 emails a day, paid plans
-  later). Pending the owner's confirmation; then fill in "Brevo" and its region.
+- Confirmed by the owner: Brevo (Sendinblue SAS, France; EU hosting; free plan of 300 emails a
+  day, paid plans later). `privacy.md` and `dpa.md` §5 name it.
 
 **Copy that promises plan 2/3 features** (guard test "no copy promises accounts, the n8n API,
 emailed reports or other plan 2/3 features")
 
 The boards describe the full product; plan 1 ships less. These phrases are verbatim from the
 boards and stay until you choose the wording. The guard lists every file and line:
-- "your account": there are no accounts until plan 2 (FAQ, Safety, `/custom`, and the legal
-  pages, which describe sign-in, saved scans and delivery in the account).
+- Plan 2 ships sign-in, saved scans, the report email and the profile, so "your account" is
+  no longer guarded as a whole. These lines still promise plan 3 and stay guarded: "inputs from
+  your account" (Safety), "both weeks in your account" (FAQ), "available in your account" and
+  "It's live in your account" (Terms §8, §9), "accept it in your account" (`/custom`).
 - "n8n API": the site has no n8n API connection yet; work runs from exported files (FAQ,
   Safety, `dpa.md`, `privacy.md`).
-- "comes to your email" (scan email step, `src/lib/scanView.ts`) and "to your inbox" (Steps,
-  `/llms.txt`): nothing emails the report. It opens on the page after the email is given; you
-  can follow up by hand from HubSpot (§2).
+- "comes to your email" and "to your inbox" are true since plan 2: the Worker emails the
+  report after the code step.
 
 **Insights**
 - New Insights articles on the n8n AI cost topic (to write).
@@ -92,11 +91,9 @@ form post also carries `hutk`, so HubSpot links the visits to the contact.
 4. After the preview deploy, run one scan with your own email and send one custom request;
    check both contacts and their properties in HubSpot.
 
-**Who sends the full report.** The site says "the report comes to your inbox", but in plan 1
-nothing sends it automatically: a scan only creates or updates the HubSpot contact with the
-scan summary. You send the report by hand from HubSpot (from the contact's `scan_*`
-properties) until plan 3 adds the emails. Contacts with `scan_request = link` asked for the
-link to the scan by email instead.
+**Who sends the full report.** Since plan 2 the Worker emails it (see "Accounts"). HubSpot only
+gets the contact and the scan summary. Contacts with `scan_request = link` asked for the link to
+the scan by email instead.
 
 ## 3. Umami
 
@@ -144,6 +141,45 @@ Before the cutover, also decide:
   Keep the two lists in step.
 - **Deployment marker and checks.** `deploy/verify-site.mjs` and the GitHub workflow check
   `/deployment.json`, which only the nginx image writes. Update CI when it moves to the Worker.
+
+## Accounts (plan 2)
+
+The Worker `datonum-api` answers `/api/*` on datonum.com through a Cloudflare route in front of
+nginx (`wrangler.jsonc`, `env.route`). It holds the D1 database, the R2 bucket (EU) and the
+daily retention cron. No secret or real id goes into Git.
+
+1. Create the database and the bucket:
+   - `npx wrangler d1 create datonum`, then replace the `database_id` placeholder
+     (`00000000-...`) in both places in `wrangler.jsonc` (top level and `env.route`).
+   - `npx wrangler r2 bucket create datonum-files --jurisdiction eu`.
+2. Run the migrations 0001 to 0004 on the remote database:
+   `npx wrangler d1 migrations apply datonum --remote --env route`.
+3. Email provider. Brevo (confirmed; Sendinblue SAS, France, EU hosting), already named in
+   `privacy.md` and `dpa.md`.
+   - Verify the sender domain `datonum.com` in Brevo: add the SPF include it shows, the DKIM
+     record and a DMARC record in Cloudflare DNS, then check it shows as verified.
+   - Create an API key and store it as the Worker secret `BREVO_API_KEY` (step 6).
+4. Google Cloud OAuth client (type Web application): authorized redirect URI
+   `https://datonum.com/api/auth/google/callback`; scopes `openid`, `email`, `profile`.
+5. Microsoft Entra app registration: supported account types "multi-tenant and personal Microsoft
+   accounts"; redirect URI (Web) `https://datonum.com/api/auth/microsoft/callback`. Under Token
+   configuration add the optional ID-token claim `xms_edov`. Without it, work-tenant users always
+   take the email-code step.
+6. Set the Worker secrets, each with `npx wrangler secret put NAME --env route` (paste the value
+   when asked): `BREVO_API_KEY`, `CODE_PEPPER` (a long random string, for example
+   `openssl rand -base64 48`; changing it invalidates codes in flight), `GOOGLE_CLIENT_ID`,
+   `GOOGLE_CLIENT_SECRET`, `MICROSOFT_CLIENT_ID`, `MICROSOFT_CLIENT_SECRET`. Public values
+   (`SITE_URL`, `MAIL_FROM`, `ADMIN_EMAILS`) are in `wrangler.jsonc`.
+7. `npm run deploy:api` (builds, then deploys the `route` environment).
+8. Check that Cloudflare sends `/api/*` to the Worker before nginx:
+   `curl -sI https://datonum.com/api/health` must return `200` from the Worker (not nginx's 404).
+   Then sign in with your own address, run a scan, and check the report email arrives.
+
+`TEST_HOOKS` is for local and e2e runs only (`wrangler dev`). Never set it in production: it
+exposes sign-in codes.
+
+Retention, from the cron (03:17 UTC): accounts unused for 12 months are deleted, with their
+workflows and files; expired codes and sessions are pruned.
 
 ## 5. Until the cutover
 

@@ -31,7 +31,7 @@ Only Rostyslav Bachyk, and anyone working for Datonum under a written duty of co
 
 ## 5. Sub-processors
 
-You authorise the sub-processors listed in the Privacy Policy (Cloudflare for storage, [email provider] for notifications). We tell you by email at least 14 days before adding or replacing one, and you can object. Each sub-processor is bound by data protection terms at least as strict as these.
+You authorise the sub-processors listed in the Privacy Policy (Cloudflare for storage, Brevo for sending emails). We tell you by email at least 14 days before adding or replacing one, and you can object. Each sub-processor is bound by data protection terms at least as strict as these.
 
 ## 6. Helping you
 
