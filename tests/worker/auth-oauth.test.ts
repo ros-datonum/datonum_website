@@ -108,6 +108,19 @@ describe('start', () => {
     expect(url!.searchParams.get('code_challenge_method')).toBe('S256');
   });
 
+  it('an unconfigured provider gets the plain error page (503)', async () => {
+    const e = env as unknown as { GOOGLE_CLIENT_ID: string };
+    const saved = e.GOOGLE_CLIENT_ID;
+    e.GOOGLE_CLIENT_ID = '';
+    try {
+      const res = await get('/api/auth/google/start');
+      expect(res.status).toBe(503);
+      expect(res.headers.get('content-type')).toContain('text/html');
+    } finally {
+      e.GOOGLE_CLIENT_ID = saved;
+    }
+  });
+
   it('unknown provider is a 404', async () => {
     expect((await get('/api/auth/github/start')).status).toBe(404);
   });
@@ -386,15 +399,28 @@ describe('linking and unlinking', () => {
     expect(await identitiesOf(other)).toEqual([]);
   });
 
-  it('connecting an identity already linked to another user is 409 identity_in_use', async () => {
+  it('connecting an identity already linked to another user redirects with error=identity_in_use', async () => {
     const { uid, cookie } = await session('me@acme.io');
     const owner = await mkUser('owner@acme.io');
     await env.DB.prepare("insert into identities (provider, subject, user_id, email) values ('google', 'g-21', ?, 'owner@acme.io')").bind(owner).run();
     const { res } = await signInVia('google', { sub: 'g-21', email: 'owner@acme.io', email_verified: true }, '?link=1', cookie);
-    expect(res.status).toBe(409);
-    expect(await res.text()).toContain('identity_in_use');
+    expect(res.status).toBe(302);
+    expect(res.headers.get('location')).toBe('/account?error=identity_in_use');
     expect(await identitiesOf(uid)).toEqual([]);
     expect(await identitiesOf(owner)).toHaveLength(1);
+  });
+
+  it('a second, different account of the same provider redirects with error=identity_exists', async () => {
+    const { uid, cookie } = await session('me@acme.io');
+    await signInVia('google', { sub: 'g-40', email: 'me@acme.io', email_verified: true }, '?link=1', cookie);
+    const { res } = await signInVia('google', { sub: 'g-41', email: 'me2@acme.io', email_verified: true }, '?link=1', cookie);
+    expect(res.status).toBe(302);
+    expect(res.headers.get('location')).toBe('/account?error=identity_exists');
+    expect((await identitiesOf(uid)).map((i) => i.subject)).toEqual(['g-40']);
+    // a different provider is fine
+    const ms = await signInVia('microsoft', { sub: 'm-40', email: 'me@acme.io', tid: PERSONAL_TID }, '?link=1', cookie);
+    expect(ms.res.headers.get('location')).toBe('/account');
+    expect(await identitiesOf(uid)).toHaveLength(2);
   });
 
   it('linking again to the same user is idempotent', async () => {

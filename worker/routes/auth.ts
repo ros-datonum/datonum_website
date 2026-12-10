@@ -83,7 +83,7 @@ auth.get('/me', requireUser(), (c) => {
 auth.get('/:provider/start', async (c) => {
   const provider = c.req.param('provider');
   if (!isProvider(provider)) return fail(c, 404, 'not_found');
-  if (!isConfigured(c.env, provider)) return fail(c, 503, 'not_configured');
+  if (!isConfigured(c.env, provider)) return errorPage(c, 503);
   const link = c.req.query('link') === '1';
   const user = c.get('user');
   if (link && !user) return c.redirect(`/sign-in?return=${encodeURIComponent('/account')}`, 302);
@@ -114,10 +114,8 @@ auth.get('/:provider/callback', async (c) => {
 
   // Linking: the signed-in user proves they control this provider account.
   if (st.l) {
-    const ok = await linkIdentity(c.env, provider, claims.subject, session!.id, claims.email);
-    if (!ok) {
-      return errorPage(c, 409, 'That account is already connected to a different Datonum account.', '/account', 'Back to your account', 'identity_in_use');
-    }
+    const r = await linkIdentity(c.env, provider, claims.subject, session!.id, claims.email);
+    if (r !== 'ok') return c.redirect(`/account?error=${r === 'in_use' ? 'identity_in_use' : 'identity_exists'}`, 302);
     return c.redirect(st.r, 302);
   }
 
@@ -140,7 +138,8 @@ auth.get('/:provider/callback', async (c) => {
     const found = await findOrCreateUser(c.env, claims.email);
     if (!found) return errorPage(c);
     user = found.user;
-    if (!(await linkIdentity(c.env, provider, claims.subject, user.id, claims.email))) return errorPage(c);
+    // 'exists' (this user already has another account of this provider) still signs in: the email is verified.
+    if ((await linkIdentity(c.env, provider, claims.subject, user.id, claims.email)) === 'in_use') return errorPage(c);
   }
 
   c.header('Set-Cookie', await createSession(c.env, user.id, c.req.raw), { append: true });

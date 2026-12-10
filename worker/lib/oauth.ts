@@ -1,4 +1,3 @@
-import { decodeIdToken, generateCodeVerifier, generateState, Google, MicrosoftEntraId } from 'arctic';
 import type { Context } from 'hono';
 import type { Env } from '../env';
 import { hmacHex, normalizeEmail, timingSafeEqual } from './codes';
@@ -40,11 +39,44 @@ export function isConfigured(env: Env, p: Provider): boolean {
   return !!clientId(env, p) && !!(p === 'google' ? env.GOOGLE_CLIENT_SECRET : env.MICROSOFT_CLIENT_SECRET);
 }
 
-function client(env: Env, p: Provider) {
-  const redirect = `${env.SITE_URL}/api/auth/${p}/callback`;
-  return p === 'google'
-    ? new Google(env.GOOGLE_CLIENT_ID, env.GOOGLE_CLIENT_SECRET, redirect)
-    : new MicrosoftEntraId('common', env.MICROSOFT_CLIENT_ID, env.MICROSOFT_CLIENT_SECRET, redirect);
+const ENDPOINTS: Record<Provider, { auth: string; token: string }> = {
+  google: { auth: 'https://accounts.google.com/o/oauth2/v2/auth', token: 'https://oauth2.googleapis.com/token' },
+  microsoft: {
+    auth: 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize',
+    token: 'https://login.microsoftonline.com/common/oauth2/v2.0/token',
+  },
+};
+
+const redirectUri = (env: Env, p: Provider) => `${env.SITE_URL}/api/auth/${p}/callback`;
+const clientSecret = (env: Env, p: Provider) => (p === 'google' ? env.GOOGLE_CLIENT_SECRET : env.MICROSOFT_CLIENT_SECRET);
+
+function randomToken(): string {
+  return b64url(crypto.getRandomValues(new Uint8Array(32)));
+}
+
+async function s256(verifier: string): Promise<string> {
+  return b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(verifier))));
+}
+
+async function authorizationUrl(env: Env, p: Provider, state: string, verifier: string): Promise<string> {
+  const u = new URL(ENDPOINTS[p].auth);
+  u.searchParams.set('response_type', 'code');
+  u.searchParams.set('client_id', clientId(env, p));
+  u.searchParams.set('redirect_uri', redirectUri(env, p));
+  u.searchParams.set('state', state);
+  u.searchParams.set('code_challenge_method', 'S256');
+  u.searchParams.set('code_challenge', await s256(verifier));
+  u.searchParams.set('scope', SCOPES.join(' '));
+  return u.toString();
+}
+
+/** Decodes the payload of a JWT (no signature check; see claimsFrom). */
+function decodeJwtPayload(jwt: string): Record<string, unknown> {
+  const parts = jwt.split('.');
+  if (parts.length !== 3 || !parts[1]) throw new Error('bad jwt');
+  const v = JSON.parse(new TextDecoder().decode(unb64url(parts[1])));
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('bad jwt');
+  return v as Record<string, unknown>;
 }
 
 /** Only same-site paths: one leading slash, no backslash, no control characters. Anything else is /account. */
@@ -109,9 +141,9 @@ export async function beginAuthorization(
   provider: Provider,
   opts: { returnPath: string; link: boolean; userId: string | null },
 ): Promise<{ url: string; cookie: string }> {
-  const state = generateState();
-  const verifier = generateCodeVerifier();
-  const url = client(env, provider).createAuthorizationURL(state, verifier, SCOPES);
+  const state = randomToken();
+  const verifier = randomToken();
+  const url = await authorizationUrl(env, provider, state, verifier);
   const sealed = await sealState(env, {
     p: provider,
     s: state,
@@ -121,7 +153,7 @@ export async function beginAuthorization(
     u: opts.link ? opts.userId : null,
     x: Date.now() + OAUTH_SECONDS * 1000,
   });
-  return { url: url.toString(), cookie: secure(OAUTH_COOKIE, sealed, OAUTH_SECONDS) };
+  return { url, cookie: secure(OAUTH_COOKIE, sealed, OAUTH_SECONDS) };
 }
 
 // ---- claims --------------------------------------------------------------------------------
@@ -138,7 +170,7 @@ const truthy = (v: unknown) => v === true || v === 'true';
 export function claimsFrom(provider: Provider, idToken: string, expectedAud: string): Claims | null {
   let c: Record<string, unknown>;
   try {
-    c = decodeIdToken(idToken) as Record<string, unknown>;
+    c = decodeJwtPayload(idToken);
   } catch {
     return null;
   }
@@ -160,8 +192,22 @@ export function claimsFrom(provider: Provider, idToken: string, expectedAud: str
 /** Exchanges the authorization code (with the PKCE verifier) for an ID token and returns its claims; null on any failure. */
 export async function exchangeCode(env: Env, provider: Provider, code: string, verifier: string): Promise<Claims | null> {
   try {
-    const tokens = await client(env, provider).validateAuthorizationCode(code, verifier);
-    return claimsFrom(provider, tokens.idToken(), clientId(env, provider));
+    const res = await fetch(ENDPOINTS[provider].token, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: redirectUri(env, provider),
+        client_id: clientId(env, provider),
+        client_secret: clientSecret(env, provider),
+        code_verifier: verifier,
+      }),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { id_token?: unknown };
+    if (typeof data.id_token !== 'string') return null;
+    return claimsFrom(provider, data.id_token, clientId(env, provider));
   } catch (err) {
     console.error('oauth exchange failed', provider, err instanceof Error ? err.name : 'unknown');
     return null;
@@ -169,8 +215,9 @@ export async function exchangeCode(env: Env, provider: Provider, code: string, v
 }
 
 /** Small plain page for failed sign-ins: no stack, no token contents. */
-export function errorPage(c: Context, status = 400, text = "Sign-in didn't finish. Go back and try again.", linkHref = '/sign-in', linkText = 'Back to sign in', code?: string): Response {
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Sign-in</title></head><body style="font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem"${code ? ` data-error="${code}"` : ''}><p>${text}</p><p><a href="${linkHref}">${linkText}</a></p></body></html>`;
+export function errorPage(c: Context, status = 400): Response {
+  const text = "Sign-in didn't finish. Go back and try again.";
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Sign-in</title></head><body style="font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem"><p>${text}</p><p><a href="/sign-in">Back to sign in</a></p></body></html>`;
   c.header('Content-Type', 'text/html; charset=utf-8');
   c.header('Cache-Control', 'no-store');
   return c.body(html, status as never);
@@ -178,11 +225,20 @@ export function errorPage(c: Context, status = 400, text = "Sign-in didn't finis
 
 // ---- identities ----------------------------------------------------------------------------
 
-/** Adds the identity for the user unless it already exists. Returns false when another user owns it. */
-export async function linkIdentity(env: Env, provider: Provider, subject: string, userId: string, email: string | null): Promise<boolean> {
-  await env.DB.prepare('insert or ignore into identities (provider, subject, user_id, email) values (?, ?, ?, ?)').bind(provider, subject, userId, email).run();
+export type LinkResult = 'ok' | 'in_use' | 'exists';
+
+/**
+ * Adds the identity for the user. 'in_use': another user owns it. 'exists': this user already has a
+ * different identity for the provider (one per provider). Same subject again is 'ok' (idempotent).
+ */
+export async function linkIdentity(env: Env, provider: Provider, subject: string, userId: string, email: string | null): Promise<LinkResult> {
   const owner = await env.DB.prepare('select user_id from identities where provider = ? and subject = ?').bind(provider, subject).first<{ user_id: string }>();
-  return owner?.user_id === userId;
+  if (owner) return owner.user_id === userId ? 'ok' : 'in_use';
+  const mine = await env.DB.prepare('select 1 as x from identities where provider = ? and user_id = ?').bind(provider, userId).first();
+  if (mine) return 'exists';
+  await env.DB.prepare('insert or ignore into identities (provider, subject, user_id, email) values (?, ?, ?, ?)').bind(provider, subject, userId, email).run();
+  const after = await env.DB.prepare('select user_id from identities where provider = ? and subject = ?').bind(provider, subject).first<{ user_id: string }>();
+  return after?.user_id === userId ? 'ok' : 'in_use';
 }
 
 async function sha256Hex(s: string): Promise<string> {
@@ -196,7 +252,7 @@ async function sha256Hex(s: string): Promise<string> {
  * after someone else started the flow) cannot link it. Returns the cookie token.
  */
 export async function createPending(env: Env, provider: Provider, subject: string, email: string): Promise<string> {
-  const token = b64url(crypto.getRandomValues(new Uint8Array(32)));
+  const token = randomToken();
   const now = Date.now();
   await env.DB.batch([
     env.DB.prepare('delete from pending_identities where expires_at <= ?').bind(now),
