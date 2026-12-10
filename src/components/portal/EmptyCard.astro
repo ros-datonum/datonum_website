@@ -1,0 +1,14 @@
+---
+// Portal-Empty card: icon tile, title, one line of text, and its actions (slot).
+import Ico from '../v2/Ico.astro';
+import type { IconName } from '../../lib/icons';
+interface Props { icon: IconName; title: string; text: string }
+const { icon, title, text } = Astro.props;
+---
+
+<section class="card empty">
+  <span class="tile"><Ico name={icon} size={24} stroke={1.5} /></span>
+  <h2>{title}</h2>
+  <p>{text}</p>
+  <div class="acts"><slot /></div>
+</section>

@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import type { AppEnv } from '../env';
 import { PRICES } from '../../src/config/pricing';
-import { parseWorkflowFiles, sanitizeWorkflow, workflowKey } from '../../src/lib/scanner/parse';
+import { keyHash, parseWorkflowFiles, sanitizeWorkflow, workflowKey } from '../../src/lib/scanner/parse';
 import { scanWorkflow, type ScanResult } from '../../src/lib/scanner/scan';
 import { formatPrice } from '../../src/lib/quoteView';
 import { fullReportEmail } from '../lib/emails';
@@ -17,10 +17,59 @@ const MAX_BODY = 8 * 1024 * 1024;
 const CURRENCIES = ['USD', 'EUR', 'GBP'] as const;
 type Currency = (typeof CURRENCIES)[number];
 
+/** Most workflows one account keeps. */
+export const MAX_WORKFLOWS = 200;
+
+type Prices = Record<Currency, number | null>;
+
+/** What the portal lists. `duplicateOf` is the id of an older row with the same content under another key (Ruling A). */
 export type WorkflowRow = {
-  id: string; key: string; name: string; source: string; fileName: string; nodes: number; aiNodes: number;
-  size: string | null; hotspots: number; scannedAt: number; createdAt: number;
+  id: string; name: string; source: string; fileName: string; nodes: number; aiNodes: number;
+  size: string | null; hotspots: number; price: Prices; scannedAt: number; duplicateOf: string | null;
 };
+
+type DbRow = {
+  id: string; key: string; name: string; source: string | null; fileName: string | null; nodes: number | null; aiNodes: number | null;
+  size: string | null; hotspots: number | null; scannedAt: number | null; createdAt: number;
+};
+const COLUMNS = 'id, key, name, source, file_name as fileName, nodes, ai_nodes as aiNodes, size, hotspots, scanned_at as scannedAt, created_at as createdAt';
+
+/** The size's price in every currency; custom size and no-AI workflows have none. */
+function pricesFor(size: string | null): Prices {
+  if (size === 'S' || size === 'M' || size === 'L') return { ...PRICES[size] };
+  return { USD: null, EUR: null, GBP: null };
+}
+
+/**
+ * For each row whose content hash matches an older row under a different key, the id of the oldest such row.
+ * The same key never reaches here twice (unique per user), so equal hash with another key means "same workflow, other source".
+ */
+function duplicates(rows: DbRow[]): Map<string, string> {
+  const byHash = new Map<string, DbRow[]>();
+  for (const r of rows) {
+    const h = keyHash(r.key);
+    byHash.set(h, [...(byHash.get(h) ?? []), r]);
+  }
+  const out = new Map<string, string>();
+  for (const group of byHash.values()) {
+    if (group.length < 2) continue;
+    const sorted = [...group].sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
+    for (const r of sorted.slice(1)) out.set(r.id, sorted[0]!.id);
+  }
+  return out;
+}
+
+function toRow(r: DbRow, dup: Map<string, string>): WorkflowRow {
+  return {
+    id: r.id, name: r.name, source: r.source ?? 'upload', fileName: r.fileName ?? r.name, nodes: r.nodes ?? 0, aiNodes: r.aiNodes ?? 0,
+    size: r.size, hotspots: r.hotspots ?? 0, price: pricesFor(r.size), scannedAt: r.scannedAt ?? r.createdAt, duplicateOf: dup.get(r.id) ?? null,
+  };
+}
+
+async function accountRows(db: D1Database, userId: string): Promise<DbRow[]> {
+  const { results } = await db.prepare(`select ${COLUMNS} from workflows where user_id = ?`).bind(userId).all<DbRow>();
+  return results;
+}
 
 /** The size's price in the visitor's currency; a currency without a price falls back to USD. */
 function priceText(size: 'S' | 'M' | 'L', currency: Currency): string {
@@ -64,8 +113,11 @@ workflows.post('/', requireUser(), async (c) => {
   }
 
   const user = c.get('user')!;
+  const have = new Set((await accountRows(c.env.DB, user.id)).map((r) => r.key));
+  const fresh = new Set(clean.map((w) => w.key).filter((k) => !have.has(k)));
+  if (have.size + fresh.size > MAX_WORKFLOWS) return fail(c, 409, 'too_many_workflows');
   const now = Date.now();
-  const saved: WorkflowRow[] = [];
+  const saved: DbRow[] = [];
   const replaced: string[] = [];
   for (const w of clean) {
     const existing = await c.env.DB.prepare('select id, created_at as createdAt from workflows where user_id = ? and key = ?')
@@ -74,7 +126,7 @@ workflows.post('/', requireUser(), async (c) => {
     const id = existing?.id ?? randomId();
     const key = r2Key(user.id, id);
     await c.env.FILES.put(key, JSON.stringify(w.wf), { httpMetadata: { contentType: 'application/json' } });
-    const row: WorkflowRow = {
+    const row: DbRow = {
       id, key: w.key, name: w.name, source: 'upload', fileName: w.fileName, nodes: w.wf.nodes.length, aiNodes: w.result.sizePoints,
       size: w.result.size, hotspots: w.result.hotspots.length, scannedAt: now, createdAt: existing?.createdAt ?? now,
     };
@@ -96,13 +148,13 @@ workflows.post('/', requireUser(), async (c) => {
   // Email 2: the full report, once per workflow row. The first saved workflow with hotspots that has not been emailed
   // yet gets it, then the row is stamped. A failed send leaves the row unstamped and never fails the save.
   for (const row of saved) {
-    if (row.hotspots < 1) continue;
+    if ((row.hotspots ?? 0) < 1) continue;
     const done = await c.env.DB.prepare('select report_emailed_at as at from workflows where id = ? and user_id = ?').bind(row.id, user.id).first<{ at: number | null }>();
     if (!done || done.at !== null) continue;
     try {
       const size = row.size as 'S' | 'M' | 'L' | 'custom';
       const mail = fullReportEmail({
-        fileName: row.fileName, hotspots: row.hotspots, size, price: size === 'custom' ? '' : priceText(size, currency),
+        fileName: row.fileName ?? row.name, hotspots: row.hotspots ?? 0, size, price: size === 'custom' ? '' : priceText(size, currency),
         reportUrl: `${c.env.SITE_URL}/account/report?id=${row.id}`, customUrl: `${c.env.SITE_URL}/custom`,
       });
       await mailerFor(c.env).send({ to: user.email, subject: mail.subject, html: mail.html, text: mail.text, tags: ['full-report'] });
@@ -112,5 +164,51 @@ workflows.post('/', requireUser(), async (c) => {
     }
     break;
   }
-  return json(c, { saved, replaced });
+  const dup = duplicates(await accountRows(c.env.DB, user.id));
+  return json(c, { saved: saved.map((r) => toRow(r, dup)), replaced });
+});
+
+/** GET /api/workflows: every workflow of the account, oldest first. */
+workflows.get('/', requireUser(), async (c) => {
+  const rows = await accountRows(c.env.DB, c.get('user')!.id);
+  const dup = duplicates(rows);
+  rows.sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
+  return json(c, rows.map((r) => toRow(r, dup)));
+});
+
+type Owned = { id: string; r2Key: string | null };
+const owned = (c: { env: AppEnv['Bindings'] }, userId: string, id: string) =>
+  c.env.DB.prepare('select id, r2_key as r2Key from workflows where id = ? and user_id = ?').bind(id, userId).first<Owned>();
+
+/** DELETE /api/workflows/:id: the row and its stored copy. Another account's id is a 404. */
+workflows.delete('/:id', requireUser(), async (c) => {
+  const user = c.get('user')!;
+  const row = await owned(c, user.id, c.req.param('id'));
+  if (!row) return fail(c, 404, 'not_found');
+  if (row.r2Key) await c.env.FILES.delete(row.r2Key);
+  await c.env.DB.prepare('delete from workflows where id = ? and user_id = ?').bind(row.id, user.id).run();
+  return c.body(null, 204);
+});
+
+/** POST /api/workflows/:id/rescan: scans the stored copy again with the current rules. Sends no email. */
+workflows.post('/:id/rescan', requireUser(), async (c) => {
+  const user = c.get('user')!;
+  const row = await owned(c, user.id, c.req.param('id'));
+  const obj = row?.r2Key ? await c.env.FILES.get(row.r2Key) : null;
+  if (!row || !obj) return fail(c, 404, 'not_found');
+  let result: ScanResult;
+  let nodes: number;
+  try {
+    const wf = sanitizeWorkflow((await obj.json()) as never);
+    result = scanWorkflow(wf);
+    nodes = wf.nodes.length;
+  } catch {
+    return fail(c, 404, 'not_found');
+  }
+  await c.env.DB.prepare('update workflows set nodes = ?, ai_nodes = ?, size = ?, hotspots = ?, result_json = ?, scanned_at = ? where id = ? and user_id = ?')
+    .bind(nodes, result.sizePoints, result.size, result.hotspots.length, JSON.stringify(result), Date.now(), row.id, user.id)
+    .run();
+  const rows = await accountRows(c.env.DB, user.id);
+  const mine = rows.find((r) => r.id === row.id)!;
+  return json(c, toRow(mine, duplicates(rows)));
 });

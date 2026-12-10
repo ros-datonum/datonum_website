@@ -53,6 +53,12 @@ export function keyId(key: string): string | null {
   return i > 0 ? key.slice(0, i) : null;
 }
 
+/** The content-hash part of a workflow key: the same for one workflow with and without an n8n id. */
+export function keyHash(key: string): string {
+  const i = key.lastIndexOf(':');
+  return i > 0 ? key.slice(i + 1) : key.slice(1);
+}
+
 export function parseWorkflowFiles(files: { name: string; text: string; bytes: number }[]): ParsedFile[] {
   return files.map((f): ParsedFile => {
     if (f.bytes > MAX_FILE_BYTES) return { name: f.name, ok: false, error: 'too-large' };

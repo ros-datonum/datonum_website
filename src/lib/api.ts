@@ -3,7 +3,7 @@ import { safeReturnPath } from './authView';
 
 export type SessionUser = { id: string; email: string; name: string | null; company: string | null };
 
-export type ApiErrorCode = 'bad_email' | 'too_many' | 'mail_failed' | 'wrong_code' | 'expired' | 'signed_out' | 'network' | 'server_error';
+export type ApiErrorCode = 'bad_email' | 'too_many' | 'mail_failed' | 'wrong_code' | 'expired' | 'signed_out' | 'too_many_workflows' | 'not_found' | 'network' | 'server_error';
 
 /** A failed API call. `network` covers an unreachable API (offline, or the static nginx-only preview that has no /api). */
 export class ApiError extends Error {
@@ -38,7 +38,7 @@ function post<T>(path: string, data?: unknown) {
   });
 }
 
-const KNOWN: ApiErrorCode[] = ['bad_email', 'too_many', 'mail_failed', 'wrong_code', 'expired', 'signed_out'];
+const KNOWN: ApiErrorCode[] = ['bad_email', 'too_many', 'mail_failed', 'wrong_code', 'expired', 'signed_out', 'too_many_workflows', 'not_found'];
 
 function fail(status: number, body: { error?: string; retryAfter?: number }): never {
   const code = KNOWN.find((k) => k === body.error) ?? 'server_error';
@@ -84,6 +84,29 @@ export async function requireSession(): Promise<SessionUser> {
   if (user) return user;
   location.replace(signInUrl(location.pathname + location.search));
   return new Promise<never>(() => {});
+}
+
+/** One row of the portal's Workflows page (GET /api/workflows). `price` is by currency; null when the size has no fixed price. */
+export type WorkflowRow = {
+  id: string; name: string; fileName: string; source: string; nodes: number; aiNodes: number; size: string | null; hotspots: number;
+  price: Record<'USD' | 'EUR' | 'GBP', number | null>; scannedAt: number; duplicateOf: string | null;
+};
+
+export async function listWorkflows(): Promise<WorkflowRow[]> {
+  const { status, body } = await call<WorkflowRow[] | { error?: string }>('/api/workflows', { headers: { accept: 'application/json' } });
+  if (status === 200 && Array.isArray(body)) return body;
+  return fail(status, (Array.isArray(body) ? {} : body) as { error?: string });
+}
+
+export async function deleteWorkflow(id: string): Promise<void> {
+  const { status, body } = await call<{ error?: string }>(`/api/workflows/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  if (status !== 204) fail(status, body);
+}
+
+export async function rescanWorkflow(id: string): Promise<WorkflowRow> {
+  const { status, body } = await post<WorkflowRow & { error?: string }>(`/api/workflows/${encodeURIComponent(id)}/rescan`);
+  if (status === 200) return body;
+  return fail(status, body);
 }
 
 export type SavedWorkflow = { id: string; key: string; name: string; fileName: string; hotspots: number; size: string | null };

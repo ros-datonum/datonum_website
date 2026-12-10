@@ -1,0 +1,18 @@
+---
+// Orders (board Portal-Empty: "No orders yet"). Ordering is off until FEATURES.orders is on.
+import Portal from '../../layouts/Portal.astro';
+import EmptyCard from '../../components/portal/EmptyCard.astro';
+import { EMPTY } from '../../lib/portalView';
+---
+
+<Portal title="Orders" active="orders">
+  <div class="head">
+    <div class="head-text">
+      <h1>Orders</h1>
+      <p>Follow each fix from payment to the saving on your invoice.</p>
+    </div>
+  </div>
+  <EmptyCard icon="bag" title={EMPTY.orders.title} text={EMPTY.orders.text}>
+    <a href="/account" class="btn btnq">{EMPTY.orders.action}</a>
+  </EmptyCard>
+</Portal>

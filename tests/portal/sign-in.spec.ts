@@ -57,12 +57,15 @@ for (const v of variants) {
       // The sixth digit submits by itself.
       await expect(page).toHaveURL(/\/account$/);
       await expect(page.getByText(email)).toBeVisible();
+      // No sideways scroll at this width.
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      // The portal has its own shell; the site header on the home page shows the account link.
+      await page.goto('/');
       if (v.viewport.width < 900) await page.getByRole('button', { name: 'Menu' }).click();
       await expect(page.locator('[data-auth-link]:visible')).toHaveText('Account');
       await expect(page.locator('[data-auth-link]:visible')).toHaveAttribute('href', '/account');
-      // No sideways scroll at this width.
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
+      await page.goto('/account');
       await page.getByRole('button', { name: 'Sign out' }).click();
       await expect(page).toHaveURL(/\/$/);
       await page.goto('/sign-in');

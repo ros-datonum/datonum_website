@@ -1,0 +1,56 @@
+---
+// Portal shell (board Portal): side navigation, the signed-in chip, theme and sign out. Every portal page is noindex.
+// The <portal-app> island (src/islands/Portal.ts) checks the session, fills the chip and counts, and runs the page.
+import '../styles/portal.css';
+import Base from './Base.astro';
+import Ico from '../components/v2/Ico.astro';
+import { navItems, type PageId } from '../lib/portalView';
+
+interface Props { title: string; active: PageId }
+const { title, active } = Astro.props;
+const items = navItems();
+---
+
+<Base title={`${title} · Datonum`} description="Your Datonum account." noindex>
+  <portal-app class="shell" data-page={active}>
+    <a class="skip" href="#main">Skip to content</a>
+    <aside class="side">
+      <div class="side-top">
+        <a href="/" class="brand" aria-label="Datonum home">
+          <img class="logo logo-on-light" src="/brand/logo/datonum-lockup.svg" alt="" width="152" height="28" />
+          <img class="logo logo-on-dark" src="/brand/logo/datonum-lockup-white.svg" alt="" width="152" height="28" />
+        </a>
+        <div class="tools-sm">
+          <theme-switch class="ts"></theme-switch>
+          <button type="button" class="nav icon-only" data-sign-out aria-label="Sign out"><Ico name="signOut" size={18} stroke={1.5} /></button>
+        </div>
+      </div>
+      <nav class="navlist" aria-label="Account">
+        {items.map((n) => (
+          <a href={n.href} class="nav" aria-current={n.id === active ? 'page' : undefined}>
+            <Ico name={n.icon} size={20} stroke={1.5} />{n.label}
+            {n.count && <span class="mono count" data-count hidden></span>}
+          </a>
+        ))}
+      </nav>
+      <div class="side-foot">
+        <div class="chip" data-chip hidden>
+          <span class="avatar" aria-hidden="true" data-avatar></span>
+          <span class="who"><span class="who-main" data-who></span><span class="who-sub" data-company></span></span>
+        </div>
+        <div class="tools">
+          <theme-switch class="ts"></theme-switch>
+          <button type="button" class="nav" data-sign-out><Ico name="signOut" size={18} stroke={1.5} />Sign out</button>
+        </div>
+      </div>
+    </aside>
+    <main class="main" id="main" tabindex="-1">
+      <div class="inner"><slot /></div>
+    </main>
+  </portal-app>
+</Base>
+
+<script>
+  import '../islands/ThemeSwitch';
+  import '../islands/Portal';
+</script>
