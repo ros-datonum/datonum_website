@@ -58,37 +58,78 @@ export type IssueResult =
   | { ok: false; reason: 'too_many'; retryAfter: number }
   | { ok: false; reason: 'mail_failed' };
 
+const DAY_MS = 86_400_000;
+const PER_ADDRESS_PER_DAY = 10;
+
+/** IPv4 unchanged; IPv6 (and IPv4-mapped) reduced so one household or provider /64 shares a limit. */
+export function networkId(ip: string): string {
+  const v = ip.trim().toLowerCase();
+  if (!v) return 'unknown';
+  if (!v.includes(':')) return v;
+  const mapped = /^(?:::ffff:|0:0:0:0:0:ffff:)(\d+\.\d+\.\d+\.\d+)$/.exec(v);
+  if (mapped) return mapped[1]!;
+  const [head, tail] = v.split('::') as [string, string | undefined];
+  const h = head ? head.split(':') : [];
+  const t = tail ? tail.split(':') : [];
+  const groups = tail === undefined ? h : [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill('0'), ...t];
+  const first4 = groups.slice(0, 4).map((g) => (parseInt(g || '0', 16) || 0).toString(16));
+  while (first4.length < 4) first4.push('0');
+  return `v6:${first4.join(':')}`;
+}
+
+/** One conditional insert: adds a rate event only when every limit for the key still has room. Atomic inside a D1 batch. */
+function reserve(env: Env, key: string, now: number, perHour: number, perDay: number | null) {
+  return env.DB.prepare(
+    `insert into rate_events (key, at) select ?1, ?2
+     where (select count(*) from rate_events where key = ?1 and at > ?3) < ?4
+       and (?6 is null or (select count(*) from rate_events where key = ?1 and at > ?5) < ?6)
+       and not exists (select 1 from rate_events where key = ?1 and at > ?7 and ?8 = 1)`,
+  ).bind(key, now, now - HOUR_MS, perHour, now - DAY_MS, perDay, now - RESEND_AFTER_S * 1000, perDay === null ? 0 : 1);
+}
+
+async function retryAfterFor(env: Env, addrKey: string, netKey: string, now: number): Promise<number> {
+  const rows = (
+    await env.DB.prepare('select key, at from rate_events where key in (?, ?) and at > ? order by at asc')
+      .bind(addrKey, netKey, now - DAY_MS)
+      .all<{ key: string; at: number }>()
+  ).results;
+  const addr = rows.filter((r) => r.key === addrKey);
+  const net = rows.filter((r) => r.key === netKey && r.at > now - HOUR_MS);
+  const candidates: number[] = [];
+  const last = addr.at(-1);
+  if (last && now - last.at < RESEND_AFTER_S * 1000) candidates.push(last.at + RESEND_AFTER_S * 1000 - now);
+  const addrHour = addr.filter((r) => r.at > now - HOUR_MS);
+  if (addrHour.length >= PER_ADDRESS_PER_HOUR) candidates.push(addrHour[0]!.at + HOUR_MS - now);
+  if (addr.length >= PER_ADDRESS_PER_DAY) candidates.push(addr[0]!.at + DAY_MS - now);
+  if (net.length >= PER_NETWORK_PER_HOUR) candidates.push(net[0]!.at + HOUR_MS - now);
+  // The caller waits for the slowest limit that applies.
+  return Math.max(1, Math.ceil(Math.max(0, ...candidates) / 1000));
+}
+
 /** Applies the rate limits, replaces older unused codes, stores the hash and emails the code. */
 export async function issueCode(env: Env, email: string, purpose: CodePurpose, ip: string): Promise<IssueResult> {
   const now = Date.now();
   const addrKey = await hmacHex(env.CODE_PEPPER, `email:${email}`);
-  const netKey = await hmacHex(env.CODE_PEPPER, ip || 'unknown');
-  const since = now - HOUR_MS;
+  const netKey = await hmacHex(env.CODE_PEPPER, networkId(ip));
 
-  const rows = (
-    await env.DB.prepare('select key, at from rate_events where key in (?, ?) and at > ? order by at asc')
-      .bind(addrKey, netKey, since)
-      .all<{ key: string; at: number }>()
-  ).results;
-  const addr = rows.filter((r) => r.key === addrKey);
-  const net = rows.filter((r) => r.key === netKey);
-
-  const last = addr.at(-1);
-  if (last && now - last.at < RESEND_AFTER_S * 1000) {
-    return { ok: false, reason: 'too_many', retryAfter: Math.ceil((RESEND_AFTER_S * 1000 - (now - last.at)) / 1000) };
-  }
-  if (addr.length >= PER_ADDRESS_PER_HOUR) {
-    return { ok: false, reason: 'too_many', retryAfter: Math.max(1, Math.ceil((addr[0]!.at + HOUR_MS - now) / 1000)) };
-  }
-  if (net.length >= PER_NETWORK_PER_HOUR) {
-    return { ok: false, reason: 'too_many', retryAfter: Math.max(1, Math.ceil((net[0]!.at + HOUR_MS - now) / 1000)) };
+  // Check-and-reserve in one batch (D1 runs a batch as one transaction), so parallel requests cannot all pass.
+  const [, addrRes, netRes] = await env.DB.batch([
+    env.DB.prepare('delete from rate_events where at <= ?').bind(now - DAY_MS),
+    reserve(env, addrKey, now, PER_ADDRESS_PER_HOUR, PER_ADDRESS_PER_DAY),
+    reserve(env, netKey, now, PER_NETWORK_PER_HOUR, null),
+  ]);
+  const addrOk = addrRes!.meta.changes === 1;
+  const netOk = netRes!.meta.changes === 1;
+  if (!addrOk || !netOk) {
+    // Give back the half that was reserved, then say how long to wait.
+    const refund = [addrOk ? addrRes! : null, netOk ? netRes! : null].filter((r) => r);
+    for (const r of refund) await env.DB.prepare('delete from rate_events where rowid = ?').bind(r!.meta.last_row_id).run();
+    return { ok: false, reason: 'too_many', retryAfter: await retryAfterFor(env, addrKey, netKey, now) };
   }
 
   const code = generateCode();
   const id = randomId();
   await env.DB.batch([
-    env.DB.prepare('delete from rate_events where at <= ?').bind(since),
-    env.DB.prepare('insert into rate_events (key, at) values (?, ?), (?, ?)').bind(addrKey, now, netKey, now),
     env.DB.prepare('update email_codes set used_at = ? where email = ? and purpose = ? and used_at is null').bind(now, email, purpose),
     env.DB.prepare(
       'insert into email_codes (id, email, purpose, code_hash, expires_at, attempts, created_at) values (?, ?, ?, ?, ?, 0, ?)',

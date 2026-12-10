@@ -1,7 +1,7 @@
 import { env, SELF } from 'cloudflare:test';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { testMailer } from '../../worker/lib/mailer';
-import { normalizeEmail } from '../../worker/lib/codes';
+import { issueCode, networkId, normalizeEmail } from '../../worker/lib/codes';
 
 const ORIGIN = 'https://datonum.com';
 const CHROME_MAC =
@@ -104,6 +104,13 @@ describe('POST /api/auth/code', () => {
     expect(testMailer.sent).toHaveLength(0);
   });
 
+  it("the public route refuses purpose 'change-email' with bad_purpose and sends nothing", async () => {
+    const res = await post('/api/auth/code', { email: fresh(), purpose: 'change-email' }, { ip: freshIp() });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'bad_purpose' });
+    expect(testMailer.sent).toHaveLength(0);
+  });
+
   it('400 for an unknown purpose or a non-JSON body', async () => {
     expect((await post('/api/auth/code', { email: fresh(), purpose: 'x' })).status).toBe(400);
     const res = await SELF.fetch(ORIGIN + '/api/auth/code', { method: 'POST', headers: { Origin: ORIGIN }, body: 'nope' });
@@ -147,8 +154,10 @@ describe('POST /api/auth/code', () => {
     await env.DB.prepare('update rate_events set at = at - 3600000').run();
     const res = await post('/api/auth/code', { email, purpose: 'sign-in' }, { ip: freshIp() });
     expect(res.status).toBe(202);
+    await env.DB.prepare('update rate_events set at = at - 90000000').run();
+    await post('/api/auth/code', { email: fresh(), purpose: 'sign-in' }, { ip: freshIp() });
     const left = await env.DB.prepare('select count(*) as c from rate_events').first<{ c: number }>();
-    expect(left!.c).toBeLessThanOrEqual(2);
+    expect(left!.c).toBe(2);
   });
 
   it('the 21st request in an hour from one IP is 429, and the IP is stored only hashed', async () => {
@@ -163,6 +172,70 @@ describe('POST /api/auth/code', () => {
     const keys = (await env.DB.prepare('select key from rate_events').all<{ key: string }>()).results.map((r) => r.key);
     expect(keys.some((k) => k.includes(ip))).toBe(false);
     expect(keys).toContain(await hmacHex('test-pepper', ip));
+  });
+
+  it('a burst of 10 parallel requests for one address gets exactly one 202 and one email', async () => {
+    const email = fresh();
+    const res = await Promise.all(Array.from({ length: 10 }, () => post('/api/auth/code', { email, purpose: 'sign-in' }, { ip: freshIp() })));
+    expect(res.filter((r) => r.status === 202)).toHaveLength(1);
+    expect(res.filter((r) => r.status === 429)).toHaveLength(9);
+    expect(testMailer.sent).toHaveLength(1);
+  });
+
+  it('a burst of 30 parallel requests from one IP gets exactly 20 through', async () => {
+    const ip = '198.51.100.40';
+    const res = await Promise.all(Array.from({ length: 30 }, () => post('/api/auth/code', { email: fresh(), purpose: 'sign-in' }, { ip })));
+    expect(res.filter((r) => r.status === 202)).toHaveLength(20);
+    expect(res.filter((r) => r.status === 429)).toHaveLength(10);
+    expect(testMailer.sent).toHaveLength(20);
+  });
+
+  it('a request refused by one limit does not use up a slot of the other', async () => {
+    const email = fresh();
+    await post('/api/auth/code', { email, purpose: 'sign-in' }, { ip: '198.51.100.50' });
+    const before = await env.DB.prepare('select count(*) as c from rate_events').first<{ c: number }>();
+    const res = await post('/api/auth/code', { email, purpose: 'sign-in' }, { ip: '198.51.100.50' });
+    expect(res.status).toBe(429);
+    const after = await env.DB.prepare('select count(*) as c from rate_events').first<{ c: number }>();
+    expect(after!.c).toBe(before!.c);
+  });
+
+  it('the 11th code for one address within 24 h is 429 with a long retryAfter', async () => {
+    const email = fresh();
+    const key = await hmacHex('test-pepper', `email:${email}`);
+    const now = Date.now();
+    for (let i = 0; i < 10; i++) {
+      // spread over hours 2..11 so the hourly limit is not what refuses it
+      await env.DB.prepare('insert into rate_events (key, at) values (?, ?)').bind(key, now - (2 + i) * 3_600_000).run();
+    }
+    const res = await post('/api/auth/code', { email, purpose: 'sign-in' }, { ip: freshIp() });
+    expect(res.status).toBe(429);
+    const body = (await res.json()) as { error: string; retryAfter: number };
+    expect(body.error).toBe('too_many');
+    expect(body.retryAfter).toBeGreaterThan(3600);
+    expect(testMailer.sent).toHaveLength(0);
+  });
+
+  it('IPv6 addresses share one limit per /64', async () => {
+    for (let i = 0; i < 20; i++) {
+      const ok = await post('/api/auth/code', { email: fresh(), purpose: 'sign-in' }, { ip: `2001:db8:1:2:${i + 1}::${i + 7}` });
+      expect(ok.status).toBe(202);
+    }
+    const same = await post('/api/auth/code', { email: fresh(), purpose: 'sign-in' }, { ip: '2001:db8:1:2:ffff:eeee:dddd:cccc' });
+    expect(same.status).toBe(429);
+    const other = await post('/api/auth/code', { email: fresh(), purpose: 'sign-in' }, { ip: '2001:db8:1:3::1' });
+    expect(other.status).toBe(202);
+    const keys = (await env.DB.prepare('select key from rate_events').all<{ key: string }>()).results.map((r) => r.key);
+    expect(keys).toContain(await hmacHex('test-pepper', 'v6:2001:db8:1:2'));
+  });
+
+  it('networkId: IPv4 unchanged, IPv6 reduced to /64, mapped IPv4 unwrapped', () => {
+    expect(networkId('203.0.113.9')).toBe('203.0.113.9');
+    expect(networkId('2001:DB8:0:0:1:2:3:4')).toBe('v6:2001:db8:0:0');
+    expect(networkId('2001:db8::1')).toBe('v6:2001:db8:0:0');
+    expect(networkId('::1')).toBe('v6:0:0:0:0');
+    expect(networkId('::ffff:203.0.113.9')).toBe('203.0.113.9');
+    expect(networkId('')).toBe('unknown');
   });
 
   it('a new code invalidates older unused ones', async () => {
@@ -292,6 +365,30 @@ describe('POST /api/auth/verify', () => {
     expect(users!.c).toBe(0);
   });
 
+  it('5 parallel verifies with the right code give exactly one 200 and one session', async () => {
+    const email = fresh();
+    await post('/api/auth/code', { email, purpose: 'sign-in' }, { ip: freshIp() });
+    const code = lastCode();
+    const res = await Promise.all(Array.from({ length: 5 }, () => post('/api/auth/verify', { email, code }, { ip: freshIp() })));
+    expect(res.filter((r) => r.status === 200)).toHaveLength(1);
+    expect(res.filter((r) => r.status === 400)).toHaveLength(4);
+    const c = await env.DB.prepare('select count(*) as c from sessions').first<{ c: number }>();
+    expect(c!.c).toBe(1);
+  });
+
+  it('20 parallel wrong guesses cap attempts at 5', async () => {
+    const email = fresh();
+    await post('/api/auth/code', { email, purpose: 'sign-in' }, { ip: freshIp() });
+    const code = lastCode();
+    const wrong = code === '000000' ? '111111' : '000000';
+    const res = await Promise.all(Array.from({ length: 20 }, () => post('/api/auth/verify', { email, code: wrong }, { ip: freshIp() })));
+    expect(res.every((r) => r.status === 400)).toBe(true);
+    const row = await env.DB.prepare('select attempts from email_codes where email = ?').bind(email).first<{ attempts: number }>();
+    expect(row!.attempts).toBe(5);
+    const after = await post('/api/auth/verify', { email, code }, { ip: freshIp() });
+    expect(after.status).toBe(400);
+  });
+
   it('an unknown address or malformed code is wrong_code', async () => {
     const res = await post('/api/auth/verify', { email: fresh(), code: '123456' }, { ip: freshIp() });
     expect(await res.json()).toEqual({ error: 'wrong_code' });
@@ -309,7 +406,7 @@ describe('POST /api/auth/verify', () => {
 
   it('a change-email code cannot sign anyone in', async () => {
     const email = fresh();
-    await post('/api/auth/code', { email, purpose: 'change-email' }, { ip: freshIp() });
+    await issueCode(env as never, email, 'change-email', freshIp());
     const res = await post('/api/auth/verify', { email, code: lastCode() }, { ip: freshIp() });
     expect(await res.json()).toEqual({ error: 'wrong_code' });
   });

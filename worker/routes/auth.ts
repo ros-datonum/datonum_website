@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import type { AppEnv } from '../env';
-import { PURPOSES, type CodePurpose, issueCode, normalizeEmail, verifyCode } from '../lib/codes';
+import { issueCode, normalizeEmail, verifyCode } from '../lib/codes';
 import { fail, json } from '../lib/http';
 import { randomId } from '../lib/ids';
 import { clearCookie, createSession, destroySession, requireUser } from '../lib/session';
@@ -16,9 +16,10 @@ auth.post('/code', async (c) => {
   const b = await body(c);
   const email = normalizeEmail(b.email);
   if (!email) return fail(c, 400, 'bad_email');
-  if (typeof b.purpose !== 'string' || !PURPOSES.includes(b.purpose as CodePurpose)) return fail(c, 400, 'bad_purpose');
+  // Only sign-in is public; change-email codes are issued by the signed-in account route (Task 9).
+  if (b.purpose !== 'sign-in') return fail(c, 400, 'bad_purpose');
   const ip = c.req.header('cf-connecting-ip') ?? '';
-  const res = await issueCode(c.env, email, b.purpose as CodePurpose, ip);
+  const res = await issueCode(c.env, email, 'sign-in', ip);
   if (res.ok) return json(c, { resendAfter: res.resendAfter }, 202);
   if (res.reason === 'too_many') {
     c.header('Retry-After', String(res.retryAfter));
