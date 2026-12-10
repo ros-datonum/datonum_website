@@ -22,8 +22,8 @@ const RESCAN_FAILED = 'We couldn’t scan this workflow again just now. Try agai
 const BAD_RUNS = 'Enter a whole number of runs, from 1 to 10,000,000.';
 const BAD_MODEL = 'We don’t have a list price for that model. Pick one from the list.';
 const NO_FIGURE = 'No dollar figure for this one yet.';
-const NO_SAVING = 'At this run count the fixes save nothing, so there is no payback to show.';
-const NO_ESTIMATE = 'We couldn’t price this workflow from its model and run count. Try another agent model.';
+const NO_SAVING = 'At this run count the fixes save nothing, so there is no payback.';
+const NO_FIGURE_YET = 'We have no dollar figure for these hotspots yet.';
 
 type Draft = { runs: string; model: string; error: { field: 'runs' | 'model'; text: string } | null };
 
@@ -37,7 +37,7 @@ class ReportView extends HTMLElement {
   private $<T extends HTMLElement>(sel: string): T | null {
     return document.querySelector<T>(sel);
   }
-  private get id(): string {
+  private get workflowId(): string {
     return new URLSearchParams(location.search).get('id') ?? '';
   }
 
@@ -58,12 +58,12 @@ class ReportView extends HTMLElement {
   }
 
   private async load(): Promise<void> {
-    if (!this.id) {
+    if (!this.workflowId) {
       this.state = 'missing';
       return this.render();
     }
     try {
-      this.detail = await getWorkflow(this.id);
+      this.detail = await getWorkflow(this.workflowId);
       this.state = 'ready';
       this.draft = null;
     } catch (err) {
@@ -211,7 +211,7 @@ class ReportView extends HTMLElement {
       ? `<section class="card totals" data-testid="dollar-totals" aria-label="Totals"><p class="num-h">These ${dr.priced} ${dr.priced === 1 ? 'hotspot' : 'hotspots'}, per month</p>
         <div class="tot-nums"><span class="mono tot-now">${esc(usd(dr.totalNow))}</span>${iconSvg('arrow', 18, 1.8)}<span class="mono tot-after">${esc(usd(dr.totalAfter))}</span></div>
         ${sentence ? `<p class="tot-pay" data-testid="payback">${esc(sentence)}</p>` : ''}</section>`
-      : `<section class="card totals"><p class="tot-pay" data-testid="no-estimate">${esc(est.nodes.some((n) => n.nowPerMonth !== undefined) ? NO_SAVING : NO_ESTIMATE)}</p></section>`;
+      : `<section class="card totals"><p class="tot-pay" data-testid="${dr.estimated > 0 ? 'no-saving' : 'no-figure'}">${esc(dr.estimated > 0 ? NO_SAVING : NO_FIGURE_YET)}</p></section>`;
     const caveat = `<section class="card caveat" data-testid="estimate-caveat">${iconSvg('alert', 20, 1.5)}<p>${esc(ESTIMATE_CAVEAT)}</p></section>`;
     return { main: `<div class="cards dcards">${cards}</div>`, totals, caveat };
   }

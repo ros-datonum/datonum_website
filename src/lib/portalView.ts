@@ -131,7 +131,8 @@ export const workflowsSub = (features: { orders: boolean; n8n: boolean } = FEATU
 /* ---------- report in dollars (board Portal-Report-Dollars) ---------- */
 
 export interface DollarRow { title: string; found: string; change: string; now: number | null; after: number | null }
-export interface Dollars { rows: DollarRow[]; totalNow: number; totalAfter: number; saved: number; priced: number }
+/** `priced`: hotspots with a dollar figure. `estimated`: hotspots the estimate could price at all (a fix that saves nothing still counts). */
+export interface Dollars { rows: DollarRow[]; totalNow: number; totalAfter: number; saved: number; priced: number; estimated: number }
 
 /**
  * One row per hotspot, in card order. A node's monthly cost is shared between its hotspots in proportion to what each fix
@@ -143,6 +144,7 @@ export function dollarRows(entry: Entry, estimate: Estimate): Dollars {
   const hs = entry.result.hotspots;
   const figures = new Map<number, { now: number; after: number }>();
   const used = new Set<number>();
+  let estimated = 0;
   for (const n of estimate.nodes) {
     if (n.nowPerMonth === undefined || n.afterPerMonth === undefined || !n.hotspots) continue;
     const mine = n.hotspots.map((h) => {
@@ -151,6 +153,7 @@ export function dollarRows(entry: Entry, estimate: Estimate): Dollars {
       return { i, save: h.savePerMonth };
     }).filter((h) => h.i >= 0);
     const sum = mine.reduce((a, h) => a + h.save, 0);
+    estimated += n.hotspots.filter((h) => !h.needs).length;
     if (sum <= 0) continue;
     for (const h of mine) {
       if (h.save <= 0) continue;
@@ -164,10 +167,10 @@ export function dollarRows(entry: Entry, estimate: Estimate): Dollars {
   });
   const totalNow = rows.reduce((a, r) => a + (r.now ?? 0), 0);
   const totalAfter = rows.reduce((a, r) => a + (r.after ?? 0), 0);
-  return { rows, totalNow, totalAfter, saved: totalNow - totalAfter, priced: figures.size };
+  return { rows, totalNow, totalAfter, saved: totalNow - totalAfter, priced: figures.size, estimated };
 }
 
-/** "about 4 weeks" up to 12 weeks, else "about 19 months"; null when nothing is saved. */
+/** "about 4 weeks" up to 12 weeks, else "about 19 months"; null when nothing is saved or the payback is longer than 24 months (Ruling Z). */
 export function paybackText(price: number, savedPerMonth: number): string | null {
   if (!(savedPerMonth > 0) || !(price > 0)) return null;
   const weeks = ((price / savedPerMonth) * 52) / 12;
@@ -175,7 +178,9 @@ export function paybackText(price: number, savedPerMonth: number): string | null
     const n = Math.max(1, Math.round(weeks));
     return `about ${n} ${plural(n, 'week', 'weeks')}`;
   }
-  const n = Math.max(1, Math.round((weeks * 12) / 52));
+  const months = (weeks * 12) / 52;
+  if (months > 24) return null;
+  const n = Math.max(1, Math.round(months));
   return `about ${n} ${plural(n, 'month', 'months')}`;
 }
 

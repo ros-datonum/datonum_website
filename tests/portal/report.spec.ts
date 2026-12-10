@@ -116,7 +116,7 @@ test('numbers in dollars: runs and model are saved, the dollar view and payback 
 test('a small volume pays back in months, a volume with no saving omits the sentence', async ({ page }) => {
   await signedIn(page);
   await open(page, await seed(page, 'demo-1-before.json'));
-  await page.getByLabel('Runs per month').fill('3000');
+  await page.getByLabel('Runs per month').fill('6000');
   await page.getByRole('button', { name: 'Show dollars' }).click();
   await expect(page.getByTestId('payback')).toHaveText(/pay back in about \d+ months at this volume\.$/);
 
@@ -124,9 +124,34 @@ test('a small volume pays back in months, a volume with no saving omits the sent
   await open(page, s);
   await page.getByLabel('Runs per month').fill('100');
   await page.getByRole('button', { name: 'Show dollars' }).click();
-  await expect(page.getByTestId('no-estimate')).toBeVisible();
+  await expect(page.getByTestId('no-saving')).toHaveText('At this run count the fixes save nothing, so there is no payback.');
+  await expect(page.getByTestId('no-figure')).toHaveCount(0);
   await expect(page.getByTestId('payback')).toHaveCount(0);
   await expect(page.getByText(/pay back in/)).toHaveCount(0);
+});
+
+test('a payback longer than 24 months is left out', async ({ page }) => {
+  await signedIn(page);
+  await open(page, await seed(page, 'demo-1-before.json'));
+  await page.getByLabel('Runs per month').fill('50');
+  await page.getByRole('button', { name: 'Show dollars' }).click();
+  await expect(page.getByTestId('dollar-totals')).toBeVisible();
+  await expect(page.getByTestId('payback')).toHaveCount(0);
+});
+
+test('hotspots with no price for the model say there is no dollar figure yet, not that the fix saves nothing', async ({ page }) => {
+  await signedIn(page);
+  const origin = new URL(page.url()).origin;
+  const text = (await readFile('tests/fixtures/gemini-classifier.json', 'utf8')).replace('models/gemini-2.5-pro', 'mistral-large-2999');
+  const res = await page.request.post('/api/workflows', { headers: { Origin: origin }, data: { items: [{ fileName: 'unpriced.json', workflow: JSON.parse(text) }], source: 'upload' } });
+  const id = ((await res.json()) as { saved: { id: string }[] }).saved[0]!.id;
+  await open(page, id);
+  await expect(page.getByTestId('hotspot-card').first()).toBeVisible();
+  await page.getByLabel('Runs per month').fill('5000');
+  await page.getByRole('button', { name: 'Show dollars' }).click();
+  await expect(page.getByTestId('no-figure')).toHaveText('We have no dollar figure for these hotspots yet.');
+  await expect(page.getByTestId('no-saving')).toHaveCount(0);
+  await expect(page.getByTestId('payback')).toHaveCount(0);
 });
 
 test('bad inputs are named and nothing is saved', async ({ page }) => {

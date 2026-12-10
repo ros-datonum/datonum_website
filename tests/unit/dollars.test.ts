@@ -19,6 +19,12 @@ describe('paybackText', () => {
     expect(paybackText(690, 37)).toBe('about 19 months');
     expect(paybackText(690, 230)).toBe('about 3 months');
   });
+  test('longer than 24 months is omitted (Ruling Z)', () => {
+    expect(paybackText(690, 690 / 24)).toBe('about 24 months');
+    expect(paybackText(690, 28)).toBeNull(); // 24.6 months
+    expect(paybackSentence(690, 28)).toBeNull();
+    expect(paybackText(690, 5)).toBeNull();
+  });
   test('null without a saving', () => {
     expect(paybackText(690, 0)).toBeNull();
     expect(paybackText(690, -5)).toBeNull();
@@ -44,6 +50,15 @@ describe('dollarRows', () => {
     expect(d.saved).toBeCloseTo(d.totalNow - d.totalAfter, 5);
     expect(d.totalNow).toBeCloseTo(est.nodes.reduce((a, n) => a + (n.nowPerMonth ?? 0), 0), 1);
     for (const r of d.rows) expect(r.change).not.toBe('');
+  });
+
+  test('estimated counts hotspots the estimate could price, even when they save nothing; unpriced ones do not (Ruling AA)', () => {
+    expect(dollarRows(e, est).estimated).toBeGreaterThan(0);
+    const unpriced = dollarRows(e, { ...est, nodes: est.nodes.map((n) => ({ node: n.node, missing: 'model price' })) });
+    expect(unpriced).toMatchObject({ priced: 0, estimated: 0 });
+    const noSaving = dollarRows(e, { ...est, nodes: est.nodes.map((n) => ({ ...n, hotspots: n.hotspots?.map((h) => ({ ...h, savePerMonth: 0 })) })) });
+    expect(noSaving.priced).toBe(0);
+    expect(noSaving.estimated).toBeGreaterThan(0);
   });
 
   test('a hotspot with no dollar figure has null now and after', () => {

@@ -182,7 +182,7 @@ class PortalApp extends HTMLElement {
     } else if (t.hasAttribute('data-retry')) {
       this.loaded = 'loading';
       void this.load();
-    } else if (t.dataset.remove) void this.remove(t.dataset.remove);
+    } else if (t.dataset.remove) void this.removeWorkflow(t.dataset.remove);
   }
 
   private onChange(e: Event): void {
@@ -193,7 +193,7 @@ class PortalApp extends HTMLElement {
     this.renderList();
   }
 
-  private async remove(id: string): Promise<void> {
+  private async removeWorkflow(id: string): Promise<void> {
     try {
       await deleteWorkflow(id);
     } catch (err) {
