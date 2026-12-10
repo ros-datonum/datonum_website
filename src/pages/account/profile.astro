@@ -1,0 +1,23 @@
+---
+// Profile (board Portal, "Profile"). The <profile-view> island loads GET /api/me and GET /api/me/sessions and renders into [data-prof].
+import Portal from '../../layouts/Portal.astro';
+import '../../styles/profile.css';
+import { COPY } from '../../lib/profileView';
+---
+
+<Portal title="Profile" active="profile">
+  <div class="head">
+    <div class="head-text">
+      <h1>{COPY.title}</h1>
+      <p>{COPY.sub}</p>
+    </div>
+  </div>
+  <profile-view class="prof">
+    <p class="note" data-status role="status" aria-live="polite" hidden></p>
+    <div data-prof tabindex="-1"><p class="loading">Loading your profile.</p></div>
+  </profile-view>
+</Portal>
+
+<script>
+  import '../../islands/Profile';
+</script>

@@ -63,6 +63,30 @@ You didn’t ask for a code? Ignore this email. Nobody can sign in without it.
   return { subject: `Your Datonum sign-in code: ${shown}`, preheader, html, text };
 }
 
+export function changeEmailCodeEmail(code: string): Email {
+  const shown = spaced(code);
+  const preheader = 'It works for 10 minutes.';
+  const html = layout(preheader, [
+    p('Your code is:'),
+    {
+      html: `<p style="margin:0 0 16px;font-family:'DM Mono',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:32px;line-height:40px;letter-spacing:2px;font-weight:600;color:${NAVY};">${esc(shown)}</p>`,
+    },
+    p('Type it on the Profile page where you asked to use this address. It works for 10 minutes and only once.'),
+    small('You didn’t ask for this? Ignore this email. Nothing changes.'),
+  ]);
+  const text = `Datonum
+
+Your code is:
+
+${shown}
+
+Type it on the Profile page where you asked to use this address. It works for 10 minutes and only once.
+
+You didn’t ask for this? Ignore this email. Nothing changes.
+`;
+  return { subject: `Confirm your new Datonum email: ${shown}`, preheader, html, text };
+}
+
 export function fullReportEmail(o: {
   fileName: string;
   hotspots: number;

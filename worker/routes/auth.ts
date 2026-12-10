@@ -115,7 +115,7 @@ auth.get('/:provider/callback', async (c) => {
   // Linking: the signed-in user proves they control this provider account.
   if (st.l) {
     const r = await linkIdentity(c.env, provider, claims.subject, session!.id, claims.email);
-    if (r !== 'ok') return c.redirect(`/account?error=${r === 'in_use' ? 'identity_in_use' : 'identity_exists'}`, 302);
+    if (r !== 'ok') return c.redirect(`/account/profile?error=${r === 'in_use' ? 'identity_in_use' : 'identity_exists'}`, 302);
     return c.redirect(st.r, 302);
   }
 

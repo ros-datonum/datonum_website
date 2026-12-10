@@ -1,0 +1,35 @@
+import type { Env } from '../env';
+
+/** Deletes every R2 object under a prefix, one listing page at a time. */
+async function deletePrefix(env: Env, prefix: string): Promise<void> {
+  let cursor: string | undefined;
+  do {
+    const page = await env.FILES.list({ prefix, cursor });
+    if (page.objects.length) await env.FILES.delete(page.objects.map((o) => o.key));
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+}
+
+/**
+ * Removes an account and everything stored for it: the R2 prefix `u/{userId}/`, then in one D1 batch the sessions,
+ * identities, workflows, pending provider links and unused codes for its email, and the user row. Used by
+ * DELETE /api/me and by the dormant-account job. If R2 fails the error propagates and D1 is left untouched,
+ * so the call can simply be repeated. Hashed rate-limit events carry no personal data and expire on their own.
+ */
+export async function deleteAccount(env: Env, userId: string): Promise<boolean> {
+  const user = await env.DB.prepare('select email from users where id = ?').bind(userId).first<{ email: string }>();
+  if (!user) return false;
+  const prefix = `u/${userId}/`;
+  await deletePrefix(env, prefix);
+  await env.DB.batch([
+    env.DB.prepare('delete from sessions where user_id = ?').bind(userId),
+    env.DB.prepare('delete from identities where user_id = ?').bind(userId),
+    env.DB.prepare('delete from workflows where user_id = ?').bind(userId),
+    env.DB.prepare('delete from pending_identities where email = ?').bind(user.email),
+    env.DB.prepare('delete from email_codes where email = ?').bind(user.email),
+    env.DB.prepare('delete from users where id = ?').bind(userId),
+  ]);
+  // A save that was running while we deleted may have written one more object: sweep once more.
+  await deletePrefix(env, prefix);
+  return true;
+}

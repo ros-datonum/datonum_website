@@ -1,8 +1,10 @@
 import { Hono } from 'hono';
 import type { AppEnv } from '../env';
-import { fail } from '../lib/http';
+import { deleteAccount } from '../lib/accounts';
+import { hmacHex, issueCode, normalizeEmail, verifyCode } from '../lib/codes';
+import { fail, json } from '../lib/http';
 import { isProvider } from '../lib/oauth';
-import { requireUser } from '../lib/session';
+import { clearCookie, readToken, requireUser, sha256Hex } from '../lib/session';
 
 export const me = new Hono<AppEnv>();
 
@@ -12,5 +14,145 @@ me.delete('/identities/:provider', requireUser(), async (c) => {
   if (!isProvider(provider)) return fail(c, 404, 'not_found');
   const res = await c.env.DB.prepare('delete from identities where user_id = ? and provider = ?').bind(c.get('user')!.id, provider).run();
   if (res.meta.changes < 1) return fail(c, 404, 'not_linked');
+  return c.body(null, 204);
+});
+
+const NAME_MAX = 200;
+
+async function body(c: { req: { json(): Promise<unknown> } }): Promise<Record<string, unknown>> {
+  const b = await c.req.json().catch(() => null);
+  return b && typeof b === 'object' ? (b as Record<string, unknown>) : {};
+}
+
+/** Trimmed text without control or bidi characters; empty becomes null. */
+function cleanText(v: string): string | null {
+  const t = v.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim();
+  return t || null;
+}
+
+type ProfileRow = { id: string; email: string; name: string | null; company: string | null; product_updates: number; measurement_emails: number };
+
+async function profileOf(c: { env: AppEnv['Bindings'] }, userId: string) {
+  const u = await c.env.DB.prepare('select id, email, name, company, product_updates, measurement_emails from users where id = ?').bind(userId).first<ProfileRow>();
+  if (!u) return null;
+  const ids = (await c.env.DB.prepare('select provider, email from identities where user_id = ? order by provider').bind(userId).all<{ provider: string; email: string | null }>()).results;
+  return {
+    id: u.id, email: u.email, name: u.name, company: u.company,
+    productUpdates: u.product_updates === 1, measurementEmails: u.measurement_emails === 1,
+    identities: ids.map((i) => ({ provider: i.provider, email: i.email })),
+  };
+}
+
+me.get('/', requireUser(), async (c) => {
+  const p = await profileOf(c, c.get('user')!.id);
+  if (!p) return fail(c, 401, 'signed_out');
+  c.header('Cache-Control', 'no-store');
+  return json(c, p);
+});
+
+// Only name, company and the two email switches can change here. The address changes through /email.
+me.patch('/', requireUser(), async (c) => {
+  const b = await body(c);
+  const sets: string[] = [];
+  const vals: (string | number | null)[] = [];
+  for (const k of ['name', 'company'] as const) {
+    if (!(k in b)) continue;
+    if (typeof b[k] !== 'string' && b[k] !== null) return fail(c, 400, 'bad_request');
+    const v = b[k] === null ? null : cleanText(b[k] as string);
+    if (typeof b[k] === 'string' && (b[k] as string).length > NAME_MAX) return fail(c, 400, 'bad_request');
+    sets.push(`${k} = ?`);
+    vals.push(v);
+  }
+  for (const [k, col] of [['productUpdates', 'product_updates'], ['measurementEmails', 'measurement_emails']] as const) {
+    if (!(k in b)) continue;
+    if (typeof b[k] !== 'boolean') return fail(c, 400, 'bad_request');
+    sets.push(`${col} = ?`);
+    vals.push(b[k] ? 1 : 0);
+  }
+  const id = c.get('user')!.id;
+  if (sets.length) await c.env.DB.prepare(`update users set ${sets.join(', ')} where id = ?`).bind(...vals, id).run();
+  const p = await profileOf(c, id);
+  if (!p) return fail(c, 401, 'signed_out');
+  c.header('Cache-Control', 'no-store');
+  return json(c, p);
+});
+
+// ---- Email change: a code goes to the new address; the old one works until it is confirmed ------------------------
+
+me.post('/email', requireUser(), async (c) => {
+  const b = await body(c);
+  const next = normalizeEmail(b.newEmail);
+  if (!next) return fail(c, 400, 'bad_email');
+  const user = c.get('user')!;
+  if (next === user.email) return fail(c, 400, 'same_email');
+  const taken = await c.env.DB.prepare('select id from users where email = ? and id <> ?').bind(next, user.id).first();
+  if (taken) return fail(c, 409, 'email_in_use');
+  const res = await issueCode(c.env, next, 'change-email', c.req.header('cf-connecting-ip') ?? '');
+  if (res.ok) return json(c, { resendAfter: res.resendAfter }, 202);
+  if (res.reason === 'too_many') {
+    c.header('Retry-After', String(res.retryAfter));
+    return json(c, { error: 'too_many', retryAfter: res.retryAfter }, 429);
+  }
+  return fail(c, 502, 'mail_failed');
+});
+
+me.post('/email/verify', requireUser(), async (c) => {
+  const b = await body(c);
+  const next = normalizeEmail(b.newEmail);
+  if (!next || typeof b.code !== 'string') return fail(c, 400, 'wrong_code');
+  const user = c.get('user')!;
+  const taken = await c.env.DB.prepare('select id from users where email = ? and id <> ?').bind(next, user.id).first();
+  if (taken) return fail(c, 409, 'email_in_use');
+  const result = await verifyCode(c.env, next, 'change-email', b.code);
+  if (result !== 'ok') return fail(c, 400, result);
+  try {
+    await c.env.DB.prepare('update users set email = ? where id = ?').bind(next, user.id).run();
+  } catch {
+    // The unique index decided a race: someone else took the address after the check above.
+    return fail(c, 409, 'email_in_use');
+  }
+  return json(c, { email: next });
+});
+
+// ---- Sessions ---------------------------------------------------------------------------------------------------
+
+me.get('/sessions', requireUser(), async (c) => {
+  const now = Date.now();
+  const token = readToken(c.req.raw);
+  const mine = token ? await sha256Hex(token) : '';
+  const rows = (
+    await c.env.DB.prepare(
+      'select id_hash, device, place, coalesce(last_seen, created_at) as seen from sessions where user_id = ? and expires_at > ? order by seen desc',
+    )
+      .bind(c.get('user')!.id, now)
+      .all<{ id_hash: string; device: string | null; place: string | null; seen: number }>()
+  ).results;
+  // The public id is a keyed digest of the stored hash: it names the row without revealing anything usable.
+  const out = await Promise.all(
+    rows.map(async (r) => ({
+      id: (await hmacHex(c.env.CODE_PEPPER, `session:${r.id_hash}`)).slice(0, 12),
+      device: r.device,
+      place: r.place,
+      lastSeen: r.seen,
+      current: r.id_hash === mine,
+    })),
+  );
+  c.header('Cache-Control', 'no-store');
+  return json(c, out);
+});
+
+// Signs out everywhere, this device included.
+me.delete('/sessions', requireUser(), async (c) => {
+  await c.env.DB.prepare('delete from sessions where user_id = ?').bind(c.get('user')!.id).run();
+  c.header('Set-Cookie', clearCookie());
+  return c.body(null, 204);
+});
+
+// ---- Delete account ---------------------------------------------------------------------------------------------
+
+me.delete('/', requireUser(), async (c) => {
+  await deleteAccount(c.env, c.get('user')!.id);
+  c.header('Set-Cookie', clearCookie());
+  c.header('Cache-Control', 'no-store');
   return c.body(null, 204);
 });

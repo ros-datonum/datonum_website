@@ -8,6 +8,7 @@ export const COOKIE_NAME = '__Host-dn_session';
 export const SESSION_SECONDS = 2_592_000; // 30 days
 const SESSION_MS = SESSION_SECONDS * 1000;
 const RENEW_BELOW_MS = 15 * 86_400_000;
+const SEEN_EVERY_MS = 3_600_000;
 
 export async function sha256Hex(s: string): Promise<string> {
   const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
@@ -71,8 +72,8 @@ export async function createSession(env: Env, userId: string, req: Request): Pro
   const token = base64url(crypto.getRandomValues(new Uint8Array(32)));
   const now = Date.now();
   const cf = (req as Request & { cf?: { city?: string; country?: string } }).cf;
-  await env.DB.prepare('insert into sessions (id_hash, user_id, created_at, expires_at, device, place) values (?, ?, ?, ?, ?, ?)')
-    .bind(await sha256Hex(token), userId, now, now + SESSION_MS, deviceLabel(req.headers.get('user-agent')), placeLabel(cf))
+  await env.DB.prepare('insert into sessions (id_hash, user_id, created_at, expires_at, device, place, last_seen) values (?, ?, ?, ?, ?, ?, ?)')
+    .bind(await sha256Hex(token), userId, now, now + SESSION_MS, deviceLabel(req.headers.get('user-agent')), placeLabel(cf), now)
     .run();
   return sessionCookie(token);
 }
@@ -105,15 +106,20 @@ export function loadUser(): MiddlewareHandler<{ Bindings: Env; Variables: { user
       const idHash = await sha256Hex(token);
       const now = Date.now();
       const row = await c.env.DB.prepare(
-        'select s.expires_at as expires_at, u.id as id, u.email as email, u.name as name, u.company as company from sessions s join users u on u.id = s.user_id where s.id_hash = ?',
+        'select s.expires_at as expires_at, s.last_seen as last_seen, u.id as id, u.email as email, u.name as name, u.company as company from sessions s join users u on u.id = s.user_id where s.id_hash = ?',
       )
         .bind(idHash)
-        .first<{ expires_at: number; id: string; email: string; name: string | null; company: string | null }>();
+        .first<{ expires_at: number; last_seen: number | null; id: string; email: string; name: string | null; company: string | null }>();
       if (row && row.expires_at > now) {
         c.set('user', { id: row.id, email: row.email, name: row.name, company: row.company });
-        if (row.expires_at - now < RENEW_BELOW_MS) {
-          await c.env.DB.prepare('update sessions set expires_at = ? where id_hash = ?').bind(now + SESSION_MS, idHash).run();
-          c.header('Set-Cookie', sessionCookie(token));
+        const renew = row.expires_at - now < RENEW_BELOW_MS;
+        const seen = row.last_seen === null || now - row.last_seen >= SEEN_EVERY_MS;
+        if (renew || seen) {
+          // One write covers both; last_seen moves at most once an hour per session.
+          await c.env.DB.prepare('update sessions set expires_at = ?, last_seen = ? where id_hash = ?')
+            .bind(renew ? now + SESSION_MS : row.expires_at, seen ? now : row.last_seen, idHash)
+            .run();
+          if (renew) c.header('Set-Cookie', sessionCookie(token));
         }
       } else if (row) {
         await c.env.DB.prepare('delete from sessions where id_hash = ?').bind(idHash).run();

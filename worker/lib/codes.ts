@@ -1,7 +1,7 @@
 import type { Env } from '../env';
 import { randomId } from './ids';
 import { MailError, mailerFor } from './mailer';
-import { signInCodeEmail } from './emails';
+import { changeEmailCodeEmail, signInCodeEmail } from './emails';
 
 export type CodePurpose = 'sign-in' | 'change-email';
 export const PURPOSES: readonly CodePurpose[] = ['sign-in', 'change-email'];
@@ -137,7 +137,7 @@ export async function issueCode(env: Env, email: string, purpose: CodePurpose, i
   ]);
 
   try {
-    const mail = signInCodeEmail(code);
+    const mail = purpose === 'change-email' ? changeEmailCodeEmail(code) : signInCodeEmail(code);
     await mailerFor(env).send({ to: email, subject: mail.subject, html: mail.html, text: mail.text, tags: [purpose] });
   } catch (err) {
     await env.DB.prepare('delete from email_codes where id = ?').bind(id).run();

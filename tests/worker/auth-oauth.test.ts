@@ -405,7 +405,7 @@ describe('linking and unlinking', () => {
     await env.DB.prepare("insert into identities (provider, subject, user_id, email) values ('google', 'g-21', ?, 'owner@acme.io')").bind(owner).run();
     const { res } = await signInVia('google', { sub: 'g-21', email: 'owner@acme.io', email_verified: true }, '?link=1', cookie);
     expect(res.status).toBe(302);
-    expect(res.headers.get('location')).toBe('/account?error=identity_in_use');
+    expect(res.headers.get('location')).toBe('/account/profile?error=identity_in_use');
     expect(await identitiesOf(uid)).toEqual([]);
     expect(await identitiesOf(owner)).toHaveLength(1);
   });
@@ -415,7 +415,7 @@ describe('linking and unlinking', () => {
     await signInVia('google', { sub: 'g-40', email: 'me@acme.io', email_verified: true }, '?link=1', cookie);
     const { res } = await signInVia('google', { sub: 'g-41', email: 'me2@acme.io', email_verified: true }, '?link=1', cookie);
     expect(res.status).toBe(302);
-    expect(res.headers.get('location')).toBe('/account?error=identity_exists');
+    expect(res.headers.get('location')).toBe('/account/profile?error=identity_exists');
     expect((await identitiesOf(uid)).map((i) => i.subject)).toEqual(['g-40']);
     // a different provider is fine
     const ms = await signInVia('microsoft', { sub: 'm-40', email: 'me@acme.io', tid: PERSONAL_TID }, '?link=1', cookie);

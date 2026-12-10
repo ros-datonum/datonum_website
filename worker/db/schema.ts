@@ -21,6 +21,8 @@ export const sessions = sqliteTable(
     expiresAt: integer('expires_at').notNull(),
     device: text('device'),
     place: text('place'),
+    // Mirrors worker/db/migrations/0004_session_last_seen.sql.
+    lastSeen: integer('last_seen'),
   },
   (t) => [index('sessions_user_idx').on(t.userId)],
 );
