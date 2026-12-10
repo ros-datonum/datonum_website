@@ -87,6 +87,29 @@ You didn’t ask for this? Ignore this email. Nothing changes.
   return { subject: `Confirm your new Datonum email: ${shown}`, preheader, html, text };
 }
 
+/** "ros@acme.io" -> "r…@acme.io": enough to recognise the address, not enough to publish it. */
+export function maskEmail(email: string): string {
+  const at = email.lastIndexOf('@');
+  return at < 1 ? email : `${email.slice(0, 1)}…${email.slice(at)}`;
+}
+
+/** Sent to the OLD address after a change. One action: reply if it was not you. No links. */
+export function emailChangedEmail(newEmail: string): Email {
+  const masked = maskEmail(newEmail);
+  const preheader = 'If this wasn’t you, reply to this email.';
+  const html = layout(preheader, [
+    p(`The email on your Datonum account is now <span style="font-family:'DM Mono',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;">${esc(masked)}</span>.`),
+    p('If you didn’t do this, reply to this email and we’ll help you secure the account.'),
+  ]);
+  const text = `Datonum
+
+The email on your Datonum account is now ${masked}.
+
+If you didn’t do this, reply to this email and we’ll help you secure the account.
+`;
+  return { subject: 'Your Datonum email was changed', preheader, html, text };
+}
+
 export function fullReportEmail(o: {
   fileName: string;
   hotspots: number;

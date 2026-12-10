@@ -106,8 +106,10 @@ async function retryAfterFor(env: Env, addrKey: string, netKey: string, now: num
   return Math.max(1, Math.ceil(Math.max(0, ...candidates) / 1000));
 }
 
-/** Applies the rate limits, replaces older unused codes, stores the hash and emails the code. */
-export async function issueCode(env: Env, email: string, purpose: CodePurpose, ip: string): Promise<IssueResult> {
+type Reservation = { ok: true } | { ok: false; reason: 'too_many'; retryAfter: number };
+
+/** Reserves one code request against the per-address and per-network limits (atomic, see `reserve`). */
+export async function reserveCodeSlots(env: Env, email: string, ip: string): Promise<Reservation> {
   const now = Date.now();
   const addrKey = await hmacHex(env.CODE_PEPPER, `email:${email}`);
   const netKey = await hmacHex(env.CODE_PEPPER, networkId(ip));
@@ -120,20 +122,41 @@ export async function issueCode(env: Env, email: string, purpose: CodePurpose, i
   ]);
   const addrOk = addrRes!.meta.changes === 1;
   const netOk = netRes!.meta.changes === 1;
-  if (!addrOk || !netOk) {
-    // Give back the half that was reserved, then say how long to wait.
-    const refund = [addrOk ? addrRes! : null, netOk ? netRes! : null].filter((r) => r);
-    for (const r of refund) await env.DB.prepare('delete from rate_events where rowid = ?').bind(r!.meta.last_row_id).run();
-    return { ok: false, reason: 'too_many', retryAfter: await retryAfterFor(env, addrKey, netKey, now) };
+  if (addrOk && netOk) return { ok: true };
+  // Give back the half that was reserved, then say how long to wait.
+  const refund = [addrOk ? addrRes! : null, netOk ? netRes! : null].filter((r) => r);
+  for (const r of refund) await env.DB.prepare('delete from rate_events where rowid = ?').bind(r!.meta.last_row_id).run();
+  return { ok: false, reason: 'too_many', retryAfter: await retryAfterFor(env, addrKey, netKey, now) };
+}
+
+/** `change-email` codes are kept per account (stored purpose "change-email:{userId}"), so another account can neither use, replace nor burn them. */
+const storedPurpose = (purpose: CodePurpose, scope?: string) => (scope ? `${purpose}:${scope}` : purpose);
+
+/**
+ * Applies the rate limits (unless the caller already reserved them), replaces older unused codes, stores the hash and emails the code.
+ * `scope` ties the code to one account (used for change-email).
+ */
+export async function issueCode(
+  env: Env,
+  email: string,
+  purpose: CodePurpose,
+  ip: string,
+  opts: { scope?: string; reserved?: boolean } = {},
+): Promise<IssueResult> {
+  const now = Date.now();
+  if (!opts.reserved) {
+    const r = await reserveCodeSlots(env, email, ip);
+    if (!r.ok) return r;
   }
+  const stored = storedPurpose(purpose, opts.scope);
 
   const code = generateCode();
   const id = randomId();
   await env.DB.batch([
-    env.DB.prepare('update email_codes set used_at = ? where email = ? and purpose = ? and used_at is null').bind(now, email, purpose),
+    env.DB.prepare('update email_codes set used_at = ? where email = ? and purpose = ? and used_at is null').bind(now, email, stored),
     env.DB.prepare(
       'insert into email_codes (id, email, purpose, code_hash, expires_at, attempts, created_at) values (?, ?, ?, ?, ?, 0, ?)',
-    ).bind(id, email, purpose, await hmacHex(env.CODE_PEPPER, `${email}:${code}`), now + CODE_TTL_MS, now),
+    ).bind(id, email, stored, await hmacHex(env.CODE_PEPPER, `${email}:${code}`), now + CODE_TTL_MS, now),
   ]);
 
   try {
@@ -150,14 +173,14 @@ export async function issueCode(env: Env, email: string, purpose: CodePurpose, i
 export type VerifyResult = 'ok' | 'wrong_code' | 'expired';
 
 /** Checks a code for (email, purpose). Single use; five wrong attempts kill it. */
-export async function verifyCode(env: Env, email: string, purpose: CodePurpose, rawCode: string): Promise<VerifyResult> {
+export async function verifyCode(env: Env, email: string, purpose: CodePurpose, rawCode: string, scope?: string): Promise<VerifyResult> {
   const code = rawCode.replace(/[\s-]/g, '');
   if (!/^\d{6}$/.test(code)) return 'wrong_code';
   const now = Date.now();
   const row = await env.DB.prepare(
     'select id, code_hash, expires_at, attempts from email_codes where email = ? and purpose = ? and used_at is null order by created_at desc limit 1',
   )
-    .bind(email, purpose)
+    .bind(email, storedPurpose(purpose, scope))
     .first<{ id: string; code_hash: string; expires_at: number; attempts: number }>();
   if (!row || row.attempts >= MAX_ATTEMPTS) return 'wrong_code';
   if (row.expires_at <= now) return 'expired';

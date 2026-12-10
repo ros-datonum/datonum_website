@@ -352,10 +352,11 @@ class ProfileView extends HTMLElement {
       if (this.profile) this.profile = { ...this.profile, identities: this.profile.identities.filter((i) => i.provider !== provider) };
       this.status(`${PROVIDERS.find((p) => p.id === provider)!.name} disconnected.`);
     } catch (err) {
-      // Already gone on the server: show it as disconnected.
-      if (err instanceof ApiError && err.code === 'not_found' && this.profile) this.profile = { ...this.profile, identities: this.profile.identities.filter((i) => i.provider !== provider) };
-      else this.status(COPY.disconnectFailed, true);
-    } finally {
+      if (err instanceof ApiError && (err.code === 'not_linked' || err.code === 'not_found')) {
+        // Already disconnected elsewhere: refresh from the server, no error.
+        this.profile = await getProfile().catch(() => this.profile);
+      } else this.status(COPY.disconnectFailed, true);
+        } finally {
       this.busy.delete(provider);
     }
     this.draw();

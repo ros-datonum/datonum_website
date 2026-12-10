@@ -1,6 +1,7 @@
 import { env, SELF } from 'cloudflare:test';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { testMailer } from '../../worker/lib/mailer';
+import { sha256Hex } from '../../worker/lib/session';
 import { deleteAccount } from '../../worker/lib/accounts';
 import type { Env } from '../../worker/env';
 import { ORIGIN, call, fresh, signIn } from './helpers';
@@ -115,6 +116,7 @@ describe('email change', () => {
     const a = await signIn();
     const b = await signIn();
     testMailer.reset();
+    await noLimits();
     const res = await call('POST', '/api/me/email', { newEmail: b.email.toUpperCase() }, a.cookie);
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({ error: 'email_in_use' });
@@ -317,4 +319,142 @@ describe('delete account', () => {
     expect((await env.FILES.list({ prefix: `u/${id}/` })).objects).toHaveLength(0);
     expect(await rows('users', 'id', id)).toBe(0);
   }, 60_000);
+});
+
+describe('review fixes (rulings AB, AC, AD)', () => {
+  it('AB: a wrong code answers the same for an address with an account and one without', async () => {
+    const a = await signIn();
+    const b = await signIn();
+    const free = fresh();
+    const r1 = await call('POST', '/api/me/email/verify', { newEmail: b.email, code: '000000' }, a.cookie);
+    const r2 = await call('POST', '/api/me/email/verify', { newEmail: free, code: '000000' }, a.cookie);
+    expect(r1.status).toBe(400);
+    expect(r2.status).toBe(400);
+    expect(await r1.json()).toEqual(await r2.json());
+  });
+
+  it('AB: repeated "is this address taken" lookups are throttled with 429', async () => {
+    const a = await signIn();
+    const b = await signIn();
+    await noLimits();
+    expect((await call('POST', '/api/me/email', { newEmail: b.email }, a.cookie)).status).toBe(409);
+    const again = await call('POST', '/api/me/email', { newEmail: b.email }, a.cookie);
+    expect(again.status).toBe(429);
+    expect(again.headers.get('retry-after')).toBeTruthy();
+  });
+
+  it('AB: lookups across many addresses hit the per-network limit', async () => {
+    const a = await signIn();
+    const b = await signIn();
+    let last = 0;
+    for (let i = 0; i < 25; i++) {
+      const res = await SELF.fetch(ORIGIN + '/api/me/email', { method: 'POST', headers: { Origin: ORIGIN, 'content-type': 'application/json', cookie: a.cookie, 'CF-Connecting-IP': '203.0.113.77' }, body: JSON.stringify({ newEmail: i === 0 ? b.email : fresh() }) });
+      last = res.status;
+      if (last === 429) break;
+    }
+    expect(last).toBe(429);
+  });
+
+  it('AC: the old address gets a notice with a masked new address and no links; a mail failure does not undo the change', async () => {
+    const a = await signIn('ros@acme.io');
+    const next = 'new.person@acme.io';
+    await call('POST', '/api/me/email', { newEmail: next }, a.cookie);
+    const code = lastCode();
+    testMailer.reset();
+    const ok = await call('POST', '/api/me/email/verify', { newEmail: next, code }, a.cookie);
+    expect(ok.status).toBe(200);
+    expect(testMailer.sent).toHaveLength(1);
+    const m = testMailer.sent[0]!;
+    expect(m.to).toBe('ros@acme.io');
+    expect(m.subject).toBe('Your Datonum email was changed');
+    expect(m.text).toContain('n…@acme.io');
+    expect(m.text).not.toContain('new.person');
+    expect(m.text).toContain('reply to this email');
+    expect(m.text + m.html).not.toMatch(/https?:\/\//);
+
+    // A failing mailer: the change still stands.
+    const b = await signIn();
+    const next2 = fresh();
+    await call('POST', '/api/me/email', { newEmail: next2 }, b.cookie);
+    const code2 = lastCode();
+    const orig = testMailer.send.bind(testMailer);
+    testMailer.send = async () => { throw new Error('down'); };
+    try {
+      const res = await call('POST', '/api/me/email/verify', { newEmail: next2, code: code2 }, b.cookie);
+      expect(res.status).toBe(200);
+    } finally {
+      testMailer.send = orig;
+    }
+    expect((await profile(b.cookie)).email).toBe(next2);
+  });
+
+  it('AD: a pending change is bound to its account: another account cannot verify it, replace it or burn its attempts', async () => {
+    const a = await signIn();
+    const b = await signIn();
+    const x = fresh();
+    await call('POST', '/api/me/email', { newEmail: x }, a.cookie);
+    const code = lastCode();
+    await noLimits();
+    // B cannot use A's code, and wrong guesses by B do not touch A's attempts.
+    for (let i = 0; i < 6; i++) expect((await call('POST', '/api/me/email/verify', { newEmail: x, code }, b.cookie)).status).toBe(400);
+    for (let i = 0; i < 6; i++) await call('POST', '/api/me/email/verify', { newEmail: x, code: '000000' }, b.cookie);
+    // B asking for the same address does not invalidate A's code.
+    await call('POST', '/api/me/email', { newEmail: x }, b.cookie);
+    const ok = await call('POST', '/api/me/email/verify', { newEmail: x, code }, a.cookie);
+    expect(ok.status).toBe(200);
+    expect((await profile(a.cookie)).email).toBe(x);
+  });
+
+  it('AD: a database failure at the update is an error, not "email in use"', async () => {
+    const a = await signIn();
+    const x = fresh();
+    await call('POST', '/api/me/email', { newEmail: x }, a.cookie);
+    const code = lastCode();
+    await env.DB.prepare("create trigger boom before update of email on users begin select raise(abort, 'disk on fire'); end").run();
+    try {
+      const res = await call('POST', '/api/me/email/verify', { newEmail: x, code }, a.cookie);
+      expect(res.status).toBe(500);
+    } finally {
+      await env.DB.prepare('drop trigger boom').run();
+    }
+    expect((await profile(a.cookie)).email).toBe(a.email);
+  });
+
+  it('AD: disconnecting a provider that is not linked answers 404 not_linked', async () => {
+    const a = await signIn();
+    const res = await call('DELETE', '/api/me/identities/google', undefined, a.cookie);
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: 'not_linked' });
+  });
+
+  it('AD: the sessions list puts this device first, whatever the order of use', async () => {
+    const email = fresh();
+    const first = await signIn(email);
+    await noLimits();
+    const second = await signIn(email);
+    const base = Date.now();
+    for (const [viewer, other] of [[first, second], [second, first]] as const) {
+      // The other device is the more recently used one; this device still comes first.
+      await env.DB.prepare('update sessions set last_seen = ?').bind(base).run();
+      await env.DB.prepare('update sessions set last_seen = ? where id_hash = ?').bind(base + 1000, await sha256Hex(other.cookie.split('=')[1]!)).run();
+      const rows = (await (await call('GET', '/api/me/sessions', undefined, viewer.cookie)).json()) as { current: boolean }[];
+      expect(rows.map((r) => r.current)).toEqual([true, false]);
+    }
+  });
+
+  it('a sign-in code fails at /api/me/email/verify, and a change-email code fails at /api/auth/verify', async () => {
+    const a = await signIn();
+    const x = fresh();
+    // A sign-in code for x.
+    await SELF.fetch(ORIGIN + '/api/auth/code', { method: 'POST', headers: { Origin: ORIGIN, 'content-type': 'application/json', 'CF-Connecting-IP': '198.51.100.201' }, body: JSON.stringify({ email: x, purpose: 'sign-in' }) });
+    const signInCode = lastCode();
+    expect((await call('POST', '/api/me/email/verify', { newEmail: x, code: signInCode }, a.cookie)).status).toBe(400);
+    expect((await profile(a.cookie)).email).toBe(a.email);
+    // A change-email code for y.
+    const y = fresh();
+    await call('POST', '/api/me/email', { newEmail: y }, a.cookie);
+    const changeCode = lastCode();
+    expect((await call('POST', '/api/auth/verify', { email: y, code: changeCode })).status).toBe(400);
+    expect((await env.DB.prepare('select count(*) as n from users where email = ?').bind(y).first<{ n: number }>())!.n).toBe(0);
+  });
 });

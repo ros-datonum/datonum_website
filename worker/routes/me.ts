@@ -1,7 +1,9 @@
 import { Hono } from 'hono';
 import type { AppEnv } from '../env';
 import { deleteAccount } from '../lib/accounts';
-import { hmacHex, issueCode, normalizeEmail, verifyCode } from '../lib/codes';
+import { hmacHex, issueCode, normalizeEmail, reserveCodeSlots, verifyCode } from '../lib/codes';
+import { emailChangedEmail } from '../lib/emails';
+import { mailerFor } from '../lib/mailer';
 import { fail, json } from '../lib/http';
 import { isProvider } from '../lib/oauth';
 import { clearCookie, readToken, requireUser, sha256Hex } from '../lib/session';
@@ -85,9 +87,16 @@ me.post('/email', requireUser(), async (c) => {
   if (!next) return fail(c, 400, 'bad_email');
   const user = c.get('user')!;
   if (next === user.email) return fail(c, 400, 'same_email');
+  // The "already has an account" answer is a lookup, so it costs the same rate-limit slots as a code request.
+  const ip = c.req.header('cf-connecting-ip') ?? '';
+  const slot = await reserveCodeSlots(c.env, next, ip);
+  if (!slot.ok) {
+    c.header('Retry-After', String(slot.retryAfter));
+    return json(c, { error: 'too_many', retryAfter: slot.retryAfter }, 429);
+  }
   const taken = await c.env.DB.prepare('select id from users where email = ? and id <> ?').bind(next, user.id).first();
   if (taken) return fail(c, 409, 'email_in_use');
-  const res = await issueCode(c.env, next, 'change-email', c.req.header('cf-connecting-ip') ?? '');
+  const res = await issueCode(c.env, next, 'change-email', ip, { scope: user.id, reserved: true });
   if (res.ok) return json(c, { resendAfter: res.resendAfter }, 202);
   if (res.reason === 'too_many') {
     c.header('Retry-After', String(res.retryAfter));
@@ -101,15 +110,22 @@ me.post('/email/verify', requireUser(), async (c) => {
   const next = normalizeEmail(b.newEmail);
   if (!next || typeof b.code !== 'string') return fail(c, 400, 'wrong_code');
   const user = c.get('user')!;
-  const taken = await c.env.DB.prepare('select id from users where email = ? and id <> ?').bind(next, user.id).first();
-  if (taken) return fail(c, 409, 'email_in_use');
-  const result = await verifyCode(c.env, next, 'change-email', b.code);
+  // Only a valid code reaches the update, so a wrong code answers the same whether or not the address has an account.
+  const result = await verifyCode(c.env, next, 'change-email', b.code, user.id);
   if (result !== 'ok') return fail(c, 400, result);
   try {
     await c.env.DB.prepare('update users set email = ? where id = ?').bind(next, user.id).run();
+  } catch (err) {
+    // The unique index decided it: someone else owns the address. Anything else (an outage) is a real error.
+    if (err instanceof Error && /UNIQUE/i.test(`${err.message} ${(err.cause as Error | undefined)?.message ?? ''}`)) return fail(c, 409, 'email_in_use');
+    throw err;
+  }
+  // Tell the old address. A failed send never undoes the change.
+  try {
+    const mail = emailChangedEmail(next);
+    await mailerFor(c.env).send({ to: user.email, subject: mail.subject, html: mail.html, text: mail.text, tags: ['email-changed'] });
   } catch {
-    // The unique index decided a race: someone else took the address after the check above.
-    return fail(c, 409, 'email_in_use');
+    console.error('email-changed notice failed');
   }
   return json(c, { email: next });
 });
@@ -122,9 +138,9 @@ me.get('/sessions', requireUser(), async (c) => {
   const mine = token ? await sha256Hex(token) : '';
   const rows = (
     await c.env.DB.prepare(
-      'select id_hash, device, place, coalesce(last_seen, created_at) as seen from sessions where user_id = ? and expires_at > ? order by seen desc',
+      'select id_hash, device, place, coalesce(last_seen, created_at) as seen from sessions where user_id = ? and expires_at > ? order by (id_hash = ?) desc, seen desc',
     )
-      .bind(c.get('user')!.id, now)
+      .bind(c.get('user')!.id, now, mine)
       .all<{ id_hash: string; device: string | null; place: string | null; seen: number }>()
   ).results;
   // The public id is a keyed digest of the stored hash: it names the row without revealing anything usable.

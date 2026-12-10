@@ -108,6 +108,8 @@ test('an address that already has an account is refused, and Escape closes the c
   const taken = await onProfile(other);
   await other.close();
   await onProfile(page);
+  // The lookup shares the code rate limits (the other account signed in seconds ago), so answer 409 here; the Worker tests cover the real route.
+  await page.route('**/api/me/email', (route) => route.fulfill({ status: 409, json: { error: 'email_in_use' } }));
   await page.getByRole('button', { name: 'Change' }).click();
   await page.getByLabel('New email').fill(taken.email);
   await page.getByRole('button', { name: 'Send code' }).click();
@@ -204,4 +206,26 @@ test('keyboard: every control on the page is reachable by Tab', async ({ page })
     if (n === 'Disconnect') continue;
     expect(names.join('|')).toContain(n);
   }
+});
+
+test('disconnecting a provider that was already disconnected elsewhere refreshes the list without an error', async ({ page }) => {
+  await onProfile(page);
+  let calls = 0;
+  await page.route('**/api/me', async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    const res = await route.fetch();
+    const body = await res.json();
+    calls += 1;
+    // The first load still shows Google as linked; after the refresh the server says it is gone.
+    if (calls === 1) body.identities = [{ provider: 'google', email: 'ros@acme.io' }];
+    await route.fulfill({ response: res, json: body });
+  });
+  await page.route('**/api/me/identities/google', (route) => route.fulfill({ status: 404, json: { error: 'not_linked' } }));
+  await page.reload();
+  await expect(page.getByText('Connected as ros@acme.io')).toBeVisible();
+  await page.getByRole('button', { name: 'Disconnect Google' }).click();
+  await expect(page.getByRole('link', { name: 'Connect Google' })).toBeVisible();
+  await expect(page.getByText('Connected as ros@acme.io')).toHaveCount(0);
+  await expect(page.getByRole('status')).toBeHidden();
+  await expect(page.getByText(/couldn’t disconnect/)).toHaveCount(0);
 });
