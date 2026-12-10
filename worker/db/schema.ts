@@ -36,6 +36,19 @@ export const identities = sqliteTable(
   (t) => [primaryKey({ columns: [t.provider, t.subject] }), index('identities_user_idx').on(t.userId)],
 );
 
+// Mirrors worker/db/migrations/0002_pending_identities.sql.
+export const pendingIdentities = sqliteTable(
+  'pending_identities',
+  {
+    provider: text('provider').notNull(),
+    subject: text('subject').notNull(),
+    email: text('email').notNull(),
+    tokenHash: text('token_hash').notNull(),
+    expiresAt: integer('expires_at').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.provider, t.subject, t.email] }), index('pending_identities_token_idx').on(t.tokenHash)],
+);
+
 export const emailCodes = sqliteTable(
   'email_codes',
   {
