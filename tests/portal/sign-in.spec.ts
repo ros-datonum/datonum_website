@@ -116,6 +116,50 @@ test('after a wrong code the row is empty: the right code typed digit by digit c
   expect(verifies).toBe(2);
 });
 
+test('digits typed before "Use a different email" are gone when the next code is requested', async ({ page }) => {
+  const a = unique();
+  const b = unique();
+  await asVisitor(page, a.ip);
+  await page.goto('/sign-in');
+  await requestCodeFor(page, a.email);
+  await digit(page, 1).click();
+  await page.keyboard.type('12345');
+  await page.getByRole('button', { name: 'Use a different email' }).click();
+  await requestCodeFor(page, b.email);
+  for (let i = 1; i <= 6; i++) await expect(digit(page, i)).toHaveValue('');
+  await expect(digit(page, 1)).toBeFocused();
+  // One more digit must not submit anything.
+  let verifies = 0;
+  page.on('request', (r) => { if (r.url().endsWith('/api/auth/verify')) verifies += 1; });
+  await page.keyboard.type('9');
+  await page.waitForTimeout(300);
+  expect(verifies).toBe(0);
+});
+
+test('a resend empties the row too', async ({ page }) => {
+  const { email, ip } = unique();
+  await asVisitor(page, ip);
+  let calls = 0;
+  // The first request is real but reports a 1 second wait; the resend is answered locally (the server's real 30 s window would refuse it).
+  await page.route('**/api/auth/code', async (route) => {
+    calls += 1;
+    if (calls === 1) {
+      const real = await route.fetch({ headers: { ...route.request().headers(), 'cf-connecting-ip': ip } });
+      await route.fulfill({ response: real, json: { resendAfter: 1 } });
+    } else {
+      await route.fulfill({ status: 202, json: { resendAfter: 30 } });
+    }
+  });
+  await page.goto('/sign-in');
+  await requestCodeFor(page, email);
+  await digit(page, 1).click();
+  await page.keyboard.type('123');
+  await page.getByRole('button', { name: 'send a new code' }).click();
+  await expect(page.getByText(/resend in 0:/)).toBeVisible();
+  for (let i = 1; i <= 6; i++) await expect(digit(page, i)).toHaveValue('');
+  await expect(digit(page, 1)).toBeFocused();
+});
+
 test('return to where you were: /account?probe=1 signed out -> /sign-in?return=… -> back after the code', async ({ page }) => {
   const { email, ip } = unique();
   await asVisitor(page, ip);

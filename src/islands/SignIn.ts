@@ -224,14 +224,15 @@ class SignInFlow extends HTMLElement {
 
     this.tickTimer(s.resendIn > 0);
 
-    // Focus follows the step.
+    // Every entry into the code step, every wrong or expired result and every return to the email step starts from
+    // an empty row, so no old digit can complete a code by itself. (Typing after a wrong code, wrong -> code, keeps what was typed.)
     if (before && before.step !== s.step) {
+      const typing = s.step === 'code' && (before.step === 'wrong' || before.step === 'expired');
+      const entering = s.step === 'code' || s.step === 'wrong' || s.step === 'expired' || s.step === 'email';
+      if (entering && !typing) $.digits.forEach((d) => (d.value = ''));
+      // Focus follows the step.
       if (s.step === 'email' && before.step !== 'sending') $.email.focus();
-      else if (before.step === 'verifying' && (s.step === 'wrong' || s.step === 'expired' || s.step === 'code')) {
-        // The result is in: start the next try from an empty row, so no old digit can complete a code by itself.
-        $.digits.forEach((d) => (d.value = ''));
-        $.digits[0]!.focus();
-      }
+      else if (entering && !typing && s.step !== 'email') $.digits[0]!.focus();
     }
   }
 
