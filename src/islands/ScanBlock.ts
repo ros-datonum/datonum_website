@@ -10,7 +10,7 @@
 import { MAX_FILE_BYTES, parseWorkflowFiles, type ParsedFile } from '../lib/scanner/parse';
 import { leadSummary, quote, type Currency } from '../lib/scanner/summary';
 import { submitScanLead } from '../lib/hubspot';
-import { ApiError, me, requestCode, saveWorkflows, sendAnonymousScan, verifyCode, type SessionUser } from '../lib/api';
+import { ApiError, type ApiErrorCode, me, requestCode, saveWorkflows, sendAnonymousScan, verifyCode, type SessionUser } from '../lib/api';
 import { clearCode, codeValue, wireCodeInput } from '../lib/codeInput';
 import { COPY as AUTH_COPY, noticeCopy, type Notice } from '../lib/authView';
 import { formatPrice } from '../lib/quoteView';
@@ -20,7 +20,7 @@ import { esc, hotspotCardsMarkup, mapMarkup, nodeListMarkup } from '../lib/repor
 import {
   ACCURACY_NOTE, CALM_CHECK, ROW_GUARANTEE, checkLine, checkNotes, collect, countLine, coverLine, discountNote, errorCopy, fileLine, guaranteeNote,
   hotspotLabel, initialState, kindOf, layoutMap, nextState, reportNote, rowViews, showsCustom, totalLabel, workflowsScanned,
-  OPEN_REPORT, PENDING_KEY, SCAN_RETURN, anonymousSummary, codeStepLine, packPending, saveItems, unpackPending,
+  OPEN_REPORT, PENDING_KEY, SAVED_COPY, SAVE_TOO_LARGE, SAVE_TOO_MANY, SCAN_RETURN, anonymousSummary, codeStepLine, packPending, saveItems, unpackPending,
   applyCollected, type BlockEvent, type BlockState, type Entry, type FileStatus, type Replacement,
 } from '../lib/scanView';
 
@@ -55,6 +55,8 @@ class ScanBlock extends HTMLElement {
   private savedKeys = new Set<string>();
   private saving = false;
   private saveFailed = false;
+  /** What the failed save said, for the message under the report button. */
+  private saveError: ApiErrorCode | '' = '';
   private codeNotice = '';
   private zoom = 1;
   private dragDepth = 0;
@@ -63,6 +65,8 @@ class ScanBlock extends HTMLElement {
 
   connectedCallback(): void {
     this.input = this.querySelector<HTMLInputElement>('input[type=file]')!;
+    // Know early whether the visitor is signed in: the notes during and after the scan say where the file goes.
+    void this.loadUser();
     const zone = this.querySelector<HTMLElement>('[data-drop]')!;
 
     zone.addEventListener('click', (e) => {
@@ -182,9 +186,10 @@ class ScanBlock extends HTMLElement {
         const [p] = parseWorkflowFiles([{ name: f.name, text, bytes: f.size }]);
         parsed.push(p);
         const nodes = p.ok ? p.workflows.reduce((s, w) => s + w.nodes.length, 0) : 0;
+        const where = this.user ? SAVED_COPY : 'Your file stays in your browser.';
         this.setText('[data-scan-note]', nodes
-          ? `Checking ${nodes} ${nodes === 1 ? 'node' : 'nodes'} for the six cost patterns. Your file stays in your browser.`
-          : 'Your file stays in your browser.');
+          ? `Checking ${nodes} ${nodes === 1 ? 'node' : 'nodes'} for the six cost patterns. ${where}`
+          : where);
         this.setBar((i + 1) / files.length);
         await wait(pause);
       }
@@ -301,7 +306,7 @@ class ScanBlock extends HTMLElement {
       if (!this.saveFailed) return '';
       return `
       <div class="mail">
-        <p class="msg err" role="alert">${esc(SAVE_FAILED)}</p>
+        <p class="msg err" role="alert">${esc(this.saveError === 'too_many_workflows' ? SAVE_TOO_MANY : this.saveError === 'too_large' ? SAVE_TOO_LARGE : SAVE_FAILED)}</p>
         <button type="button" class="btn bp" data-act="retry-save">${esc(OPEN_REPORT)}</button>
       </div>`;
     }
@@ -417,7 +422,7 @@ class ScanBlock extends HTMLElement {
     return `
       <div class="res-card" data-testid="scan-summary">
         <div class="res-head">
-          <span class="res-count" tabindex="-1" data-focus><b>${esc(workflowsScanned(this.entries.length))}</b> · read in your browser</span>
+          <span class="res-count" tabindex="-1" data-focus><b>${esc(workflowsScanned(this.entries.length))}</b> · ${this.user ? 'a copy without keys is saved to your account' : 'read in your browser'}</span>
           <button type="button" class="lnk" data-act="reset">Scan other files</button>
         </div>
         <div class="rows" role="group" aria-label="Scanned workflows">${rows.map((r, i) => `
@@ -644,6 +649,7 @@ class ScanBlock extends HTMLElement {
     if (this.saving || !this.user) return;
     this.saving = true;
     this.saveFailed = false;
+    this.saveError = '';
     let hotspotsOpened = false;
     try {
       for (;;) {
@@ -657,9 +663,10 @@ class ScanBlock extends HTMLElement {
           void submitScanLead(this.user.email, leadSummary(this.entries.map((e) => ({ name: e.name, result: e.result }))), PAGE()).catch(() => {});
         }
         try {
-          await saveWorkflows(saveItems(todo), this.currency());
-        } catch {
+          await saveWorkflows(saveItems(todo), this.currency(), 'scan');
+        } catch (err) {
           this.saveFailed = true;
+          this.saveError = err instanceof ApiError ? err.code : '';
           break;
         }
         todo.forEach((e) => this.savedKeys.add(e.key));
@@ -684,6 +691,7 @@ class ScanBlock extends HTMLElement {
     if (this.user !== undefined) return;
     const timeout = new Promise<null>((r) => setTimeout(() => r(null), SESSION_WAIT_MS));
     this.user = await Promise.race([me().catch(() => null), timeout]);
+    if (this.user && this.state.phase === 'scanning') this.setText('[data-scan-note]', SAVED_COPY);
   }
 
   /** Back from Google or Microsoft: the scan kept in sessionStorage opens as a result; signed in, it is saved and the report opens. */

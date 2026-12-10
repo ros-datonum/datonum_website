@@ -3,7 +3,7 @@ import { safeReturnPath } from './authView';
 
 export type SessionUser = { id: string; email: string; name: string | null; company: string | null };
 
-export type ApiErrorCode = 'bad_email' | 'too_many' | 'mail_failed' | 'wrong_code' | 'expired' | 'signed_out' | 'too_many_workflows' | 'not_found' | 'bad_request' | 'email_in_use' | 'same_email' | 'not_linked' | 'network' | 'server_error';
+export type ApiErrorCode = 'bad_email' | 'too_many' | 'mail_failed' | 'wrong_code' | 'expired' | 'signed_out' | 'too_many_workflows' | 'too_large' | 'not_found' | 'bad_request' | 'email_in_use' | 'same_email' | 'not_linked' | 'network' | 'server_error';
 
 /** A failed API call. `network` covers an unreachable API (offline, or the static nginx-only preview that has no /api). */
 export class ApiError extends Error {
@@ -38,7 +38,7 @@ function post<T>(path: string, data?: unknown) {
   });
 }
 
-const KNOWN: ApiErrorCode[] = ['bad_email', 'too_many', 'mail_failed', 'wrong_code', 'expired', 'signed_out', 'too_many_workflows', 'not_found', 'bad_request', 'email_in_use', 'same_email', 'not_linked'];
+const KNOWN: ApiErrorCode[] = ['bad_email', 'too_many', 'mail_failed', 'wrong_code', 'expired', 'signed_out', 'too_many_workflows', 'too_large', 'not_found', 'bad_request', 'email_in_use', 'same_email', 'not_linked'];
 
 function fail(status: number, body: { error?: string; retryAfter?: number }): never {
   const code = KNOWN.find((k) => k === body.error) ?? 'server_error';
@@ -131,14 +131,49 @@ export async function rescanWorkflow(id: string): Promise<WorkflowRow> {
 
 export type SavedWorkflow = { id: string; key: string; name: string; fileName: string; hotspots: number; size: string | null };
 
-/** Saves the scanned workflows (sanitized in the browser, sanitized and scanned again by the Worker) to the signed-in account. */
+/** The Worker takes at most 50 workflows and 8 MB per request (worker/routes/workflows.ts); stay under both. */
+const CHUNK_ITEMS = 50;
+const CHUNK_BYTES = 6 * 1024 * 1024;
+
+/** Splits `items` into runs of at most 50 items and about 6 MB serialized. One item over the byte limit goes alone. */
+function chunked<T>(items: readonly T[]): T[][] {
+  const out: T[][] = [];
+  let run: T[] = [];
+  let bytes = 0;
+  for (const it of items) {
+    const size = JSON.stringify(it).length;
+    if (run.length && (run.length >= CHUNK_ITEMS || bytes + size > CHUNK_BYTES)) {
+      out.push(run);
+      run = [];
+      bytes = 0;
+    }
+    run.push(it);
+    bytes += size;
+  }
+  if (run.length) out.push(run);
+  return out;
+}
+
+/**
+ * Saves the scanned workflows (sanitized in the browser, sanitized and scanned again by the Worker) to the signed-in account,
+ * in requests of at most 50 workflows and about 6 MB, one after the other. Stops at the first failure and throws its code; rows
+ * saved before it stay saved, and a retry replaces them in place. `origin` says who is saving: only the scan block's saves
+ * send the report email (Ruling AI), and then one email per request.
+ */
 export async function saveWorkflows(
   items: { fileName: string; workflow: unknown }[],
   currency: 'USD' | 'EUR' | 'GBP',
+  origin: 'scan' | 'portal',
 ): Promise<{ saved: SavedWorkflow[]; replaced: string[] }> {
-  const { status, body } = await post<{ saved?: SavedWorkflow[]; replaced?: string[]; error?: string }>('/api/workflows', { items, source: 'upload', currency });
-  if (status === 200 && body.saved) return { saved: body.saved, replaced: body.replaced ?? [] };
-  return fail(status, body);
+  const saved: SavedWorkflow[] = [];
+  const replaced: string[] = [];
+  for (const part of chunked(items)) {
+    const { status, body } = await post<{ saved?: SavedWorkflow[]; replaced?: string[]; error?: string }>('/api/workflows', { items: part, source: 'upload', currency, origin });
+    if (status !== 200 || !body.saved) return fail(status, body);
+    saved.push(...body.saved);
+    replaced.push(...(body.replaced ?? []));
+  }
+  return { saved, replaced };
 }
 
 /** The four numbers of a scan result. Best effort: a failure is ignored. */

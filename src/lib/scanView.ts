@@ -424,6 +424,10 @@ export function layoutMap(wf: N8nWorkflow, hot: Set<string>): MapLayout {
 /* ---------- code step, saving, OAuth return (board Auth, state 4) ---------- */
 
 export const OPEN_REPORT = 'Open the report';
+/** Said instead of "stays in your browser" once the visitor is signed in: the save follows the scan at once. */
+export const SAVED_COPY = 'A copy without keys is saved to your account.';
+export const SAVE_TOO_MANY = 'You can keep up to 200 workflows. Remove some, then try again.';
+export const SAVE_TOO_LARGE = 'This scan is too big to save at once. Try fewer files.';
 export const codeStepLine = (email: string) => `Enter the code we sent to ${email} to open the full report.`;
 /** Where a provider sign-in started from the scan block comes back to: the home page, with a marker. */
 export const SCAN_RETURN = '/?scan=report';

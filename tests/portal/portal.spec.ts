@@ -131,6 +131,22 @@ test('a second row with the same content warns, and its upload can be removed fr
   await expect(page.getByRole('region', { name: 'Workflows' })).toBeFocused();
 });
 
+test('more than 50 files are saved in chunks and all of them show up', async ({ page }) => {
+  await signedIn(page);
+  const demo = await (await import('node:fs/promises')).readFile('tests/fixtures/demo-1-before.json', 'utf8');
+  const many = Array.from({ length: 60 }, (_, i) => ({
+    name: `bulk-${i}.json`, mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ ...JSON.parse(demo), id: `bulk-${i}`, name: `Bulk ${i}` })),
+  }));
+  const saves: number[] = [];
+  page.on('request', (r) => { if (r.method() === 'POST' && new URL(r.url()).pathname === '/api/workflows') saves.push(JSON.parse(r.postData() ?? '{}').items.length); });
+  await expect(page.locator('[data-list] .loading')).toHaveCount(0);
+  await page.setInputFiles('input[data-file]', many);
+  await expect(page.getByRole('status')).toContainText('Saved 60 workflows.');
+  expect(saves).toEqual([50, 10]);
+  await expect(page.locator('tr[data-row]')).toHaveCount(60);
+});
+
 test('workflows with no AI nodes sit behind a toggle', async ({ page }) => {
   await signedIn(page);
   await upload(page, 'demo-1-before.json', 'calm-with-note.json', 'sub-workflow.json');

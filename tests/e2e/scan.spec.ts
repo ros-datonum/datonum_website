@@ -74,12 +74,34 @@ test('a live session skips the email step and saves straight away', async ({ pag
   await expect(page.getByText('Thanks. The full report is open below.')).toBeVisible();
   expect(calls.code).toHaveLength(0);
   expect(calls.save).toHaveLength(1);
-  expect(calls.save[0]).toMatchObject({ source: 'upload', currency: 'USD', items: [{ fileName: 'demo-1-before.json' }] });
+  expect(calls.save[0]).toMatchObject({ source: 'upload', origin: 'scan', currency: 'USD', items: [{ fileName: 'demo-1-before.json' }] });
   // A second file is saved on its own, without asking again.
   await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-3-before.json');
   await expect(page.getByTestId('workflow-row')).toHaveCount(2);
   await expect.poll(() => calls.save.length).toBe(2);
   expect(calls.save[1].items.map((i: any) => i.fileName)).toEqual(['demo-3-before.json']);
+});
+
+test('signed out the block says the file stays in the browser; signed in it says a copy without keys is saved', async ({ page }) => {
+  await stubApi(page);
+  await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
+  await expect(page.getByTestId('scan-summary')).toContainText('read in your browser');
+  await expect(page.getByTestId('scan-summary')).not.toContainText('saved to your account');
+  const signed = await page.context().newPage();
+  await stubApi(signed, { signedIn: true });
+  await signed.goto('/'); await signed.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
+  await expect(signed.getByTestId('scan-summary')).toContainText('a copy without keys is saved to your account');
+  await expect(signed.getByTestId('scan-summary')).not.toContainText('read in your browser');
+});
+
+test('a save that is refused says why: too many workflows, too large', async ({ page }) => {
+  await stubApi(page, { signedIn: true, saveError: { status: 409, error: 'too_many_workflows' } });
+  await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
+  await expect(page.getByRole('alert').filter({ hasText: 'You can keep up to 200 workflows. Remove some, then try again.' })).toBeVisible();
+  const big = await page.context().newPage();
+  await stubApi(big, { signedIn: true, saveError: { status: 413, error: 'too_large' } });
+  await big.goto('/'); await big.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
+  await expect(big.getByRole('alert').filter({ hasText: 'This scan is too big to save at once. Try fewer files.' })).toBeVisible();
 });
 
 test('one anonymous summary per scan result: the four numbers and nothing else', async ({ page }) => {

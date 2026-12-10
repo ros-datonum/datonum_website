@@ -11,7 +11,6 @@ import { FEATURES } from '../config/features';
 import { EMPTY, canSelect, orderLabel, quoteFor, rowsFor, selectionLine, toggleLabel, type RowView } from '../lib/portalView';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
-const CHUNK = 50;
 const LOAD_FAILED = 'We couldn’t load your workflows. Try again in a minute.';
 const SAVE_FAILED = 'We couldn’t save your files just now. Try again in a minute.';
 const TOO_MANY = 'You can keep 200 workflows. Remove some, then upload again.';
@@ -226,10 +225,7 @@ class PortalApp extends HTMLElement {
       const items = saveItems(entries);
       let saved = 0;
       try {
-        for (let i = 0; i < items.length; i += CHUNK) {
-          const res = await saveWorkflows(items.slice(i, i + CHUNK), currentCurrency());
-          saved += res.saved.length;
-        }
+        saved = items.length ? (await saveWorkflows(items, currentCurrency(), 'portal')).saved.length : 0;
       } catch (err) {
         lines.push({ text: err instanceof ApiError && err.code === 'too_many_workflows' ? TOO_MANY : SAVE_FAILED, error: true });
       }

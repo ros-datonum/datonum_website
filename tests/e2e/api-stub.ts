@@ -4,7 +4,7 @@ const USER = { id: 'u1', email: 'ros@example.com', name: null, company: null };
 
 export type Calls = { anon: any[]; code: any[]; verify: any[]; save: any[]; all: string[] };
 /** astro preview has no Worker: stub the /api calls the scan makes. `signedIn` answers /api/auth/me with a session. */
-export async function stubApi(page: Page, o: { signedIn?: boolean } = {}): Promise<Calls> {
+export async function stubApi(page: Page, o: { signedIn?: boolean; saveError?: { status: number; error: string } } = {}): Promise<Calls> {
   const calls: Calls = { anon: [], code: [], verify: [], save: [], all: [] };
   await page.route('**/api/**', (r) => {
     const req = r.request();
@@ -18,7 +18,7 @@ export async function stubApi(page: Page, o: { signedIn?: boolean } = {}): Promi
       const b = JSON.parse(body); calls.verify.push(b);
       return b.code === '123456' ? json(200, { user: { ...USER, email: b.email }, created: false }) : json(400, { error: 'wrong_code' });
     }
-    if (path === '/api/workflows') { calls.save.push(JSON.parse(body)); return json(200, { saved: [], replaced: [] }); }
+    if (path === '/api/workflows') { calls.save.push(JSON.parse(body)); if (o.saveError) return json(o.saveError.status, { error: o.saveError.error }); return json(200, { saved: [], replaced: [] }); }
     if (path === '/api/scans/anonymous') { calls.anon.push(JSON.parse(body)); return r.fulfill({ status: 204 }); }
     return json(404, { error: 'not_found' });
   });
