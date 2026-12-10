@@ -1,0 +1,42 @@
+---
+// Account home. Task 5 stub: shows who is signed in, with sign out. Task 7 replaces it with the portal.
+import Base from '../../layouts/Base.astro';
+import Header from '../../components/v2/Header.astro';
+import Footer from '../../components/v2/Footer.astro';
+---
+
+<Base title="Your account · Datonum" description="Your Datonum account." noindex>
+  <Header base="/" />
+  <main class="page">
+    <div class="wrap">
+      <h1 class="disp">Your account</h1>
+      <p class="who" data-who aria-live="polite"></p>
+      <button type="button" class="btn btnq out" data-sign-out hidden>Sign out</button>
+    </div>
+  </main>
+  <Footer />
+</Base>
+
+<script>
+  import { requireSession, signOut } from '../../lib/api';
+
+  const who = document.querySelector<HTMLElement>('[data-who]')!;
+  const out = document.querySelector<HTMLButtonElement>('[data-sign-out]')!;
+
+  void requireSession().then((user) => {
+    who.textContent = user.email;
+    out.hidden = false;
+  });
+  out.addEventListener('click', async () => {
+    out.disabled = true;
+    await signOut().catch(() => {});
+    location.assign('/');
+  });
+</script>
+
+<style>
+  .page { background: var(--bg2); padding: 64px 0 112px; min-height: 50vh; }
+  h1 { font-size: 40px; line-height: 1.1; }
+  .who { margin: 12px 0 24px; font-size: 17px; color: var(--tx2); overflow-wrap: anywhere; }
+  .out[hidden] { display: none; }
+</style>

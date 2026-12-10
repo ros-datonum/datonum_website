@@ -21,7 +21,12 @@ export default defineConfig({
   build: { format: 'file' },
   integrations: [
     sitemap({
-      filter: (page) => hasInsights || new URL(page).pathname !== INSIGHTS_INDEX_PATH,
+      filter: (page) => {
+        const path = new URL(page).pathname;
+        // Sign-in and the portal are noindex and stay out of the sitemap.
+        if (path === '/sign-in' || path === '/account' || path.startsWith('/account/')) return false;
+        return hasInsights || path !== INSIGHTS_INDEX_PATH;
+      },
     }),
   ],
 });

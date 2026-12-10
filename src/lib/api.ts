@@ -1,0 +1,87 @@
+// Browser client for the Worker's /api/auth routes. Same origin: the Worker serves /api on datonum.com.
+import { safeReturnPath } from './authView';
+
+export type SessionUser = { id: string; email: string; name: string | null; company: string | null };
+
+export type ApiErrorCode = 'bad_email' | 'too_many' | 'mail_failed' | 'wrong_code' | 'expired' | 'signed_out' | 'network' | 'server_error';
+
+/** A failed API call. `network` covers an unreachable API (offline, or the static nginx-only preview that has no /api). */
+export class ApiError extends Error {
+  constructor(
+    readonly code: ApiErrorCode,
+    readonly status: number,
+    readonly retryAfter?: number,
+  ) {
+    super(code);
+    this.name = 'ApiError';
+  }
+}
+
+async function call<T>(path: string, init: RequestInit = {}): Promise<{ status: number; body: T }> {
+  let res: Response;
+  try {
+    res = await fetch(path, { credentials: 'same-origin', ...init });
+  } catch {
+    throw new ApiError('network', 0);
+  }
+  const type = res.headers.get('content-type') ?? '';
+  if (res.status === 204) return { status: 204, body: undefined as T };
+  if (!type.includes('application/json')) throw new ApiError('network', res.status);
+  return { status: res.status, body: (await res.json().catch(() => ({}))) as T };
+}
+
+function post<T>(path: string, data?: unknown) {
+  return call<T>(path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(data ?? {}),
+  });
+}
+
+const KNOWN: ApiErrorCode[] = ['bad_email', 'too_many', 'mail_failed', 'wrong_code', 'expired', 'signed_out'];
+
+function fail(status: number, body: { error?: string; retryAfter?: number }): never {
+  const code = KNOWN.find((k) => k === body.error) ?? 'server_error';
+  throw new ApiError(code, status, typeof body.retryAfter === 'number' ? body.retryAfter : undefined);
+}
+
+/** Asks for a sign-in code by email. Resolves with the seconds to wait before another request. */
+export async function requestCode(email: string): Promise<{ resendAfter: number }> {
+  const { status, body } = await post<{ resendAfter?: number; error?: string; retryAfter?: number }>('/api/auth/code', { email, purpose: 'sign-in' });
+  if (status === 202) return { resendAfter: body.resendAfter ?? 30 };
+  return fail(status, body);
+}
+
+export async function verifyCode(email: string, code: string): Promise<{ user: SessionUser; created: boolean }> {
+  const { status, body } = await post<{ user?: SessionUser; created?: boolean; error?: string }>('/api/auth/verify', { email, code });
+  if (status === 200 && body.user) return { user: body.user, created: !!body.created };
+  return fail(status, body);
+}
+
+/** The signed-in user, or null when signed out. Throws ApiError('network') when the API cannot be reached. */
+export async function me(): Promise<SessionUser | null> {
+  const { status, body } = await call<{ user?: SessionUser; error?: string }>('/api/auth/me', { headers: { accept: 'application/json' } });
+  if (status === 200 && body.user) return body.user;
+  if (status === 401) return null;
+  return fail(status, body);
+}
+
+export async function signOut(): Promise<void> {
+  await post('/api/auth/sign-out');
+}
+
+/** Where a signed-out visitor goes to sign in, coming back to `path` (path plus query) afterwards. */
+export function signInUrl(path: string): string {
+  return `/sign-in?return=${encodeURIComponent(safeReturnPath(path))}`;
+}
+
+/**
+ * Client guard for portal pages. Resolves with the signed-in user; for a signed-out visitor it sends the
+ * browser to /sign-in?return=<this page> and never resolves. An unreachable API counts as signed out.
+ */
+export async function requireSession(): Promise<SessionUser> {
+  const user = await me().catch(() => null);
+  if (user) return user;
+  location.replace(signInUrl(location.pathname + location.search));
+  return new Promise<never>(() => {});
+}

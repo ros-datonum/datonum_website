@@ -22,6 +22,7 @@ const { base = '' } = Astro.props as { base?: string };
     <div class="right">
       <nav class="nav" aria-label="Main">
         {links.map((l) => <a href={base + l.href} class="nl">{l.label}</a>)}
+        <a href="/sign-in" class="nl acct" data-auth-link>Sign in</a>
       </nav>
       <theme-switch class="ts"></theme-switch>
       <a href={`${base}#scan`} class="btn bp cta">Get a free scan</a>
@@ -32,12 +33,27 @@ const { base = '' } = Astro.props as { base?: string };
   </div>
   <nav id="site-menu" class="sheet" aria-label="Menu" hidden>
     {links.map((l) => <a href={base + l.href} class="sl">{l.label}</a>)}
+    <a href="/sign-in" class="sl" data-auth-link>Sign in</a>
     <a href={`${base}#scan`} class="btn bp">Get a free scan</a>
   </nav>
 </header>
 
 <script>
   import '../../islands/ThemeSwitch';
+  import { me } from '../../lib/api';
+
+  // Signed out is the default (and what the static nginx-only preview shows, where /api does not exist).
+  // A signed-in visitor gets an account link; the nav slot is sized for both labels, so nothing shifts.
+  me().then(
+    (user) => {
+      if (!user) return;
+      for (const a of document.querySelectorAll<HTMLAnchorElement>('[data-auth-link]')) {
+        a.href = '/account';
+        a.textContent = 'Account';
+      }
+    },
+    () => {},
+  );
 
   const btn = document.querySelector<HTMLButtonElement>('.menu-btn');
   const sheet = document.getElementById('site-menu');
@@ -111,6 +127,12 @@ const { base = '' } = Astro.props as { base?: string };
   }
   .nl:hover {
     color: var(--tx);
+  }
+  /* Reserved for "Sign in" and "Account" alike. */
+  .acct {
+    display: inline-block;
+    min-width: 4em;
+    text-align: end;
   }
   .cta {
     min-height: 44px;
