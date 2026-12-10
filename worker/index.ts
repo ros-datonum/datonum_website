@@ -1,18 +1,26 @@
 import { Hono } from 'hono';
 import type { Env } from './env';
 import type { User } from './db/schema';
-import { fail, json, sameOrigin } from './lib/http';
+import { fail, json, jsonError, sameOrigin } from './lib/http';
 import { geo } from './routes/geo';
 
 export type AppEnv = { Bindings: Env; Variables: { user: User | null } };
 
 export const app = new Hono<AppEnv>();
 
+app.onError(jsonError);
+
 app.use('/api/*', sameOrigin());
 
 app.get('/api/health', async (c) => {
-  const row = await c.env.DB.prepare('select 1 as ok').first<{ ok: number }>();
-  return json(c, { ok: true, db: row?.ok === 1 });
+  let db = false;
+  try {
+    const row = await c.env.DB.prepare('select 1 as ok').first<{ ok: number }>();
+    db = row?.ok === 1;
+  } catch {
+    db = false;
+  }
+  return json(c, { ok: db, db }, db ? 200 : 503);
 });
 app.route('/api/geo', geo);
 
