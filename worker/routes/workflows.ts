@@ -227,7 +227,10 @@ workflows.post('/', requireUser(), async (c) => {
     }
   }
   const dup = duplicates(await accountRows(c.env.DB, user.id));
-  return json(c, { saved: saved.map((r) => ({ ...toRow(r, dup), key: r.key })), replaced });
+  // Owner-scoped like `key`: the use case already chosen for a row (a re-upload replaces the row and keeps it).
+  const { results: ucs } = await c.env.DB.prepare('select id, use_case as "useCase" from workflows where user_id = ?').bind(user.id).all<{ id: string; useCase: UseCase | null }>();
+  const useCaseOf = new Map(ucs.map((u) => [u.id, u.useCase]));
+  return json(c, { saved: saved.map((r) => ({ ...toRow(r, dup), key: r.key, useCase: useCaseOf.get(r.id) ?? null })), replaced });
 });
 
 /** GET /api/workflows: every workflow of the account, oldest first. */

@@ -707,7 +707,7 @@ class ScanBlock extends HTMLElement {
         try {
           await this.factsReady;
           const { saved } = await saveWorkflows(saveItems(todo), this.currency(), 'scan');
-          for (const r of saved) if (r.key && r.id) this.saved.set(r.key, { id: r.id, useCase: this.saved.get(r.key)?.useCase ?? null, status: null });
+          for (const r of saved) if (r.key && r.id) this.saved.set(r.key, { id: r.id, useCase: r.useCase ?? this.saved.get(r.key)?.useCase ?? null, status: null });
         } catch (err) {
           this.saveFailed = true;
           this.saveError = err instanceof ApiError ? err.code : '';

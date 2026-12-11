@@ -113,6 +113,17 @@ test('the guarantee is a covered item only when the estimate reaches the thresho
   await expect(page.getByTestId('fix-guarantee-condition')).toHaveCount(0);
 });
 
+test('switching currency redraws the guarantee condition in the fix card', async ({ page }) => {
+  await signedIn(page);
+  await open(page, await seed(page, 'demo-1-before.json'));
+  const cond = page.getByTestId('fix-guarantee-condition');
+  await expect(cond).toHaveText('90-day payback guarantee if you spend $1,000+ a month on models');
+  for (const [cur, text] of [['EUR', '€1,000+'], ['GBP', '£1,000+']] as const) {
+    await page.evaluate((c) => { document.documentElement.dataset.currency = c; window.dispatchEvent(new CustomEvent('datonum:currency', { detail: c })); }, cur);
+    await expect(cond).toHaveText(`90-day payback guarantee if you spend ${text} a month on models`);
+  }
+});
+
 test('numbers in dollars: runs and model are saved, the dollar view and payback sentence appear, and they survive a reload', async ({ page }) => {
   await signedIn(page);
   const id = await seed(page, 'demo-1-before.json');

@@ -146,6 +146,20 @@ test('the same workflow uploaded again replaces the saved one', async ({ page })
   expect(body.replaced).toEqual([body.saved[0].id]);
 });
 
+test('home report: a re-uploaded workflow keeps its saved use case', async ({ page }) => {
+  const { email, ip } = unique();
+  await asVisitor(page, ip);
+  await upload(page, 'demo-1-before.json');
+  await askForCode(page, email);
+  const code = await lastCode(page, email);
+  for (let i = 0; i < 6; i++) await digit(page, i + 1).fill(code[i]!);
+  await page.getByLabel('What does this workflow do?').selectOption('sales_outreach');
+  await expect(page.locator('[data-r-uc-status]')).toHaveText('Saved');
+  await page.getByRole('button', { name: 'Scan other files' }).click();
+  await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
+  await expect(page.getByLabel('What does this workflow do?')).toHaveValue('sales_outreach');
+});
+
 test('Google from the scan block: back on the home page the report is open and sessionStorage is empty', async ({ page }) => {
   const { email, ip } = unique();
   await asVisitor(page, ip);

@@ -129,7 +129,7 @@ export async function rescanWorkflow(id: string): Promise<WorkflowRow> {
   return fail(status, body);
 }
 
-export type SavedWorkflow = { id: string; key: string; name: string; fileName: string; hotspots: number; size: string | null };
+export type SavedWorkflow = { id: string; key: string; name: string; fileName: string; hotspots: number; size: string | null; useCase?: UseCase | null };
 
 /** The API takes at most 50 workflows and 8 MB per request (worker/routes/workflows.ts); stay under both. */
 const CHUNK_ITEMS = 50;

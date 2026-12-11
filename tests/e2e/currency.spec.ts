@@ -14,6 +14,7 @@ test('USD by default, with all three currencies on the price card', async ({ pag
   await expect(page.getByTestId('step-price-m')).toHaveText('$690');
   await expect(page.getByTestId('step-price-s')).toHaveText('$199');
   await expect(page.getByTestId('scan-free')).toHaveText('$0');
+  await expect(page.locator('.ticks li', { hasText: '90-day payback guarantee' })).toHaveText('90-day payback guarantee on S and M, from $300 / $1,000 a month on models');
 });
 
 test('switching the currency changes the quote, the step prices and the scan totals', async ({ page }) => {
@@ -26,6 +27,7 @@ test('switching the currency changes the quote, the step prices and the scan tot
   await expect(page.getByTestId('step-price-m')).toHaveText('€639');
   await expect(page.getByTestId('step-price-s')).toHaveText('€179');
   await expect(page.getByTestId('scan-free')).toHaveText('€0');
+  await expect(page.locator('.ticks li', { hasText: '90-day payback guarantee' })).toHaveText('90-day payback guarantee on S and M, from €300 / €1,000 a month on models');
   await expect(page.getByTestId('workflow-row').nth(0)).toContainText('€639');
   await expect(page.getByTestId('workflow-row').nth(1)).toContainText('€179');
   await expect(page.getByTestId('scan-total')).toHaveText('€818');

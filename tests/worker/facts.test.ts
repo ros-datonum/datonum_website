@@ -365,6 +365,22 @@ describe('funnel events', () => {
 });
 
 describe('use case: "What does this workflow do?"', () => {
+  it('the save response carries the use case already chosen (a re-upload keeps it), for the owner only', async () => {
+    const { cookie } = await signIn();
+    const first = await save(cookie, { fileName: 'a.json', workflow: sanitizeWorkflow(clone(demo1) as never) });
+    const one = ((await first.json()) as { saved: { id: string; useCase: string | null }[] }).saved[0]!;
+    expect(one.useCase).toBeNull();
+    expect((await call('PATCH', `/api/workflows/${one.id}`, { useCase: 'sales_outreach' }, cookie)).status).toBe(200);
+    const again = await save(cookie, { fileName: 'a.json', workflow: sanitizeWorkflow(clone(demo1) as never) });
+    const body = (await again.json()) as { saved: { id: string; useCase: string | null }[]; replaced: string[] };
+    expect(body.replaced).toEqual([one.id]);
+    expect(body.saved[0]).toMatchObject({ id: one.id, useCase: 'sales_outreach' });
+    // Another account's save never sees it.
+    const other = await signIn();
+    const theirs = (await (await save(other.cookie, { fileName: 'a.json', workflow: sanitizeWorkflow(clone(demo1) as never) })).json()) as { saved: { id: string; useCase: string | null }[] };
+    expect(theirs.saved[0]!.useCase).toBeNull();
+  });
+
   const KEYS = ['support_inbox', 'lead_qualification', 'sales_outreach', 'content_generation', 'research_summaries', 'data_enrichment', 'internal_assistant', 'document_processing', 'monitoring_alerts', 'other'];
 
   it('saves each key of the enum, writes a use_case_set event, returns it on GET, and null clears it', async () => {
