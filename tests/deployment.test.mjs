@@ -196,6 +196,16 @@ test('nginx: the trailing-slash and .html 301 never applies under /api/ (a 301 t
   for(const u of ['/api/scans/anonymous/','/api/x.html','/api/','/api/me/index.html'])assert(!re.test(u),u);
   for(const u of ['/about/','/about.html','/custom/index.html','/apiary/','/pricing.html?a=1'])assert(re.test(u),u);
 });
+test('nginx: the slash/.html 301 cannot be steered to another host (//evil.com), and keeps its other behavior',()=>{
+  // The same rule exists on main and needs the same fix there.
+  const line=nginx.split('\n').find(l=>/if \(\$request_uri ~ \^\(\?!\/api\//.test(l));
+  const re=new RegExp(line.match(/~ (\S+)\) \{/)[1]);
+  const target=u=>{const m=re.exec(u);return m&&m[1];};
+  for(const u of ['//evil.com/','//evil.com/x.html','///evil.com/','//evil.com/index.html','/api/','/api/x/'])assert.equal(re.test(u),false,u);
+  assert.equal(target('/about/'),'/about');assert.equal(target('/about.html'),'/about');
+  assert.equal(target('/custom/index.html'),'/custom');assert.equal(target('/apiary/'),'/apiary');
+  assert.equal(target('/pricing.html?a=1'),'/pricing');
+});
 test('nginx: v1 redirects and static serving are kept',()=>{
   assert.match(nginx,/map \$uri \$v1_redirect/);assert.match(nginx,/return 301 \/;/);
   assert.match(nginx,/location \/_astro\//);assert.match(nginx,/try_files \$uri \$uri\.html =404;/);
@@ -403,12 +413,12 @@ test('deploy: state is pruned to 10 deploys and 3 dumps, keeping the target and 
     assert.deepEqual(withDump.sort(),[f.target,shas[13],shas[12]].sort(),'dumps of the 3 newest deploys only');
   }finally{await f.clean();}
 });
-test('deploy: a pre-deploy dump older than 30 days is deleted even among the 3 newest deploys',async()=>{
+test('deploy: a pre-deploy dump older than 28 days is deleted even among the 3 newest deploys',async()=>{
   const f=await bingFixture();try{
     const old='aa'.repeat(20),fresh='bb'.repeat(20);
-    for(const [sha,days] of [[old,31],[fresh,5]]){const d=`${f.dir}/state/${sha}`;await fs.mkdir(d);await fs.writeFile(`${d}/pre-deploy.dump`,'x');await fs.writeFile(`${d}/status`,'origin_verified\n');const t=new Date(Date.now()-days*86400e3);await fs.utimes(`${d}/pre-deploy.dump`,t,t);}
+    for(const [sha,days] of [[old,29],[fresh,27]]){const d=`${f.dir}/state/${sha}`;await fs.mkdir(d);await fs.writeFile(`${d}/pre-deploy.dump`,'x');await fs.writeFile(`${d}/status`,'origin_verified\n');const t=new Date(Date.now()-days*86400e3);await fs.utimes(`${d}/pre-deploy.dump`,t,t);}
     assert.equal(f.run('deploy',f.target).status,0);
-    await assert.rejects(fs.access(`${f.dir}/state/${old}/pre-deploy.dump`),'31-day-old dump removed');
+    await assert.rejects(fs.access(`${f.dir}/state/${old}/pre-deploy.dump`),'29-day-old dump removed (the prune is -mtime +28)');
     await fs.access(`${f.dir}/state/${fresh}/pre-deploy.dump`);
   }finally{await f.clean();}
 });

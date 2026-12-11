@@ -67,7 +67,7 @@ The fixed workflow and report belong to you once the order is paid. We keep our 
 
 We keep your workflows, inputs and business information confidential and use them only to do the work you ordered and as described below. Personal data we process for you is covered by the Data Processing Agreement, which is part of these terms.
 
-We may create and use de-identified and aggregated data from the service, such as numbers about workflow and prompt structure and about results, to improve it, build benchmarks and publish aggregated findings. These are numbers computed from the workflow and its prompts; no text is kept, and they do not name you or your company. Before we analyze stored prompt text in any other way, we remove names, emails, phone numbers, URLs and number strings that look like ids. Facts linked to your account are covered by the Privacy Policy and lose that link when you delete the account. We never publish your prompts or describe a workflow so that it can be recognized without your written permission.
+We may create and use de-identified and aggregated data from the service, such as numbers about workflow and prompt structure and about results, to improve it, build benchmarks and publish aggregated findings. This data is numbers computed from your workflows, their prompts and how you use the service. No text is kept, and it does not name you or your company. If we analyze stored prompt text itself, we first remove names, emails, phone numbers, URLs and number strings that look like ids. Data linked to your account is covered by the Privacy Policy and loses that link when you delete the account. We never publish your prompts or describe a workflow so that it can be recognized without your written permission.
 
 ## 13. Liability
 

@@ -155,7 +155,8 @@ and step 2 says not to start the API by hand. Do the first list before merging a
 - [ ] `LEGAL_PUBLISHED` is set to the launch date (section 1) and `npm run prelaunch` passes.
 
 **After the first deploy** (the deploy itself is the safety net: if the API is not healthy, the deploy fails and the
-old site keeps serving; with no previous API image the API is stopped and `/api/*` answers a JSON 503):
+old site keeps serving; with no previous API image the deploy fails before the website is rolled out, the API is
+stopped, and the current site keeps serving unchanged):
 
 - [ ] `curl https://datonum.com/api/health` returns `{"ok":true,"db":true}`, and `docker compose ps` shows
   `datonum-db` and `datonum-api` `healthy`.
@@ -244,7 +245,7 @@ old site keeps serving; with no previous API image the API is stopped and `/api/
    crontab (`crontab -e` as that user); it is a launch blocker:
 
    ```cron
-   23 4 * * * find "$HOME/.local/state/datonum-website-deploy" -mindepth 2 -maxdepth 2 -type f -name 'pre-deploy*.dump' -mtime +30 -delete
+   23 4 * * * find "$HOME/.local/state/datonum-website-deploy" -mindepth 2 -maxdepth 2 -type f -name 'pre-deploy*.dump' -mtime +28 -delete
    ```
 
    Check it with `crontab -l | grep pre-deploy`. The server's off-box copy of the nightly dumps must also expire
@@ -327,8 +328,8 @@ request fails.
 
 Merge only when the launch guard passes, the VPS `.env` is updated and the "Before merge" blockers above are ticked.
 Then watch the first deploy and tick the "After the first deploy" list. If the API does not become healthy the
-deploy fails and the old site keeps serving (nginx has no `/api/auth` without the API, so the live scan's code step
-fails until the API is fixed); fix the cause and re-run the workflow for the same commit. Until you merge, keep
+deploy fails before the website is rolled out, the API is stopped and the current site keeps serving unchanged
+(main's nginx has no `/api` locations and v1 has no code step); fix the cause and re-run the workflow for the same commit. Until you merge, keep
 `site-v2` unmerged.
 
 ## Changes from the boards

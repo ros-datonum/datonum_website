@@ -255,7 +255,7 @@ prune_state() {
       if [[ "$keep" = false ]]; then rm -rf "${state_root:?}/$name"; fi
     fi
   done < <(deploy_state_by_recency)
-  find "$state_root" -mindepth 2 -maxdepth 2 -type f -name 'pre-deploy*.dump' -mtime +30 -delete
+  find "$state_root" -mindepth 2 -maxdepth 2 -type f -name 'pre-deploy*.dump' -mtime +28 -delete
 }
 # An API that cannot become healthy ends the deploy; the website keeps its previous image.
 api_rollout_failed() {
