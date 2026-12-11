@@ -12,7 +12,7 @@ import { HttpError } from './http';
 import { randomId } from './ids';
 import { enqueue } from './jobs';
 import type { OrderStatus } from './orderStatus';
-import { checkCurrency, loadBilling, quoteWith, QuoteError, type QuoteInput } from './pricing';
+import { checkCurrency, loadBilling, orderableRows, quoteWith, QuoteError, type QuoteInput } from './pricing';
 import { checkVies, taxTreatment, type TaxTreatment } from './tax';
 
 export type { OrderStatus };
@@ -46,11 +46,19 @@ const AT_COLUMN: Record<Exclude<OrderStatus, 'pending_payment'>, string> = {
   cancelled: 'cancelled_at',
 };
 
-/** A status change ALLOWED does not list (or an order that does not exist): 409 `invalid_transition`. */
+/** An order transition() cannot find: 404 `not_found`. */
+export class OrderNotFoundError extends HttpError {
+  override name = 'OrderNotFoundError';
+  constructor(readonly orderId: string) {
+    super(404, 'not_found');
+  }
+}
+
+/** A status change ALLOWED does not list: 409 `invalid_transition`. */
 export class TransitionError extends HttpError {
   override name = 'TransitionError';
   constructor(
-    readonly from: OrderStatus | null,
+    readonly from: OrderStatus,
     readonly to: OrderStatus,
   ) {
     super(409, 'invalid_transition');
@@ -110,14 +118,14 @@ export async function orderLines(db: Db, orderId: string): Promise<OrderLine[]> 
 }
 
 /**
- * Moves an order to `to`: locks the row, checks ALLOWED (TransitionError, 409, otherwise), sets the status and its *_at
+ * Moves an order to `to`: locks the row (OrderNotFoundError, 404, when there is none), checks ALLOWED (TransitionError, 409, otherwise), sets the status and its *_at
  * column, writes order_events and calls onTransition, all in one transaction (it joins the caller's when `db` is one).
  * The caller publishes the change after its transaction commits.
  */
 export async function transition(db: Db, orderId: string, to: OrderStatus, actor: Actor, note?: string): Promise<Order> {
   return db.tx(async (tx) => {
     const current = await tx.prepare(`select ${ORDER_COLUMNS} from orders where id = ? for update`).bind(orderId).first<Order>();
-    if (!current) throw new TransitionError(null, to);
+    if (!current) throw new OrderNotFoundError(orderId);
     const from = current.status;
     if (!ALLOWED[from].includes(to)) throw new TransitionError(from, to);
     const now = Date.now();
@@ -152,6 +160,8 @@ export async function createOrder(env: Env, userId: string, input: QuoteInput): 
   let billing = await loadBilling(env.DB, userId);
   if (!billing) throw new QuoteError(409, 'billing_required');
   checkCurrency(input, billing);
+  // Ownership and orderability first: a request that will be refused never reaches VIES.
+  const rows = await orderableRows(env, userId, input.workflowIds);
   if (billing.vatId && billing.viesValid === null && EU_27.has(billing.country) && billing.country !== 'ES') {
     const r = await checkVies(env, billing.vatId);
     const checkedAt = r.valid === null ? null : r.checkedAt;
@@ -163,7 +173,7 @@ export async function createOrder(env: Env, userId: string, input: QuoteInput): 
     billing = await loadBilling(env.DB, userId);
     if (!billing) throw new QuoteError(409, 'billing_required');
   }
-  const q = await quoteWith(env, userId, input, billing);
+  const q = await quoteWith(env, userId, input, billing, rows);
   const { currency: _currency, ...details } = billing;
   const snapshot: BillingSnapshot = { ...details, tax: q.tax };
   const orderId = randomId();

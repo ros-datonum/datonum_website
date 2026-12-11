@@ -28,6 +28,7 @@ dialog.odlg::backdrop{background:var(--bg);opacity:.72}
 .ol-note{margin:8px 0 0;font-size:12.5px;line-height:1.5;color:var(--tx3)}
 
 .odlg-spend{display:flex;flex-direction:column;gap:6px}
+.odlg-spend[hidden],.odlg-err[hidden]{display:none}
 .odlg-label{font-size:13px;font-weight:600;color:var(--tx2)}
 .odlg-spend-row{display:flex;align-items:center;gap:var(--sp-xs)}
 .odlg-cur{font-size:13px;color:var(--tx3)}

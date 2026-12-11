@@ -176,3 +176,73 @@ test('the dialog prices in the billing currency (GBP) when the site switch is US
   expect(quotes(seen)).toHaveLength(1);
   expect(quotes(seen)[0]!.body).toMatchObject({ currency: 'GBP' });
 });
+
+/** Opens the dialog for one M workflow on a US account and returns it. */
+async function openOne(page: Page): Promise<ReturnType<Page['getByRole']>> {
+  await signedIn(page);
+  await saveBilling(page, 'US');
+  await seed(page, 'demo-2-before.json', 'support-inbox.json', 'wf-one');
+  await page.goto('/account');
+  await page.getByRole('checkbox', { name: 'Select support-inbox.json' }).check();
+  await page.getByRole('button', { name: 'Order 1 fix · $690' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Order fix' });
+  await expect(dialog.getByTestId('order-total')).toHaveText('$690');
+  return dialog;
+}
+
+test('type a spend, then click Continue directly: the order is created once the new quote is shown, with that spend (QA22)', async ({ page }) => {
+  const log: string[] = [];
+  page.on('request', (r) => {
+    if (new URL(r.url()).pathname === '/api/orders' && r.method() === 'POST') log.push(`create ${r.postData()}`);
+  });
+  // Logged when the response arrives (in order); the bodies are read afterwards.
+  const bodies: Promise<{ lines: { guarantee: { offered: boolean; basis: string | null } }[] }>[] = [];
+  page.on('response', (r) => {
+    if (new URL(r.url()).pathname !== '/api/orders/quote') return;
+    log.push(`quote ${bodies.length}`);
+    bodies.push(r.json());
+  });
+  const dialog = await openOne(page);
+  await dialog.getByRole('checkbox', { name: /I agree to the Terms/ }).check();
+  await dialog.getByLabel('Your monthly model spend').fill('1,200');
+  const created = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/orders' && r.request().method() === 'POST');
+  // No Tab: the press on Continue itself commits the field.
+  await dialog.getByRole('button', { name: 'Continue to payment' }).click();
+  expect((await created).status()).toBe(201);
+  await expect(page).toHaveURL(/\/account\/orders$/);
+  // The new quote (guarantee offered on the stated spend) arrived, and was shown, before the order was created with that spend.
+  expect(log).toHaveLength(3);
+  expect(log[0]).toBe('quote 0');
+  expect(log[1]).toBe('quote 1');
+  expect(log[2]).toMatch(/^create /);
+  const [first, second] = await Promise.all(bodies);
+  expect(first!.lines[0]!.guarantee).toMatchObject({ offered: false, basis: null });
+  expect(second!.lines[0]!.guarantee).toMatchObject({ offered: true, basis: 'stated' });
+  expect(JSON.parse(log[2]!.slice(7))).toMatchObject({ statedMonthlySpend: 1200, acceptTerms: true });
+});
+
+test('Tab out of the spend field: focus moves to the next control, not ×; the field stays editable; over the cap is a field error (QA22)', async ({ page }) => {
+  const dialog = await openOne(page);
+  const seen = watch(page);
+  const field = dialog.getByLabel('Your monthly model spend');
+  await field.fill('1,200');
+  await field.press('Tab');
+  const agree = dialog.getByRole('checkbox', { name: /I agree to the Terms/ });
+  await expect(agree).toBeFocused();
+  await expect(dialog.getByTestId('order-guarantee')).toHaveText('90-day payback guarantee');
+  // Still focused after the new quote is drawn, and the field is still there to correct a typo.
+  await expect(agree).toBeFocused();
+  await expect(dialog.getByRole('button', { name: 'Close' })).not.toBeFocused();
+  await expect(field).toBeVisible();
+  await expect(field).toHaveValue('1,200');
+  expect(quotes(seen)).toHaveLength(1);
+
+  await field.fill('10,000,001');
+  await field.press('Tab');
+  await expect(dialog.getByText('Enter an amount, like 1,200.')).toBeVisible();
+  await expect(field).toHaveAttribute('aria-invalid', 'true');
+  await expect(agree).toBeFocused();
+  expect(quotes(seen)).toHaveLength(1);
+  await agree.check();
+  await expect(dialog.getByRole('button', { name: 'Continue to payment' })).toBeDisabled();
+});

@@ -41,6 +41,18 @@ export const ORDER_COPY = {
   addBilling: 'Add billing details',
 } as const;
 
+/** Largest stated monthly spend, in major units; the API refuses more (worker/lib/pricing.ts). */
+export const MAX_STATED_SPEND = 10_000_000;
+
+/** The stated-spend field: "1,200" or "1 200" → 1200; empty → undefined (none stated); anything else, or over the cap → null. */
+export function parseSpend(text: string): number | undefined | null {
+  const t = text.replace(/[\s,]/g, '');
+  if (!t) return undefined;
+  if (!/^\d{1,9}(\.\d{1,2})?$/.test(t)) return null;
+  const n = Number(t);
+  return n <= MAX_STATED_SPEND ? n : null;
+}
+
 /** "Order fix" for one workflow (the report's button), "Order 2 fixes" for more (the board). */
 export const orderTitle = (n: number): string => (n === 1 ? 'Order fix' : `Order ${n} fixes`);
 

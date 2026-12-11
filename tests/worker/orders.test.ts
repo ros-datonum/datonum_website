@@ -4,12 +4,12 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Hono } from 'hono';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { env, NO_NETWORK } from './env';
+import { call as envCall, env, NO_NETWORK } from './env';
 import { call, signIn } from './helpers';
 import { subscribe, type LiveEvent } from '../../worker/lib/bus';
 import type { Env } from '../../worker/env';
 import { jsonError } from '../../worker/lib/http';
-import { ALLOWED, TransitionError, loadOwnOrder, onTransition, transition } from '../../worker/lib/orders';
+import { ALLOWED, OrderNotFoundError, TransitionError, loadOwnOrder, onTransition, transition } from '../../worker/lib/orders';
 import { serverQuote } from '../../worker/lib/pricing';
 import { taxForLines } from '../../worker/lib/tax';
 import { ORDER_STATUSES, type OrderStatus } from '../../worker/lib/orderStatus';
@@ -391,6 +391,44 @@ describe('POST /api/orders', () => {
   });
 });
 
+describe('hardening (QA22)', () => {
+  it('a refused request never reaches VIES: workflows are checked first', async () => {
+    const a = await account('DE', { vatId: 'DE123456789', viesValid: null });
+    const other = await account();
+    const theirs = await seed(other.cookie, 'demo-1-before');
+    const noAi = await seed(a.cookie, 'with-secrets');
+    expect((await create(a.cookie, { workflowIds: [theirs], currency: 'EUR', acceptTerms: true })).status).toBe(404);
+    expect((await create(a.cookie, { workflowIds: [noAi], currency: 'EUR', acceptTerms: true })).status).toBe(400);
+    expect(viesCalls).toBe(0);
+    expect(await env.DB.prepare('select vies_valid as v from billing where user_id = ?').bind(a.userId).first<boolean | null>('v')).toBeNull();
+  });
+
+  it('bodies over 16 KiB are 413, with or without a Content-Length', async () => {
+    const a = await account();
+    const id = await seed(a.cookie, 'demo-1-before');
+    const big = { workflowIds: [id], currency: 'USD', acceptTerms: true, pad: 'x'.repeat(17 * 1024) };
+    for (const path of ['/api/orders/quote', '/api/orders']) {
+      const res = await call('POST', path, big, a.cookie);
+      expect(res.status).toBe(413);
+      expect(await res.json()).toEqual({ error: 'too_large' });
+      // A streamed body with no Content-Length is cut at the limit too.
+      const text = JSON.stringify(big);
+      const stream = new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(text)); c.close(); } });
+      const res2 = await envCall(path, { method: 'POST', headers: { Origin: 'https://datonum.com', cookie: a.cookie, 'content-type': 'application/json' }, body: stream, duplex: 'half' } as RequestInit);
+      expect(res2.status).toBe(413);
+    }
+    expect(await env.DB.prepare('select count(*) as n from orders where user_id = ?').bind(a.userId).first<number>('n')).toBe(0);
+  });
+
+  it('the line name falls back to the workflow name when the file name is empty', async () => {
+    const a = await account();
+    const id = await seed(a.cookie, 'demo-1-before');
+    await env.DB.prepare("update workflows set file_name = '', name = 'Lead qualifier' where id = ?").bind(id).run();
+    const q = (await (await quote(a.cookie, { workflowIds: [id], currency: 'USD' })).json()) as Body;
+    expect(q.lines[0].name).toBe('Lead qualifier');
+  });
+});
+
 describe('the order currency is the billing currency (QA19)', () => {
   it('a GBP billing row with a USD request is 400 currency_mismatch on both routes; nothing is created and VIES is not asked', async () => {
     const a = await account('GB');
@@ -473,6 +511,22 @@ describe('statuses: ALLOWED, transition, loadOwnOrder', () => {
     for (const to of ['refunded', 'cancelled', 'delivered'] as const) await expect(transition(env.DB, id, to, 'admin')).rejects.toBeInstanceOf(TransitionError);
     const end = await orderIn('refunded');
     await expect(transition(env.DB, end.id, 'paid', 'admin')).rejects.toBeInstanceOf(TransitionError);
+  });
+
+  it('a transition of a missing order is a not-found (404), not a 409', async () => {
+    const err = await transition(env.DB, 'no-such-order', 'paid', 'stripe').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(OrderNotFoundError);
+    expect(err).not.toBeInstanceOf(TransitionError);
+    expect((err as OrderNotFoundError).status).toBe(404);
+    expect((err as OrderNotFoundError).code).toBe('not_found');
+    const app = new Hono();
+    app.onError(jsonError);
+    app.get('/x', () => {
+      throw new OrderNotFoundError('no-such-order');
+    });
+    const res = await app.request('/x');
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: 'not_found' });
   });
 
   it('a TransitionError reaching the app error handler answers 409 invalid_transition', async () => {

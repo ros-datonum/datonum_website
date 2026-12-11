@@ -12,7 +12,7 @@
 import type { Db, Env } from '../env';
 import { DISCOUNTS, PRICES } from '../../src/config/pricing';
 import { currencyFor, type Currency } from '../../src/lib/currency';
-import type { ServerQuote, ServerQuoteLine, SpendBasis } from '../../src/lib/orderView';
+import { MAX_STATED_SPEND, type ServerQuote, type ServerQuoteLine, type SpendBasis } from '../../src/lib/orderView';
 import { availableCurrencies, guaranteeCovered, guaranteeMinSpend, lineAmount, toMinor } from '../../src/lib/quoteView';
 import type { N8nWorkflow, ScanResult } from '../../src/lib/scanner/scan';
 import { estimatedMonthlySpend } from '../../src/lib/spend';
@@ -30,8 +30,8 @@ export type QuoteInput = { workflowIds: string[]; currency: Currency; statedMont
 
 /** Most workflows in one order (the same cap as one upload). */
 export const MAX_ORDER_WORKFLOWS = 50;
-/** Largest stated monthly spend accepted, in major units. */
-export const MAX_STATED_SPEND = 10_000_000;
+/** Largest stated monthly spend accepted, in major units (the dialog's field uses the same cap). */
+export { MAX_STATED_SPEND };
 
 /**
  * Reads `{ workflowIds, currency, statedMonthlySpend? }` from a request body. Any other field (a price, an amount, a
@@ -85,32 +85,46 @@ type WorkflowRow = {
   runs: number | null; agentModel: string | null; n8nRuns: number | null;
 };
 
-/** The quote for `input` with the given billing row (order creation passes the row it froze in the snapshot). */
-export async function quoteWith(env: Env, userId: string, input: QuoteInput, billing: BillingRow): Promise<ServerQuote> {
-  checkCurrency(input, billing);
-  const marks = input.workflowIds.map(() => '?').join(', ');
+/** One of the caller's workflows that can be ordered at a fixed price (S, M or L with at least one hotspot). */
+export type OrderableRow = WorkflowRow & { size: 'S' | 'M' | 'L' };
+
+/**
+ * The caller's workflows for `ids`, in order. Any id that is not the caller's (another account's, or gone) is 404 for the
+ * whole request; a custom-size, no-AI or hotspot-free workflow is 400 `not_orderable`.
+ */
+export async function orderableRows(env: Env, userId: string, ids: string[]): Promise<OrderableRow[]> {
+  const marks = ids.map(() => '?').join(', ');
   const { results } = await env.DB.prepare(
     `select id, name, file_name as "fileName", size, hotspots, result_json as "resultJson", r2_key as "r2Key", runs_per_month as "runs",
        agent_model as "agentModel", n8n_runs_per_month as "n8nRuns" from workflows where user_id = ? and id in (${marks})`,
-  ).bind(userId, ...input.workflowIds).all<WorkflowRow>();
+  ).bind(userId, ...ids).all<WorkflowRow>();
   const byId = new Map(results.map((r) => [r.id, r]));
-  // Every id must be the caller's: one that is not (another account's, or gone) is 404 for the whole request.
-  const rows = input.workflowIds.map((id) => byId.get(id));
+  const rows = ids.map((id) => byId.get(id));
   if (rows.some((r) => !r)) throw new QuoteError(404, 'not_found');
   for (const r of rows as WorkflowRow[]) {
     if ((r.size !== 'S' && r.size !== 'M' && r.size !== 'L') || (r.hotspots ?? 0) < 1) throw new QuoteError(400, 'not_orderable');
   }
+  return rows as OrderableRow[];
+}
+
+/**
+ * The quote for `input` with the given billing row (order creation passes the row it froze in the snapshot, and the rows it
+ * has already checked).
+ */
+export async function quoteWith(env: Env, userId: string, input: QuoteInput, billing: BillingRow, checked?: OrderableRow[]): Promise<ServerQuote> {
+  checkCurrency(input, billing);
+  const rows = checked ?? (await orderableRows(env, userId, input.workflowIds));
 
   const discountPct = DISCOUNTS.reduce((p, d) => (rows.length >= d.from ? d.pct : p), 0);
   const tax = taxTreatment({ country: billing.country, vatId: billing.vatId, viesValid: billing.viesValid });
-  const priced = await Promise.all((rows as WorkflowRow[]).map(async (r) => {
-    const size = r.size as 'S' | 'M' | 'L';
+  const priced = await Promise.all(rows.map(async (r) => {
+    const size = r.size;
     const unitMinor = toMinor(PRICES[size][input.currency] as number);
     return { r, size, unitMinor, amountMinor: lineAmount(unitMinor, discountPct), guarantee: await guaranteeFor(env, r, size, input) };
   }));
   const { perLine, total: taxMinor } = taxForLines(priced.map((p) => p.amountMinor), tax.ratePct);
   const lines: ServerQuoteLine[] = priced.map((p, i) => ({
-    workflowId: p.r.id, name: p.r.fileName ?? p.r.name, size: p.size, unitMinor: p.unitMinor, discountPct, amountMinor: p.amountMinor,
+    workflowId: p.r.id, name: p.r.fileName || p.r.name, size: p.size, unitMinor: p.unitMinor, discountPct, amountMinor: p.amountMinor,
     taxMinor: perLine[i]!, guarantee: p.guarantee,
   }));
   const subtotalMinor = lines.reduce((s, l) => s + l.unitMinor, 0);

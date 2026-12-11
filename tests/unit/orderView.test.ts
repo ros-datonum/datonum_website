@@ -1,6 +1,6 @@
 // The order dialog's view (board Portal-Dialogs #2), pure: amounts through formatMinor, "[n]" from DELIVERY_DAYS, the guarantee per line.
 import { describe, expect, test } from 'vitest';
-import { ORDER_COPY, deliveryDaysText, orderDialogView, orderTitle, quoteErrorText, type ServerQuote } from '../../src/lib/orderView';
+import { MAX_STATED_SPEND, ORDER_COPY, parseSpend, deliveryDaysText, orderDialogView, orderTitle, quoteErrorText, type ServerQuote } from '../../src/lib/orderView';
 
 type Line = ServerQuote['lines'][number];
 const line = (o: Partial<Line> & Pick<Line, 'workflowId' | 'size' | 'unitMinor'>): Line => ({
@@ -144,5 +144,24 @@ describe('fixed copy', () => {
   test('the stated-spend hint (QA21)', () => {
     expect(ORDER_COPY.spendLabel).toBe('Your monthly model spend');
     expect(ORDER_COPY.spendHint).toBe('Use the figure from your model provider’s invoice. The payback guarantee depends on it.');
+  });
+});
+
+describe('parseSpend (the stated-spend field)', () => {
+  test('reads grouped figures; empty means none stated', () => {
+    expect(parseSpend('1,200')).toBe(1200);
+    expect(parseSpend(' 1 200 ')).toBe(1200);
+    expect(parseSpend('12.5')).toBe(12.5);
+    expect(parseSpend('')).toBeUndefined();
+    expect(parseSpend('   ')).toBeUndefined();
+  });
+  test('the same cap as the API: more is a field error, not a request', () => {
+    expect(MAX_STATED_SPEND).toBe(10_000_000);
+    expect(parseSpend('10,000,000')).toBe(10_000_000);
+    expect(parseSpend('10,000,001')).toBeNull();
+    expect(parseSpend('99999999')).toBeNull();
+    expect(parseSpend('1e5')).toBeNull();
+    expect(parseSpend('-5')).toBeNull();
+    expect(parseSpend('lots')).toBeNull();
   });
 });
