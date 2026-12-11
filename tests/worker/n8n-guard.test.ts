@@ -102,6 +102,14 @@ describe('parseN8nUrl', () => {
     ['https://foo.internal.', 'private-host'],
     ['https://localhost.', 'private-host'],
     ['https://LAB.Datonum.COM./x', 'private-host'],
+    ['https://lab.datonum.com..', 'private-host'],
+    ['https://datonum.com..', 'private-host'],
+    ['https://datonum-db..', 'private-host'],
+    ['https://foo.internal..', 'private-host'],
+    ['https://localhost..', 'private-host'],
+    ['https://n8n.local..', 'private-host'],
+    ['https://.', 'bad-url'],
+    ['https://..', 'bad-url'],
     ['not a url', 'bad-url'],
     ['', 'bad-url'],
     ['ftp://n8n.acme.io', 'not-https'],
@@ -116,6 +124,12 @@ describe('parseN8nUrl', () => {
     expect(parseN8nUrl('https://N8N.Acme.io:443/')).toEqual({ ok: true, origin: 'https://n8n.acme.io', host: 'n8n.acme.io', basePath: '' });
     expect(parseN8nUrl('https://acme.io/n8n/?x=1#y')).toEqual({ ok: true, origin: 'https://acme.io', host: 'acme.io', basePath: '/n8n' });
     expect(parseN8nUrl('https://notdatonum.com')).toMatchObject({ ok: true, host: 'notdatonum.com' });
+  });
+
+  it('strips every trailing dot (QA17): n8n.acme.io. and n8n.acme.io.. parse to host n8n.acme.io', () => {
+    for (const raw of ['https://n8n.acme.io.', 'https://n8n.acme.io..', 'https://n8n.acme.io.../api']) {
+      expect(parseN8nUrl(raw)).toMatchObject({ ok: true, origin: 'https://n8n.acme.io', host: 'n8n.acme.io' });
+    }
   });
 
   it('denies datonum.com host suffixes', () => {
@@ -290,11 +304,11 @@ describe('guardedGet / guardedGetWith', () => {
   const refusedUrls = [
     'http://n8n.acme.io', 'https://n8n.acme.io:5678', 'https://user:pw@n8n.acme.io', 'https://10.0.0.5', 'https://0x7f.1',
     'https://2130706433', 'https://[::1]', 'https://[fd00::1]', 'https://localhost', 'https://datonum-db', 'https://foo.internal', 'https://lab.datonum.com',
+    'https://lab.datonum.com..', 'https://datonum.com..', 'https://datonum-db..', 'https://foo.internal..', 'https://localhost..', 'https://n8n.local..',
   ];
   const privateAnswers = ['127.0.0.1', '10.1.2.3', '100.64.0.1', '169.254.169.254', '172.17.0.1', '172.20.0.5', '192.168.1.1', '::ffff:127.0.0.1', '64:ff9b::a00:1', 'fd12::1', 'fe80::1', DENY[0]!];
 
   it('key never sent to refused host', async () => {
-    const seen: string[] = [];
     const cases: Array<{ url: string; lookup: ReturnType<typeof lookupOf>; reason: string }> = [
       ...refusedUrls.map((url) => ({ url, lookup: lookupOf('93.184.216.34'), reason: '' })),
       ...privateAnswers.map((ip) => ({ url: 'https://n8n.acme.io', lookup: lookupOf(ip), reason: 'private-address' })),
@@ -305,11 +319,17 @@ describe('guardedGet / guardedGetWith', () => {
       const e = await refusal(guardedGetWith({ lookup: c.lookup, request: s.request, isBlocked: (ip) => isBlockedAddress(ip, DENY) }, c.url, '/api/v1/workflows?limit=1', KEY));
       if (c.reason) expect(e.reason).toBe(c.reason);
       expect(s.request).not.toHaveBeenCalled();
-      for (const o of s.calls) seen.push(JSON.stringify(o.headers ?? {}));
       expect(e.message).not.toContain(KEY);
       expect(JSON.stringify(e)).not.toContain(KEY);
     }
-    expect(seen.join('')).not.toContain(KEY);
+  });
+
+  it('uses the one normalised host (trailing dots stripped) for DNS, SNI and Host', async () => {
+    const lookup = lookupOf('93.184.216.34');
+    const s = stubRequest(ok({}));
+    await guardedGetWith({ lookup, request: s.request, isBlocked: (ip) => isBlockedAddress(ip, []) }, 'https://n8n.acme.io..', '/api/v1/workflows', KEY);
+    expect(lookup).toHaveBeenCalledWith('n8n.acme.io', { all: true, verbatim: true });
+    expect(s.calls[0]).toMatchObject({ host: 'n8n.acme.io', servername: 'n8n.acme.io' });
   });
 
   it('URL refusals happen before any DNS lookup', async () => {
@@ -329,7 +349,7 @@ describe('guardedGet / guardedGetWith', () => {
     const o = s.calls[0]!;
     expect(o.path).toBe('/n8n/api/v1/workflows?limit=1');
     expect(o.host).toBe('acme.io');
-    expect(o.headers).toMatchObject({ 'X-N8N-API-KEY': KEY });
+    expect(o.headers).toMatchObject({ 'X-N8N-API-KEY': KEY, 'Accept-Encoding': 'identity' });
     const lk = o.lookup as unknown as (h: string, opts: object, cb: (...a: unknown[]) => void) => void;
     const all = vi.fn();
     lk('acme.io', { all: true }, all);
@@ -379,8 +399,7 @@ describe('integration: real https.request against a local TLS server (Node 22 de
   let server: https.Server;
   let port = 0;
   let ca = '';
-  let seen: { servername?: string | false; key?: string; host?: string; path?: string; remote?: string } = {};
-  const savedProxy = { HTTPS_PROXY: process.env.HTTPS_PROXY, https_proxy: process.env.https_proxy };
+  let seen: { servername?: string | false; key?: string; host?: string; path?: string; encoding?: string; remote?: string } = {};
 
   beforeAll(async () => {
     const dir = tempDir('n8n-guard-tls-');
@@ -394,41 +413,36 @@ describe('integration: real https.request against a local TLS server (Node 22 de
     ca = readFileSync(certFile, 'utf8');
     server = https.createServer({ key: readFileSync(keyFile), cert: ca }, (req, res) => {
       const tls = req.socket as unknown as { servername?: string | false };
-      seen = { servername: tls.servername, key: req.headers['x-n8n-api-key'] as string, host: req.headers.host, path: req.url, remote: req.socket.remoteAddress };
+      seen = { servername: tls.servername, key: req.headers['x-n8n-api-key'] as string, host: req.headers.host, path: req.url, encoding: req.headers['accept-encoding'], remote: req.socket.remoteAddress };
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ data: [{ id: 'wf1' }] }));
     });
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
     port = (server.address() as AddressInfo).port;
-    // A proxy would break the test: every request must connect directly to the pinned address.
-    process.env.HTTPS_PROXY = 'http://127.0.0.1:9';
-    process.env.https_proxy = 'http://127.0.0.1:9';
   });
 
   afterAll(async () => {
-    for (const [k, v] of Object.entries(savedProxy)) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
     await new Promise<void>((r) => server.close(() => r()));
   });
 
   // The test's own deps: a lookup naming 127.0.0.1, a block list that lets only that address through, and a request
   // that adds the test CA and the server's port. Everything else (pinned lookup, SNI, agent: false) is the module's.
+  // On proxies: Node 22's https.request reads HTTPS_PROXY only with NODE_USE_ENV_PROXY, and then only through the
+  // global agent; the module passes agent: false, so it never uses a proxy agent. This test does not try to prove that.
   const testDeps = (withCa: boolean) => ({
     lookup: vi.fn(async () => answers('127.0.0.1')),
     isBlocked: (ip: string) => ip !== '127.0.0.1' && isBlockedAddress(ip, []),
     request: ((o: RequestOptions, cb: (res: IncomingMessage) => void) => https.request({ ...o, port, ...(withCa ? { ca } : {}) }, cb)) as typeof https.request,
   });
 
-  it('fetches JSON through the pinned lookup with SNI and the key, directly (no proxy), on Node 22 defaults', async () => {
-    expect(process.versions.node.split('.')[0]).toBe('22');
-    expect(net.getDefaultAutoSelectFamily()).toBe(true);
+  it('fetches JSON through the pinned lookup with SNI and the key, on Node 22 defaults', async () => {
+    expect(process.versions.node.split('.')[0], 'P9: this test must run on Node 22 (custom lookup called with { all: true } by default)').toBe('22');
+    expect(net.getDefaultAutoSelectFamily(), 'P9: run on Node 22 defaults, without --no-network-family-autoselection').toBe(true);
     const deps = testDeps(true);
     const json = await guardedGetWith(deps, `https://${HOST}`, '/api/v1/workflows?limit=1', KEY);
     expect(json).toEqual({ data: [{ id: 'wf1' }] });
     // Host carries the port only because the test server is not on 443.
-    expect(seen).toMatchObject({ servername: HOST, key: KEY, host: `${HOST}:${port}`, path: '/api/v1/workflows?limit=1', remote: '127.0.0.1' });
+    expect(seen).toMatchObject({ servername: HOST, key: KEY, host: `${HOST}:${port}`, path: '/api/v1/workflows?limit=1', encoding: 'identity', remote: '127.0.0.1' });
     expect(deps.lookup).toHaveBeenCalledTimes(1);
   });
 

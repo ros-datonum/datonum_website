@@ -61,8 +61,9 @@ export function parseN8nUrl(raw: string): N8nUrl {
   let host = u.hostname.toLowerCase();
   if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1);
   if (net.isIP(host) !== 0) return { ok: false, reason: 'ip-literal' };
-  // A trailing dot names the same host (`foo.internal.`); drop it before the name checks.
-  if (host.endsWith('.')) host = host.slice(0, -1);
+  // Trailing dots name the same host (`foo.internal.`, `lab.datonum.com..`): drop them all before the name checks,
+  // and use this one normalised host for DNS, SNI and Host too (QA17).
+  host = host.replace(/\.+$/, '');
   if (host === '' || host.includes('..')) return { ok: false, reason: 'bad-url' };
   if (net.isIP(host) !== 0) return { ok: false, reason: 'ip-literal' };
   if (!host.includes('.')) return { ok: false, reason: 'private-host' }; // localhost and single-label names
@@ -316,7 +317,7 @@ export async function guardedGetWith(deps: GuardDeps, baseUrl: string, path: str
       address: r.address,
       family: r.family,
       path: u.basePath + path,
-      headers: { Accept: 'application/json', 'X-N8N-API-KEY': apiKey },
+      headers: { Accept: 'application/json', 'Accept-Encoding': 'identity', 'X-N8N-API-KEY': apiKey },
     },
     { request: deps.request },
   );
