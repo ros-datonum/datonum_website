@@ -29,8 +29,8 @@ test('live verification requires important pages as well as commit marker',async
   await assert.rejects(()=>verifySite({commit,attempts:1,fetcher:async url=>url.endsWith('.json')?json({commit}):new Response('not found',{status:404})}),/HTTP 404/);
 });
 test('live verification checks the intended version and essential routes',async()=>{
-  const visited=[];const result=await verifySite({commit,attempts:1,fetcher:async url=>{visited.push(url);return url.endsWith('.json')?json({commit}):new Response(url.endsWith('.txt')?'Sitemap: https://datonum.com/sitemap-index.xml':url.endsWith('BingSiteAuth.xml')?'<users><user>124A020669257E620E06D4D2FD869EBB</user></users>':url.endsWith('.xml')?'<sitemapindex></sitemapindex>':'<title>Datonum</title><link rel="canonical" href="https://datonum.com/">');}});
-  assert(result.verified);assert.equal(visited.length,8);
+  const visited=[];const result=await verifySite({commit,attempts:1,fetcher:async url=>{visited.push(url);return url.endsWith('/api/health')?json({ok:true,db:true}):url.endsWith('.json')?json({commit}):new Response(url.endsWith('.txt')?'Sitemap: https://datonum.com/sitemap-index.xml':url.endsWith('BingSiteAuth.xml')?'<users><user>124A020669257E620E06D4D2FD869EBB</user></users>':url.endsWith('.xml')?'<sitemapindex></sitemapindex>':'<title>Datonum</title><link rel="canonical" href="https://datonum.com/">');}});
+  assert(result.verified);assert.equal(visited.length,9);assert(visited.at(-1).endsWith('/api/health'));
 });
 test('verification cannot be redirected to an unrelated origin',async()=>{
   await assert.rejects(()=>verifySite({origin:'https://other.example',commit}),/Unexpected/);
@@ -40,7 +40,8 @@ async function fixture(){
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'datonum-deploy-'));
   await fs.mkdir(path.join(dir,'bin'));await fs.mkdir(path.join(dir,'repo'));await fs.mkdir(path.join(dir,'state'));
   await fs.writeFile(path.join(dir,'bin/flock'),'#!/bin/sh\nexit 0\n',{mode:0o755});
-  const env={...process.env,PATH:`${dir}/bin:${process.env.PATH}`,DATONUM_DEPLOY_ROOT:`${dir}/repo`,DATONUM_DEPLOY_STATE:`${dir}/state`};
+  await fs.writeFile(path.join(dir,'bin/sleep'),'#!/bin/sh\nexit 0\n',{mode:0o755});
+  const env={...process.env,PATH:`${dir}/bin:${process.env.PATH}`,DATONUM_DEPLOY_ROOT:`${dir}/repo`,DATONUM_DEPLOY_STATE:`${dir}/state`,FAKE_DOCKER_LOG:`${dir}/docker.log`,FAKE_DOCKER_STATE:`${dir}/docker-state.json`};
   return {dir,env,clean:()=>fs.rm(dir,{recursive:true,force:true})};
 }
 test('server rejects unsafe commit input before reading the checkout',()=>{
@@ -61,19 +62,29 @@ test('rollback refuses to replace a newer unrelated deployment',async()=>{
   }finally{await f.clean();}
 });
 
-async function bingFixture({different=false,failMerge=false}={}) {
+const fakeDocker=fileURLToPath(new URL('./fixtures/fake-docker.cjs',import.meta.url));
+const initialWorld=()=>({
+  web:{image:'sha256:web-old',rev:'oldweb',running:true},api:{image:'sha256:api-old',rev:'oldapi',running:true},db:{health:'healthy'},schema:true,
+  tags:{'datonum-website:latest':'sha256:web-old','datonum-api:latest':'sha256:api-old'},revOf:{'sha256:web-old':'oldweb','sha256:api-old':'oldapi'},health:{},buildFails:{}
+});
+async function bingFixture({different=false,failMerge=false,world={},envApi='API_SECRET=do-not-print\n',envDb='DB_SECRET=do-not-print\n'}={}) {
   const f=await fixture();
   const git=(...args)=>{const r=spawnSync('/usr/bin/git',args,{cwd:`${f.dir}/repo`,encoding:'utf8'});assert.equal(r.status,0,r.stderr);return r.stdout.trim();};
   git('init','-b','main');git('config','user.email','test@example.invalid');git('config','user.name','Test');
-  await fs.writeFile(`${f.dir}/repo/.gitignore`,'.env\n');git('add','.');git('commit','-m','base');const base=git('rev-parse','HEAD');
+  await fs.writeFile(`${f.dir}/repo/.gitignore`,'.env\n.env.api\n.env.db\n');git('add','.');git('commit','-m','base');const base=git('rev-parse','HEAD');
   await fs.mkdir(`${f.dir}/repo/public`);await fs.writeFile(`${f.dir}/repo/public/BingSiteAuth.xml`,'<users><user>fixture</user></users>');git('add','.');git('commit','-m','preserve Bing');const target=git('rev-parse','HEAD');git('update-ref','refs/remotes/origin/main',target);git('reset','--hard',base);
   await fs.mkdir(`${f.dir}/repo/public`,{recursive:true});await fs.writeFile(`${f.dir}/repo/public/BingSiteAuth.xml`,different?'different server verification':'<users><user>fixture</user></users>');await fs.writeFile(`${f.dir}/repo/.env`,'PUBLIC_FIXTURE=true');
+  if(envApi!==null)await fs.writeFile(`${f.dir}/repo/.env.api`,envApi);if(envDb!==null)await fs.writeFile(`${f.dir}/repo/.env.db`,envDb);
   await fs.writeFile(`${f.dir}/bin/git`,`#!/bin/sh\ncase "$1" in\nremote) echo git@github.com:ros-datonum/datonum_website.git;;\nfetch) exit 0;;\n${failMerge?'merge) echo "fixture merge failure" >&2; exit 1;;':''}\n*) exec /usr/bin/git "$@";;\nesac\n`,{mode:0o755});
-  await fs.writeFile(`${f.dir}/bin/docker`,'#!/bin/sh\ncase "$1" in\ninspect) case "$3" in *revision*) echo local;; *project*) echo datonum_website;; *) echo sha256:old;; esac;;\ntag) exit 0;;\ncompose) case "$*" in *config) echo "services: {}";; *build*) echo "fixture build stop" >&2; exit 3;; *) exit 99;; esac;;\n*) exit 99;;\nesac\n',{mode:0o755});
-  return {...f,git,target};
+  await fs.symlink(fakeDocker,`${f.dir}/bin/docker`);
+  await fs.writeFile(f.env.FAKE_DOCKER_STATE,JSON.stringify({...initialWorld(),...world}));await fs.writeFile(f.env.FAKE_DOCKER_LOG,'');
+  const run=(...args)=>spawnSync('bash',[script,...args],{env:f.env,encoding:'utf8'});
+  const calls=async()=>(await fs.readFile(f.env.FAKE_DOCKER_LOG,'utf8')).split('\n').filter(l=>l&&!l.startsWith('#'));
+  const state=async()=>JSON.parse(await fs.readFile(f.env.FAKE_DOCKER_STATE,'utf8'));
+  return {...f,git,target,base,run,calls,state,stateDir:`${f.dir}/state/${target}`};
 }
 test('server adopts only an exact matching untracked Bing file and retains its backup',async()=>{
-  const f=await bingFixture();try{
+  const f=await bingFixture({world:{buildFails:{'datonum-api':true}}});try{
     const r=spawnSync('bash',[script,'deploy',f.target],{env:f.env,encoding:'utf8'});assert.equal(r.status,3,r.stderr);assert.match(r.stderr,/fixture build stop/);
     assert.equal(f.git('status','--porcelain'),'');assert.equal(f.git('rev-parse','HEAD'),f.target);
     assert.equal(await fs.readFile(`${f.dir}/state/${f.target}/BingSiteAuth.xml`,'utf8'),await fs.readFile(`${f.dir}/repo/public/BingSiteAuth.xml`,'utf8'));
@@ -191,4 +202,176 @@ test('env examples hold names only and secrets are ignored by Git and Docker bui
   for(const p of ['.env.api','.env.db'])assert(dockerignore.includes(p),`.dockerignore ${p}`);
   const r=spawnSync('git',['check-ignore','.env.api','.env.db'],{cwd:fileURLToPath(root)});assert.equal(r.status,0);
   const ex=spawnSync('git',['check-ignore','.env.api.example','.env.db.example','.env.example'],{cwd:fileURLToPath(root)});assert.equal(ex.status,1);
+});
+
+// --- verify-site: /api/health ---
+const pages=(health)=>async url=>{
+  if(url.endsWith('/api/health'))return health();
+  return url.endsWith('.json')?json({commit}):new Response(url.endsWith('.txt')?'Sitemap: https://datonum.com/sitemap-index.xml':url.endsWith('BingSiteAuth.xml')?'<users><user>124A020669257E620E06D4D2FD869EBB</user></users>':url.endsWith('.xml')?'<sitemapindex></sitemapindex>':'<title>Datonum</title><link rel="canonical" href="https://datonum.com/">');
+};
+test('verify-site default: a standalone site (API unavailable, JSON 503) passes; HTML or other errors fail',async()=>{
+  assert((await verifySite({commit,attempts:1,fetcher:pages(()=>json({error:'unavailable'},503))})).verified);
+  assert((await verifySite({commit,attempts:1,fetcher:pages(()=>json({ok:true,db:true}))})).verified);
+  await assert.rejects(()=>verifySite({commit,attempts:1,fetcher:pages(()=>new Response('<html>bad gateway</html>',{status:502}))}),/without a JSON body/);
+  await assert.rejects(()=>verifySite({commit,attempts:1,fetcher:pages(()=>json({ok:false,db:false},503))}),/\/api\/health: HTTP 503/);
+  await assert.rejects(()=>verifySite({commit,attempts:1,fetcher:pages(()=>json({error:'unavailable'},500))}),/HTTP 500/);
+});
+test('verify-site --require-api demands 200 {"ok":true,"db":true}',async()=>{
+  assert((await verifySite({commit,attempts:1,requireApi:true,fetcher:pages(()=>json({ok:true,db:true}))})).verified);
+  await assert.rejects(()=>verifySite({commit,attempts:1,requireApi:true,fetcher:pages(()=>json({error:'unavailable'},503))}),/expected \{"ok":true,"db":true\}/);
+  await assert.rejects(()=>verifySite({commit,attempts:1,requireApi:true,fetcher:pages(()=>json({ok:true}))}),/HTTP 200/);
+});
+test('verify-site gives every request a timeout and exposes --require-api on the command line',async()=>{
+  const signals=[];await verifySite({commit,attempts:1,timeoutMs:1234,fetcher:async(url,o)=>{signals.push(o.signal);return pages(()=>json({error:'unavailable'},503))(url);}});
+  assert.equal(signals.length,9);assert(signals.every(sig=>sig instanceof AbortSignal));
+  const src=await read('deploy/verify-site.mjs');assert.match(src,/requireApi:args\.includes\('--require-api'\)/); // CLI wiring is a static check
+});
+
+// --- deploy script behaviour (stub docker, real git) ---
+const index=(calls,re,from=0)=>{const i=calls.findIndex((c,n)=>n>=from&&re.test(c));return i;};
+const forbidden=calls=>calls.filter(c=>/^FORBIDDEN|^compose .*\b(down|rm)\b|volume|(^| )-v( |$)|--force-recreate|^(rm|stop|kill) /.test(c));
+test('deploy: db is started without recreate, dumped before the API starts, API healthy before the website rolls out',async()=>{
+  const f=await bingFixture();try{
+    const r=f.run("deploy",f.target);assert.equal(r.status,0,r.stderr+r.stdout+(await fs.readFile(f.env.FAKE_DOCKER_LOG,"utf8")));assert.match(r.stdout,/^DEPLOY_RESULT=deployed$/m);
+    const c=await f.calls();assert.deepEqual(forbidden(c),[]);
+    const dbUp=index(c,/^compose --project-name datonum_website up -d --no-recreate datonum-db$/),psql=index(c,/^exec datonum-db psql /),dump=index(c,/^exec datonum-db pg_dump -U datonum -d datonum -Fc$/);
+    const apiBuild=index(c,new RegExp(`^compose --project-name datonum_website build --build-arg DEPLOY_SHA=${f.target} datonum-api$`)),apiUp=index(c,/up -d --no-deps --no-build datonum-api$/),health=index(c,/^exec datonum-api node /,apiUp);
+    const webBuild=index(c,/build .* datonum-website$/),webUp=index(c,/up -d --no-deps --no-build datonum-website$/);
+    const order=[dbUp,psql,dump,apiBuild,apiUp,health,webBuild,webUp];assert(order.every(n=>n>=0),JSON.stringify(order));
+    assert.deepEqual([...order].sort((a,b)=>a-b),order,'steps run in this order');
+    assert.equal(await fs.readFile(`${f.stateDir}/pre-deploy.dump`,'utf8'),'PGDMP-FAKE-DUMP\n');
+    assert.equal((await fs.stat(`${f.stateDir}/pre-deploy.dump`)).mode&0o777,0o600);
+    assert.equal(await fs.readFile(`${f.stateDir}/previous-api-image`,'utf8'),'sha256:api-old\n');
+    assert.equal((await f.state()).api.rev,f.target);assert.equal((await f.state()).web.rev,f.target);
+    assert(!r.stdout.includes('do-not-print')&&!r.stderr.includes('do-not-print'),'secret file contents are never printed');
+  }finally{await f.clean();}
+});
+test('deploy: the rollback snapshots are written with --no-env-resolution and hold no resolved secrets',async()=>{
+  const f=await bingFixture();try{
+    const r=f.run('deploy',f.target);assert.equal(r.status,0,r.stderr);
+    const c=await f.calls();const configs=c.filter(l=>/ config( |$)/.test(l)&&!l.includes('--help'));
+    assert(configs.length>=2&&configs.every(l=>l.includes('--no-env-resolution')),configs.join('\n'));
+    for(const file of ['compose.yaml','compose.api.yaml'])assert(!(await fs.readFile(`${f.stateDir}/${file}`,'utf8')).includes('resolved-secret'),file);
+  }finally{await f.clean();}
+});
+test('deploy: a fresh database (no schema yet) is not dumped; a first deploy records no previous API image',async()=>{
+  const f=await bingFixture({world:{schema:false,api:null}});try{
+    const r=f.run('deploy',f.target);assert.equal(r.status,0,r.stderr);
+    const c=await f.calls();assert.equal(index(c,/pg_dump/),-1);await assert.rejects(fs.access(`${f.stateDir}/pre-deploy.dump`));
+    await fs.access(`${f.stateDir}/api-first-deploy`);await assert.rejects(fs.access(`${f.stateDir}/previous-api-image`));
+    assert(index(c,/up -d --no-deps --no-build datonum-api$/)>=0);
+  }finally{await f.clean();}
+});
+test('deploy: an unhealthy new API with a previous image restores the previous image, fails, and leaves the website alone',async()=>{
+  const f=await bingFixture({world:{health:{'sha256:datonum-api-new':false}}});try{
+    const r=f.run('deploy',f.target);assert.notEqual(r.status,0);assert.doesNotMatch(r.stdout,/DEPLOY_RESULT/);assert.match(r.stderr,/API rollout failed/);
+    const c=await f.calls();const w=await f.state();
+    const tag=index(c,/^tag sha256:api-old datonum-api:latest$/);assert(tag>=0,'previous image re-tagged');
+    const restart=index(c,/up -d --no-deps --no-build datonum-api$/,tag);assert(restart>tag,'and restarted after the re-tag');
+    assert(c[restart].includes(`-f ${f.stateDir}/compose.api.yaml`));
+    assert.equal(w.api.image,'sha256:api-old');assert.equal(w.web.image,'sha256:web-old');
+    assert.equal(index(c,/datonum-website/),index(c,/^inspect .*datonum-website$/),'no website build, tag or up');
+    assert.equal(index(c,/(build|up) .*datonum-website$/),-1);assert.deepEqual(forbidden(c),[]);
+  }finally{await f.clean();}
+});
+test('deploy: an unhealthy first API deploy stops the API and fails; the website keeps its image',async()=>{
+  const f=await bingFixture({world:{api:null,schema:false,health:{'sha256:datonum-api-new':false}}});try{
+    const r=f.run('deploy',f.target);assert.notEqual(r.status,0);assert.doesNotMatch(r.stdout,/DEPLOY_RESULT/);
+    const c=await f.calls();const w=await f.state();
+    assert(index(c,/^compose --project-name datonum_website -f \S+compose\.api\.yaml stop datonum-api$/)>=0);
+    assert.equal(w.api.running,false);assert.equal(w.web.image,'sha256:web-old');assert.equal(index(c,/(build|up) .*datonum-website$/),-1);
+    assert.deepEqual(forbidden(c),[]);
+  }finally{await f.clean();}
+});
+test('deploy: a database that never becomes healthy, or a failed pg_dump, stops before the API is built',async()=>{
+  for(const world of [{db:{health:'starting'}},{dumpFails:true}]){
+    const f=await bingFixture({world});try{
+      const r=f.run('deploy',f.target);assert.notEqual(r.status,0);
+      const c=await f.calls();assert.equal(index(c,/build /),-1);assert.equal(index(c,/up -d --no-deps/),-1);assert.deepEqual(forbidden(c),[]);
+      if(world.dumpFails)await assert.rejects(fs.access(`${f.stateDir}/pre-deploy.dump`));
+    }finally{await f.clean();}
+  }
+});
+test('deploy: missing or empty .env.api / .env.db is refused before the merge, naming the file',async()=>{
+  for(const [opts,name] of [[{envApi:null},'.env.api'],[{envDb:null},'.env.db'],[{envApi:''},'.env.api'],[{envDb:''},'.env.db']]){
+    const f=await bingFixture(opts);try{
+      const r=f.run('deploy',f.target);assert.notEqual(r.status,0);assert(r.stderr.includes(`${name} in`),r.stderr);assert(!r.stderr.includes('do-not-print'));
+      assert.equal(f.git('rev-parse','HEAD'),f.base,'checkout not merged');assert.deepEqual(await f.calls(),[]);
+    }finally{await f.clean();}
+  }
+});
+test('deploy: a Compose without config --no-env-resolution is refused before anything changes',async()=>{
+  const f=await bingFixture({world:{composeFlag:false}});try{
+    const r=f.run('deploy',f.target);assert.notEqual(r.status,0);assert.match(r.stderr,/no "config --no-env-resolution"/);
+    assert.equal(f.git('rev-parse','HEAD'),f.base);assert.equal((await f.calls()).length,1);
+  }finally{await f.clean();}
+});
+test('deploy: the "already deployed" shortcut needs the API at the target and healthy',async()=>{
+  const at={image:'sha256:x',rev:commit,running:true};
+  let f=await bingFixture({world:{web:{...at,rev:undefined}}});await f.clean();
+  const target=async world=>{const g=await bingFixture();const t=g.target;await fs.writeFile(g.env.FAKE_DOCKER_STATE,JSON.stringify({...initialWorld(),...world(t)}));return g;};
+  // both at target and healthy: nothing is built or started
+  f=await target(t=>({web:{image:'sha256:w',rev:t,running:true},api:{image:'sha256:a',rev:t,running:true}}));try{
+    const r=f.run('deploy',f.target);assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/DEPLOY_RESULT=deployed/);
+    const c=await f.calls();assert.equal(index(c,/build |up /),-1);
+  }finally{await f.clean();}
+  // website at target, API still old: continue (API rolled out, website not rebuilt)
+  f=await target(t=>({web:{image:'sha256:w',rev:t,running:true},api:{image:'sha256:api-old',rev:'oldapi',running:true}}));try{
+    const r=f.run('deploy',f.target);assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/DEPLOY_RESULT=deployed/);
+    const c=await f.calls();assert(index(c,/build .* datonum-api$/)>=0);assert.equal(index(c,/build .* datonum-website$/),-1);assert.equal((await f.state()).api.rev,f.target);
+  }finally{await f.clean();}
+  // both at target but the API is unhealthy: continue and rebuild/restart it
+  f=await target(t=>({web:{image:'sha256:w',rev:t,running:true},api:{image:'sha256:a',rev:t,running:false}}));try{
+    const r=f.run('deploy',f.target);assert.equal(r.status,0,r.stderr);assert(index(await f.calls(),/up -d --no-deps --no-build datonum-api$/)>=0);
+  }finally{await f.clean();}
+});
+test('rollback <sha> after a deploy restores the previous website and API images',async()=>{
+  const f=await bingFixture();try{
+    assert.equal(f.run('deploy',f.target).status,0);
+    const r=f.run('rollback',f.target);assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/ROLLBACK_RESULT=restored/);
+    const w=await f.state();assert.equal(w.web.image,'sha256:web-old');assert.equal(w.api.image,'sha256:api-old');
+    assert.equal(await fs.readFile(`${f.stateDir}/status`,'utf8'),'rolled_back\n');
+    assert.deepEqual(forbidden(await f.calls()),[]);
+    // a second rollback finds both previous images running and changes nothing
+    assert.equal(f.run('rollback',f.target).status,0);
+  }finally{await f.clean();}
+});
+test('rollback of a first API deploy stops the API; rollback refuses when a different API runs',async()=>{
+  let f=await bingFixture({world:{api:null,schema:false}});try{
+    assert.equal(f.run('deploy',f.target).status,0);
+    const r=f.run('rollback',f.target);assert.equal(r.status,0,r.stderr);assert.equal((await f.state()).api.running,false);assert.equal((await f.state()).web.image,'sha256:web-old');
+  }finally{await f.clean();}
+  f=await bingFixture();try{
+    assert.equal(f.run('deploy',f.target).status,0);
+    const w=await f.state();w.api={image:'sha256:someone-else',rev:'cccc',running:true};await fs.writeFile(f.env.FAKE_DOCKER_STATE,JSON.stringify(w));
+    const r=f.run('rollback',f.target);assert.notEqual(r.status,0);assert.match(r.stderr,/different API deployment/);
+    assert.equal((await f.state()).web.rev,f.target,'nothing was changed on refusal');
+  }finally{await f.clean();}
+});
+test('deploy: a failed website activation rolls back the website and the API',async()=>{
+  const f=await bingFixture({world:{webProbe:false}});try{
+    const r=f.run('deploy',f.target);assert.notEqual(r.status,0);
+    const w=await f.state();assert.equal(w.web.image,'sha256:web-old');assert.equal(w.api.image,'sha256:api-old');
+  }finally{await f.clean();}
+});
+test('deploy: state is pruned to 10 deploys and 3 dumps, keeping the target and the running baselines',async()=>{
+  const f=await bingFixture();try{
+    const shas=Array.from({length:14},(_,n)=>String(n+1).padStart(2,'0').repeat(20));
+    for(const [n,sha] of shas.entries()){const d=`${f.dir}/state/${sha}`;await fs.mkdir(d);await fs.writeFile(`${d}/pre-deploy.dump`,'x');await fs.writeFile(`${d}/status`,'origin_verified\n');const t=new Date(Date.now()-(100-n)*86400e3);await fs.utimes(`${d}/status`,t,t);}
+    const w=await f.state();w.web.rev=shas[0];w.api.rev=shas[1];await fs.writeFile(f.env.FAKE_DOCKER_STATE,JSON.stringify(w)); // the oldest two are the running baselines
+    assert.equal(f.run('deploy',f.target).status,0);
+    const left=(await fs.readdir(`${f.dir}/state`)).filter(n=>/^[0-9a-f]{40}$/.test(n));
+    assert.equal(left.length,10+2,'10 newest plus the two protected baselines '+left.map(n=>n.slice(0,2)).sort());
+    assert(left.includes(f.target)&&left.includes(shas[0])&&left.includes(shas[1]));
+    const withDump=[];for(const n of left)try{await fs.access(`${f.dir}/state/${n}/pre-deploy.dump`);withDump.push(n);}catch{}
+    assert.deepEqual(withDump.sort(),[f.target,shas[13],shas[12]].sort(),'dumps of the 3 newest deploys only');
+  }finally{await f.clean();}
+});
+test('all deploy scripts pass bash -n',()=>{
+  for(const name of ['github-deploy.sh','actions-ssh.sh','umami-retention.sh']){const r=spawnSync('bash',['-n',fileURLToPath(new URL(`../deploy/${name}`,import.meta.url))],{encoding:'utf8'});assert.equal(r.status,0,`${name}: ${r.stderr}`);}
+});
+test('Dockerfile.api labels the image with DEPLOY_SHA; nginx bounds the resolver wait on /api/',()=>{
+  assert.match(dockerfileApi,/^ARG DEPLOY_SHA=local$/m);assert.match(dockerfileApi,/^LABEL org\.opencontainers\.image\.revision=\$DEPLOY_SHA$/m);
+  assert(dockerfileApi.indexOf('ARG DEPLOY_SHA')>dockerfileApi.lastIndexOf('apt-get'),'after the slow layers');
+  const api=nginx.indexOf('location /api/');assert.match(nginx.slice(api,nginx.indexOf('\n    }',api)),/resolver_timeout 2s;/);
 });

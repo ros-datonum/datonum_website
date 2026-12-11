@@ -307,7 +307,7 @@ From then on the API writes no `scan_facts` or `funnel_events` for that account.
 
 `docker-compose.yml` now runs three containers: `datonum-website` (nginx, static site, proxies `/api/*`),
 `datonum-api` (Node 22, `Dockerfile.api`) and `datonum-db` (Postgres 17). No service publishes a port.
-Task 7 adds the deploy script and rollback; these are the one-time steps and the pieces `.github/` needs.
+`deploy/github-deploy.sh` rolls out and rolls back the database and the API with the site (step 5); these are the one-time steps and the pieces `.github/` needs.
 
 0. Before creating any secret file, tell Git on the VPS checkout to ignore them. `deploy/github-deploy.sh`
    refuses a checkout with untracked files, and the checkout's `.gitignore` does not list them until this
@@ -372,12 +372,26 @@ The volume names `datonum-db-data` and `datonum-api-data` and the network `daton
 
    then ship the archive. A file copy of `datonum-db-data` while Postgres runs is inconsistent; copy that
    volume only with `datonum-db` stopped.
-5. Deploy script. `deploy/github-deploy.sh` today builds and starts only `datonum-website` (`--no-deps`), so
-   merging does not start the API. Task 7 changes the deploy to build and start `datonum-db` and
-   `datonum-api` too. This branch merges as a whole (Tasks 6 and 7 together); until then the only way to start
-   the API is `docker compose up -d --build datonum-api` (step 2). `.env.api` and `.env.db` must exist
-   before that first run; without them compose refuses to start. Nothing in `.github/` needs to change for
-   the images themselves.
+5. Deploy script. A push to `main` now runs `deploy/github-deploy.sh`, which, in order: checks that `.env.api`
+   and `.env.db` exist and are non-empty (so create them in step 1 before merging); starts `datonum-db`
+   with `up -d --no-recreate` and waits for it; takes a `pg_dump` into
+   `~/.local/state/datonum-website-deploy/<commit>/pre-deploy.dump` when the schema already exists (last 3 kept);
+   builds and starts `datonum-api` and waits for `/api/health` to be `{"ok":true,"db":true}`; then rolls out the
+   website as before. If the API is not healthy, the previous API image is restarted (or, on the first deploy, the
+   API is stopped), the deploy fails and the website is untouched. `rollback` restores the previous website and API
+   images. Details: `deploy/github-actions.md`. The VPS Docker Compose must support
+   `docker compose config --no-env-resolution` (the script says so if not). Nothing in `.github/` has to change
+   for this.
+
+   Optional `.github/workflows/website.yml` change (Ros): once the API is live, make the public check require it.
+   In the step "Verify public deployment" replace the command with
+
+   ```yaml
+   run: node deploy/verify-site.mjs --commit "$DEPLOY_SHA" --require-api
+   ```
+
+   Leave the CI step "Verify container serves this commit" as it is: that container runs without the API and
+   passes with the default check (JSON 503 `{"error":"unavailable"}` on `/api/health`).
 6. One-time check on the VPS after the first start (the site's own container is `datonum-website`):
    - `curl -s https://datonum.com/api/health` returns `{"ok":true,"db":true}`.
    - `docker stop datonum-api`: `curl -s -o /dev/null -w '%{http_code}\n' https://datonum.com/` prints 200, and
@@ -386,5 +400,6 @@ The volume names `datonum-db-data` and `datonum-api-data` and the network `daton
      `docker start datonum-db` and `docker restart datonum-api` (it exits if it cannot reach the database at start).
    - `docker compose ps` shows both `healthy` again.
 
-Unverified here: no Docker daemon in the workspace, so the images, the PGDG install and the compose stack have
-not been built or started; `docker compose config` was the only compose check that ran.
+Unverified here: no Docker daemon in the workspace, so the images, the PGDG install, the compose stack and the
+deploy script's real Docker calls (`--no-recreate`, `pg_dump`, health probe, `config --no-env-resolution`) have not
+run; the deploy script is tested against a stub `docker` (`tests/deployment.test.mjs`).

@@ -3,7 +3,31 @@
 The site is a static Astro build served by nginx in a container (`Dockerfile`,
 `nginx.conf`). In front of it sit the shared Caddy container (TLS), reached over the
 `ai_stack_public_proxy` Docker network with no host port published, and Cloudflare. Deploy on
-the VPS with `docker compose up -d --build`.
+the VPS with `docker compose up -d --build`. The same compose file also runs the API
+(`datonum-api`, `Dockerfile.api`) and its Postgres 17 database (`datonum-db`); nginx proxies
+`/api/*` to the API.
+
+## API and database on deploy
+
+A push to `main` runs `deploy/github-deploy.sh` on the VPS, which now rolls out three things in
+this order. Details and rollback are in [GitHub Actions deployment](github-actions.md).
+
+1. Preconditions, before anything changes: `.env`, `.env.api` and `.env.db` exist in the checkout
+   and are non-empty (the script names a missing file and never prints contents), and the server's
+   Docker Compose supports `config --no-env-resolution`.
+2. `datonum-db` is started with `up -d --no-recreate` and waited on until healthy. The script never
+   runs `down`, `-v` or `volume rm`, and never recreates the database; its data lives in the
+   `datonum-db-data` volume.
+3. If the database already has its schema, a `pg_dump -Fc` is written to
+   `~/.local/state/datonum-website-deploy/<commit>/pre-deploy.dump` (mode 600) before the new API
+   can migrate. The dumps of the last 3 deploys are kept. A fresh database is not dumped.
+4. `datonum-api` is built with `DEPLOY_SHA`, started, and waited on until `/api/health` answers
+   `{"ok":true,"db":true}` (probed inside the API container).
+5. Only then the website image is built and started, as before.
+
+Pre-deploy dumps are a safety copy for a deploy, not the backup: the nightly dumps are in
+`/data/backups` on the `datonum-api-data` volume (see `docs/launch.md`). The dumps contain user data;
+keep the state directory private and off any shared backup unless that backup is encrypted.
 
 ## Environment variables
 

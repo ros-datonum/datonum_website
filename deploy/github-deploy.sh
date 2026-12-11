@@ -10,6 +10,11 @@ root=${DATONUM_DEPLOY_ROOT:-/opt/datonum_website}
 state_root=${DATONUM_DEPLOY_STATE:-$HOME/.local/state/datonum-website-deploy}
 service=datonum-website
 image=datonum-website:latest
+api_service=datonum-api
+api_tag=datonum-api:latest
+db_service=datonum-db
+# The same check the API's own Compose healthcheck makes, but it must report {"ok":true,"db":true}.
+api_health_js="fetch('http://127.0.0.1:8787/api/health').then(r=>r.json()).then(j=>process.exit(j&&j.ok===true&&j.db===true?0:1),()=>process.exit(1))"
 mkdir -p "$state_root"
 exec 9>"$state_root/lock"
 flock -w 60 9 || { echo 'Another deployment holds the lock' >&2; exit 1; }
@@ -28,38 +33,103 @@ probe() {
   echo "Origin did not serve expected commit $expected" >&2
   return 1
 }
+api_container_image() { docker inspect --format '{{.Image}}' "$api_service" 2>/dev/null || true; }
+api_revision() { docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$api_service" 2>/dev/null || true; }
+api_healthy() { docker exec "$api_service" node -e "$api_health_js" >/dev/null 2>&1; }
+wait_api_healthy() {
+  for _ in {1..40}; do
+    if api_healthy; then return 0; fi
+    sleep 3
+  done
+  echo 'The API did not answer /api/health with {"ok":true,"db":true}' >&2
+  return 1
+}
+wait_db_healthy() {
+  for _ in {1..60}; do
+    if [[ $(docker inspect --format '{{.State.Health.Status}}' "$db_service" 2>/dev/null || true) == healthy ]]; then return 0; fi
+    sleep 3
+  done
+  echo "$db_service did not become healthy" >&2
+  return 1
+}
+# Puts the API image recorded before this deploy back. Migrations are additive, so it runs on the newer schema.
+restore_api_previous() {
+  local previous_api
+  previous_api=$(cat "$state/previous-api-image")
+  docker image inspect "$previous_api" >/dev/null || { echo 'Previous API image is no longer available' >&2; return 1; }
+  docker tag "$previous_api" "$api_tag"
+  docker compose --project-name "$project" -f "$state/compose.api.yaml" up -d --no-deps --no-build "$api_service" || return 1
+  [[ $(api_container_image) == "$previous_api" ]] || { echo 'API rollback image mismatch' >&2; return 1; }
+  wait_api_healthy
+}
 rollback() {
-  if [[ ! -s "$state/previous-image" || ! -s "$state/compose.yaml" ]]; then
+  local have_web=false have_api=false web_action=none api_action=none current previous previous_api restored=false
+  [[ -s "$state/previous-image" && -s "$state/compose.yaml" ]] && have_web=true
+  [[ -s "$state/compose.api.yaml" && ( -s "$state/previous-api-image" || -e "$state/api-first-deploy" ) ]] && have_api=true
+  if [[ "$have_web" = false && "$have_api" = false ]]; then
     echo 'No activation backup for this commit; nothing to roll back.'
     return 0
   fi
-  local current previous project
-  current=$(container_revision)
-  previous=$(cat "$state/previous-image")
   project=$(cat "$state/project")
-  if [[ "$current" != "$target" ]]; then
-    if [[ $(container_image) == "$previous" ]]; then
-      docker tag "$previous" "$image"
-      echo 'Previous image is already running.'
-      return 0
+  # Decide for both services before changing either, so a refusal leaves everything as it is.
+  if [[ "$have_web" = true ]]; then
+    previous=$(cat "$state/previous-image")
+    current=$(container_revision)
+    if [[ "$current" = "$target" ]]; then
+      web_action=restore
+    elif [[ $(container_image) == "$previous" ]]; then
+      web_action=retag
+    else
+      echo 'A different deployment is running; refusing to roll it back.' >&2
+      return 1
     fi
-    echo 'A different deployment is running; refusing to roll it back.' >&2
-    return 1
   fi
-  docker image inspect "$previous" >/dev/null
-  docker tag "$previous" "$image"
-  docker compose --project-name "$project" -f "$state/compose.yaml" up -d --no-deps --no-build "$service"
-  [[ $(container_image) == "$previous" ]] || { echo 'Rollback image mismatch' >&2; return 1; }
-  for _ in {1..15}; do
-    if docker exec "$service" wget -q -O /dev/null http://127.0.0.1/; then
-      printf 'rolled_back\n' > "$state/status"
-      echo 'ROLLBACK_RESULT=restored'
-      return 0
+  if [[ "$have_api" = true ]]; then
+    if [[ -s "$state/previous-api-image" ]]; then previous_api=$(cat "$state/previous-api-image"); else previous_api=; fi
+    if [[ $(api_revision) = "$target" ]]; then
+      api_action=restore
+    elif [[ -n "$previous_api" && $(api_container_image) == "$previous_api" ]]; then
+      api_action=retag
+    elif [[ -z "$previous_api" && -z $(api_container_image) ]]; then
+      api_action=none
+    else
+      echo 'A different API deployment is running; refusing to roll it back.' >&2
+      return 1
     fi
-    sleep 2
-  done
-  echo 'Rollback image did not become healthy' >&2
-  return 1
+  fi
+  if [[ "$web_action" = retag ]]; then
+    docker tag "$previous" "$image"
+    echo 'Previous image is already running.'
+  elif [[ "$web_action" = restore ]]; then
+    docker image inspect "$previous" >/dev/null || return 1
+    docker tag "$previous" "$image"
+    docker compose --project-name "$project" -f "$state/compose.yaml" up -d --no-deps --no-build "$service" || return 1
+    [[ $(container_image) == "$previous" ]] || { echo 'Rollback image mismatch' >&2; return 1; }
+    local ok=false
+    for _ in {1..15}; do
+      if docker exec "$service" wget -q -O /dev/null http://127.0.0.1/; then ok=true; break; fi
+      sleep 2
+    done
+    [[ "$ok" = true ]] || { echo 'Rollback image did not become healthy' >&2; return 1; }
+    restored=true
+  fi
+  if [[ "$api_action" = retag ]]; then
+    docker tag "$previous_api" "$api_tag"
+    echo 'Previous API image is already running.'
+  elif [[ "$api_action" = restore ]]; then
+    if [[ -n "$previous_api" ]]; then
+      restore_api_previous || { echo 'API rollback failed' >&2; return 1; }
+    else
+      # First API deploy: there is no older API image, so stop it. The database and its data stay.
+      docker compose --project-name "$project" -f "$state/compose.api.yaml" stop "$api_service" || return 1
+    fi
+    restored=true
+  fi
+  if [[ "$restored" = true ]]; then
+    printf 'rolled_back\n' > "$state/status"
+    echo 'ROLLBACK_RESULT=restored'
+  fi
+  return 0
 }
 
 if [[ "$operation" = rollback ]]; then rollback; exit; fi
@@ -78,6 +148,16 @@ case "$origin" in
   *) echo 'Unexpected repository origin' >&2; exit 1 ;;
 esac
 [[ -s .env ]] || { echo 'Missing production .env; preserve the existing build configuration' >&2; exit 1; }
+# The API and the database read their secrets from these files on the server. Only the names are checked, never the contents.
+for secret_file in .env.api .env.db; do
+  [[ -s "$secret_file" ]] || { echo "Missing or empty $secret_file in $root; create it as described in docs/launch.md before deploying" >&2; exit 1; }
+done
+# The rollback snapshot must not carry secrets, so it is written without resolving env_file contents.
+compose_config_help=$(docker compose config --help 2>&1 || true)
+[[ "$compose_config_help" == *--no-env-resolution* ]] || {
+  echo 'This Docker Compose has no "config --no-env-resolution"; upgrade Docker Compose. Refusing to write a rollback snapshot that would contain secrets.' >&2
+  exit 1
+}
 git fetch origin main
 if [[ $(git rev-parse origin/main) != "$target" ]]; then
   echo 'DEPLOY_RESULT=superseded'
@@ -89,7 +169,10 @@ if [[ "$adopt_bing" = true ]]; then
   expected_bing=$(git rev-parse "$target:public/BingSiteAuth.xml")
   [[ $(git hash-object public/BingSiteAuth.xml) == "$expected_bing" ]] || { echo 'Server Bing verification differs from the tested commit; refusing to overwrite' >&2; exit 1; }
 fi
-if [[ $(container_revision) == "$target" ]]; then
+web_current=$(container_revision)
+api_current=$(api_revision)
+# Already deployed only when the website and the API are both at the target and the API is healthy.
+if [[ "$web_current" == "$target" && "$api_current" == "$target" ]] && api_healthy; then
   probe "$target"
   echo 'DEPLOY_RESULT=deployed'
   exit 0
@@ -99,15 +182,34 @@ previous=$(container_image)
 project=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$service")
 [[ "$project" =~ ^[a-zA-Z0-9_-]+$ ]] || { echo 'Existing Compose project could not be identified' >&2; exit 1; }
 mkdir -p "$state"
+touch "$state"
 if [[ -s "$state/previous-image" ]]; then
-  [[ $(cat "$state/previous-image") == "$previous" ]] || { echo 'Existing rollback backup does not match the running baseline' >&2; exit 1; }
+  # A retry of this commit finds the website already at the target; the recorded baseline is then the truth.
+  if [[ "$web_current" != "$target" ]]; then
+    [[ $(cat "$state/previous-image") == "$previous" ]] || { echo 'Existing rollback backup does not match the running baseline' >&2; exit 1; }
+  fi
+  previous=$(cat "$state/previous-image")
 else
 printf '%s\n' "$previous" > "$state/previous-image"
 printf '%s\n' "$project" > "$state/project"
 git rev-parse HEAD > "$state/previous-source-commit"
-docker compose --project-name "$project" config > "$state/compose.yaml"
+docker compose --project-name "$project" config --no-env-resolution > "$state/compose.yaml"
 fi
 docker tag "$previous" "datonum-website:rollback-$target"
+# The API baseline is recorded the same way: the image that runs now, or a marker when there is none yet.
+if [[ -s "$state/previous-api-image" ]]; then
+  if [[ "$api_current" != "$target" ]]; then
+    [[ $(cat "$state/previous-api-image") == "$(api_container_image)" ]] || { echo 'Existing API rollback backup does not match the running baseline' >&2; exit 1; }
+  fi
+elif [[ ! -e "$state/api-first-deploy" ]]; then
+  previous_api=$(api_container_image)
+  if [[ -n "$previous_api" ]]; then
+    printf '%s\n' "$previous_api" > "$state/previous-api-image"
+    docker tag "$previous_api" "datonum-api:rollback-$target"
+  else
+    : > "$state/api-first-deploy"
+  fi
+fi
 # The checkout records desired source, not deployment success; the image marker is authoritative.
 restore_bing() {
   if [[ "$adopt_bing" = true && -f "$state/BingSiteAuth.xml" && ! -e public/BingSiteAuth.xml ]]; then
@@ -122,6 +224,76 @@ fi
 git merge --ff-only "$target"
 if [[ "$adopt_bing" = true ]]; then
   [[ $(git hash-object public/BingSiteAuth.xml) == "$expected_bing" ]] || { echo 'Bing verification changed during merge' >&2; exit 1; }
+fi
+
+# Newest first. The last write to a deploy's status file dates it; a directory's own mtime would change whenever
+# a dump inside it is removed.
+deploy_state_by_recency() {
+  local name
+  find "$state_root" -mindepth 1 -maxdepth 1 -type d -regextype posix-extended -regex '.*/[0-9a-f]{40}' -printf '%f\n' | while read -r name; do
+    printf '%s %s\n' "$(stat -c %Y "$state_root/$name/status" 2>/dev/null || stat -c %Y "$state_root/$name")" "$name"
+  done | sort -rn
+}
+# Keeps the dumps of the last 3 deploys and the state of the last 10, never the target's or those holding the running
+# baselines (the website and API revisions running before this deploy).
+prune_state() {
+  local n=0 name keep
+  while read -r _ name; do
+    n=$((n + 1))
+    [[ -d "$state_root/$name" && ! -L "$state_root/$name" ]] || continue
+    if (( n > 3 )); then rm -f "$state_root/$name/pre-deploy.dump"; fi
+    if (( n > 10 )); then
+      keep=false
+      for protected in "$target" "$web_current" "$api_current"; do [[ "$name" = "$protected" ]] && keep=true; done
+      if [[ "$keep" = false ]]; then rm -rf "${state_root:?}/$name"; fi
+    fi
+  done < <(deploy_state_by_recency)
+}
+# An API that cannot become healthy ends the deploy; the website keeps its previous image.
+api_rollout_failed() {
+  echo 'API rollout failed; the website was not changed.' >&2
+  if [[ -s "$state/previous-api-image" ]]; then
+    restore_api_previous || echo 'The previous API image did not become healthy either; inspect datonum-api.' >&2
+    printf 'api_rolled_back\n' > "$state/status"
+  else
+    docker compose --project-name "$project" -f "$state/compose.api.yaml" stop "$api_service" || true
+    printf 'api_stopped\n' > "$state/status"
+  fi
+  exit 1
+}
+
+docker compose --project-name "$project" config --no-env-resolution > "$state/compose.api.yaml"
+printf 'database\n' > "$state/status"
+# Never down, never -v, never recreate: this is the only way the database is started here.
+docker compose --project-name "$project" up -d --no-recreate "$db_service"
+wait_db_healthy
+schema_present=$(docker exec "$db_service" psql -U datonum -d datonum -tAc "select to_regclass('public.schema_migrations') is not null")
+if [[ "$schema_present" == t ]]; then
+  printf 'dumping\n' > "$state/status"
+  if ! docker exec "$db_service" pg_dump -U datonum -d datonum -Fc > "$state/pre-deploy.dump.partial" || [[ ! -s "$state/pre-deploy.dump.partial" ]]; then
+    rm -f "$state/pre-deploy.dump.partial"
+    echo 'Pre-migration pg_dump failed; not migrating.' >&2
+    exit 1
+  fi
+  mv -f "$state/pre-deploy.dump.partial" "$state/pre-deploy.dump"
+  prune_state || echo 'Pruning old dumps failed (ignored).' >&2
+else
+  echo 'Database has no schema yet; no pre-migration dump needed.'
+fi
+printf 'building-api\n' > "$state/status"
+docker compose --project-name "$project" build --build-arg "DEPLOY_SHA=$target" "$api_service"
+printf 'activating-api\n' > "$state/status"
+if ! docker compose --project-name "$project" up -d --no-deps --no-build "$api_service" || ! wait_api_healthy; then
+  api_rollout_failed
+fi
+
+if [[ "$web_current" == "$target" ]]; then
+  # Retry of a commit whose website already runs: only the API needed work.
+  probe "$target"
+  printf 'origin_verified\n' > "$state/status"
+  prune_state || echo 'Pruning old deploy state failed (ignored).' >&2
+  echo 'DEPLOY_RESULT=deployed'
+  exit 0
 fi
 printf 'building\n' > "$state/status"
 docker compose --project-name "$project" build --build-arg "DEPLOY_SHA=$target" "$service"
@@ -148,4 +320,6 @@ printf 'activating\n' > "$state/status"
 docker compose --project-name "$project" up -d --no-deps --no-build "$service"
 probe "$target"
 printf 'origin_verified\n' > "$state/status"
+trap - ERR
+prune_state || echo 'Pruning old deploy state failed (ignored).' >&2
 echo 'DEPLOY_RESULT=deployed'
