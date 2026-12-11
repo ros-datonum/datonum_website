@@ -309,6 +309,15 @@ From then on the API writes no `scan_facts` or `funnel_events` for that account.
 `datonum-api` (Node 22, `Dockerfile.api`) and `datonum-db` (Postgres 17). No service publishes a port.
 Task 7 adds the deploy script and rollback; these are the one-time steps and the pieces `.github/` needs.
 
+0. Before creating any secret file, tell Git on the VPS checkout to ignore them. `deploy/github-deploy.sh`
+   refuses a checkout with untracked files, and the checkout's `.gitignore` does not list them until this
+   branch is merged and deployed:
+
+   ```sh
+   cd /path/to/datonum-website
+   printf '/.env.api\n/.env.db\n' >> .git/info/exclude
+   git status --porcelain --untracked-files=all   # must print nothing about .env.api or .env.db
+   ```
 1. Create the secret files next to `docker-compose.yml` on the VPS (never in Git; both are ignored by Git and
    by Docker builds). Generate the values on the server:
 
@@ -325,13 +334,20 @@ Task 7 adds the deploy script and rollback; these are the one-time steps and the
 
    `SITE_URL`, `MAIL_FROM` and `ADMIN_EMAILS` are public and already set in `docker-compose.yml`.
    `TEST_HOOKS` and `JOBS` must never be set there.
-2. Start the stack: `docker compose up -d --build`. The API creates and migrates its schema at start;
-   `docker compose ps` should show all three `healthy`. Check through the site:
-   `curl -s https://datonum.com/api/health` returns `{"ok":true,"db":true}`.
-3. Lock Caddy to Cloudflare. The API trusts `CF-Connecting-IP`, `CF-IPCountry` and `CF-IPCity`, which nginx
-   forwards as received. If the origin answers requests that did not come through Cloudflare, anyone can set
-   those headers and dodge the rate limits. In the `ai_stack_infra` project (not here), restrict the datonum.com
-   site in Caddy to Cloudflare's published ranges (https://www.cloudflare.com/ips-v4 and `/ips-v6`), for example:
+2. Start the API: `docker compose up -d --build datonum-api`. It pulls `datonum-db` in through `depends_on`
+   (and waits for it to be healthy), and it does not rebuild the website image without its `DEPLOY_SHA`.
+   The API creates and migrates its schema at start; `docker compose ps` should show `datonum-db` and
+   `datonum-api` `healthy`. If `datonum-api-data` already exists from an earlier run as root, change its
+   owner once: `docker run --rm -v datonum-api-data:/data alpine chown -R 1000:1000 /data` (the `node` user is
+   uid 1000). A new volume inherits the right owner from the image.
+3. Cloudflare and Caddy.
+   - In the Cloudflare dashboard for datonum.com, turn on the Managed Transform "Add visitor location
+     headers" (Rules, Settings, Managed Transforms). Without it `CF-IPCity` is never sent.
+   - Lock Caddy to Cloudflare. The API trusts `CF-Connecting-IP`, `CF-IPCountry` and `CF-IPCity`, which nginx
+     forwards as received. If the origin answers requests that did not come through Cloudflare, anyone can set
+     those headers and dodge the rate limits. In the `ai_stack_infra` project (not here), restrict the
+     datonum.com site in Caddy to Cloudflare's published ranges (https://www.cloudflare.com/ips-v4 and
+     `/ips-v6`), for example:
 
    ```caddy
    datonum.com {
@@ -343,13 +359,29 @@ Task 7 adds the deploy script and rollback; these are the one-time steps and the
 
    (or `trusted_proxies` plus a firewall rule on the VPS for ports 80 and 443). Refresh the ranges when
    Cloudflare changes them.
-4. Back up two named volumes: `datonum-db-data` (Postgres) and `datonum-api-data` (`/data`: files and the
-   nightly `pg_dump` files in `/data/backups`). The API's dump lands on the second volume, so copy
-   `datonum-api-data` off the VPS (for example `docker run --rm -v datonum-api-data:/data:ro -v "$PWD":/out
-   alpine tar czf /out/datonum-api-data.tgz -C /data .` from a daily cron, then ship the archive).
-5. CI (`.github/workflows/website.yml`, Ros's edit): the deploy job must build both images, so keep
-   `docker compose up -d --build` and make sure the server has `.env.api` and `.env.db` before the first run;
-   without them compose refuses to start. The website image's build also needs nothing from the API files.
+4. Back up the `pg_dump` files, not the database directory. The API writes a nightly dump to
+   `/data/backups` on the `datonum-api-data` volume; copy that directory off the VPS from a daily cron, for
+   example:
+
+   ```sh
+   docker run --rm -v datonum-api-data:/data:ro -v "$PWD":/out alpine tar czf /out/datonum-backups.tgz -C /data backups
+   ```
+
+   then ship the archive. A file copy of `datonum-db-data` while Postgres runs is inconsistent; copy that
+   volume only with `datonum-db` stopped.
+5. Deploy script. `deploy/github-deploy.sh` today builds and starts only `datonum-website` (`--no-deps`), so
+   merging does not start the API. Task 7 changes the deploy to build and start `datonum-db` and
+   `datonum-api` too. This branch merges as a whole (Tasks 6 and 7 together); until then the only way to start
+   the API is `docker compose up -d --build datonum-api` (step 2). `.env.api` and `.env.db` must exist
+   before that first run; without them compose refuses to start. Nothing in `.github/` needs to change for
+   the images themselves.
+6. One-time check on the VPS after the first start (the site's own container is `datonum-website`):
+   - `curl -s https://datonum.com/api/health` returns `{"ok":true,"db":true}`.
+   - `docker stop datonum-api`: `curl -s -o /dev/null -w '%{http_code}\n' https://datonum.com/` prints 200, and
+     `curl -si https://datonum.com/api/health` is a 503 with `{"error":"unavailable"}`. Then `docker start datonum-api`.
+   - `docker stop datonum-db`: `/api/health` is a 503 with `{"ok":false,"db":false}`. Then
+     `docker start datonum-db` and `docker restart datonum-api` (it exits if it cannot reach the database at start).
+   - `docker compose ps` shows both `healthy` again.
 
 Unverified here: no Docker daemon in the workspace, so the images, the PGDG install and the compose stack have
 not been built or started; `docker compose config` was the only compose check that ran.

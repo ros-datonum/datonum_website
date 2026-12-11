@@ -75,8 +75,10 @@ services:
       - datonum_internal
     volumes:
       - datonum-db-data:/var/lib/postgresql/data
+    # -h forces TCP: the image's temporary init server listens only on the unix socket, so a socket check
+    # could pass before the real server is up and the API's first connection would fail.
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U datonum -d datonum"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U datonum -d datonum"]
       interval: 10s
       timeout: 5s
       retries: 5

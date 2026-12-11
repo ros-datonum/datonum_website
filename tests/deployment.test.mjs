@@ -107,7 +107,8 @@ test('compose: Postgres 17 container is isolated, healthy, non-published and log
   assert.match(dbSvc,/image: postgres:17-alpine/);
   assert.match(dbSvc,/env_file:\s*\n\s*- \.env\.db|env_file: \.env\.db/);
   assert.match(dbSvc,/datonum-db-data:\/var\/lib\/postgresql\/data/);
-  assert.match(dbSvc,/pg_isready/);
+  assert.match(dbSvc,/pg_isready -h 127\.0\.0\.1 -U datonum -d datonum/,'healthcheck over TCP, matching POSTGRES_USER/DB');
+  assert.match(dbSvc,/POSTGRES_USER: datonum/);assert.match(dbSvc,/POSTGRES_DB: datonum/);
   assert.match(dbSvc,/restart: unless-stopped/);
   assert.match(dbSvc,/max-size: "1m"/);assert.match(dbSvc,/max-file: "2"/);
   assert.match(dbSvc,/datonum_internal/);assert.doesNotMatch(dbSvc,/ai_stack_public_proxy/);
