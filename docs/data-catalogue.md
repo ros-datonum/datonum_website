@@ -1,0 +1,94 @@
+# Datonum data catalogue (v1, 11 Dec 2026)
+
+What Datonum collects to build its data moat, why, from which source, and under which privacy class. Implementers build from this file; anything not listed here is not collected.
+
+## Why we collect
+
+1. **Better estimates.** Compare what the scan predicted with what the client's invoice and n8n executions show, and recalibrate the estimator and rules.
+2. **A fix playbook.** Learn which fix saves how much, for which workflow shape, model and volume.
+3. **Benchmarks.** "Workflows like yours spend about $X per 1,000 runs" — only from aggregates with enough samples.
+4. **Prompt patterns.** How teams brief models (structure, examples, output format, static vs dynamic text) and what that does to cost and quality.
+5. **Business process map.** Which scenarios people automate, how many similar workflows exist per scenario, where AI cost concentrates.
+6. **Pricing and funnel.** Which scan results turn into orders, at what size, price and currency; where people drop out; how many hours a fix really takes.
+7. **Content.** Aggregated findings for posts and the blog (rules below).
+
+## Privacy classes
+
+| Class | What | Who it comes from | Kept | Deleted with the account? |
+|---|---|---|---|---|
+| **A** | Derived numbers and enums, no text, not linked to a person | Every scan, anonymous included (computed in the browser) and every saved workflow | Indefinitely | No (not personal data) |
+| **B** | Derived facts linked to an account or order (account id, order id) | Signed-in scans, orders, delivery | While the account exists | Link removed (`user_id`/`order_id` set to null), facts stay as class A |
+| **C** | Text: prompts and tool descriptions from saved workflows | Signed-in scans only (the sanitized copy already stored for the report) | While the account exists | Yes, the text goes; de-identified class-A features derived from it stay |
+
+Never collected: raw IP addresses, credential names or ids, webhook paths, URLs (only the host's category, e.g. `openai`, `anthropic`, `other`), pinned data, node names and workflow names from anonymous scans, n8n `instanceId` in clear (only a peppered hash, to tell repeat scans from one instance apart).
+
+## A. Workflow structure (class A, every scan)
+
+Computed by `src/lib/scanner/features.ts`, the same code in the browser and in the API.
+
+- Versions: `features_v`, `scanner_v` (rules version), `prices_v` (price list version), n8n node `typeVersion` spread.
+- Size: node count, AI node count (plan-2 size points), size S/M/L/custom.
+- Graph: depth, branch count, merge count, loops (SplitInBatches/loop nodes), sub-workflow calls, error-workflow set, disabled nodes.
+- Trigger: kind (webhook, schedule, poll, chat, form, manual, other), schedule interval in minutes, polling interval.
+- Node mix: counts by node type for `n8n-nodes-base.*` and `@n8n/*` types; community nodes counted as `community` (their names can carry a company name).
+- AI nodes, each: node kind (agent, chain, LLM, embeddings, vector store, classifier, other), provider and model id (from the price list, else `other`), temperature, max tokens, response format (text/JSON), output parser present, retry/backoff settings.
+- Agents: tool count and tool kinds, total tool-description length (chars), memory kind and window, max iterations.
+- RAG: vector store kind, embeddings model, top-K, chunk size and overlap when set.
+- Direct LLM calls: HTTP Request nodes to known LLM API hosts (host category only).
+- Cost levers present: caching node, batching, debounce/dedup step, model routing (IF/Switch before AI nodes), code nodes count.
+- Hash: peppered content hash of the sanitized structure (dedupe across scans), peppered hash of `instanceId` when present.
+
+## B. Prompt structure (class A, every scan; computed in the browser for anonymous scans)
+
+Per AI node with a prompt or system message:
+
+- Length: chars, estimated tokens; system vs user share.
+- Static share: part of the prompt with no `{{ }}` expressions (prompt-caching potential).
+- Variables: count of expressions; whether whole upstream items are injected (e.g. `{{ $json }}`).
+- Structure: sections/headings count, bullet lists, role statement present, explicit task statement, constraints count ("do not", "never", "must"), examples count (few-shot), output-format spec present, JSON schema present, reasoning instruction present ("think step by step"), language.
+- Repetition: the same prompt (by hash) used in other nodes of the workflow.
+- Tool descriptions: count, total and longest length.
+
+## C. Scan outcome (class A, every scan)
+
+- Rules fired with their parameters, hotspots count by rule, "Check:" notes shown.
+- Estimate inputs and outputs when known: runs per month (default or user-entered), monthly cost before/after per hotspot, payback weeks.
+- Country (from `CF-IPCountry`), currency shown, page (home, portal), source (`anonymous`, `upload`, `n8n`).
+
+## D. Context the client tells us (class B)
+
+- Runs per month and agent model entered in the dollar view (already stored per workflow).
+- **"What does this workflow do?"** — one optional choice on the report page (support inbox, lead qualification, sales outreach, content generation, research/summarisation, data extraction/enrichment, internal assistant/chat, document processing, monitoring/alerts, other). This is the label that later trains the business-process classifier.
+- Monthly model spend and provider from the guarantee proof (plan 3), company name and country from billing (plan 3) — kept in their own tables; class-A facts get only the spend band and the country.
+
+## E. Funnel and commercial (class B; plan 2 records the first steps, plan 3 the rest)
+
+Event rows with time: scan done, code requested, code confirmed / provider sign-in, report opened, dollar view used, order dialog opened, checkout started, paid, inputs sent, delivered, live, done, refunded, claim filed, custom quote requested/accepted. Each event carries only ids, size, price, currency, discount and counts. Marketing source (UTM) stays in HubSpot and is joined there.
+
+## F. Delivery and outcome (class B, plan 3 and the back-office in plan 4)
+
+The most valuable part: what actually happened.
+
+- Fix taxonomy per hotspot: code (e.g. `memory-window`, `tool-description-trim`, `model-downgrade`, `prompt-caching`, `batching`, `trigger-debounce`, `dedupe`, `output-cap`, `routing`, `other`), applied yes/no.
+- Hours Ros spent per order (back-office entry) — margin and price calibration.
+- Inputs used for testing (count), result equal on N of N, corrections requested.
+- Measured week before/after: cost per run, runs, tokens in/out per AI node when n8n reports them, error rate, average duration.
+- Guarantee result at 90 days: saved amount, claimed yes/no, refunded yes/no.
+- Optional one-question rating after "Done".
+
+## G. Execution data through the n8n API (class B, plan 3)
+
+Aggregates only, never execution payloads in analytics: runs per day, error rate, duration percentiles, token usage per AI node where n8n stores it (LangChain nodes report token usage), share of runs that reach each AI node.
+
+## H. Market reference data (no client data)
+
+- Price list history: every change to `src/lib/scanner/prices.ts` is versioned (`prices_v`) so old estimates stay explainable.
+- Monthly snapshot of the model mix and node popularity from class-A facts.
+
+## Rules for using the data
+
+- Analysis and benchmarks use classes A and B; class C only after redaction (names, emails, phone numbers, URLs, numbers that look like ids are removed before any analysis or embedding).
+- **Content:** never quote a client's prompt or describe a workflow so it can be recognised without written permission. Publish aggregates ("in N of M workflows…") only with at least 30 workflows behind the number and at least 5 accounts, or rewritten examples labelled "Example".
+- The privacy notice states these purposes (service improvement, benchmarks, publishing aggregated findings) under legitimate interest, and that anyone can object by writing to us; an objection removes their class-B links and class-C text and stops new collection for that account.
+- Terms and the DPA allow Datonum to create and use de-identified and aggregated data from the service.
+- Feature extraction is versioned. Class-A rows from anonymous scans can't be recomputed later, so extraction collects generously from the start; saved workflows (class C) can be re-extracted when `features_v` changes.
