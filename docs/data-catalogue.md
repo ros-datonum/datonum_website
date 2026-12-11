@@ -60,10 +60,30 @@ Per AI node with a prompt or system message:
 - Runs per month and agent model entered in the dollar view (already stored per workflow).
 - **What the workflow does** — classified by us from the workflow structure (node types, trigger, tools, prompt structure), never asked of the client; stored as a derived class-A enum once the classifier exists (plan 5). For signed-in scans the classifier may also use redacted prompt text (class C rules apply). Target labels: support inbox, lead qualification, sales outreach, content generation, research/summarisation, data extraction/enrichment, internal assistant/chat, document processing, monitoring/alerts, other.
 - Monthly model spend and provider from the guarantee proof (plan 3), company name and country from billing (plan 3) — kept in their own tables; class-A facts get only the spend band and the country.
+- Spend band (`order_outcomes.spend_band`): the monthly model spend from the guarantee proof, in whole units of the order's currency (the row's `currency`), as one of `under_300`, `300_999`, `1000_2999`, `3000_plus`. The amount itself stays on the order (`orders.spend_proof_monthly_minor`, service data).
+- Spend provider (`orders.spend_provider`, `order_outcomes.spend_provider`): `openai`, `anthropic`, `google`, `other`.
 
 ## E. Funnel and commercial (class B; plan 2 records the first steps, plan 3 the rest)
 
 Event rows with time: scan done, code requested, code confirmed / provider sign-in, report opened, dollar view used, order dialog opened, checkout started, paid, inputs sent, delivered, live, done, refunded, claim filed, custom quote requested/accepted. Each event carries only ids, size, price, currency, discount and counts, and may also carry these enum or boolean props: sign-in `provider`, `created` (new account), code `purpose`, workflow `origin`, `replaced`. Marketing source (UTM) stays in HubSpot and is joined there.
+
+Plan 3 event kinds (`funnel_events.kind`; `funnel_events.order_id` links the order, set null when the order goes): `order_dialog_opened`, `checkout_started`, `paid`, `inputs_sent`, `delivered`, `live`, `done`, `refunded`, `claim_filed`, `custom_quote_requested`, `custom_quote_accepted`. Their props, and nothing else:
+
+| Prop | Type | Meaning |
+|---|---|---|
+| `orderId` | id | The order |
+| `quoteId` | id | The custom quote |
+| `lines` | count | Order lines |
+| `s`, `m`, `l` | count | Lines per size |
+| `netMinor` | integer | Net amount in minor units, ex. VAT |
+| `currency` | enum | `USD`, `EUR`, `GBP` |
+| `discountPct` | integer | Discount applied, percent |
+| `files` | count | Files sent |
+| `items` | count | Inputs in those files |
+| `source` | enum | Where the inputs came from: `upload`, `n8n` |
+| `reason` | enum | Refund reason: `guarantee`, `partial`, `cancelled`, `no_inputs`, `other` |
+| `guaranteeOffered` | boolean | The order carries the payback guarantee |
+| `via` | enum | On `paid` only: `webhook`, `return` |
 
 Note: an anonymous scan and a later signed-in save of the same workflow share `content_hash`, so analysis deduplicates by it.
 
@@ -78,6 +98,13 @@ The most valuable part: what actually happened.
 - Guarantee result at 90 days: saved amount, claimed yes/no, refunded yes/no.
 - Optional one-question rating after "Done".
 
+Stored in two tables, each linked to the order with `order_id … on delete set null` (unlinked on account deletion and on objection; the facts stay as class A). An account with `users.analytics_objected` gets no new rows.
+
+- `order_outcomes`, one row per order (`unique (order_id)`): `id`, `order_id`, `at`, `size_s`, `size_m`, `size_l` (lines per size), `currency`, `net_minor`, `hours_spent` (numeric 6,2), `inputs_tested`, `inputs_equal`, `week_before_minor`, `runs_before`, `weeks_after` (jsonb, the measured weeks after), `saved_minor`, `guarantee_offered`, `claimed`, `refunded`, `spend_band` and `spend_provider` (section D enums), `country` (ISO 3166 alpha-2, from billing).
+- `fix_outcomes`, one row per applied or considered fix: `id`, `order_id`, `at`, `rule_id` (the scanner rule that found the hotspot), `fix_code` (`memory-window`, `tool-description-trim`, `model-downgrade`, `prompt-caching`, `batching`, `trigger-debounce`, `dedupe`, `output-cap`, `routing`, `other`), `applied` (boolean).
+
+Not built in plan 3 (stays here for plan 4): tokens in/out per AI node, error rate, average duration, corrections requested, the one-question rating, and the section G aggregates.
+
 ## G. Execution data through the n8n API (class B, plan 3)
 
 Aggregates only, never execution payloads in analytics: runs per day, error rate, duration percentiles, token usage per AI node where n8n stores it (LangChain nodes report token usage), share of runs that reach each AI node.
@@ -91,6 +118,6 @@ Aggregates only, never execution payloads in analytics: runs per day, error rate
 
 - Analysis and benchmarks use classes A and B; class C only after redaction (names, emails, phone numbers, URLs, numbers that look like ids are removed before any analysis or embedding).
 - **Content:** never quote a client's prompt or describe a workflow so it can be recognised without written permission. Publish aggregates ("in N of M workflows…") only with at least 30 workflows behind the number and at least 5 accounts, or rewritten examples labelled "Example".
-- The privacy notice states these purposes (service improvement, benchmarks, publishing aggregated findings) under legitimate interest, and that anyone can object by writing to us; an objection removes their class-B links (`user_id`, `workflow_id`, `order_id` set to null, and `content_hash` and `instance_hash` on their `scan_facts` rows), stops new collection for that account (`users.analytics_objected`) and excludes that account's stored workflows (class C) from any analysis. The sanitized copies stay as service data (report, orders) until the user deletes the workflow or the account.
+- The privacy notice states these purposes (service improvement, benchmarks, publishing aggregated findings) under legitimate interest, and that anyone can object by writing to us; an objection removes their class-B links (`user_id`, `workflow_id`, `order_id` set to null, including `order_outcomes.order_id` and `fix_outcomes.order_id` for that account's orders, and `content_hash` and `instance_hash` on their `scan_facts` rows), stops new collection for that account (`users.analytics_objected`) and excludes that account's stored workflows (class C) from any analysis. The sanitized copies stay as service data (report, orders) until the user deletes the workflow or the account.
 - Terms and the DPA allow Datonum to create and use de-identified and aggregated data from the service.
 - Feature extraction is versioned. Class-A rows from anonymous scans can't be recomputed later, so extraction collects generously from the start; saved workflows (class C) can be re-extracted when `features_v` changes.
