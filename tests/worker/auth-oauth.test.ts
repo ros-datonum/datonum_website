@@ -35,7 +35,7 @@ beforeEach(async () => {
     throw new Error(`network blocked in tests: ${req.url}`);
   });
   testMailer.reset();
-  for (const t of ['sessions', 'email_codes', 'rate_events', 'pending_identities', 'identities', 'users']) {
+  for (const t of ['funnel_events', 'sessions', 'email_codes', 'rate_events', 'pending_identities', 'identities', 'users']) {
     await env.DB.prepare(`delete from ${t}`).run();
   }
 });
@@ -182,6 +182,15 @@ describe('google callback', () => {
     expect(user).toBeTruthy();
     expect((await meWith(cookieNamed(res, '__Host-dn_session')!))!.id).toBe(user!.id);
     expect(await identitiesOf(user!.id)).toHaveLength(1);
+  });
+
+  it('a provider sign-in writes a provider_signed_in event with the provider and whether the account is new', async () => {
+    await env.DB.prepare('delete from funnel_events').run();
+    const { res } = await signInVia('google', { sub: 'g-ev', email: 'events@acme.io', email_verified: true });
+    expect(res.status).toBe(302);
+    const user = await userByEmail('events@acme.io');
+    const ev = await env.DB.prepare("select user_id, props from funnel_events where kind = 'provider_signed_in'").all<{ user_id: string; props: Record<string, unknown> }>();
+    expect(ev.results).toEqual([{ user_id: user!.id, props: { provider: 'google', created: true } }]);
   });
 
   it('an identity that is already linked signs in as its user even if the email changed', async () => {

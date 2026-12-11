@@ -2,7 +2,7 @@
 // Run with `npm run test:pg` and TEST_DATABASE_URL pointing at a server where the user may create databases; each run
 // works in a database of its own and drops it at the end. Without TEST_DATABASE_URL the suite is skipped.
 import { execFile } from 'node:child_process';
-import { readdirSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import postgres from 'postgres';
@@ -13,6 +13,10 @@ import { testMailer } from '../../worker/lib/mailer';
 import { migrate } from '../../worker/platform/migrate';
 import { openPg, type Db } from '../../worker/platform/pg';
 import { runBackup } from '../../worker/platform/backup';
+import { extractFeatures } from '../../src/lib/scanner/features';
+import { sanitizeWorkflow } from '../../src/lib/scanner/parse';
+import { PRICES_V } from '../../src/lib/scanner/prices';
+import { SCANNER_V, scanWorkflow } from '../../src/lib/scanner/scan';
 import { callWith, createEnv, ORIGIN, tempDir } from './env';
 
 const execFileP = promisify(execFile);
@@ -82,6 +86,19 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
       expect(res.filter((r) => r.status === 429)).toHaveLength(10);
       expect(testMailer.sent).toHaveLength(20);
       expect(await count('rate_events where key = ?', await hmacHex('test-pepper', ip))).toBe(20);
+    }
+  });
+
+  it('V10: 45 parallel anonymous scan posts from one network: exactly 30 are stored', async () => {
+    const wf = JSON.parse(readFileSync(join(process.cwd(), 'tests/fixtures/demo-1-before.json'), 'utf8'));
+    const facts = extractFeatures(wf, scanWorkflow(sanitizeWorkflow(wf)), { pricesV: PRICES_V, scannerV: SCANNER_V, currency: 'USD', page: 'home', source: 'anonymous' });
+    for (let round = 0; round < ROUNDS; round++) {
+      await target.DB.exec('delete from scan_facts');
+      const ip = `198.51.100.${100 + round}`;
+      const res = await Promise.all(Array.from({ length: 45 }, () => post('/api/scans/anonymous', { facts: [facts] }, ip)));
+      expect(res.filter((r) => r.status === 204), `round ${round}`).toHaveLength(30);
+      expect(res.filter((r) => r.status === 429)).toHaveLength(15);
+      expect(await count('scan_facts')).toBe(30);
     }
   });
 

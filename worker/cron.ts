@@ -42,11 +42,6 @@ export function pruneRateEvents(env: Env, now: number): Promise<number> {
   return deleted(env.DB.prepare('delete from rate_events where at < ?').bind(now - DAY));
 }
 
-/** Anonymous scan counters older than 24 months. */
-export function pruneAnonScans(env: Env, now: number): Promise<number> {
-  return deleted(env.DB.prepare('delete from anon_scans where at < ?').bind(monthsBefore(now, 24)));
-}
-
 const DORMANT_WHERE = `coalesce(last_seen_at, created_at) < ?1
   and not exists (select 1 from sessions s where s.user_id = users.id and s.expires_at > ?2)`;
 
@@ -74,7 +69,7 @@ export async function deleteDormantAccounts(env: Env, now: number): Promise<numb
   return deletedCount;
 }
 
-const JOBS = { pruneCodes, pruneSessions, pruneIdentities, pruneRateEvents, pruneAnonScans, deleteDormantAccounts } as const;
+const JOBS = { pruneCodes, pruneSessions, pruneIdentities, pruneRateEvents, deleteDormantAccounts } as const;
 
 /** Runs every job independently. A job that throws yields null and logs only its name and the error class. */
 export async function runRetention(env: Env, now: number): Promise<Record<keyof typeof JOBS, number | null>> {

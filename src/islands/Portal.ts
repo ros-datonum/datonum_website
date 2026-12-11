@@ -4,6 +4,7 @@
 // again by the Worker). Pure view logic lives in src/lib/portalView.ts.
 import { ApiError, deleteWorkflow, listWorkflows, requireSession, saveWorkflows, signOut, type SessionUser, type WorkflowRow } from '../lib/api';
 import { MAX_FILE_BYTES, parseWorkflowFiles, type ParsedFile } from '../lib/scanner/parse';
+import { attachFacts } from '../lib/factsClient';
 import { collect, saveItems, skippedLine } from '../lib/scanView';
 import { currentCurrency, initCurrency, onCurrencyChange } from '../lib/currencyChoice';
 import { iconSvg } from '../lib/icons';
@@ -222,6 +223,7 @@ class PortalApp extends HTMLElement {
       }
       const { entries, files: statuses } = collect(parsed, new Set(), []);
       for (const s of statuses) if (s.error) lines.push({ text: `${s.name}: ${skippedLine(s.error)}`, error: true });
+      await attachFacts(entries, { source: 'upload', page: 'portal', currency: currentCurrency() });
       const items = saveItems(entries);
       let saved = 0;
       try {

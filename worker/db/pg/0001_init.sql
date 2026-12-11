@@ -12,7 +12,9 @@ create table users (
   -- Last sign-in or session use (sessions move it at most once an hour); the dormant-account job reads it.
   last_seen_at bigint,
   product_updates boolean not null default false,
-  measurement_emails boolean not null default true
+  measurement_emails boolean not null default true,
+  -- Set by hand when the person objects to analytics (docs/data-catalogue.md, V9): no new scan_facts or funnel_events carry this id.
+  analytics_objected boolean not null default false
 );
 -- Dormant-account job: where/order by coalesce(last_seen_at, created_at).
 create index users_seen_idx on users ((coalesce(last_seen_at, created_at)));
@@ -104,20 +106,11 @@ create table workflows (
   scanned_at bigint,
   -- When the full report email for this row went out (once per row).
   report_emailed_at bigint,
+  -- "What does this workflow do?" (data catalogue D, class B): one optional choice from a closed list, set on the report page.
+  use_case text check (use_case in ('support_inbox', 'lead_qualification', 'sales_outreach', 'content_generation', 'research_summaries', 'data_enrichment', 'internal_assistant', 'document_processing', 'monitoring_alerts', 'other')),
   created_at bigint not null,
   unique (user_id, key)
 );
-
--- Anonymous scan counters of plan 2 (numbers only). Replaced by scan_facts in plan 2b Task 4.
-create table anon_scans (
-  id text primary key,
-  at bigint not null,
-  workflows integer,
-  hotspots integer,
-  sizes text,
-  ai_nodes integer
-);
-create index anon_scans_at_idx on anon_scans (at);
 
 -- Class-A scan facts (docs/data-catalogue.md sections A-C): derived numbers and enums, no text. user_id and workflow_id
 -- are the class-B link; they go to null when the account or the workflow is deleted, and the facts stay.

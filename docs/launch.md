@@ -286,3 +286,19 @@ drop their own databases there.
 separate check that the bundle builds (drop it if you prefer). The portal specs use `channel: 'chrome'`, which
 the `ubuntu-latest` runner already has. The site e2e (`npm run test:e2e`) is not in the workflow today; add
 `- run: npm run test:e2e` if you want it there.
+
+## Analytics objection (V9, by hand)
+
+Someone writes to object to analytics. For the account with that email, in `psql` on `datonum-db`:
+
+```sql
+begin;
+update users set analytics_objected = true where email = 'person@example.com';
+-- class B: remove the links (facts and events stay as de-identified rows)
+update scan_facts   set user_id = null, workflow_id = null where user_id = (select id from users where email = 'person@example.com');
+update funnel_events set user_id = null, workflow_id = null, order_id = null where user_id = (select id from users where email = 'person@example.com');
+update workflows set use_case = null where user_id = (select id from users where email = 'person@example.com');
+commit;
+```
+
+From then on the API writes no `scan_facts` or `funnel_events` for that account. The saved workflows, the report and rescans keep working. Class C (the stored sanitized copies) goes when the person deletes the account or the workflows.

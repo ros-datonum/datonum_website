@@ -3,10 +3,14 @@ import type { AppEnv, Db } from '../env';
 import { PRICES } from '../../src/config/pricing';
 import { keyHash, parseWorkflowFiles, sanitizeWorkflow, workflowKey } from '../../src/lib/scanner/parse';
 import { priceOf } from '../../src/lib/scanner/prices';
+import type { ClassAFacts } from '../../src/lib/scanner/features';
 import { scanWorkflow, type ScanResult } from '../../src/lib/scanner/scan';
 import { formatPrice } from '../../src/lib/quoteView';
 import { fullReportEmail, fullReportsEmail } from '../lib/emails';
+import { USE_CASES, factStatement, isObjected, readBrowserFacts, recordEvent, savedFacts, type UseCase } from '../lib/facts';
 import { fail, json } from '../lib/http';
+import { pepperHash } from '../lib/pepper';
+import { clientHints } from '../platform/request';
 import { randomId } from '../lib/ids';
 import { MailError, mailerFor } from '../lib/mailer';
 import { requireUser } from '../lib/session';
@@ -101,21 +105,24 @@ workflows.post('/', requireUser(), async (c) => {
   const origin = (b.origin ?? 'portal') as 'scan' | 'portal';
   if (!Array.isArray(b.items) || b.items.length < 1 || b.items.length > MAX_ITEMS) return fail(c, 400, 'bad_request');
 
-  type Clean = { fileName: string; key: string; name: string; wf: ReturnType<typeof sanitizeWorkflow>; result: ScanResult };
+  type Clean = { fileName: string; key: string; name: string; wf: ReturnType<typeof sanitizeWorkflow>; result: ScanResult; hints: ClassAFacts | null };
   const clean: Clean[] = [];
   for (const raw of b.items as unknown[]) {
-    const it = raw as { fileName?: unknown; workflow?: unknown } | null;
+    const it = raw as { fileName?: unknown; workflow?: unknown; facts?: unknown } | null;
     if (!it || typeof it.fileName !== 'string' || it.fileName.length > 400) return fail(c, 400, 'bad_request');
     const fileName = cleanFileName(it.fileName);
     if (!fileName || fileName.length > 200) return fail(c, 400, 'bad_request');
     if (!it.workflow || typeof it.workflow !== 'object' || Array.isArray(it.workflow)) return fail(c, 400, 'bad_request');
+    // AG2: the browser's class-A facts must pass the schema (no text); only two fields of them are used, below.
+    const hints = readBrowserFacts(it.facts);
+    if (hints === 'invalid') return fail(c, 400, 'bad_request');
     const text = JSON.stringify(it.workflow);
     const [parsed] = parseWorkflowFiles([{ name: fileName, text, bytes: text.length }]);
     if (!parsed || !parsed.ok) return fail(c, 400, 'bad_request');
     try {
       const wf = sanitizeWorkflow(parsed.workflows[0]!);
       const name = (typeof wf.name === 'string' && wf.name.trim().slice(0, 200)) || fileName.replace(/\.json$/i, '');
-      clean.push({ fileName, key: workflowKey(wf), name, wf, result: scanWorkflow(wf) });
+      clean.push({ fileName, key: workflowKey(wf), name, wf, result: scanWorkflow(wf), hints });
     } catch {
       return fail(c, 400, 'bad_request');
     }
@@ -126,12 +133,14 @@ workflows.post('/', requireUser(), async (c) => {
   const fresh = new Set(clean.map((w) => w.key).filter((k) => !have.has(k)));
   if (have.size + fresh.size > MAX_WORKFLOWS) return fail(c, 409, 'too_many_workflows');
   const now = Date.now();
+  const hints = clientHints(c.req.raw);
+  const objected = await isObjected(c.env, user.id);
   const saved: DbRow[] = [];
   const replaced: string[] = [];
   for (const w of clean) {
-    const existing = await c.env.DB.prepare('select id, created_at as "createdAt", r2_key as "r2Key" from workflows where user_id = ? and key = ?')
+    const existing = await c.env.DB.prepare('select id, created_at as "createdAt", r2_key as "r2Key", runs_per_month as "runs" from workflows where user_id = ? and key = ?')
       .bind(user.id, w.key)
-      .first<{ id: string; createdAt: number; r2Key: string | null }>();
+      .first<{ id: string; createdAt: number; r2Key: string | null; runs: number | null }>();
     const id = existing?.id ?? randomId();
     // The file first, under a new name; then the row. If the row fails (account deleted mid-save, the same key saved twice at
     // once), the new file is removed again and the old row and file stay as they were. After the row points at the new file,
@@ -160,6 +169,20 @@ workflows.post('/', requireUser(), async (c) => {
     } catch (err) {
       await c.env.FILES.delete(key).catch(() => {});
       throw err;
+    }
+    // Class A and the funnel (data catalogue): facts are extracted again from the stored copy; none for an account that objected.
+    if (!objected) {
+      const hintsSet = w.hints !== null;
+      const f = savedFacts(w.wf, w.result, {
+        source: 'upload', currency, page: origin === 'scan' ? 'home' : 'portal', country: hints.country, runsPerMonth: existing?.runs ?? null,
+        errorWorkflowSet: hintsSet ? w.hints!.workflow.errorWorkflowSet : false,
+      });
+      try {
+        await factStatement(c.env, now, { facts: f, source: 'upload', country: hints.country, userId: user.id, workflowId: id, instanceHash: pepperHash(c.env.CODE_PEPPER, w.hints?.hashes.instance ?? null) }).run();
+      } catch (err) {
+        console.error('scan facts not recorded', err instanceof Error ? err.name : 'error');
+      }
+      await recordEvent(c.env, { kind: 'scan_done', userId: user.id, workflowId: id, props: { origin, size: w.result.size ?? 'none', hotspots: w.result.hotspots.length, aiNodes: w.result.sizePoints, replaced: !!existing } });
     }
     if (existing) {
       if (existing.r2Key && existing.r2Key !== key) await c.env.FILES.delete(existing.r2Key).catch(() => {});
@@ -216,8 +239,8 @@ workflows.get('/', requireUser(), async (c) => {
 
 export const MAX_RUNS_PER_MONTH = 10_000_000;
 
-type Detail = { runsPerMonth: number | null; agentModel: string | null; resultJson: string | null; r2Key: string | null };
-const DETAIL = 'runs_per_month as "runsPerMonth", agent_model as "agentModel", result_json as "resultJson", r2_key as "r2Key"';
+type Detail = { runsPerMonth: number | null; agentModel: string | null; useCase: UseCase | null; resultJson: string | null; r2Key: string | null };
+const DETAIL = 'runs_per_month as "runsPerMonth", agent_model as "agentModel", use_case as "useCase", result_json as "resultJson", r2_key as "r2Key"';
 
 /** GET /api/workflows/:id: the row, its sanitized workflow, the stored scan and the saved dollar inputs. Owner only. */
 workflows.get('/:id', requireUser(), async (c) => {
@@ -236,10 +259,10 @@ workflows.get('/:id', requireUser(), async (c) => {
   } catch {
     return fail(c, 404, 'not_found');
   }
-  return json(c, { ...toRow(mine, duplicates(rows)), runsPerMonth: d.runsPerMonth, agentModel: d.agentModel, workflow, result });
+  return json(c, { ...toRow(mine, duplicates(rows)), runsPerMonth: d.runsPerMonth, agentModel: d.agentModel, useCase: d.useCase, workflow, result });
 });
 
-/** PATCH /api/workflows/:id { runsPerMonth?: 1..10,000,000 | null, agentModel?: a model with a list price | null }. */
+/** PATCH /api/workflows/:id { runsPerMonth?: 1..10,000,000 | null, agentModel?: a model with a list price | null, useCase?: one of USE_CASES | null }. */
 workflows.patch('/:id', requireUser(), async (c) => {
   const user = c.get('user')!;
   const b = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
@@ -258,12 +281,19 @@ workflows.patch('/:id', requireUser(), async (c) => {
     sets.push('agent_model = ?');
     vals.push(v === null ? null : priceOf(v)!.key);
   }
+  if ('useCase' in b) {
+    const v = b.useCase;
+    if (v !== null && (typeof v !== 'string' || !(USE_CASES as readonly string[]).includes(v))) return fail(c, 400, 'bad_request');
+    sets.push('use_case = ?');
+    vals.push(v);
+  }
   if (!sets.length) return fail(c, 400, 'bad_request');
   const row = await owned(c, user.id, c.req.param('id'));
   if (!row) return fail(c, 404, 'not_found');
   await c.env.DB.prepare(`update workflows set ${sets.join(', ')} where id = ? and user_id = ?`).bind(...vals, row.id, user.id).run();
   const d = await c.env.DB.prepare(`select ${DETAIL} from workflows where id = ? and user_id = ?`).bind(row.id, user.id).first<Detail>();
-  return json(c, { id: row.id, runsPerMonth: d!.runsPerMonth, agentModel: d!.agentModel });
+  if ('useCase' in b) await recordEvent(c.env, { kind: 'use_case_set', userId: user.id, workflowId: row.id, props: { useCase: d!.useCase } });
+  return json(c, { id: row.id, runsPerMonth: d!.runsPerMonth, agentModel: d!.agentModel, useCase: d!.useCase });
 });
 
 type Owned = { id: string; r2Key: string | null };
@@ -288,8 +318,9 @@ workflows.post('/:id/rescan', requireUser(), async (c) => {
   if (!row || !obj) return fail(c, 404, 'not_found');
   let result: ScanResult;
   let nodes: number;
+  let wf: ReturnType<typeof sanitizeWorkflow>;
   try {
-    const wf = sanitizeWorkflow((await obj.json()) as never);
+    wf = sanitizeWorkflow((await obj.json()) as never);
     result = scanWorkflow(wf);
     nodes = wf.nodes.length;
   } catch {
@@ -298,6 +329,20 @@ workflows.post('/:id/rescan', requireUser(), async (c) => {
   await c.env.DB.prepare('update workflows set nodes = ?, ai_nodes = ?, size = ?, hotspots = ?, result_json = ?, scanned_at = ? where id = ? and user_id = ?')
     .bind(nodes, result.sizePoints, result.size, result.hotspots.length, JSON.stringify(result), Date.now(), row.id, user.id)
     .run();
+  if (!(await isObjected(c.env, user.id))) {
+    // The export is gone, so the two facts that need it are carried over from the workflow's latest earlier row (AG2).
+    const prev = await c.env.DB.prepare('select instance_hash as "instanceHash", (facts->\'workflow\'->>\'errorWorkflowSet\') = \'true\' as "errorSet" from scan_facts where workflow_id = ? order by id desc limit 1')
+      .bind(row.id).first<{ instanceHash: string | null; errorSet: boolean }>();
+    const meta = await c.env.DB.prepare('select runs_per_month as runs from workflows where id = ?').bind(row.id).first<{ runs: number | null }>();
+    const hints = clientHints(c.req.raw);
+    try {
+      const f = savedFacts(wf, result, { source: 'upload', currency: 'USD', page: 'portal', country: hints.country, runsPerMonth: meta?.runs ?? null, errorWorkflowSet: prev?.errorSet === true });
+      await factStatement(c.env, Date.now(), { facts: f, source: 'upload', country: hints.country, userId: user.id, workflowId: row.id, instanceHash: prev?.instanceHash ?? null }).run();
+    } catch (err) {
+      console.error('scan facts not recorded', err instanceof Error ? err.name : 'error');
+    }
+    await recordEvent(c.env, { kind: 'scan_done', userId: user.id, workflowId: row.id, props: { origin: 'rescan', size: result.size ?? 'none', hotspots: result.hotspots.length, aiNodes: result.sizePoints, replaced: true } });
+  }
   const rows = await accountRows(c.env.DB, user.id);
   const mine = rows.find((r) => r.id === row.id)!;
   return json(c, toRow(mine, duplicates(rows)));

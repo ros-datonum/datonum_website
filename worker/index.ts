@@ -4,6 +4,7 @@ import { fail, json, jsonError, sameOrigin } from './lib/http';
 import { loadUser } from './lib/session';
 import { auth } from './routes/auth';
 import { runRetention } from './cron';
+import { events } from './routes/events';
 import { geo } from './routes/geo';
 import { me } from './routes/me';
 import { scans } from './routes/scans';
@@ -38,6 +39,7 @@ app.route('/api/geo', geo);
 app.route('/api/auth', auth);
 app.route('/api/me', me);
 app.route('/api/scans', scans);
+app.route('/api/events', events);
 app.route('/api/workflows', workflows);
 app.route('/api/test', testHooks);
 

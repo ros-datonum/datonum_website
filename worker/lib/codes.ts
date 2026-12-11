@@ -139,6 +139,25 @@ export async function reserveCodeSlots(env: Env, email: string, ip: string): Pro
   return { ok: false, reason: 'too_many', retryAfter: await retryAfterFor(env, addrKey, netKey, now) };
 }
 
+/**
+ * Reserves one event against a per-network limit of `limit` per `windowMs` (V10: anonymous scan facts). Same pattern as
+ * `reserveCodeSlots`: the key's advisory lock, count and insert in one transaction, pruning after commit. `scope` keeps
+ * different limits apart in the shared `rate_events` table.
+ */
+export async function reserveNetworkSlot(env: Env, scope: string, ip: string, limit: number, windowMs: number): Promise<Reservation> {
+  const now = Date.now();
+  const key = await hmacHex(env.CODE_PEPPER, `${scope}:${networkId(ip)}`);
+  const retry = await env.DB.tx(async (db) => {
+    await db.prepare('select pg_advisory_xact_lock(hashtext(?))').bind(key).run();
+    const rows = (await db.prepare('select at from rate_events where key = ? and at > ? order by at asc').bind(key, now - windowMs).all<{ at: number }>()).results;
+    if (rows.length >= limit) return Math.max(1, Math.ceil((rows[0]!.at + windowMs - now) / 1000));
+    await db.prepare('insert into rate_events (key, at) values (?, ?)').bind(key, now).run();
+    return 0;
+  });
+  await env.DB.prepare('delete from rate_events where at <= ?').bind(now - DAY_MS).run().catch(() => undefined);
+  return retry === 0 ? { ok: true } : { ok: false, reason: 'too_many', retryAfter: retry };
+}
+
 /** `change-email` codes are kept per account (stored purpose "change-email:{userId}"), so another account can neither use, replace nor burn them. */
 const storedPurpose = (purpose: CodePurpose, scope?: string) => (scope ? `${purpose}:${scope}` : purpose);
 

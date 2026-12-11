@@ -3,6 +3,7 @@
 // layout. No DOM here, so all of it is unit-tested.
 import { keyId, parseWorkflowFiles, sanitizeWorkflow, workflowKey, MAX_FILE_BYTES, type ParsedFile } from './scanner/parse';
 import { scanWorkflow, type N8nWorkflow, type Note, type ScanResult, type Size } from './scanner/scan';
+import type { ClassAFacts } from './scanner/features';
 import { leadSummary, type Currency, type Quote } from './scanner/summary';
 import { GUARANTEE, formatPrice, hasGuarantee } from './quoteView';
 import { DISCOUNTS_CONFIRMED } from '../config/pricing';
@@ -50,7 +51,13 @@ export function nextState(s: BlockState, e: BlockEvent): BlockState {
 
 /* ---------- collecting files ---------- */
 
-export interface Entry { file: string; name: string; key: string; wf: N8nWorkflow; result: ScanResult }
+export interface Entry {
+  file: string; name: string; key: string; wf: N8nWorkflow; result: ScanResult;
+  /** The export as read, kept only until its class-A facts are computed (src/lib/factsClient.ts); never saved or sent. */
+  raw?: N8nWorkflow;
+  /** Class-A facts of this workflow (numbers and enums, no text). */
+  facts?: ClassAFacts;
+}
 export interface FileStatus {
   name: string; error?: ParseError; duplicate?: boolean; workflows: number; hotspots: number; size: Size | null; kind: Kind | null;
 }
@@ -87,7 +94,7 @@ export function collect(
         if (seen.has(key) || entries.some((e) => e.key === key) || mine.some((e) => e.key === key)) return;
         const wf = sanitizeWorkflow(raw);
         const name = p.workflows.length === 1 ? p.name : (typeof wf.name === 'string' && wf.name.trim()) || `${p.name} · ${i + 1}`;
-        mine.push({ file: p.name, name, key, wf, result: scanWorkflow(wf) });
+        mine.push({ file: p.name, name, key, wf, result: scanWorkflow(wf), raw });
       });
     } catch {
       files.push(failed(p.name, 'not-workflow'));
@@ -433,25 +440,19 @@ export const codeStepLine = (email: string) => `Enter the code we sent to ${emai
 export const SCAN_RETURN = '/?scan=report';
 export const PENDING_KEY = 'datonum:pending-scan';
 
-/** The four numbers of one scan result, and nothing else: the only scan data sent without an email. */
-export function anonymousSummary(entries: readonly Entry[]): { workflows: number; hotspots: number; sizes: string; aiNodes: number } {
-  const s = leadSummary(entries.map((e) => ({ name: e.name, result: e.result })));
-  return { workflows: s.workflows, hotspots: entries.reduce((n, e) => n + e.result.hotspots.length, 0), sizes: s.sizes, aiNodes: s.aiNodes };
-}
-
 /** What the browser sends to save: the file name and the sanitized workflow (`Entry.wf` is sanitized). */
-export const saveItems = (entries: readonly Entry[]) => entries.map((e) => ({ fileName: e.file, workflow: e.wf }));
+export const saveItems = (entries: readonly Entry[]) => entries.map((e) => ({ fileName: e.file, workflow: e.wf, ...(e.facts ? { facts: e.facts } : {}) }));
 
 /** The scan kept in sessionStorage while the visitor is away at Google or Microsoft. Sanitized workflows only. */
 export function packPending(entries: readonly Entry[]): string {
-  return JSON.stringify({ v: 1, items: entries.map((e) => ({ file: e.file, name: e.name, wf: e.wf })) });
+  return JSON.stringify({ v: 1, items: entries.map((e) => ({ file: e.file, name: e.name, wf: e.wf, ...(e.facts ? { facts: e.facts } : {}) })) });
 }
 
 /** Rebuilds the rows from packPending() text (re-sanitized and re-scanned); null if it is not one. */
 export function unpackPending(text: string | null): Entry[] | null {
   if (!text) return null;
   try {
-    const d = JSON.parse(text) as { v?: number; items?: { file?: unknown; name?: unknown; wf?: unknown }[] };
+    const d = JSON.parse(text) as { v?: number; items?: { file?: unknown; name?: unknown; wf?: unknown; facts?: unknown }[] };
     if (d?.v !== 1 || !Array.isArray(d.items) || d.items.length === 0) return null;
     return d.items.map((i) => {
       if (typeof i.file !== 'string' || typeof i.name !== 'string') throw new Error('bad item');
@@ -459,7 +460,7 @@ export function unpackPending(text: string | null): Entry[] | null {
       const [p] = parseWorkflowFiles([{ name: i.file, text, bytes: text.length }]);
       if (!p.ok) throw new Error('bad workflow');
       const wf = sanitizeWorkflow(p.workflows[0]);
-      return { file: i.file, name: i.name, key: workflowKey(wf), wf, result: scanWorkflow(wf) };
+      return { file: i.file, name: i.name, key: workflowKey(wf), wf, result: scanWorkflow(wf), ...(i.facts && typeof i.facts === 'object' ? { facts: i.facts as ClassAFacts } : {}) };
     });
   } catch {
     return null;

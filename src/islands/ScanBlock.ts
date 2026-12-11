@@ -10,6 +10,7 @@
 import { MAX_FILE_BYTES, parseWorkflowFiles, type ParsedFile } from '../lib/scanner/parse';
 import { leadSummary, quote, type Currency } from '../lib/scanner/summary';
 import { submitScanLead } from '../lib/hubspot';
+import { attachFacts } from '../lib/factsClient';
 import { ApiError, type ApiErrorCode, me, requestCode, saveWorkflows, sendAnonymousScan, verifyCode, type SessionUser } from '../lib/api';
 import { clearCode, codeValue, wireCodeInput } from '../lib/codeInput';
 import { COPY as AUTH_COPY, noticeCopy, type Notice } from '../lib/authView';
@@ -20,7 +21,7 @@ import { esc, hotspotCardsMarkup, mapMarkup, nodeListMarkup } from '../lib/repor
 import {
   ACCURACY_NOTE, CALM_CHECK, ROW_GUARANTEE, checkLine, checkNotes, collect, countLine, coverLine, discountNote, errorCopy, fileLine, guaranteeNote,
   hotspotLabel, initialState, kindOf, layoutMap, nextState, reportNote, rowViews, showsCustom, totalLabel, workflowsScanned,
-  OPEN_REPORT, PENDING_KEY, SAVED_COPY, SAVE_TOO_LARGE, SAVE_TOO_MANY, SCAN_RETURN, anonymousSummary, codeStepLine, packPending, saveItems, unpackPending,
+  OPEN_REPORT, PENDING_KEY, SAVED_COPY, SAVE_TOO_LARGE, SAVE_TOO_MANY, SCAN_RETURN, codeStepLine, packPending, saveItems, unpackPending,
   applyCollected, type BlockEvent, type BlockState, type Entry, type FileStatus, type Replacement,
 } from '../lib/scanView';
 
@@ -41,6 +42,7 @@ class ScanBlock extends HTMLElement {
   private state: BlockState = initialState;
   private seen = new Set<string>();
   private entries: Entry[] = [];
+  private factsReady: Promise<void> = Promise.resolve();
   private lastFiles: FileStatus[] = [];
   private sel = 0;
   /** Rows 0 .. unlockedUpTo-1 were covered by a sent email; rows added later are locked again. */
@@ -206,9 +208,7 @@ class ScanBlock extends HTMLElement {
       else if (replaced.length) this.sel = replaced[replaced.length - 1].index;
       this.entries = applyCollected(this.entries, { entries, replaced });
       this.lastFiles = statuses;
-      // The four numbers of this result, once per scan. Nothing from the file.
       const fresh = [...entries, ...replaced.map((r) => r.entry)];
-      if (fresh.length) void sendAnonymousScan(anonymousSummary(fresh));
       // A signed-in visitor skips the email step: know before the result renders.
       if (this.entries.length) await this.loadUser();
       this.dispatch({ type: 'done', rows: this.entries.length, failed });
@@ -219,10 +219,19 @@ class ScanBlock extends HTMLElement {
           this.querySelector<HTMLElement>('[data-focus]')?.focus({ preventScroll: true });
           if (this.user) void this.syncSaved();
         }
+        // Class-A facts, once per scan result and only after the result is shown (features.ts loads by dynamic import).
+        if (fresh.length) this.factsReady = this.captureFacts(fresh);
       } catch {
         /* a render failure must not leave the block stuck; the state is already set */
       }
     }
+  }
+
+  /** Facts of the fresh entries; a visitor without a session sends them (numbers and enums only), a signed-in one saves them with the workflows. */
+  private async captureFacts(fresh: Entry[]): Promise<void> {
+    const signedIn = !!this.user;
+    await attachFacts(fresh, { source: signedIn ? 'upload' : 'anonymous', page: 'home', currency: this.currency() });
+    if (!signedIn) void sendAnonymousScan(fresh.flatMap((e) => (e.facts ? [e.facts] : [])));
   }
 
   private setBar(f: number): void {
@@ -663,6 +672,7 @@ class ScanBlock extends HTMLElement {
           void submitScanLead(this.user.email, leadSummary(this.entries.map((e) => ({ name: e.name, result: e.result }))), PAGE()).catch(() => {});
         }
         try {
+          await this.factsReady;
           await saveWorkflows(saveItems(todo), this.currency(), 'scan');
         } catch (err) {
           this.saveFailed = true;

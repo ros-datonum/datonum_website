@@ -1,4 +1,6 @@
 import { test, expect } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import { classAFactsSchema } from '../../src/lib/scanner/features';
 import { confirm, digits, stubApi } from './api-stub';
 
 const HS = /^https:\/\/api(-eu1)?\.hsforms\.com\//;
@@ -104,15 +106,78 @@ test('a save that is refused says why: too many workflows, too large', async ({ 
   await expect(big.getByRole('alert').filter({ hasText: 'This scan is too big to save at once. Try fewer files.' })).toBeVisible();
 });
 
-test('one anonymous summary per scan result: the four numbers and nothing else', async ({ page }) => {
+test('one anonymous facts request per scan result, valid class-A facts and nothing else', async ({ page }) => {
   const calls = await stubApi(page);
   await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
   await expect(page.getByTestId('scan-summary')).toBeVisible();
   await expect.poll(() => calls.anon.length).toBe(1);
-  expect(Object.keys(calls.anon[0]).sort()).toEqual(['aiNodes', 'hotspots', 'sizes', 'workflows']);
-  expect(calls.anon[0]).toMatchObject({ workflows: 1, hotspots: 3, sizes: 'M' });
-  // Nothing else left the page, and nothing before confirmation but the numbers.
+  expect(Object.keys(calls.anon[0])).toEqual(['facts']);
+  expect(calls.anon[0].facts).toHaveLength(1);
+  const f = calls.anon[0].facts[0];
+  expect(classAFactsSchema.safeParse(f).success).toBe(true);
+  expect(f.outcome).toMatchObject({ source: 'anonymous', page: 'home', country: null });
+  expect(f.workflow.size).toBe('M');
+  expect(f.outcome.hotspots).toHaveLength(3);
+  // Nothing else left the page, and nothing before confirmation but the facts.
+  await page.waitForTimeout(300);
+  expect(calls.anon).toHaveLength(1);
   expect(calls.all.filter((c) => !c.includes('/api/auth/me') && !c.includes('/api/geo') && !c.includes('/api/scans/anonymous'))).toEqual([]);
+});
+
+test('privacy: no prompt text and no node name leaves the page before the code is confirmed', async ({ page }) => {
+  // Real request bodies, captured in the browser. Two fixtures: one with prompts, tools and names, one with secrets in it.
+  const bodies: string[] = [];
+  page.on('request', (r) => { const b = r.postData(); if (b) bodies.push(`${r.method()} ${new URL(r.url()).pathname} ${b}`); });
+  const calls = await stubApi(page);
+  const files = ['tests/fixtures/demo-1-before.json', 'tests/fixtures/ai-with-secrets.json', 'tests/fixtures/rag-docs-agent.json'];
+  await page.goto('/'); await page.setInputFiles('input[type=file]', files);
+  await expect(page.getByTestId('scan-summary')).toBeVisible();
+  await expect.poll(() => calls.anon.length).toBe(1);
+  expect(calls.anon[0].facts).toHaveLength(files.length);
+  for (const f of calls.anon[0].facts) expect(classAFactsSchema.safeParse(f).success).toBe(true);
+
+  // Every string a person wrote: workflow and file names, node names, and any string value of a node's parameters (prompts, URLs, paths).
+  const secrets = new Set<string>(files.map((f) => f.split('/').pop()!));
+  const walk = (v: unknown, inParams: boolean) => {
+    // Free text has spaces, slashes, colons or expressions; a bare word in a parameter ("retrieve", a model id) can be a legal enum value.
+    if (typeof v === 'string') { if (inParams && v.length >= 8 && /[\s/:{]/.test(v)) secrets.add(v); return; }
+    if (Array.isArray(v)) return v.forEach((x) => walk(x, inParams));
+    if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) walk(x, inParams || k === 'parameters');
+  };
+  for (const f of files) {
+    const wf = JSON.parse(readFileSync(f, 'utf8'));
+    for (const w of Array.isArray(wf) ? wf : [wf]) {
+      if (typeof w.name === 'string' && w.name.length >= 4) secrets.add(w.name);
+      for (const n of w.nodes ?? []) if (typeof n.name === 'string' && n.name.length >= 4) secrets.add(n.name);
+      walk(w.nodes, false);
+    }
+  }
+  expect(secrets.size).toBeGreaterThan(10);
+  const sent = bodies.join('\n');
+  expect(sent).toContain('/api/scans/anonymous');
+  for (const secret of secrets) {
+    // JSON.stringify gives the form the string would take inside a body.
+    const inBody = JSON.stringify(secret).slice(1, -1);
+    // Names are checked as whole JSON strings: "Agent" must not be sent, the enum "agent" is fine.
+    expect(sent.includes(inBody) && (/[\s/:{]/.test(secret) || sent.includes(`"${inBody}"`)), `leaked: ${secret.slice(0, 40)}`).toBe(false);
+  }
+  expect(sent).not.toMatch(/https?:\/\//);
+  // Before confirmation only the facts request has a body.
+  expect(bodies.every((b) => b.startsWith('POST /api/scans/anonymous '))).toBe(true);
+});
+
+test('after the code is confirmed the saved workflows carry class-A facts, the sanitized copy and nothing else new', async ({ page }) => {
+  await page.route(HS, r => r.fulfill({ status: 200, body: '{}' }));
+  const calls = await stubApi(page);
+  await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
+  await expect.poll(() => calls.anon.length).toBe(1);
+  await confirm(page);
+  await expect(page.getByTestId('hotspot-card')).toHaveCount(3);
+  expect(calls.save).toHaveLength(1);
+  const item = calls.save[0].items[0];
+  expect(Object.keys(item).sort()).toEqual(['facts', 'fileName', 'workflow']);
+  expect(classAFactsSchema.safeParse(item.facts).success).toBe(true);
+  expect(calls.anon).toHaveLength(1); // the save is not a second anonymous scan
 });
 
 test('the Google link keeps the scan in sessionStorage, never in the URL', async ({ page }) => {

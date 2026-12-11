@@ -237,3 +237,73 @@ for (const theme of ['light', 'dark'] as const) {
     });
   }
 }
+
+const USE_CASES = ['Support inbox', 'Lead qualification', 'Sales outreach', 'Content generation', 'Research and summaries', 'Data extraction and enrichment', 'Internal assistant or chat', 'Document processing', 'Monitoring and alerts', 'Other'];
+
+test('"What does this workflow do?": exact copy, one native select, saves on change, survives a reload', async ({ page }) => {
+  await signedIn(page);
+  const id = await seed(page, 'demo-1-before.json');
+  await open(page, id);
+  const select = page.getByLabel('What does this workflow do?');
+  await expect(select).toBeVisible();
+  expect(await select.evaluate((el) => el.tagName)).toBe('SELECT');
+  await expect(page.getByText('Optional. It helps us compare your workflow with similar ones.')).toBeVisible();
+  await expect(select).toHaveAccessibleDescription(/Optional\. It helps us compare your workflow with similar ones\./);
+  expect(await select.locator('option').allTextContents()).toEqual(['Choose one', ...USE_CASES]);
+  expect(await select.locator('option').first().getAttribute('value')).toBe('');
+  await expect(select).toHaveValue('');
+  // Keyboard: focus, then choose with the keys.
+  await select.focus();
+  await expect(select).toBeFocused();
+  await select.selectOption({ label: 'Lead qualification' });
+  await expect(page.locator('[data-r-uc-status]')).toHaveText('Saved');
+  await page.reload();
+  await expect(page.getByLabel('What does this workflow do?')).toHaveValue('lead_qualification');
+  // Clearing goes back to "Choose one".
+  await page.getByLabel('What does this workflow do?').selectOption('');
+  await expect(page.locator('[data-r-uc-status]')).toHaveText('Saved');
+  await page.reload();
+  await expect(page.getByLabel('What does this workflow do?')).toHaveValue('');
+  expect(await page.getByLabel('What does this workflow do?').evaluate((el) => !el.closest('.btn') && getComputedStyle(el).borderRadius !== '999px')).toBe(true);
+});
+
+test('use case: a failed save says so and puts the old choice back; the page sends report_opened once', async ({ page }) => {
+  await signedIn(page);
+  const id = await seed(page, 'demo-1-before.json');
+  const events: string[] = [];
+  page.on('request', (r) => { if (r.url().includes('/api/events')) events.push(r.postData() ?? ''); });
+  await open(page, id);
+  await expect(page.getByLabel('What does this workflow do?')).toBeVisible();
+  await expect.poll(() => events.length).toBe(1);
+  expect(JSON.parse(events[0]!)).toEqual({ kind: 'report_opened', workflowId: id });
+  await page.route(`**/api/workflows/${id}`, (route) => (route.request().method() === 'PATCH' ? route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"server_error"}' }) : route.continue()));
+  await page.getByLabel('What does this workflow do?').selectOption('other');
+  await expect(page.locator('[data-r-uc-status]')).toHaveText('We couldn’t save that. Try again.');
+  await expect(page.getByLabel('What does this workflow do?')).toHaveValue('');
+});
+
+test('use case: no horizontal scroll on a phone and readable in the dark theme', async ({ page }) => {
+  await signedIn(page);
+  const id = await seed(page, 'demo-1-before.json');
+  await page.setViewportSize({ width: 360, height: 800 });
+  await open(page, id);
+  await expect(page.getByLabel('What does this workflow do?')).toBeVisible();
+  expect(await noSideways(page)).toBe(true);
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+  await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+  const sel = page.getByLabel('What does this workflow do?');
+  const [fg, bg] = await sel.evaluate((el) => [getComputedStyle(el).color, getComputedStyle(el).backgroundColor]);
+  expect(fg).not.toBe(bg);
+});
+
+test('dollar view use sends dollars_used', async ({ page }) => {
+  await signedIn(page);
+  const id = await seed(page, 'demo-1-before.json');
+  const kinds: string[] = [];
+  page.on('request', (r) => { if (r.url().includes('/api/events')) kinds.push(JSON.parse(r.postData() ?? '{}').kind); });
+  await open(page, id);
+  await page.getByLabel('Runs per month').fill('43200');
+  await page.getByRole('button', { name: 'Show dollars' }).click();
+  await expect(page.getByTestId('dollar-totals')).toBeVisible();
+  await expect.poll(() => kinds).toEqual(['report_opened', 'dollars_used']);
+});

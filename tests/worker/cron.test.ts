@@ -2,7 +2,7 @@ import { env } from './env';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { jobs } from '../../worker/index';
 import {
-  deleteDormantAccounts, pruneAnonScans, pruneCodes, pruneEmailCodes, pruneIdentities, pruneRateEvents, monthsBefore, pruneSessions, runRetention,
+  deleteDormantAccounts, pruneCodes, pruneEmailCodes, pruneIdentities, pruneRateEvents, monthsBefore, pruneSessions, runRetention,
 } from '../../worker/cron';
 import type { Env } from '../../worker/env';
 import type { ListOptions } from '../../worker/platform/files';
@@ -28,7 +28,7 @@ beforeEach(async () => {
     if (objs.objects.length) await env.FILES.delete(objs.objects.map((o) => o.key));
     cursor = objs.truncated ? objs.cursor : undefined;
   } while (cursor);
-  for (const t of ['workflows', 'sessions', 'email_codes', 'rate_events', 'identities', 'pending_identities', 'anon_scans', 'users']) await env.DB.prepare(`delete from ${t}`).run();
+  for (const t of ['workflows', 'sessions', 'email_codes', 'rate_events', 'identities', 'pending_identities', 'scan_facts', 'funnel_events', 'users']) await env.DB.prepare(`delete from ${t}`).run();
 });
 
 describe('month arithmetic', () => {
@@ -67,7 +67,7 @@ describe('sessions', () => {
   });
 });
 
-describe('pending identities, rate events, anonymous scans', () => {
+describe('pending identities, rate events', () => {
   it('removes expired pending identity links', async () => {
     const ins = (s: string, exp: number) => env.DB.prepare('insert into pending_identities (provider, subject, email, token_hash, expires_at) values (?, ?, ?, ?, ?)').bind('google', s, 'x@acme.io', 't', exp).run();
     await ins('old', NOW - 1);
@@ -83,15 +83,6 @@ describe('pending identities, rate events, anonymous scans', () => {
     await ins('new', NOW - 1000);
     expect(await pruneRateEvents(E, NOW)).toBe(1);
     expect(await count('rate_events')).toBe(2);
-  });
-
-  it('removes anonymous scan rows older than 24 months, keeps newer ones', async () => {
-    const ins = (id: string, at: number) => env.DB.prepare('insert into anon_scans (id, at, workflows, hotspots) values (?, ?, 1, 1)').bind(id, at).run();
-    await ins('old', monthsAgo(24) - 1);
-    await ins('edge', monthsAgo(24));
-    await ins('recent', monthsAgo(23));
-    expect(await pruneAnonScans(E, NOW)).toBe(1);
-    expect((await env.DB.prepare('select id from anon_scans order by id').all<{ id: string }>()).results.map((r) => r.id)).toEqual(['edge', 'recent']);
   });
 });
 

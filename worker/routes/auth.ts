@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import type { AppEnv } from '../env';
 import { issueCode, normalizeEmail, timingSafeEqual, verifyCode } from '../lib/codes';
+import { recordEvent } from '../lib/facts';
 import { fail, json } from '../lib/http';
 import {
   beginAuthorization,
@@ -38,7 +39,10 @@ auth.post('/code', async (c) => {
   if (b.purpose !== 'sign-in') return fail(c, 400, 'bad_purpose');
   const ip = c.req.header('cf-connecting-ip') ?? '';
   const res = await issueCode(c.env, email, 'sign-in', ip);
-  if (res.ok) return json(c, { resendAfter: res.resendAfter }, 202);
+  if (res.ok) {
+    await recordEvent(c.env, { kind: 'code_requested', userId: null, props: { purpose: 'sign-in' } });
+    return json(c, { resendAfter: res.resendAfter }, 202);
+  }
   if (res.reason === 'too_many') {
     c.header('Retry-After', String(res.retryAfter));
     return json(c, { error: 'too_many', retryAfter: res.retryAfter }, 429);
@@ -63,6 +67,7 @@ auth.post('/verify', async (c) => {
   }
 
   c.header('Set-Cookie', await replaceSession(c.env, user.id, c.req.raw), { append: true });
+  await recordEvent(c.env, { kind: 'code_confirmed', userId: user.id, props: { created } });
   return json(c, { user: { id: user.id, email: user.email, name: user.name, company: user.company }, created });
 });
 
@@ -121,6 +126,7 @@ auth.get('/:provider/callback', async (c) => {
     .first<{ user_id: string }>();
   let userId = known?.user_id ?? null;
   let user = userId ? await findUserById(c.env, userId) : null;
+  let created = false;
 
   if (!user) {
     if (!claims.email) return errorPage(c);
@@ -134,10 +140,12 @@ auth.get('/:provider/callback', async (c) => {
     const found = await findOrCreateUser(c.env, claims.email);
     if (!found) return errorPage(c);
     user = found.user;
+    created = found.created;
     // 'exists' (this user already has another account of this provider) still signs in: the email is verified.
     if ((await linkIdentity(c.env, provider, claims.subject, user.id, claims.email)) === 'in_use') return errorPage(c);
   }
 
   c.header('Set-Cookie', await replaceSession(c.env, user.id, c.req.raw), { append: true });
+  await recordEvent(c.env, { kind: 'provider_signed_in', userId: user.id, props: { provider, created } });
   return c.redirect(st.r, 302);
 });

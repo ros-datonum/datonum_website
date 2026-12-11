@@ -99,7 +99,7 @@ export async function listWorkflows(): Promise<WorkflowRow[]> {
 }
 
 /** GET /api/workflows/:id: the row, the sanitized workflow, the stored scan and the saved dollar inputs. */
-export type WorkflowDetail = WorkflowRow & { runsPerMonth: number | null; agentModel: string | null; workflow: unknown; result: unknown };
+export type WorkflowDetail = WorkflowRow & { runsPerMonth: number | null; agentModel: string | null; useCase: UseCase | null; workflow: unknown; result: unknown };
 
 export async function getWorkflow(id: string): Promise<WorkflowDetail> {
   const { status, body } = await call<WorkflowDetail & { error?: string }>(`/api/workflows/${encodeURIComponent(id)}`, { headers: { accept: 'application/json' } });
@@ -161,7 +161,7 @@ function chunked<T>(items: readonly T[]): T[][] {
  * send the report email (Ruling AI), and then one email per request.
  */
 export async function saveWorkflows(
-  items: { fileName: string; workflow: unknown }[],
+  items: { fileName: string; workflow: unknown; facts?: unknown }[],
   currency: 'USD' | 'EUR' | 'GBP',
   origin: 'scan' | 'portal',
 ): Promise<{ saved: SavedWorkflow[]; replaced: string[] }> {
@@ -176,12 +176,34 @@ export async function saveWorkflows(
   return { saved, replaced };
 }
 
-/** The four numbers of a scan result. Best effort: a failure is ignored. */
-export async function sendAnonymousScan(summary: { workflows: number; hotspots: number; sizes: string; aiNodes: number }): Promise<void> {
+/** Class-A facts of an anonymous scan result (numbers and enums, no text), at most 50 per request. Best effort: a failure is ignored. */
+export async function sendAnonymousScan(facts: readonly unknown[]): Promise<void> {
   try {
-    await post('/api/scans/anonymous', summary);
+    for (let i = 0; i < facts.length; i += 50) await post('/api/scans/anonymous', { facts: facts.slice(i, i + 50) });
   } catch {
-    /* numbers only, nobody waits for it */
+    /* nobody waits for it */
+  }
+}
+
+/** The closed list behind "What does this workflow do?" (worker/lib/facts.ts USE_CASES). */
+export type UseCase = 'support_inbox' | 'lead_qualification' | 'sales_outreach' | 'content_generation' | 'research_summaries' | 'data_enrichment' | 'internal_assistant' | 'document_processing' | 'monitoring_alerts' | 'other';
+
+export async function saveUseCase(id: string, useCase: UseCase | null): Promise<UseCase | null> {
+  const { status, body } = await call<{ useCase?: UseCase | null; error?: string }>(`/api/workflows/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ useCase }),
+  });
+  if (status === 200) return body.useCase ?? null;
+  return fail(status, body);
+}
+
+/** Funnel events only the page can see. Best effort: a failure is ignored. */
+export async function sendEvent(kind: 'report_opened' | 'dollars_used', workflowId: string): Promise<void> {
+  try {
+    await post('/api/events', { kind, workflowId });
+  } catch {
+    /* nobody waits for it */
   }
 }
 

@@ -98,7 +98,7 @@ describe('migrations', () => {
     const names = (await db.prepare('select name from schema_migrations').all<{ name: string }>()).results.map((r) => r.name);
     expect(names).toEqual(['0001_init.sql']);
     const tables = (await db.prepare("select table_name as t from information_schema.tables where table_schema = 'public' order by 1").all<{ t: string }>()).results.map((r) => r.t);
-    expect(tables).toEqual(['anon_scans', 'email_codes', 'funnel_events', 'identities', 'pending_identities', 'rate_events', 'scan_facts', 'schema_migrations', 'sessions', 'users', 'workflows']);
+    expect(tables).toEqual(['email_codes', 'funnel_events', 'identities', 'pending_identities', 'rate_events', 'scan_facts', 'schema_migrations', 'sessions', 'users', 'workflows']);
   });
 
   it('deleting a user cascades to its rows and unlinks its facts', async () => {

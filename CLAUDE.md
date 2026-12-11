@@ -69,12 +69,12 @@ copy or UI.
   in `src/islands/` render it.
 - Since the accounts work, the scan's email step is a 6-digit code step (`src/lib/codeInput.ts` is
   shared with the sign-in page). Before the code is confirmed (or with no session) only numbers leave
-  the page: `POST /api/scans/anonymous` (workflows, hotspots, sizes, aiNodes). After it the browser
+  the page: `POST /api/scans/anonymous` (class-A facts from `src/lib/scanner/features.ts`, loaded by dynamic import after the result shows; 30 per 10 minutes per network). After it the browser
   sends the sanitized workflows to `POST /api/workflows`; the API sanitizes and scans them again,
   stores them on the API's file volume and emails the full report. Provider sign-in from the scan block keeps the
   sanitized workflows in `sessionStorage` (`datonum:pending-scan`) until the page is back at `/?scan=report`.
-- Privacy promise: the workflow file stays in the browser during the free scan. Only counts
-  leave it (`POST /api/scans/anonymous`). After the visitor confirms an email (code) or signs in,
+- Privacy promise: the workflow file stays in the browser during the free scan. Only numbers and
+  allowlisted enums leave it (`POST /api/scans/anonymous`, `docs/data-catalogue.md` classes A to C; the API stores them in `scan_facts`). After the visitor confirms an email (code) or signs in,
   a sanitized copy (keys, webhook URLs and pinned data removed, by `sanitizeWorkflow()` in the
   browser and again in the API) is saved to their account. HubSpot gets only
   `leadSummary()` (workflow count, AI node count, sizes, matched rule ids) plus the form fields,

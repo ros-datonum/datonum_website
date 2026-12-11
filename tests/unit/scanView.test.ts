@@ -326,16 +326,6 @@ describe('code step and saving (Auth board state 4)', () => {
     expect(reportNote(1)).toContain('comes to your email');
   });
 
-  test('anonymousSummary has exactly the four numbers, nothing from the file', async () => {
-    const v = await import('../../src/lib/scanView');
-    const s = v.anonymousSummary(rows());
-    expect(Object.keys(s).sort()).toEqual(['aiNodes', 'hotspots', 'sizes', 'workflows']);
-    expect(s.workflows).toBe(2);
-    expect(s.hotspots).toBe(rows().reduce((n, e) => n + e.result.hotspots.length, 0));
-    expect(s.sizes).toMatch(/^(S|M|L|custom|none)(,(S|M|L|custom|none))*$/);
-    expect(JSON.stringify(s)).not.toMatch(/demo|Triage|json/i);
-  });
-
   test('saveItems carries the file name and the sanitized workflow', async () => {
     const v = await import('../../src/lib/scanView');
     const items = v.saveItems(rows());

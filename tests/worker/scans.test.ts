@@ -39,26 +39,7 @@ beforeEach(async () => {
   testMailer.reset();
   const objs = await env.FILES.list();
   if (objs.objects.length) await env.FILES.delete(objs.objects.map((o) => o.key));
-  for (const t of ['workflows', 'anon_scans', 'sessions', 'email_codes', 'rate_events', 'identities', 'users']) await env.DB.prepare(`delete from ${t}`).run();
-});
-
-describe('POST /api/scans/anonymous', () => {
-  const ok = { workflows: 2, hotspots: 4, sizes: 'M,S', aiNodes: 6 };
-  it('stores the four numbers and answers 204, no session needed', async () => {
-    const res = await post('/api/scans/anonymous', ok);
-    expect(res.status).toBe(204);
-    const row = await env.DB.prepare('select workflows, hotspots, sizes, ai_nodes as a from anon_scans').first<{ workflows: number; hotspots: number; sizes: string; a: number }>();
-    expect(row).toMatchObject({ workflows: 2, hotspots: 4, sizes: 'M,S', a: 6 });
-  });
-  it('rejects extra keys, wrong types and a cross-origin call', async () => {
-    expect((await post('/api/scans/anonymous', { ...ok, email: 'x@y.io' })).status).toBe(400);
-    expect((await post('/api/scans/anonymous', { ...ok, workflows: '2' })).status).toBe(400);
-    expect((await post('/api/scans/anonymous', { ...ok, sizes: 'M,<script>' })).status).toBe(400);
-    expect((await post('/api/scans/anonymous', { workflows: 1 })).status).toBe(400);
-    expect((await post('/api/scans/anonymous', ok, undefined, 'https://evil.example')).status).toBe(403);
-    const c = await env.DB.prepare('select count(*) as c from anon_scans').first<{ c: number }>();
-    expect(c!.c).toBe(0);
-  });
+  for (const t of ['scan_facts', 'funnel_events', 'workflows', 'sessions', 'email_codes', 'rate_events', 'identities', 'users']) await env.DB.prepare(`delete from ${t}`).run();
 });
 
 describe('POST /api/workflows', () => {

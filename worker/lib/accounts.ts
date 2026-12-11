@@ -11,7 +11,7 @@ async function deletePrefix(env: Env, prefix: string): Promise<void> {
 }
 
 /**
- * Removes an account and everything stored for it: the file prefix `u/{userId}/`, then in one transaction the sessions,
+ * Removes an account and everything stored for it: the file prefix `u/{userId}/`, then in one transaction the facts' and events' links to the person (set to null), the sessions,
  * identities, workflows, pending provider links and unused codes for its email, and the user row. Used by
  * DELETE /api/me and by the dormant-account job. If the file store fails the error propagates and the database is left untouched,
  * so the call can simply be repeated. Hashed rate-limit events carry no personal data and expire on their own.
@@ -22,6 +22,9 @@ export async function deleteAccount(env: Env, userId: string): Promise<boolean> 
   const prefix = `u/${userId}/`;
   await deletePrefix(env, prefix);
   await env.DB.batch([
+    // Class B goes (data catalogue): the facts and events stay as de-identified rows, without the person or the workflow.
+    env.DB.prepare('update scan_facts set user_id = null, workflow_id = null where user_id = ? or workflow_id in (select id from workflows where user_id = ?)').bind(userId, userId),
+    env.DB.prepare('update funnel_events set user_id = null, workflow_id = null, order_id = null where user_id = ? or workflow_id in (select id from workflows where user_id = ?)').bind(userId, userId),
     env.DB.prepare('delete from sessions where user_id = ?').bind(userId),
     env.DB.prepare('delete from identities where user_id = ?').bind(userId),
     env.DB.prepare('delete from workflows where user_id = ?').bind(userId),
