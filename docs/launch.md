@@ -302,3 +302,54 @@ commit;
 ```
 
 From then on the API writes no `scan_facts` or `funnel_events` for that account. The saved workflows, the report and rescans keep working. Class C (the stored sanitized copies) goes when the person deletes the account or the workflows.
+
+## API and Postgres on the VPS (plan 2b, Task 6)
+
+`docker-compose.yml` now runs three containers: `datonum-website` (nginx, static site, proxies `/api/*`),
+`datonum-api` (Node 22, `Dockerfile.api`) and `datonum-db` (Postgres 17). No service publishes a port.
+Task 7 adds the deploy script and rollback; these are the one-time steps and the pieces `.github/` needs.
+
+1. Create the secret files next to `docker-compose.yml` on the VPS (never in Git; both are ignored by Git and
+   by Docker builds). Generate the values on the server:
+
+   ```sh
+   cd /path/to/datonum-website
+   DB_PASSWORD=$(openssl rand -hex 24)
+   umask 077
+   printf 'POSTGRES_PASSWORD=%s\n' "$DB_PASSWORD" > .env.db
+   cp .env.api.example .env.api
+   sed -i "s#CHANGE_ME#$DB_PASSWORD#" .env.api
+   sed -i "s#^CODE_PEPPER=.*#CODE_PEPPER=$(openssl rand -base64 48 | tr -d '\n')#" .env.api
+   # Then edit .env.api and paste BREVO_API_KEY, GOOGLE_CLIENT_ID/SECRET, MICROSOFT_CLIENT_ID/SECRET.
+   ```
+
+   `SITE_URL`, `MAIL_FROM` and `ADMIN_EMAILS` are public and already set in `docker-compose.yml`.
+   `TEST_HOOKS` and `JOBS` must never be set there.
+2. Start the stack: `docker compose up -d --build`. The API creates and migrates its schema at start;
+   `docker compose ps` should show all three `healthy`. Check through the site:
+   `curl -s https://datonum.com/api/health` returns `{"ok":true,"db":true}`.
+3. Lock Caddy to Cloudflare. The API trusts `CF-Connecting-IP`, `CF-IPCountry` and `CF-IPCity`, which nginx
+   forwards as received. If the origin answers requests that did not come through Cloudflare, anyone can set
+   those headers and dodge the rate limits. In the `ai_stack_infra` project (not here), restrict the datonum.com
+   site in Caddy to Cloudflare's published ranges (https://www.cloudflare.com/ips-v4 and `/ips-v6`), for example:
+
+   ```caddy
+   datonum.com {
+       @not_cloudflare not remote_ip <ips-v4 and ips-v6 ranges, space separated>
+       respond @not_cloudflare 403
+       reverse_proxy datonum-website:80
+   }
+   ```
+
+   (or `trusted_proxies` plus a firewall rule on the VPS for ports 80 and 443). Refresh the ranges when
+   Cloudflare changes them.
+4. Back up two named volumes: `datonum-db-data` (Postgres) and `datonum-api-data` (`/data`: files and the
+   nightly `pg_dump` files in `/data/backups`). The API's dump lands on the second volume, so copy
+   `datonum-api-data` off the VPS (for example `docker run --rm -v datonum-api-data:/data:ro -v "$PWD":/out
+   alpine tar czf /out/datonum-api-data.tgz -C /data .` from a daily cron, then ship the archive).
+5. CI (`.github/workflows/website.yml`, Ros's edit): the deploy job must build both images, so keep
+   `docker compose up -d --build` and make sure the server has `.env.api` and `.env.db` before the first run;
+   without them compose refuses to start. The website image's build also needs nothing from the API files.
+
+Unverified here: no Docker daemon in the workspace, so the images, the PGDG install and the compose stack have
+not been built or started; `docker compose config` was the only compose check that ran.

@@ -1,0 +1,39 @@
+# The Datonum API (Hono on Node 22). Built from the repository root: `docker compose build datonum-api`.
+# Separate from the website image (Dockerfile): the site is static nginx, this is the process behind /api/*.
+
+# --- build stage: bundle worker/server.ts into dist-api/ (server.mjs + migrations/) ---
+FROM node:22-bookworm-slim AS build
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY . .
+RUN npm run build:api
+
+# --- runtime stage: Node 22 + the PostgreSQL 17 client, nothing else ---
+FROM node:22-bookworm-slim
+# pg_dump runs the nightly backup and must be version 17: an older client refuses a 17 server, and
+# Debian bookworm ships 15. So the client comes from the PostgreSQL project's own apt repository
+# (PGDG). curl and gnupg are only needed to fetch its signing key and are removed again.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
+ && install -d /usr/share/keyrings \
+ && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | gpg --dearmor -o /usr/share/keyrings/pgdg.gpg \
+ && echo "deb [signed-by=/usr/share/keyrings/pgdg.gpg] https://apt.postgresql.org/pub/repos/apt bookworm-pgdg main" > /etc/apt/sources.list.d/pgdg.list \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends postgresql-client-17 \
+ && apt-get purge -y --auto-remove curl gnupg \
+ && rm -rf /var/lib/apt/lists/* \
+ && pg_dump --version | grep -q ' 17\.'
+
+ENV NODE_ENV=production
+WORKDIR /app
+# Only the bundle and its SQL migrations (read from ./migrations next to server.mjs).
+COPY --from=build /app/dist-api/ ./
+# /data holds uploaded files and /data/backups; the named volume inherits this ownership on first use.
+# The root filesystem is read-only at run time (docker-compose.yml): only /data and a tmpfs /tmp are writable.
+RUN mkdir -p /data && chown node:node /data
+USER node
+EXPOSE 8787
+HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=3 \
+  CMD ["node", "-e", "fetch('http://127.0.0.1:8787/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+CMD ["node", "server.mjs"]

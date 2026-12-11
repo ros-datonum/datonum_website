@@ -92,3 +92,101 @@ test('server restores the exact Bing file if its fast-forward merge fails',async
     assert.equal(await fs.readFile(`${f.dir}/repo/public/BingSiteAuth.xml`,'utf8'),'<users><user>fixture</user></users>');
   }finally{await f.clean();}
 });
+
+// --- API and Postgres containers (static checks; no Docker needed) ---
+const root=new URL('../',import.meta.url);
+const read=f=>fs.readFile(new URL(f,root),'utf8');
+const compose=await read('docker-compose.yml');
+const nginx=await read('nginx.conf');
+const dockerfileApi=await read('Dockerfile.api');
+const service=name=>{const m=compose.match(new RegExp(`^  ${name}:\\n([\\s\\S]*?)(?=^  \\S|^\\S|(?![\\s\\S]))`,'m'));assert(m,`service ${name}`);return m[1];};
+const apiSvc=service('datonum-api'),dbSvc=service('datonum-db'),webSvc=service('datonum-website');
+const names=text=>text.split('\n').map(l=>l.trim()).filter(l=>l&&!l.startsWith('#')).map(l=>l.split('=')[0]);
+
+test('compose: Postgres 17 container is isolated, healthy, non-published and log-capped',()=>{
+  assert.match(dbSvc,/image: postgres:17-alpine/);
+  assert.match(dbSvc,/env_file:\s*\n\s*- \.env\.db|env_file: \.env\.db/);
+  assert.match(dbSvc,/datonum-db-data:\/var\/lib\/postgresql\/data/);
+  assert.match(dbSvc,/pg_isready/);
+  assert.match(dbSvc,/restart: unless-stopped/);
+  assert.match(dbSvc,/max-size: "1m"/);assert.match(dbSvc,/max-file: "2"/);
+  assert.match(dbSvc,/datonum_internal/);assert.doesNotMatch(dbSvc,/ai_stack_public_proxy/);
+  assert.doesNotMatch(dbSvc,/^\s+ports:/m);
+});
+test('compose: API container is non-root-capable, read-only, depends on a healthy db and is not published',()=>{
+  assert.match(apiSvc,/dockerfile: Dockerfile\.api/);
+  assert.match(apiSvc,/\.env\.api/);
+  assert.match(apiSvc,/datonum-db:\s*\n\s*condition: service_healthy/);
+  assert.match(apiSvc,/datonum-api-data:\/data/);
+  assert.match(apiSvc,/read_only: true/);assert.match(apiSvc,/tmpfs:\s*\n\s*- \/tmp/);
+  assert.match(apiSvc,/restart: unless-stopped/);
+  assert.match(apiSvc,/max-size: "1m"/);assert.match(apiSvc,/max-file: "2"/);
+  assert.match(apiSvc,/healthcheck:[\s\S]*\/api\/health/);
+  assert.match(apiSvc,/datonum_internal/);assert.doesNotMatch(apiSvc,/ai_stack_public_proxy/);
+  assert.doesNotMatch(apiSvc,/^\s+ports:/m);
+  assert.doesNotMatch(apiSvc,/TEST_HOOKS|JOBS/);
+});
+test('compose: public values are in environment, secrets are not',()=>{
+  assert.match(apiSvc,/SITE_URL: https:\/\/datonum\.com/);
+  assert.match(apiSvc,/MAIL_FROM: "?Datonum <hello@datonum\.com>"?/);
+  assert.match(apiSvc,/ADMIN_EMAILS: hello@datonum\.com/);
+  for(const s of ['BREVO_API_KEY','CODE_PEPPER','GOOGLE_CLIENT_SECRET','MICROSOFT_CLIENT_SECRET','POSTGRES_PASSWORD'])assert.doesNotMatch(compose,new RegExp(`${s}\\s*[:=]\\s*\\S`),s);
+});
+test('compose: the site joins both networks, no service publishes ports, internal network can reach out',()=>{
+  assert.match(webSvc,/ai_stack_public_proxy/);assert.match(webSvc,/datonum_internal/);
+  assert.doesNotMatch(compose,/^\s+ports:/m);
+  assert.match(compose,/^  datonum_internal:/m);assert.doesNotMatch(compose,/internal:\s*true/);
+  assert.match(compose,/^  datonum-db-data:/m);assert.match(compose,/^  datonum-api-data:/m);
+  assert.match(compose,/ai_stack_public_proxy:\s*\n\s+external: true/);
+});
+test('Dockerfile.api: Node 22, Postgres 17 client, multi-stage, non-root, read-only-friendly',()=>{
+  assert.match(dockerfileApi,/^FROM node:22-\S+ AS build/m);
+  assert.match(dockerfileApi,/npm ci/);assert.match(dockerfileApi,/npm run build:api/);
+  assert.match(dockerfileApi,/postgresql-client-17|postgresql17-client/);
+  assert.doesNotMatch(dockerfileApi,/postgresql-client(\s|$)/);
+  const runtime=dockerfileApi.split(/^FROM /m).pop();
+  assert.match(runtime,/COPY --from=build [^\n]*dist-api/);
+  assert.doesNotMatch(runtime,/npm ci|COPY \. /);
+  assert.match(runtime,/^USER (node|\d+)/m);
+  assert.match(runtime,/WORKDIR [^\n]*dist-api|WORKDIR \/app/);
+  assert.match(runtime,/CMD \["node", "server\.mjs"\]/);
+  assert.match(runtime,/HEALTHCHECK[\s\S]*"node", "-e"[\s\S]*\/api\/health/);
+  assert.doesNotMatch(runtime.match(/HEALTHCHECK[\s\S]*?\n(?=CMD \["node")/)[0],/curl/,'healthcheck uses node, not curl');
+  assert.match(runtime,/apt-get purge[^\n]*curl/,'curl is build-time only');
+  assert.match(runtime,/\/data/);
+});
+test('nginx: /api/geo stays first; /api/ proxies through a variable upstream with the Cloudflare headers',()=>{
+  const geo=nginx.indexOf('location = /api/geo'),api=nginx.indexOf('location /api/');
+  assert(geo>-1&&api>geo,'geo before /api/');
+  const block=nginx.slice(api,nginx.indexOf('\n    }',api));
+  assert.match(nginx,/resolver 127\.0\.0\.11 valid=10s;/);
+  assert.match(block,/set \$api_upstream http:\/\/datonum-api:8787;/);
+  assert.match(block,/proxy_pass \$api_upstream;/);
+  assert.match(block,/client_max_body_size 9m;/);
+  assert.match(block,/proxy_set_header Host \$host;/);
+  assert.match(block,/proxy_set_header X-Forwarded-Proto https;/);
+  assert.match(block,/proxy_set_header CF-Connecting-IP \$http_cf_connecting_ip;/);
+  assert.match(block,/proxy_set_header CF-IPCountry \$http_cf_ipcountry;/);
+  assert.match(block,/proxy_set_header CF-IPCity \$http_cf_ipcity;/);
+  assert.doesNotMatch(block,/proxy_intercept_errors on/,'API 503s such as health db:false must pass through');
+  assert.match(block,/error_page 502 503 504 = @api_unavailable;/);
+  const fb=nginx.slice(nginx.indexOf('location @api_unavailable'));
+  assert.match(fb,/default_type application\/json;/);assert.match(fb,/add_header Cache-Control "no-store" always;/);
+  assert.match(fb,/return 503 '\{"error":"unavailable"\}';/);
+});
+test('nginx: v1 redirects and static serving are kept',()=>{
+  assert.match(nginx,/map \$uri \$v1_redirect/);assert.match(nginx,/return 301 \/;/);
+  assert.match(nginx,/location \/_astro\//);assert.match(nginx,/try_files \$uri \$uri\.html =404;/);
+});
+test('env examples hold names only and secrets are ignored by Git and Docker builds',async()=>{
+  const api=await read('.env.api.example'),db=await read('.env.db.example');
+  assert.deepEqual(names(api),['DATABASE_URL','CODE_PEPPER','BREVO_API_KEY','GOOGLE_CLIENT_ID','GOOGLE_CLIENT_SECRET','MICROSOFT_CLIENT_ID','MICROSOFT_CLIENT_SECRET']);
+  assert.deepEqual(names(db),['POSTGRES_PASSWORD']);
+  for(const text of [api,db])for(const l of text.split('\n').filter(l=>l&&!l.startsWith('#')))assert.match(l,/^[A-Z_]+=\s*$|^DATABASE_URL=postgres:\/\/datonum:CHANGE_ME@datonum-db:5432\/datonum$/,l);
+  const ignore=(await read('.gitignore')).split('\n');
+  for(const p of ['.env.api','.env.db'])assert(ignore.includes(p),p);
+  const dockerignore=(await read('.dockerignore')).split('\n');
+  for(const p of ['.env.api','.env.db'])assert(dockerignore.includes(p),`.dockerignore ${p}`);
+  const r=spawnSync('git',['check-ignore','.env.api','.env.db'],{cwd:fileURLToPath(root)});assert.equal(r.status,0);
+  const ex=spawnSync('git',['check-ignore','.env.api.example','.env.db.example','.env.example'],{cwd:fileURLToPath(root)});assert.equal(ex.status,1);
+});
