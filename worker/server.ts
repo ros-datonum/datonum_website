@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Env } from './env';
 import { app, jobs } from './index';
-import { closeAll } from './lib/bus';
+import { closeAll, openBus } from './lib/bus';
 import { runBackup, type DumpFn } from './platform/backup';
 import { openFiles } from './platform/files';
 import { MIGRATIONS_DIR, migrate } from './platform/migrate';
@@ -93,6 +93,8 @@ export async function startServer(opts: ServerOptions): Promise<ServerHandle> {
   const exit = opts.exit ?? ((code: number) => process.exit(code));
   const withJobs = jobsEnabled(opts.env);
   const env = buildEnv(opts.env, db, opts.dataDir);
+  // A previous server in this process (tests) may have closed the bus on shutdown.
+  openBus();
 
   let server: ServerType | undefined;
   try {

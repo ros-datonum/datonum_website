@@ -22,11 +22,17 @@ export type LiveEvent =
     }
   | { type: 'signed_out' };
 
+/** Events for one account's own sessions, and the admin events (sessions whose email passes isAdminEmail). */
+export type UserEvent = Exclude<LiveEvent, { type: 'admin' }>;
+export type AdminEvent = Extract<LiveEvent, { type: 'admin' }>;
+
 export type Subscriber = { userId: string; sessionHash: string; isAdmin: boolean };
 
 type Entry = Subscriber & { send: (e: LiveEvent) => void; close: () => void };
 
 const subscribers = new Set<Entry>();
+/** Set by closeAll() (shutdown) until openBus() (startServer): no new streams meanwhile. */
+let closing = false;
 
 function deliver(entry: Entry, e: LiveEvent): void {
   try {
@@ -37,20 +43,25 @@ function deliver(entry: Entry, e: LiveEvent): void {
 }
 
 /** Sends `e` to every open stream of `userId`. Call only after the transaction behind the change has committed. */
-export function publish(userId: string, e: LiveEvent): void {
+export function publish(userId: string, e: UserEvent): void {
   for (const s of [...subscribers]) if (s.userId === userId) deliver(s, e);
 }
 
 /** Sends `e` to every open stream of an admin session. */
-export function publishAdmin(e: LiveEvent): void {
+export function publishAdmin(e: AdminEvent): void {
   for (const s of [...subscribers]) if (s.isAdmin) deliver(s, e);
 }
 
 /**
  * Registers one stream. `send` gets each event; `close` (optional) is called when the bus ends the stream (sign-out,
- * account deletion, shutdown). Returns the function that unsubscribes; calling it twice is harmless.
+ * account deletion, shutdown). Returns the function that unsubscribes; calling it twice is harmless. While the bus is
+ * closing, `close` runs at once and nothing is registered.
  */
 export function subscribe(s: Subscriber, send: (e: LiveEvent) => void, close: () => void = () => undefined): () => void {
+  if (closing) {
+    close();
+    return () => undefined;
+  }
   const entry: Entry = { userId: s.userId, sessionHash: s.sessionHash, isAdmin: s.isAdmin, send, close };
   subscribers.add(entry);
   return () => void subscribers.delete(entry);
@@ -73,11 +84,22 @@ export function endSessions(userId: string, sessionHash?: string): void {
   }
 }
 
-/** Closes every stream without an event (server shutdown: the browsers reconnect to the next process). */
+/** Closes every stream without an event (server shutdown: the browsers reconnect to the next process) and refuses new ones. */
 export function closeAll(): void {
+  closing = true;
   const all = [...subscribers];
   subscribers.clear();
   for (const s of all) s.close();
+}
+
+/** Accepts streams again (startServer; tests). */
+export function openBus(): void {
+  closing = false;
+}
+
+/** True between closeAll() and openBus(): GET /api/stream answers 503. */
+export function busClosing(): boolean {
+  return closing;
 }
 
 /** Longest delay setTimeout accepts (about 24.8 days); a longer one fires at once. */

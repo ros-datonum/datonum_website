@@ -1,8 +1,12 @@
 // Live updates in the browser (plan 3, Task 3): one EventSource on GET /api/stream per page, opened by the portal shell
 // (src/islands/Portal.ts), which re-dispatches every event on `window` as a `datonum:live` CustomEvent for the page's own
 // island. Nothing here fetches on a timer: data changes arrive as events, and after a dropped connection the page refetches
-// what it shows once (onReconnect). The only timer is the one-shot reconnect backoff after the browser gave up on the
-// stream (401, 429, 503), preceded by one GET /api/me to tell a signed-out visitor from a busy server.
+// what it shows once (onReconnect). The page's first load also waits for the first `hello` (onReady), so nothing that
+// changes between that load and the subscription is lost.
+// A dropped connection is retried by the browser itself (`retry: 5000`). When the browser gives up (401, 429, 503), one
+// HEAD /api/stream tells why: signed out → /sign-in; 429 (too many open tabs) → no timer, the stream comes back when the
+// tab becomes visible, gets focus or the visitor acts; anything else → one-shot waits of 5, 15 and 60 s, then the same
+// wake events. There is no repeating timer.
 import type { LiveEvent } from '../../worker/lib/bus';
 import { signInUrl } from './api';
 
@@ -13,7 +17,7 @@ export const LIVE_EVENT = 'datonum:live';
 /** What `datonum:live` carries: a server event, or `reconnect` (refetch what the page shows, one request per resource). */
 export type LiveSignal = LiveEvent | { type: 'reconnect' };
 
-/** One-shot waits before a new source after the browser closed one; the last value repeats. */
+/** One-shot waits before a new source after the browser closed one (not after a 429); after the last, only a wake. */
 export const RECONNECT_BACKOFF_MS = [5_000, 15_000, 60_000] as const;
 
 /** Own sign-outs in flight on this page (sign out, sign out everywhere, delete account): the page navigates itself. */
@@ -35,12 +39,40 @@ const TYPES: LiveEvent['type'][] = ['order', 'quotes', 'workflows', 'n8n', 'bill
 const CLOSED = 2;
 
 /** Opens the stream. Returns the function that closes it (and cancels a pending reconnect). */
-export function connectLive(o: { onEvent(e: LiveEvent): void; onReconnect(): void }): () => void {
+/**
+ * Opens the stream. `onReady` runs once: on the first `hello`, or on the first failure before one (the page then loads
+ * without live updates). `onReconnect` runs once per later `hello` that follows an error. Returns the function that
+ * closes the stream (and cancels a pending reconnect).
+ */
+export function connectLive(o: { onEvent(e: LiveEvent): void; onReconnect(): void; onReady?(): void }): () => void {
   let source: EventSource | null = null;
   let stopped = false;
   let hadError = false;
+  let ready = false;
   let attempt = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let unwake: (() => void) | null = null;
+
+  const markReady = () => {
+    if (ready) return;
+    ready = true;
+    o.onReady?.();
+  };
+
+  /** Reconnects on the next sign the visitor is here: the tab becomes visible, gets focus, or a click or key press. */
+  const waitForWake = () => {
+    const wake = () => {
+      if (document.visibilityState === 'hidden') return;
+      unwake?.();
+      unwake = null;
+      open();
+    };
+    const targets: [EventTarget, string][] = [[document, 'visibilitychange'], [window, 'focus'], [window, 'pointerdown'], [window, 'keydown']];
+    for (const [t, type] of targets) t.addEventListener(type, wake);
+    unwake = () => {
+      for (const [t, type] of targets) t.removeEventListener(type, wake);
+    };
+  };
 
   const open = () => {
     if (stopped) return;
@@ -48,6 +80,11 @@ export function connectLive(o: { onEvent(e: LiveEvent): void; onReconnect(): voi
     source = es;
     es.addEventListener('hello', () => {
       attempt = 0;
+      if (!ready) {
+        hadError = false;
+        markReady();
+        return;
+      }
       if (hadError) {
         hadError = false;
         o.onReconnect();
@@ -76,6 +113,7 @@ export function connectLive(o: { onEvent(e: LiveEvent): void; onReconnect(): voi
     es.addEventListener('error', () => {
       if (es !== source) return;
       hadError = true;
+      markReady();
       // CONNECTING: the browser reconnects by itself after `retry`. CLOSED: it gave up (401, 429, 503).
       if (es.readyState === CLOSED) {
         source = null;
@@ -84,32 +122,34 @@ export function connectLive(o: { onEvent(e: LiveEvent): void; onReconnect(): voi
     });
   };
 
-  /** One GET /api/me: signed out → /sign-in; anything else → a new source after the next backoff step. */
+  /** One HEAD /api/stream (it subscribes nothing): 401 → /sign-in; 429 → wait for a wake; else the next backoff step. */
   const check = async () => {
     if (stopped) return;
-    let signedOut = false;
+    let status = 0;
     try {
-      const res = await fetch('/api/me', { credentials: 'same-origin', headers: { accept: 'application/json' } });
-      signedOut = res.status === 401;
+      status = (await fetch('/api/stream', { method: 'HEAD', credentials: 'same-origin' })).status;
     } catch {
-      signedOut = false;
+      status = 0;
     }
     if (stopped) return;
-    if (signedOut) {
+    if (status === 401) {
       stopped = true;
       location.replace(signInUrl(location.pathname + location.search));
       return;
     }
     hadError = true;
-    const wait = RECONNECT_BACKOFF_MS[Math.min(attempt, RECONNECT_BACKOFF_MS.length - 1)]!;
+    if (status === 429 || attempt >= RECONNECT_BACKOFF_MS.length) return waitForWake();
+    const wait = RECONNECT_BACKOFF_MS[attempt]!;
     attempt += 1;
-    timer = setTimeout(open, wait); // timer-ok: reconnect backoff, one shot; opens the stream, fetches nothing
+    timer = setTimeout(open, wait); // timer-ok: reconnect backoff after an error, one shot, at most three in a row; opens the stream
   };
 
   open();
   return () => {
     stopped = true;
     clearTimeout(timer);
+    unwake?.();
+    unwake = null;
     source?.close();
     source = null;
   };

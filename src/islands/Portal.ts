@@ -3,7 +3,8 @@
 // lists the account's workflows, takes uploads and saves them through POST /api/workflows (sanitized here, sanitized and scanned
 // again by the API). Pure view logic lives in src/lib/portalView.ts.
 // It opens the page's one live stream (src/lib/live.ts) once the session is known and re-dispatches every event on `window`
-// (`datonum:live`) for the page's own island; it refetches the workflow list on a `workflows` event and once per reconnect.
+// (`datonum:live`) for the page's own island. The workflow list loads on the first `hello`, then again on a `workflows` event
+// and once per reconnect.
 import { ApiError, deleteWorkflow, listWorkflows, requireSession, saveWorkflows, signOut, type SessionUser, type WorkflowRow } from '../lib/api';
 import { MAX_FILE_BYTES, parseWorkflowFiles, type ParsedFile } from '../lib/scanner/parse';
 import { attachFacts } from '../lib/factsClient';
@@ -60,8 +61,10 @@ class PortalApp extends HTMLElement {
     void requireSession().then((user) => {
       this.user = user;
       this.renderChip();
-      void this.load();
+      // The list loads on the stream's first hello (or its first failure), so a change between this load and the
+      // subscription cannot be missed.
       this.stopLive ??= connectLive({
+        onReady: () => void this.load(),
         onEvent: (e) => {
           dispatchLive(e);
           if (e.type === 'workflows' && !this.mutating) void this.load();

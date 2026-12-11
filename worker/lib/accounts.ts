@@ -36,8 +36,12 @@ export async function deleteAccount(env: Env, userId: string): Promise<boolean> 
     env.DB.prepare('delete from users where id = ?').bind(userId),
   ]);
   // A save that was running while we deleted may have written one more object: sweep once more.
-  await deletePrefix(env, prefix);
-  // Last, once the rows are gone: the open streams get `signed_out` and close (the route and the dormant job share this).
-  endSessions(userId);
+  try {
+    await deletePrefix(env, prefix);
+  } finally {
+    // Last, once the rows are gone, also if that sweep fails: the open streams get `signed_out` and close (the route and
+    // the dormant job share this).
+    endSessions(userId);
+  }
   return true;
 }

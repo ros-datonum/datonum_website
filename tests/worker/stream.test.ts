@@ -4,11 +4,12 @@ import http from 'node:http';
 import { PGlite } from '@electric-sql/pglite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isAdminEmail } from '../../worker/lib/admin';
-import { armAt, closeAll, endSessions, openStreams, publish, publishAdmin, subscribe, type LiveEvent } from '../../worker/lib/bus';
+import { deleteAccount } from '../../worker/lib/accounts';
+import { armAt, busClosing, closeAll, endSessions, openBus, openStreams, publish, publishAdmin, subscribe, type LiveEvent, type UserEvent } from '../../worker/lib/bus';
 import { testMailer } from '../../worker/lib/mailer';
 import { createSession } from '../../worker/lib/session';
 import { openPg } from '../../worker/platform/pg';
-import { HEARTBEAT_MS, MAX_STREAMS_PER_USER } from '../../worker/routes/stream';
+import { HEARTBEAT_MS, MAX_STREAMS_PER_USER, MAX_WRITES_IN_FLIGHT, streamTesting } from '../../worker/routes/stream';
 import { startServer } from '../../worker/server';
 import { BINDINGS, createEnv, env, tempDir } from './env';
 import { call, signIn } from './helpers';
@@ -42,9 +43,9 @@ async function open(cookie?: string): Promise<Open> {
 }
 
 const userId = async (email: string) => (await env.DB.prepare('select id from users where email = ?').bind(email).first<{ id: string }>())!.id;
-const order = (orderId: string): LiveEvent => ({ type: 'order', orderId, status: 'in_progress', change: 'status' });
+const order = (orderId: string): UserEvent => ({ type: 'order', orderId, status: 'in_progress', change: 'status' });
 /** The SSE frames for one event, as the stream writes them. */
-const frame = (e: LiveEvent) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`;
+const frame = (e: UserEvent) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`;
 
 /** Waits on real macrotasks (setImmediate is never faked here), so fake timers do not move while waiting. */
 async function until(pred: () => boolean, tries = 500): Promise<void> {
@@ -77,8 +78,10 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.useRealTimers();
+  streamTesting.beforeSubscribe = null;
   for (const s of opened.splice(0)) await s.cancel();
   closeAll();
+  openBus();
 });
 
 describe('GET /api/stream', () => {
@@ -151,6 +154,106 @@ describe('GET /api/stream', () => {
     await vi.waitFor(() => expect(openStreams(id)).toBe(4));
     await stream(cookie);
     expect(openStreams(id)).toBe(5);
+  });
+});
+
+describe('review fixes (round 1)', () => {
+  it('HEAD /api/stream subscribes nothing and answers like the stream would start: 200, 429 at the cap, 401 signed out', async () => {
+    const { cookie, email } = await signIn();
+    const id = await userId(email);
+    for (let i = 0; i < 6; i++) {
+      const res = await call('HEAD', '/api/stream', undefined, cookie);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('content-type')).toMatch(/^text\/event-stream/);
+    }
+    expect(openStreams(id)).toBe(0);
+    for (let i = 0; i < 5; i++) await stream(cookie);
+    expect((await call('HEAD', '/api/stream', undefined, cookie)).status).toBe(429);
+    expect((await call('HEAD', '/api/stream')).status).toBe(401);
+    expect(openStreams(id)).toBe(5);
+  });
+
+  it('a sign-out that lands between loadUser and subscribe still ends the stream (session re-checked after subscribing)', async () => {
+    const { cookie, email } = await signIn();
+    streamTesting.beforeSubscribe = async () => {
+      expect((await call('POST', '/api/auth/sign-out', undefined, cookie)).status).toBe(204);
+    };
+    const s = await open(cookie);
+    opened.push(s);
+    expect(s.res.status).toBe(200);
+    await until(() => s.ended());
+    expect(s.text()).toContain('event: signed_out');
+    expect(openStreams(await userId(email).catch(() => 'x'))).toBe(0);
+  });
+
+  it('after closeAll (shutdown) the bus is closing: GET and HEAD answer 503, subscribe closes at once; openBus and startServer reopen it', async () => {
+    const { cookie, email } = await signIn();
+    closeAll();
+    expect(busClosing()).toBe(true);
+    const res = await call('GET', '/api/stream', undefined, cookie);
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'unavailable' });
+    expect((await call('HEAD', '/api/stream', undefined, cookie)).status).toBe(503);
+    let closed = 0;
+    subscribe({ userId: 'z', sessionHash: 'h', isAdmin: false }, () => undefined, () => closed++);
+    expect(closed).toBe(1);
+    expect(openStreams('z')).toBe(0);
+    openBus();
+    expect(busClosing()).toBe(false);
+    await stream(cookie);
+    expect(openStreams(await userId(email))).toBe(1);
+    closeAll();
+    const db = openPg(new PGlite());
+    const handle = await startServer({ port: 0, dataDir: tempDir(), db, exit: () => undefined, env: { DATABASE_URL: 'postgres://u:p@db:5432/d', CODE_PEPPER: 'p', SITE_URL: 'https://datonum.com', MAIL_FROM: 'Datonum <hello@datonum.com>', BREVO_API_KEY: 'test' } });
+    expect(busClosing()).toBe(false);
+    await handle.close();
+    expect(busClosing()).toBe(true);
+  });
+
+  it('deleteAccount ends the streams even when the final file sweep fails', async () => {
+    const a = await signIn();
+    const id = await userId(a.email);
+    const s = await stream(a.cookie);
+    let afterBatch = false;
+    const files = Object.create(env.FILES) as typeof env.FILES;
+    files.list = async (o) => {
+      if (afterBatch) throw new Error('disk gone');
+      return env.FILES.list(o);
+    };
+    const db = Object.create(env.DB) as typeof env.DB;
+    db.batch = async (stmts) => {
+      const out = await env.DB.batch(stmts);
+      afterBatch = true;
+      return out;
+    };
+    await expect(deleteAccount({ ...env, FILES: files, DB: db }, id)).rejects.toThrow('disk gone');
+    await until(() => s.ended());
+    expect(s.text()).toContain('event: signed_out');
+    expect(openStreams(id)).toBe(0);
+  });
+
+  it(`a client that stops reading is dropped after ${MAX_WRITES_IN_FLIGHT} writes in flight; a reading client is not`, async () => {
+    expect(MAX_WRITES_IN_FLIGHT).toBe(32);
+    const { cookie, email } = await signIn();
+    const id = await userId(email);
+    const reading = await stream(cookie);
+    // A stalled client: the body is never read.
+    const stalled = await call('GET', '/api/stream', undefined, cookie);
+    expect(stalled.status).toBe(200);
+    expect(openStreams(id)).toBe(2);
+    for (let i = 0; i < 20; i++) {
+      publish(id, order(`o${i}`));
+      await settle();
+    }
+    expect(openStreams(id)).toBe(2);
+    for (let i = 20; i < 60; i++) {
+      publish(id, order(`o${i}`));
+      await settle();
+    }
+    expect(openStreams(id)).toBe(1);
+    await until(() => reading.text().includes('o59'));
+    expect(reading.ended()).toBe(false);
+    await stalled.body?.cancel().catch(() => undefined);
   });
 });
 
@@ -332,5 +435,15 @@ describe('isAdminEmail', () => {
     expect(isAdminEmail(e, '')).toBe(false);
     expect(isAdminEmail({ ADMIN_EMAILS: '' }, '')).toBe(false);
     expect(isAdminEmail({ ADMIN_EMAILS: '' }, 'hello@datonum.com')).toBe(false);
+  });
+});
+
+describe('event types', () => {
+  it('publish takes no admin event and publishAdmin only admin events (compile-time)', () => {
+    // @ts-expect-error an admin event never goes to a user's own streams
+    publish('nobody', { type: 'admin', change: 'order_paid' });
+    // @ts-expect-error only admin events go to admin sessions
+    publishAdmin({ type: 'workflows', change: 'saved', count: 1 });
+    expect(true).toBe(true);
   });
 });

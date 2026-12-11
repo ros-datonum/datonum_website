@@ -68,9 +68,15 @@ test('a workflow saved from a second request context appears on the open /accoun
   await signedIn(page);
   const origin = new URL(page.url()).origin;
   const stream = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/stream');
+  const onLoad = apiRequests(page);
   await page.goto('/account');
   await stream;
   await expect(page.getByRole('heading', { name: 'No workflows yet' })).toBeVisible();
+  // The list loads only once the stream is open (its first hello): nothing between the two can be missed.
+  const order = paths(onLoad);
+  expect(order.indexOf('GET /api/stream')).toBeGreaterThan(-1);
+  expect(order.indexOf('GET /api/workflows')).toBeGreaterThan(order.indexOf('GET /api/stream'));
+  expect(order.filter((p) => p === 'GET /api/workflows')).toHaveLength(1);
   await page.evaluate(() => ((window as unknown as { __sameDocument: boolean }).__sameDocument = true));
   const seen = apiRequests(page);
 
