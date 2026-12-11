@@ -24,7 +24,7 @@ function fnv1a(s: string): string {
 }
 
 /** JSON with object keys sorted, so the same content always gives the same text. */
-function canonical(v: unknown): string {
+export function canonical(v: unknown): string {
   if (Array.isArray(v)) return '[' + v.map(canonical).join(',') + ']';
   if (v && typeof v === 'object')
     return '{' + Object.keys(v as object).sort().map((k) => JSON.stringify(k) + ':' + canonical((v as Record<string, unknown>)[k])).join(',') + '}';
@@ -75,6 +75,7 @@ export function parseWorkflowFiles(files: { name: string; text: string; bytes: n
 }
 
 const SECRET_NAME = /key|token|secret|password|authorization/i;
+const MAX_TOKENS = /^max_?(output_?)?tokens(ToSample)?$/i;
 // Parameters whose values are credentials or request data the scanner never reads.
 const DROP_PARAMS = new Set(['jsonHeaders', 'jsonQuery', 'queryString']);
 // n8n lists of { name, value }: keep the names, drop the values.
@@ -142,6 +143,8 @@ function clean(v: unknown): unknown {
     const out: Record<string, unknown> = {};
     for (const [k, x] of Object.entries(o)) {
       if (k === 'sessionKey') { const r = reduceSessionKey(x); if (r !== undefined) out[k] = r; continue; }
+      // Token limits (maxTokens, maxTokensToSample) match the secret pattern but are plain numbers: keep those.
+      if (MAX_TOKENS.test(k) && typeof x === 'number' && Number.isFinite(x)) { out[k] = x; continue; }
       if (SECRET_NAME.test(k) || DROP_PARAMS.has(k)) continue;
       if (PAIR_LISTS.has(k)) {
         const list = (x as any)?.parameters;
@@ -199,6 +202,12 @@ export function sanitizeWorkflow(wf: N8nWorkflow): N8nWorkflow {
     const out: any = { name: n.name, type: n.type, parameters: clean(params) };
     if (n.typeVersion !== undefined) out.typeVersion = n.typeVersion;
     if (n.disabled !== undefined) out.disabled = n.disabled;
+    // Retry settings are a boolean and two numbers: kept, because the features record them.
+    if (n.retryOnFail === true) {
+      out.retryOnFail = true;
+      if (typeof n.maxTries === 'number' && Number.isFinite(n.maxTries)) out.maxTries = n.maxTries;
+      if (typeof n.waitBetweenTries === 'number' && Number.isFinite(n.waitBetweenTries)) out.waitBetweenTries = n.waitBetweenTries;
+    }
     return out;
   });
   const out: N8nWorkflow = { nodes, connections: cleanConnections(wf.connections) };

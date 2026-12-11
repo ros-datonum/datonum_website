@@ -37,7 +37,8 @@ export interface ScanResult {
   aiRootNodes: number; sizePoints: number; size: Size | null; roots: RootInfo[]; hotspots: Hotspot[]; notes: Note[];
 }
 
-const LC = '@n8n/n8n-nodes-langchain.';
+export const SCANNER_V = '0.3';
+export const LC = '@n8n/n8n-nodes-langchain.';
 // Root AI nodes: each one sends model calls per item.
 const AI_ROOT = ['agent', 'agentTool', 'chainLlm', 'chainSummarization', 'chainRetrievalQa', 'informationExtractor',
   'textClassifier', 'sentimentAnalysis', 'openAi', 'anthropic', 'googleGemini', 'mistralAi', 'ollama', 'perplexity'];
@@ -58,24 +59,24 @@ function isLarge(name: string): boolean {
   const alt = priceOf(SMALL_ALTERNATIVE[p.provider]);
   return p.input >= 4 * alt!.input;
 }
-const FILTERS = ['n8n-nodes-base.if', 'n8n-nodes-base.filter', 'n8n-nodes-base.switch', 'n8n-nodes-base.limit',
+export const FILTERS = ['n8n-nodes-base.if', 'n8n-nodes-base.filter', 'n8n-nodes-base.switch', 'n8n-nodes-base.limit',
   'n8n-nodes-base.removeDuplicates', 'n8n-nodes-base.compareDatasets'];
 const DEDUPE_TRIGGERS = ['n8n-nodes-base.rssFeedReadTrigger', 'n8n-nodes-base.gmailTrigger', 'n8n-nodes-base.googleSheetsTrigger'];
 const SCHEDULE = ['n8n-nodes-base.scheduleTrigger', 'n8n-nodes-base.cron', 'n8n-nodes-base.interval'];
 
-const short = (t: string) => t.startsWith(LC) ? t.slice(LC.length) : t;
+export const short = (t: string) => t.startsWith(LC) ? t.slice(LC.length) : t;
 // HTTP Request nodes that call a model API directly also count.
 export const LLM_HOST = /(api\.openai\.com|api\.anthropic\.com|openrouter\.ai|generativelanguage\.googleapis\.com|api\.mistral\.ai|api\.groq\.com|api\.deepseek\.com|api\.perplexity\.ai|api\.together\.xyz|api\.fireworks\.ai|api\.cohere\.(ai|com)|openai\.azure\.com)/i;
-const isHttpLlm = (n: N8nNode) => n.type === 'n8n-nodes-base.httpRequest' && LLM_HOST.test(String(n.parameters?.url || ''));
-const isRoot = (n: N8nNode) => (n.type.startsWith(LC) && AI_ROOT.includes(short(n.type))) || DIRECT_BASE.includes(n.type) || isHttpLlm(n);
+export const isHttpLlm = (n: N8nNode) => n.type === 'n8n-nodes-base.httpRequest' && LLM_HOST.test(String(n.parameters?.url || ''));
+export const isRoot = (n: N8nNode) => (n.type.startsWith(LC) && AI_ROOT.includes(short(n.type))) || DIRECT_BASE.includes(n.type) || isHttpLlm(n);
 const text = (v: any): string => typeof v === 'string' ? v : (v && typeof v === 'object') ? Object.values(v).map(text).join('\n') : '';
 // `model` (OpenAI, Anthropic, ...), `modelId` (resource locator on newer nodes), `modelName` (Google Gemini / Vertex chat models).
-const modelName = (n: N8nNode): string => {
+export const modelName = (n: N8nNode): string => {
   const m = n.parameters?.model ?? n.parameters?.modelId ?? n.parameters?.modelName;
   return typeof m === 'string' ? m : (m?.value ?? m?.cachedResultName ?? '');
 };
 
-function graph(wf: N8nWorkflow) {
+export function graph(wf: N8nWorkflow) {
   const byName = Object.fromEntries(wf.nodes.map(n => [n.name, n]));
   const main: Record<string, string[]> = {}, into: Record<string, Record<string, string[]>> = {};          // main: src -> [dst]; into[dst][type] = [src]
   // Malformed exports (a null or a string where a list belongs) are skipped, not thrown on.
@@ -102,7 +103,7 @@ function ancestors(g: Graph, name: string): N8nNode[] {
   while (q.length) { const n = q.shift()!; if (seen.has(n)) continue; seen.add(n); out.push(n); q.push(...(g.parents[n] || [])); }
   return out.map(n => g.byName[n]);
 }
-function runsPerMonth(n: N8nNode): number {
+export function runsPerMonth(n: N8nNode): number {
   const iv = n.parameters?.rule?.interval || [];
   let best = 0;
   for (const r of iv) {

@@ -196,3 +196,19 @@ test('sanitizeWorkflow keeps id and name only when they are strings', () => {
   expect(ok.id).toBe('wf-1');
   expect(ok.name).toBe('Triage');
 });
+
+describe('sanitize keeps numeric token limits and retry settings', () => {
+  test('maxTokens and maxTokensToSample survive as numbers; a string or a secret-like key does not', () => {
+    const s = one({ type: 'n8n-nodes-base.x', parameters: { options: { maxTokens: 512, maxTokensToSample: 1024, max_tokens: 7, accessToken: 'abc', maxTokensNote: 'x' } } });
+    expect(s.nodes[0].parameters).toEqual({ options: { maxTokens: 512, maxTokensToSample: 1024, max_tokens: 7 } });
+    expect(dump(one({ type: 'n8n-nodes-base.x', parameters: { options: { maxTokens: 'sk-live-secret-value-12345' } } }))).not.toContain('sk-live');
+  });
+  test('retryOnFail, maxTries and waitBetweenTries are kept only as a boolean and numbers', () => {
+    const s = one({ type: 'n8n-nodes-base.x', retryOnFail: true, maxTries: 3, waitBetweenTries: 2000, notes: 'private', parameters: {} });
+    expect(s.nodes[0]).toMatchObject({ retryOnFail: true, maxTries: 3, waitBetweenTries: 2000 });
+    expect(dump(s)).not.toContain('private');
+    const odd = one({ type: 'n8n-nodes-base.x', retryOnFail: 'yes', maxTries: 'many', parameters: {} });
+    expect(odd.nodes[0]).not.toHaveProperty('retryOnFail');
+    expect(odd.nodes[0]).not.toHaveProperty('maxTries');
+  });
+});

@@ -1,6 +1,8 @@
 // Model list prices, USD per 1M tokens (standard tier, short context).
 // Sources, checked 5 Dec 2026: developers.openai.com/api/docs/pricing, claude.com/pricing,
 // ai.google.dev/gemini-api/docs/pricing. Keep this table in the back-office settings and review it monthly.
+// Version of this table: bump it with every change, so stored estimates stay explainable (data catalogue H).
+export const PRICES_V = '2026-12-05';
 export type Provider = 'openai' | 'anthropic' | 'google';
 export interface Price { key: string; provider: Provider; input: number; output: number }
 
