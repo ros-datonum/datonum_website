@@ -136,7 +136,13 @@ describe('isBlockedAddress', () => {
     expect(isBlockedAddress(ip, [])).toBe(true);
   });
 
-  const allowed = ['93.184.216.34', '8.8.8.8', '1.1.1.1', '2606:4700:4700::1111', '2a00:1450:4001:80b::200e', '::ffff:93.184.216.34', '::ffff:5db8:d822', '64:ff9b::808:808'];
+  const allowed = ['93.184.216.34', '8.8.8.8', '1.1.1.1', '2606:4700:4700::1111', '2a00:1450:4001:80b::200e'];
+  // QA15: IPv4-mapped and NAT64 addresses are refused outright, even when the embedded IPv4 is public (outside 2000::/3).
+  const mappedPublic = ['::ffff:93.184.216.34', '::ffff:5db8:d822', '64:ff9b::5db8:d822', '64:ff9b::93.184.216.34', '::ffff:1.2.3.4', '::ffff:102:304'];
+  it.each(mappedPublic)('blocks %s although its embedded IPv4 is public', (ip) => {
+    expect(isBlockedAddress(ip, [])).toBe(true);
+  });
+
   it.each(allowed)('allows public %s', (ip) => {
     expect(isBlockedAddress(ip, [])).toBe(false);
   });

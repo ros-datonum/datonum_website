@@ -82,7 +82,10 @@ const V4_BLOCKED: Array<[string, number]> = [
   ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15],
   ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4],
 ];
-// ::ffff:0:0/96 and 64:ff9b::/96 are not listed: they are checked as their embedded IPv4 (isBlockedAddress).
+// ::ffff:0:0/96 (IPv4-mapped) and 64:ff9b::/96 (NAT64) are refused outright, whatever IPv4 they embed (QA15):
+// lookup(all, verbatim) returns IPv4 answers as IPv4 and the VPS has no DNS64, so a real n8n host never lands there.
+// They are checked in isBlockedAddress, not listed here: net.BlockList matches IPv4 addresses against an
+// ::ffff:0:0/96 rule, so listing it would block every IPv4 address.
 const V6_BLOCKED: Array<[string, number]> = [
   ['::', 128], ['::1', 128], ['100::', 64], ['2001::', 23], ['2001:db8::', 32], ['2002::', 16],
   ['fc00::', 7], ['fe80::', 10], ['ff00::', 8],
@@ -92,7 +95,8 @@ const BLOCKED = new net.BlockList();
 for (const [a, p] of V4_BLOCKED) BLOCKED.addSubnet(a, p, 'ipv4');
 for (const [a, p] of V6_BLOCKED) BLOCKED.addSubnet(a, p, 'ipv6');
 
-/** An IPv6 address (zone id dropped) as eight 16-bit groups, or null. Takes the dotted tail form too. */
+/** An IPv6 address (zone id dropped) as eight 16-bit groups, or null. Takes the dotted tail form too, so
+ * `::ffff:1.2.3.4` and `::ffff:102:304` come out the same. */
 function v6Groups(ip: string): number[] | null {
   const s = ip.split('%')[0]!;
   if (!net.isIPv6(s)) return null;
@@ -120,12 +124,10 @@ function v6Groups(ip: string): number[] | null {
   return groups.length === 8 && groups.every((g) => Number.isInteger(g) && g >= 0 && g <= 0xffff) ? groups : null;
 }
 
-const v4FromGroups = (hi: number, lo: number) => `${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`;
-
 /**
  * True when `ip` must never be connected to: the private, reserved and special ranges, anything outside 2000::/3 for
- * IPv6, IPv4-mapped (::ffff:0:0/96) and NAT64 (64:ff9b::/96) addresses whose embedded IPv4 is blocked, every address
- * in `denyIps` (the VPS's own), and anything that is not an IP address.
+ * IPv6 (which takes in every IPv4-mapped ::ffff:0:0/96 and NAT64 64:ff9b::/96 address, whatever IPv4 it embeds,
+ * QA15), every address in `denyIps` (the VPS's own), and anything that is not an IP address.
  */
 export function isBlockedAddress(ip: string, denyIps: string[]): boolean {
   const deny = new net.BlockList();
@@ -139,10 +141,9 @@ export function isBlockedAddress(ip: string, denyIps: string[]): boolean {
   const g = v6Groups(ip);
   if (!g) return true;
   const zeros = (from: number, to: number) => g.slice(from, to).every((x) => x === 0);
-  // ::ffff:a.b.c.d (IPv4-mapped), in either spelling dns.lookup may return.
-  if (zeros(0, 5) && g[5] === 0xffff) return v4(v4FromGroups(g[6]!, g[7]!));
-  // 64:ff9b::a.b.c.d (NAT64 well-known prefix).
-  if (g[0] === 0x64 && g[1] === 0xff9b && zeros(2, 6)) return v4(v4FromGroups(g[6]!, g[7]!));
+  // IPv4-mapped (::ffff:a.b.c.d) and NAT64 (64:ff9b::a.b.c.d), in either spelling: refused outright (QA15).
+  if (zeros(0, 5) && g[5] === 0xffff) return true;
+  if (g[0] === 0x64 && g[1] === 0xff9b && zeros(2, 6)) return true;
   if ((g[0]! & 0xe000) !== 0x2000) return true; // outside 2000::/3 (global unicast)
   const canonical = g.map((x) => x.toString(16)).join(':');
   return BLOCKED.check(canonical, 'ipv6') || deny.check(canonical, 'ipv6');
