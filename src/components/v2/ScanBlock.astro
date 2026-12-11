@@ -5,6 +5,7 @@
 // Hooks used by the island: [data-drop], [data-pick], the file input, [data-view], [data-touch].
 import Ico from './Ico.astro';
 import { formatPrice } from '../../lib/quoteView';
+import { NUMBERS_NOTE } from '../../lib/scanView';
 
 const safety = [
   'The scan runs in your browser.',
@@ -77,7 +78,7 @@ const exampleList = [
     <div class="st-main st-scan">
       <div class="st-line"><p class="st-h2">Reading <span data-scan-file></span></p><span class="mono st-of" data-scan-of></span></div>
       <div class="bar"><div class="bar-fill" data-scan-bar></div></div>
-      <p class="st-small" data-scan-note>Your file stays in your browser.</p>
+      <p class="st-small" data-scan-note>{NUMBERS_NOTE}</p>
     </div>
   </div>
 

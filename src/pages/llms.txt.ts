@@ -61,7 +61,7 @@ export const GET: APIRoute = ({ site }) => {
     '## How it works',
     '',
     '1. Free scan: drop one or more n8n workflow exports on the homepage. The scan runs in your browser and lists the cost hotspots, the nodes with the biggest effect on your AI bill.',
-    '2. Full report: leave your email after the scan, and the report comes to your inbox. Confirm it with a 6-digit code, or sign in with Google or Microsoft. Until then the workflow file stays in the browser and only counts are sent (workflows, hotspots, sizes, AI nodes). After that we save a copy with keys, webhook URLs and pinned data removed to your account.',
+    '2. Full report: leave your email after the scan, and the report comes to your inbox. Confirm it with a 6-digit code, or sign in with Google or Microsoft. Until then the workflow file stays in the browser and only numbers about the workflow and its prompts are sent, never the text. After that we save a copy with keys, webhook URLs and pinned data removed to your account.',
     '3. The fix: we fix a copy of your workflow, test it on 10–20 of your past inputs and deliver the fixed copy with a short report. We compare a week of model cost before and after on your own provider invoice.',
     '',
     '## Prices',

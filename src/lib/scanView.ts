@@ -431,6 +431,8 @@ export function layoutMap(wf: N8nWorkflow, hot: Set<string>): MapLayout {
 /* ---------- code step, saving, OAuth return (board Auth, state 4) ---------- */
 
 export const OPEN_REPORT = 'Open the report';
+/** The scan note before sign-in: what leaves the browser (docs/data-catalogue.md class A). */
+export const NUMBERS_NOTE = 'Only numbers about the workflow and its prompts leave your browser, never the text.';
 /** Said instead of "stays in your browser" once the visitor is signed in: the save follows the scan at once. */
 export const SAVED_COPY = 'A copy without keys is saved to your account.';
 export const SAVE_TOO_MANY = 'You can keep up to 200 workflows. Remove some, then try again.';

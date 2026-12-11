@@ -25,10 +25,11 @@ copy or UI.
   the user can create databases), `npm run test:e2e` (site, against the static build),
   `npm run test:e2e:portal` (portal, against the `build:api` bundle with `STATIC_DIR=dist`, a fresh
   Postgres database per run via `TEST_DATABASE_URL`, `TEST_HOOKS`), `npm run prelaunch` (launch guard).
-- The primary deploy is the nginx container on the VPS (`Dockerfile`, `nginx.conf`,
-  `docker-compose.yml`, `.github/`, `deploy/`), behind the shared Caddy and Cloudflare: pushing
-  `main` deploys it. It must have every feature: `nginx.conf` answers `/api/geo` from the
-  `CF-IPCountry` header and 301s the removed v1 URLs (same list as `public/_redirects`). Do not
+- Everything runs on one Hetzner VPS (Germany, EU servers): the nginx container (`Dockerfile`,
+  `nginx.conf`), the API (`Dockerfile.api`) and Postgres, defined in `docker-compose.yml`, with `.github/`
+  and `deploy/`, behind the shared Caddy and Cloudflare. Pushing `main` deploys it. `nginx.conf` answers
+  `/api/geo` from the `CF-IPCountry` header and 301s the removed v1 URLs (same list as
+  `public/_redirects`, which only the e2e redirect test reads). Do not
   edit `.github/` or the Dockerfile as part of site work. `deploy/verify-site.mjs` checks the
   live routes after a deploy.
 - Launch and cutover steps: `docs/launch.md`.
@@ -73,7 +74,8 @@ copy or UI.
   sends the sanitized workflows to `POST /api/workflows`; the API sanitizes and scans them again,
   stores them on the API's file volume and emails the full report. Provider sign-in from the scan block keeps the
   sanitized workflows in `sessionStorage` (`datonum:pending-scan`) until the page is back at `/?scan=report`.
-- Privacy promise: the workflow file stays in the browser during the free scan. Only numbers and
+- Privacy promise (scan note: "Only numbers about the workflow and its prompts leave your browser, never
+  the text."): the workflow file stays in the browser during the free scan. Only numbers and
   allowlisted enums leave it (`POST /api/scans/anonymous`, `docs/data-catalogue.md` classes A to C; the API stores them in `scan_facts`). After the visitor confirms an email (code) or signs in,
   a sanitized copy (keys, webhook URLs and pinned data removed, by `sanitizeWorkflow()` in the
   browser and again in the API) is saved to their account. HubSpot gets only
@@ -81,6 +83,14 @@ copy or UI.
   through the Forms API (`src/lib/hubspot.ts`, env `PUBLIC_HUBSPOT_PORTAL_ID`,
   `PUBLIC_HUBSPOT_SCAN_FORM`, `PUBLIC_HUBSPOT_CUSTOM_FORM`). `/custom` still sends only counts,
   never files. Keep FAQ, Safety, `llms.txt`, `privacy.md` and the scan notes in line with this.
+- Data catalogue: `docs/data-catalogue.md` lists everything collected (classes A to C) and why; nothing
+  outside it is collected. New fields go there first. The privacy page states the purposes (service
+  improvement, benchmarks, publishing aggregated findings; legitimate interest), retention per class and
+  the right to object by email (by hand, `docs/launch.md` "Analytics objection"). Terms and the DPA allow
+  de-identified and aggregated data.
+- Content rule (public): never quote a client's prompt or describe a workflow so it can be recognized
+  without written permission. A published figure needs at least 30 workflows from at least 5 accounts,
+  or a rewritten example labelled "Example".
 - Umami page counts are cookieless and run without consent (`Base.astro`, only when
   `PUBLIC_UMAMI_SRC` and `PUBLIC_UMAMI_WEBSITE_ID` are set; see `.env.example`).
 - Cookie banner: vanilla-cookieconsent 3.1.0 (`src/scripts/consent.ts`, styled with v2 tokens in

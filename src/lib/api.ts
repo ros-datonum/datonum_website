@@ -1,4 +1,4 @@
-// Browser client for the Worker's /api/auth routes. Same origin: the Worker serves /api on datonum.com.
+// Browser client for the API's /api/auth routes. Same origin: the API serves /api on datonum.com.
 import { safeReturnPath } from './authView';
 
 export type SessionUser = { id: string; email: string; name: string | null; company: string | null };
@@ -131,7 +131,7 @@ export async function rescanWorkflow(id: string): Promise<WorkflowRow> {
 
 export type SavedWorkflow = { id: string; key: string; name: string; fileName: string; hotspots: number; size: string | null };
 
-/** The Worker takes at most 50 workflows and 8 MB per request (worker/routes/workflows.ts); stay under both. */
+/** The API takes at most 50 workflows and 8 MB per request (worker/routes/workflows.ts); stay under both. */
 const CHUNK_ITEMS = 50;
 const CHUNK_BYTES = 6 * 1024 * 1024;
 
@@ -155,7 +155,7 @@ function chunked<T>(items: readonly T[]): T[][] {
 }
 
 /**
- * Saves the scanned workflows (sanitized in the browser, sanitized and scanned again by the Worker) to the signed-in account,
+ * Saves the scanned workflows (sanitized in the browser, sanitized and scanned again by the API) to the signed-in account,
  * in requests of at most 50 workflows and about 6 MB, one after the other. Stops at the first failure and throws its code; rows
  * saved before it stay saved, and a retry replaces them in place. `origin` says who is saving: only the scan block's saves
  * send the report email (Ruling AI), and then one email per request.

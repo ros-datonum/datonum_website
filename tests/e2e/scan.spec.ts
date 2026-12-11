@@ -96,6 +96,21 @@ test('signed out the block says the file stays in the browser; signed in it says
   await expect(signed.getByTestId('scan-summary')).not.toContainText('read in your browser');
 });
 
+test('the scan block looks up the session on the first file pick, not on page load, and only once', async ({ page }) => {
+  const calls = await stubApi(page, { signedIn: true });
+  await page.goto('/');
+  await page.waitForLoadState('networkidle');
+  // The header makes its own lookup on every page; the scan block adds none until a file is picked.
+  const me = () => calls.all.filter((c) => c.includes('/api/auth/me')).length;
+  const onLoad = me();
+  expect(onLoad).toBe(1);
+  await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
+  await expect(page.getByTestId('scan-summary')).toContainText('a copy without keys is saved to your account');
+  await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-3-before.json');
+  await expect(page.getByTestId('workflow-row')).toHaveCount(2);
+  expect(me()).toBe(onLoad + 1);
+});
+
 test('a save that is refused says why: too many workflows, too large', async ({ page }) => {
   await stubApi(page, { signedIn: true, saveError: { status: 409, error: 'too_many_workflows' } });
   await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');

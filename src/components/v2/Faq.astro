@@ -9,7 +9,7 @@ const [lowTier, highTier] = DISCOUNTS;
 const discountLine = `${lowTier.from}–${highTier.from - 1} workflows get ${lowTier.pct}% off, and ${highTier.from} or more get ${highTier.pct}% off`;
 
 const faqs = [
-  { q: 'Does my workflow file leave my browser?', a: 'Not during the free scan. The file is read in your browser. After you confirm your email or sign in, we save a copy to your account with keys, webhook URLs and pinned data removed.' },
+  { q: 'Does my workflow file leave my browser?', a: 'The file itself stays in your browser during the free scan. Only numbers about the workflow and its prompts leave it, never the text. After you confirm your email or sign in, we save a copy to your account with keys, webhook URLs and pinned data removed.' },
   { q: 'Do you need access to my n8n?', a: 'No. The scan and the fix work from exported .json files. Agencies with many workflows can connect the n8n API instead. Create a separate key for Datonum and delete it when we finish. If your plan supports key scopes, give read access only.' },
   { q: 'How do you measure the saving?', a: 'We compare a week of model cost before the fix with a week after, on your own provider invoice. You see both weeks in your account.' },
   { q: 'What if the fix doesn’t pay for itself?', a: 'For S and M, if the fix doesn’t save its price within 90 days, we refund it. It applies when you spend $300 or more a month on models for S, or $1,000 or more for M (or the same in EUR or GBP). L has no payback guarantee. The full conditions are in section 9 of our Terms.' },

@@ -63,7 +63,9 @@ Per AI node with a prompt or system message:
 
 ## E. Funnel and commercial (class B; plan 2 records the first steps, plan 3 the rest)
 
-Event rows with time: scan done, code requested, code confirmed / provider sign-in, report opened, dollar view used, order dialog opened, checkout started, paid, inputs sent, delivered, live, done, refunded, claim filed, custom quote requested/accepted. Each event carries only ids, size, price, currency, discount and counts. Marketing source (UTM) stays in HubSpot and is joined there.
+Event rows with time: scan done, code requested, code confirmed / provider sign-in, report opened, dollar view used, order dialog opened, checkout started, paid, inputs sent, delivered, live, done, refunded, claim filed, custom quote requested/accepted. Each event carries only ids, size, price, currency, discount and counts, and may also carry these enum or boolean props: sign-in `provider`, `created` (new account), code `purpose`, workflow `origin`, `replaced`, `useCase`. Marketing source (UTM) stays in HubSpot and is joined there.
+
+Note: an anonymous scan and a later signed-in save of the same workflow share `content_hash`, so analysis deduplicates by it.
 
 ## F. Delivery and outcome (class B, plan 3 and the back-office in plan 4)
 
@@ -89,6 +91,6 @@ Aggregates only, never execution payloads in analytics: runs per day, error rate
 
 - Analysis and benchmarks use classes A and B; class C only after redaction (names, emails, phone numbers, URLs, numbers that look like ids are removed before any analysis or embedding).
 - **Content:** never quote a client's prompt or describe a workflow so it can be recognised without written permission. Publish aggregates ("in N of M workflows…") only with at least 30 workflows behind the number and at least 5 accounts, or rewritten examples labelled "Example".
-- The privacy notice states these purposes (service improvement, benchmarks, publishing aggregated findings) under legitimate interest, and that anyone can object by writing to us; an objection removes their class-B links and class-C text and stops new collection for that account.
+- The privacy notice states these purposes (service improvement, benchmarks, publishing aggregated findings) under legitimate interest, and that anyone can object by writing to us; an objection removes their class-B links (`user_id`, `workflow_id`, `order_id` set to null), stops new collection for that account (`users.analytics_objected`) and excludes that account's stored workflows (class C) from any analysis. The sanitized copies stay as service data (report, orders) until the user deletes the workflow or the account.
 - Terms and the DPA allow Datonum to create and use de-identified and aggregated data from the service.
 - Feature extraction is versioned. Class-A rows from anonymous scans can't be recomputed later, so extraction collects generously from the start; saved workflows (class C) can be re-extracted when `features_v` changes.

@@ -1,7 +1,7 @@
 // <portal-app>: the portal shell and the Workflows page (boards Portal and Portal-Empty).
 // Checks the session (signed-out visitors go to /sign-in), fills the user chip and the Workflows count, and on the Workflows page
 // lists the account's workflows, takes uploads and saves them through POST /api/workflows (sanitized here, sanitized and scanned
-// again by the Worker). Pure view logic lives in src/lib/portalView.ts.
+// again by the API). Pure view logic lives in src/lib/portalView.ts.
 import { ApiError, deleteWorkflow, listWorkflows, requireSession, saveWorkflows, signOut, type SessionUser, type WorkflowRow } from '../lib/api';
 import { MAX_FILE_BYTES, parseWorkflowFiles, type ParsedFile } from '../lib/scanner/parse';
 import { attachFacts } from '../lib/factsClient';

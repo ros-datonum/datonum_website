@@ -13,7 +13,7 @@ Decided on 9 Dec 2026 and no longer open: sizes count AI nodes (each AI step, it
 memory, and one for its tool set; the calm result, the `/custom` file line and HubSpot
 `scan_ai_nodes` use the same count); the volume discount is 10% from 3 workflows and 15% from 5
 (`DISCOUNTS_CONFIRMED = true`); the legal notice shows the NIE; on `/custom` the files stay in
-the browser and only the counts are sent. Also decided that day:
+the browser and only the counts are sent (`/custom`). Also decided that day:
 - **Prices in EUR and GBP** (`src/config/pricing.ts`, near the ECB rate of 9 Dec 2026): S €179 /
   £149, M €639 / £529, L €1,549 / £1,299. The currency switch on the price card (USD/EUR/GBP;
   default from `/api/geo`, a pick is kept in localStorage `currency`) moves every price on the
@@ -41,6 +41,13 @@ the browser and only the counts are sent. Also decided that day:
 - Confirmed by the owner: Brevo (Sendinblue SAS, France; EU hosting; free plan of 300 emails a
   day, paid plans later). `privacy.md` and `dpa.md` §5 name it.
 
+**Data use (V8, V9, `docs/data-catalogue.md`)**
+- `privacy.md`, `terms.md` §12, `dpa.md` §2, the FAQ, Safety, `llms.txt` and the scan note all say: before
+  the visitor confirms an email or signs in, only numbers leave the browser; after, a sanitized copy is saved to
+  the account. Hosting is stated as Hetzner Online GmbH (Germany, EU servers) with Cloudflare in front.
+- `dpa.md` §4 says files are encrypted in transit only. If the VPS disk is encrypted (LUKS or Hetzner volume
+  encryption), add "at rest" back.
+
 **Copy that promises plan 2/3 features** (guard test "no copy promises accounts, the n8n API,
 emailed reports or other plan 2/3 features")
 
@@ -52,14 +59,14 @@ boards and stay until you choose the wording. The guard lists every file and lin
   "It's live in your account" (Terms §8, §9), "accept it in your account" (`/custom`).
 - "n8n API": the site has no n8n API connection yet; work runs from exported files (FAQ,
   Safety, `dpa.md`, `privacy.md`).
-- "comes to your email" and "to your inbox" are true since plan 2: the Worker emails the
+- "comes to your email" and "to your inbox" are true since plan 2: the API emails the
   report after the code step.
 
 **Insights**
 - New Insights articles on the n8n AI cost topic (to write).
 
-The eight v1 articles are in `docs/insights-v1-drafts/` (not built); their URLs 301 to `/` on the
-Worker (`public/_redirects`) and on nginx. While `src/content/insights/` is empty, `/insights` is
+The eight v1 articles are in `docs/insights-v1-drafts/` (not built); their URLs 301 to `/` on
+nginx (`nginx.conf`; `public/_redirects` keeps the same list for the e2e test). While `src/content/insights/` is empty, `/insights` is
 noindexed, has no canonical and stays out of the sitemap. The launch guard still checks any new
 article for case-study, v1 package and "we build" claims.
 
@@ -91,7 +98,7 @@ form post also carries `hutk`, so HubSpot links the visits to the contact.
 4. After the preview deploy, run one scan with your own email and send one custom request;
    check both contacts and their properties in HubSpot.
 
-**Who sends the full report.** Since plan 2 the Worker emails it (see "Accounts"). HubSpot only
+**Who sends the full report.** Since plan 2 the API emails it (see "4. Accounts on the VPS"). HubSpot only
 gets the contact and the scan summary. Contacts with `scan_request = link` asked for the link to
 the scan by email instead.
 
@@ -100,8 +107,8 @@ the scan by email instead.
 In `.env`:
 - `PUBLIC_UMAMI_SRC=https://umami.datonum.com/script.js`
 - `PUBLIC_UMAMI_WEBSITE_ID=` the website ID from the Umami dashboard
-- `PUBLIC_UMAMI_DOMAINS=datonum.com` (Umami ignores visits on other hosts, such as the
-  `workers.dev` preview)
+- `PUBLIC_UMAMI_DOMAINS=datonum.com` (Umami ignores visits on other hosts, such as a local
+  preview)
 
 The script renders only when the first two are set. It sets no cookies and runs without consent.
 
@@ -111,103 +118,155 @@ Session recording is consent-gated (analytics category of the cookie banner):
 
 LinkedIn Insight Tag (marketing category): `PUBLIC_LINKEDIN_PARTNER_ID`.
 
-## 4. Cloudflare Worker
+## 4. Accounts on the VPS
 
-All `PUBLIC_*` values are built into the pages, so `.env` must be filled in on the machine
-that runs the build.
+The API (`datonum-api`, Node 22) and the database (`datonum-db`, Postgres 17) run next to the site on the
+Hetzner VPS, behind the shared Caddy and Cloudflare. nginx serves the static site and proxies `/api/*` to the API
+over `datonum_internal`; `/api/geo` stays in nginx. Files (sanitized workflows) are on the `datonum-api-data` volume.
+Retention (03:17 UTC, in the API): accounts unused for 12 months are deleted with their workflows and files; expired
+codes, sessions and rate events are pruned. A daily `pg_dump` goes to `/data/backups` (7 kept).
+No secret goes into Git.
 
-1. `npx wrangler login` (once).
-2. `npm run deploy:preview`: builds and deploys the Worker `datonum-website`. Wrangler prints
-   the `*.workers.dev` preview URL. This is the same Worker that gets the custom domain in
-   step 4, so after the cutover `deploy:preview` is a production deploy. Before using it for
-   previews again, give previews their own Worker name or a wrangler environment
-   (`env.preview` in `wrangler.jsonc`, `wrangler deploy --env preview`).
-3. On the preview: run a scan, check the currency (`/api/geo` answers there), check
-   `/robots.txt`, `/sitemap-index.xml`, `/llms.txt` and a missing page (404).
-4. Cutover: Cloudflare dashboard → Workers & Pages → `datonum-website` → Settings →
-   Domains & Routes → Add → Custom domain `datonum.com` (and `www.datonum.com` if used).
-   Cloudflare replaces the existing DNS record for that hostname, so this step is the DNS
-   switch. The Hetzner/nginx site keeps running until then; to roll back, remove the custom
-   domain and restore the old DNS record.
+### Launch blockers
 
-Before the cutover, also decide:
-- **Short links.** `/go/*` redirects live in the VPS Caddy (`deploy/go-links.caddy`). After
-  the switch, Caddy is no longer in the path and those links 404. Move them to a Worker rule
-  or a `_redirects` file first.
-- **Old v1 URLs.** The removed v1 pages (`/about`, `/approach`, `/ai-vs-automation`,
-  `/what-we-automate`, `/contact`, `/case-studies/*`, `/services/*`, `/packages/*`,
-  `/onboarding/*`, `/service-terms`) and the eight unpublished v1 articles go to `/` with a 301,
-  from `public/_redirects` on the Worker and from the same list in `nginx.conf` on the VPS.
-  Keep the two lists in step.
-- **Deployment marker and checks.** `deploy/verify-site.mjs` and the GitHub workflow check
-  `/deployment.json`, which only the nginx image writes. Update CI when it moves to the Worker.
+Tick every line before merging `site-v2` into `main`:
 
-## Accounts (plan 2)
+- [ ] Caddy accepts only Cloudflare's IP ranges for datonum.com (`ai_stack_infra` project, step 3).
+- [ ] The `/data/backups` dumps leave the box: the server backup to Cloudflare R2 includes `datonum-api-data`
+  (dumps and files) and `datonum-db-data` (step 4).
+- [ ] The `datonum-api-data` volume is owned by the `node` user, uid 1000 (step 2).
+- [ ] Cloudflare "Add visitor location headers" is on (step 3).
+- [ ] `docker compose config --no-env-resolution` on the VPS shows absolute `env_file` paths; the rollback depends on it (step 5).
+- [ ] The first API image build fits the 20-minute job timeout in `.github/workflows/website.yml` (a cold cache is the slow case; it has not run here). If it does not fit, build once by hand
+  on the VPS (`docker compose build datonum-api`) before merging.
+- [ ] `.env.api` and `.env.db` exist on the VPS (step 1) and `curl https://datonum.com/api/health` returns
+  `{"ok":true,"db":true}` after the first deploy. Merge only when it does; nginx has no `/api/auth` without the API.
+- [ ] `LEGAL_PUBLISHED` is set to the launch date (section 1) and `npm run prelaunch` passes.
 
-The Worker `datonum-api` answers `/api/*` on datonum.com through a Cloudflare route in front of
-nginx (`wrangler.jsonc`, `env.route`). It holds the D1 database, the R2 bucket (EU) and the
-daily retention cron. No secret or real id goes into Git.
+### One-time setup
 
-**The Worker needs the Workers Paid plan.** A server re-scan of a 5 MB workflow takes about
-82 ms of CPU, and the Free plan allows 10 ms per request, so saving a scan would fail there.
-Paid allows 30 s by default; to set a ceiling, add `"limits": { "cpu_ms": 1000 }` to `env.route`.
+0. Before creating any secret file, tell Git on the VPS checkout to ignore them. `deploy/github-deploy.sh`
+   refuses a checkout with untracked files, and the checkout's `.gitignore` does not list them until this
+   branch is merged and deployed:
 
-1. Create the databases and the bucket:
-   - Production: `npx wrangler d1 create datonum --jurisdiction eu` (the EU jurisdiction is
-     fixed at creation), then paste its `database_id` in `env.route` of `wrangler.jsonc`,
-     and only there.
-   - Previews: `npx wrangler d1 create datonum-preview --jurisdiction eu`, then paste that id in
-     the top-level `d1_databases`. The top level never points at production data, so a
-     `deploy:preview` cannot touch it. Previews have no secrets (no mail, no sign-in provider):
-     use them for UI checks only. Apply the migrations to it with
-     `npx wrangler d1 migrations apply DB --remote`.
-   - `npx wrangler r2 bucket create datonum-files --jurisdiction eu`.
-2. Run the migrations 0001 to 0004 on the production database:
-   `npx wrangler d1 migrations apply datonum --remote --env route`.
-3. Email provider. Brevo (confirmed; Sendinblue SAS, France, EU hosting), already named in
-   `privacy.md` and `dpa.md`.
-   - Verify the sender domain `datonum.com` in Brevo: add the SPF include it shows, the DKIM
-     record and a DMARC record in Cloudflare DNS, then check it shows as verified.
-   - Create an API key and store it as the Worker secret `BREVO_API_KEY` (step 6).
-4. Google Cloud OAuth client (type Web application): authorized redirect URI
-   `https://datonum.com/api/auth/google/callback`; scopes `openid`, `email`, `profile`.
-5. Microsoft Entra app registration: supported account types "multi-tenant and personal Microsoft
+   ```sh
+   cd /path/to/datonum-website
+   printf '/.env.api\n/.env.db\n' >> .git/info/exclude
+   git status --porcelain --untracked-files=all   # must print nothing about .env.api or .env.db
+   ```
+
+   The volume names `datonum-db-data` and `datonum-api-data` and the network `datonum_internal` are pinned with
+   `name:` in `docker-compose.yml`, so the commands below hit the real volumes whatever the Compose project name is.
+1. Create the secret files next to `docker-compose.yml` on the VPS (never in Git; both are ignored by Git and
+   by Docker builds). Generate the values on the server. The database password is hex (`openssl rand -hex 24`) so it
+   needs no URL-encoding in `DATABASE_URL`; `CODE_PEPPER` is `openssl rand -base64 32` (changing it invalidates codes in
+   flight):
+
+   ```sh
+   cd /path/to/datonum-website
+   DB_PASSWORD=$(openssl rand -hex 24)
+   umask 077
+   printf 'POSTGRES_PASSWORD=%s\n' "$DB_PASSWORD" > .env.db
+   cp .env.api.example .env.api
+   sed -i "s#CHANGE_ME#$DB_PASSWORD#" .env.api
+   sed -i "s#^CODE_PEPPER=.*#CODE_PEPPER=$(openssl rand -base64 32 | tr -d '\n')#" .env.api
+   # Then edit .env.api and paste BREVO_API_KEY, GOOGLE_CLIENT_ID/SECRET, MICROSOFT_CLIENT_ID/SECRET.
+   ```
+
+   `SITE_URL`, `MAIL_FROM` and `ADMIN_EMAILS` are public and already set in `docker-compose.yml`.
+   `TEST_HOOKS` and `JOBS` must never be set there (`TEST_HOOKS` exposes sign-in codes).
+2. Do not start the API by hand: the first deploy of the merged branch (step 5) creates `datonum-db`, builds and
+   starts `datonum-api`, and the API creates and migrates its schema at start. After that deploy,
+   `docker compose ps` should show `datonum-db` and `datonum-api` `healthy`. The `datonum-api-data` volume is
+   created by that first start, with the right owner (the image's `node` user, uid 1000). Only if the volume
+   already exists from an earlier manual run as root, fix its owner once, before the first deploy:
+   `docker run --rm -v datonum-api-data:/data alpine chown -R 1000:1000 /data`.
+3. Cloudflare and Caddy.
+   - In the Cloudflare dashboard for datonum.com, turn on the Managed Transform "Add visitor location
+     headers" (Rules, Settings, Managed Transforms). Without it `CF-IPCity` is never sent.
+   - Rate limits. In Security, WAF, Rate limiting rules, add two rules for `datonum.com` (the API also limits
+     codes per address and per network, but this stops floods before they reach it). Suggested thresholds, adjust with
+     real traffic:
+     - `POST /api/auth/code`: 5 requests per 10 minutes per IP, then block for 10 minutes.
+     - `POST /api/scans/anonymous`: 30 requests per minute per IP, then block for 10 minutes.
+   - Lock Caddy to Cloudflare. The API trusts `CF-Connecting-IP`, `CF-IPCountry` and `CF-IPCity`, which nginx
+     forwards as received. If the origin answers requests that did not come through Cloudflare, anyone can set
+     those headers and dodge the rate limits. In the `ai_stack_infra` project (not here), restrict the
+     datonum.com site in Caddy to Cloudflare's published ranges (https://www.cloudflare.com/ips-v4 and
+     `/ips-v6`), for example:
+
+   ```caddy
+   datonum.com {
+       @not_cloudflare not remote_ip <ips-v4 and ips-v6 ranges, space separated>
+       respond @not_cloudflare 403
+       reverse_proxy datonum-website:80
+   }
+   ```
+
+   (or `trusted_proxies` plus a firewall rule on the VPS for ports 80 and 443). Refresh the ranges when
+   Cloudflare changes them.
+4. Backups. The server backup (Ros's off-box target is Cloudflare R2) must include the `datonum-api-data` volume
+   (the nightly dumps in `/data/backups` and the workflow files) and `datonum-db-data`. Prefer the dumps for the
+   database: a file copy of `datonum-db-data` while Postgres runs is inconsistent, so copy that volume only with
+   `datonum-db` stopped. To ship the dumps on their own, from a daily cron:
+
+   ```sh
+   docker run --rm -v datonum-api-data:/data:ro -v "$PWD":/out alpine tar czf /out/datonum-backups.tgz -C /data backups
+   ```
+
+   The dumps and files hold user data: keep the R2 bucket private and encrypted.
+5. Deploy script. A push to `main` runs `deploy/github-deploy.sh`, which, in order: checks that `.env.api`
+   and `.env.db` exist and are non-empty (create them in step 1 before merging); starts `datonum-db`
+   with `up -d --no-recreate` and waits for it; takes a `pg_dump` into
+   `~/.local/state/datonum-website-deploy/<commit>/pre-deploy.dump` when the schema already exists (last 3 kept);
+   builds and starts `datonum-api` and waits for `/api/health` to be `{"ok":true,"db":true}`; then rolls out the
+   website as before. If the API is not healthy, the previous API image is restarted (or, on the first deploy, the
+   API is stopped), the deploy fails and the website is untouched. `rollback` restores the previous website and API
+   images. Details: `deploy/github-actions.md`. The VPS Docker Compose must support
+   `docker compose config --no-env-resolution` and print absolute `env_file` paths (the script says so if not).
+   Nothing in `.github/` has to change for this.
+
+   Optional `.github/workflows/website.yml` change (Ros): once the API is live, make the public check require it.
+   In the step "Verify public deployment" replace the command with
+
+   ```yaml
+   run: node deploy/verify-site.mjs --commit "$DEPLOY_SHA" --require-api
+   ```
+
+   Leave the CI step "Verify container serves this commit" as it is: that container runs without the API and
+   passes with the default check (JSON 503 `{"error":"unavailable"}` on `/api/health`).
+6. Email. Brevo (Sendinblue SAS, France, EU hosting), named in `privacy.md` and `dpa.md`.
+   - Verify the sender domain `datonum.com` in Brevo: add the SPF include it shows, the DKIM record and a DMARC
+     record in Cloudflare DNS, then check it shows as verified.
+   - Create an API key and paste it as `BREVO_API_KEY` in `.env.api`.
+   - The free plan sends 300 emails a day, and every sign-in code and report email counts. Watch the Brevo dashboard
+     in the first weeks and move to a paid plan before the quota keeps a visitor from getting a code.
+7. Google Cloud OAuth client (type Web application): authorized redirect URI
+   `https://datonum.com/api/auth/google/callback`; scopes `openid`, `email`, `profile`. Put the id and secret in
+   `.env.api` as `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
+8. Microsoft Entra app registration: supported account types "multi-tenant and personal Microsoft
    accounts"; redirect URI (Web) `https://datonum.com/api/auth/microsoft/callback`. Under Token
    configuration add the optional ID-token claim `xms_edov`. Without it, work-tenant users always
-   take the email-code step.
-6. Set the Worker secrets, each with `npx wrangler secret put NAME --env route` (paste the value
-   when asked): `BREVO_API_KEY`, `CODE_PEPPER` (a long random string, for example
-   `openssl rand -base64 48`; changing it invalidates codes in flight), `GOOGLE_CLIENT_ID`,
-   `GOOGLE_CLIENT_SECRET`, `MICROSOFT_CLIENT_ID`, `MICROSOFT_CLIENT_SECRET`. Public values
-   (`SITE_URL`, `MAIL_FROM`, `ADMIN_EMAILS`) are in `wrangler.jsonc`.
-7. `npm run deploy:api` (builds, then deploys the `route` environment).
-8. Check that Cloudflare sends `/api/*` to the Worker before nginx:
-   `curl -sI https://datonum.com/api/health` must return `200` from the Worker (not nginx's 404).
-   Then sign in with your own address, run a scan, and check the report email arrives.
+   take the email-code step. Put the id and secret in `.env.api` as `MICROSOFT_CLIENT_ID` and `MICROSOFT_CLIENT_SECRET`.
+9. One-time check on the VPS after the first deploy (the site's own container is `datonum-website`):
+   - `curl -s https://datonum.com/api/health` returns `{"ok":true,"db":true}`.
+   - Sign in with your own address, run a scan, and check the report email arrives.
+   - `docker stop datonum-api`: `curl -s -o /dev/null -w '%{http_code}\n' https://datonum.com/` prints 200, and
+     `curl -si https://datonum.com/api/health` is a 503 with `{"error":"unavailable"}`. Then `docker start datonum-api`.
+   - `docker stop datonum-db`: `/api/health` is a 503 with `{"ok":false,"db":false}`. Then
+     `docker start datonum-db` and `docker restart datonum-api` (it exits if it cannot reach the database at start).
+   - `docker compose ps` shows both `healthy` again.
 
-9. Rate limits. In Cloudflare → Security → WAF → Rate limiting rules, add two rules for
-   `datonum.com` (the Worker also limits codes per address and per network, but this stops
-   floods before they reach it). Suggested thresholds, adjust with real traffic:
-   - `POST /api/auth/code`: 5 requests per 10 minutes per IP, then block for 10 minutes.
-   - `POST /api/scans/anonymous`: 30 requests per minute per IP, then block for 10 minutes.
-10. Mail quota. Brevo's free plan sends 300 emails a day, and every sign-in code and report
-   email counts. Watch the Brevo dashboard in the first weeks and move to a paid plan before
-   the quota becomes a reason for a visitor not to get a code.
+Unverified in the workspace (no Docker daemon): the images, the PGDG install, the compose stack and the deploy
+script's real Docker calls (`--no-recreate`, `pg_dump`, health probe, `config --no-env-resolution`) have not run; the
+deploy script is tested against a stub `docker` (`tests/deployment.test.mjs`).
 
-`TEST_HOOKS` is for local and e2e runs only (`wrangler dev`). Never set it in production: it
-exposes sign-in codes.
+## 5. Until you merge
 
-Retention, from the cron (03:17 UTC): accounts unused for 12 months are deleted, with their
-workflows and files; expired codes and sessions are pruned.
-
-## 5. Until the cutover
-
-Pushing `main` still runs CI and deploys the nginx container to the VPS
-(`deploy/github-deploy.sh`). Merging `site-v2` into `main` therefore puts v2 live on the
-Hetzner site straight away, served by nginx. nginx has every feature the Worker has:
-`/api/geo` answers from Cloudflare's `CF-IPCountry` header (passed through Caddy; `XX` when it
-is missing), and the old v1 URLs 301 to `/`. Lead capture and the trackers depend on the VPS
-`.env`, see below.
+Pushing `main` runs CI and deploys the stack to the VPS (`deploy/github-deploy.sh`), so merging `site-v2`
+into `main` puts v2 live at once: nginx serves the site, the API answers `/api/*`. `/api/geo` answers from
+Cloudflare's `CF-IPCountry` header (passed through Caddy; `XX` when it is missing), and the old v1 URLs 301 to `/`.
+The `/go/*` short links stay in the VPS Caddy (`deploy/go-links.caddy`); Caddy is still in the path, so nothing to move.
 
 **Before merging, update the production `.env` on the VPS.** The deploy builds from the `.env`
 already on the server, and the Dockerfile bakes it into the pages. That file still has the v1
@@ -220,10 +279,9 @@ request fails.
 3. Keep (or set) the consent-gated trackers: `PUBLIC_UMAMI_RECORDER_SRC`,
    `PUBLIC_LINKEDIN_PARTNER_ID`. Remove the v1 `PUBLIC_HUBSPOT_FORM_GUID`.
 
-Merge only when the launch guard passes, the VPS `.env` is updated, **and the Accounts steps
-above are done**: `curl -sI https://datonum.com/api/health` must return `200` from the Worker.
-nginx has no `/api/auth`, so without the Worker route the live scan's code step breaks.
-Otherwise keep `site-v2` unmerged until the Worker cutover.
+Merge only when the launch guard passes, the VPS `.env` is updated, the launch blockers above are ticked, **and
+`/api/health` returns `{"ok":true,"db":true}`**. nginx has no `/api/auth`, so without the API the live scan's code
+step breaks. Until then keep `site-v2` unmerged.
 
 ## Changes from the boards
 
@@ -279,6 +337,7 @@ drop their own databases there.
       - run: npm test
       - run: npm run test:pg
       - run: npm run build:api
+      - run: docker build -f Dockerfile.api -t datonum-api:ci .
       - run: npm run test:e2e:portal
 ```
 
@@ -287,119 +346,26 @@ separate check that the bundle builds (drop it if you prefer). The portal specs 
 the `ubuntu-latest` runner already has. The site e2e (`npm run test:e2e`) is not in the workflow today; add
 `- run: npm run test:e2e` if you want it there.
 
+
 ## Analytics objection (V9, by hand)
 
-Someone writes to object to analytics. For the account with that email, in `psql` on `datonum-db`:
+The privacy page says: write to legal@datonum.com to object. An objection does three things (ruling AQ2): it removes the
+links from the person's class-B facts and events, it stops new collection for the account, and it keeps the account's
+stored workflows out of any analysis. It does not delete the sanitized copies: they stay as service data (report,
+orders) until the person deletes the workflow or the account. Reply by email once done; we answer within one month.
+
+For the account with that email, in `psql` on `datonum-db` (`docker exec -it datonum-db psql -U datonum datonum`):
 
 ```sql
 begin;
 update users set analytics_objected = true where email = 'person@example.com';
--- class B: remove the links (facts and events stay as de-identified rows)
-update scan_facts   set user_id = null, workflow_id = null where user_id = (select id from users where email = 'person@example.com');
+-- class B: remove the links; the rows stay as de-identified numbers
+update scan_facts    set user_id = null, workflow_id = null where user_id = (select id from users where email = 'person@example.com');
 update funnel_events set user_id = null, workflow_id = null, order_id = null where user_id = (select id from users where email = 'person@example.com');
 update workflows set use_case = null where user_id = (select id from users where email = 'person@example.com');
 commit;
 ```
 
-From then on the API writes no `scan_facts` or `funnel_events` for that account. The saved workflows, the report and rescans keep working. Class C (the stored sanitized copies) goes when the person deletes the account or the workflows.
-
-## API and Postgres on the VPS (plan 2b, Task 6)
-
-`docker-compose.yml` now runs three containers: `datonum-website` (nginx, static site, proxies `/api/*`),
-`datonum-api` (Node 22, `Dockerfile.api`) and `datonum-db` (Postgres 17). No service publishes a port.
-`deploy/github-deploy.sh` rolls out and rolls back the database and the API with the site (step 5); these are the one-time steps and the pieces `.github/` needs.
-
-0. Before creating any secret file, tell Git on the VPS checkout to ignore them. `deploy/github-deploy.sh`
-   refuses a checkout with untracked files, and the checkout's `.gitignore` does not list them until this
-   branch is merged and deployed:
-
-   ```sh
-   cd /path/to/datonum-website
-   printf '/.env.api\n/.env.db\n' >> .git/info/exclude
-   git status --porcelain --untracked-files=all   # must print nothing about .env.api or .env.db
-   ```
-The volume names `datonum-db-data` and `datonum-api-data` and the network `datonum_internal` are pinned with `name:` in
-`docker-compose.yml`, so the commands below hit the real volumes whatever the Compose project name is.
-
-1. Create the secret files next to `docker-compose.yml` on the VPS (never in Git; both are ignored by Git and
-   by Docker builds). Generate the values on the server:
-
-   ```sh
-   cd /path/to/datonum-website
-   DB_PASSWORD=$(openssl rand -hex 24)
-   umask 077
-   printf 'POSTGRES_PASSWORD=%s\n' "$DB_PASSWORD" > .env.db
-   cp .env.api.example .env.api
-   sed -i "s#CHANGE_ME#$DB_PASSWORD#" .env.api
-   sed -i "s#^CODE_PEPPER=.*#CODE_PEPPER=$(openssl rand -base64 48 | tr -d '\n')#" .env.api
-   # Then edit .env.api and paste BREVO_API_KEY, GOOGLE_CLIENT_ID/SECRET, MICROSOFT_CLIENT_ID/SECRET.
-   ```
-
-   `SITE_URL`, `MAIL_FROM` and `ADMIN_EMAILS` are public and already set in `docker-compose.yml`.
-   `TEST_HOOKS` and `JOBS` must never be set there.
-2. Do not start the API by hand: the first deploy of the merged branch (step 5) creates `datonum-db`, builds and
-   starts `datonum-api`, and the API creates and migrates its schema at start. After that deploy,
-   `docker compose ps` should show `datonum-db` and `datonum-api` `healthy`. The `datonum-api-data` volume is
-   created by that first start, with the right owner (the image's `node` user, uid 1000). Only if the volume
-   already exists from an earlier manual run as root, fix its owner once, before the first deploy:
-   `docker run --rm -v datonum-api-data:/data alpine chown -R 1000:1000 /data`.
-3. Cloudflare and Caddy.
-   - In the Cloudflare dashboard for datonum.com, turn on the Managed Transform "Add visitor location
-     headers" (Rules, Settings, Managed Transforms). Without it `CF-IPCity` is never sent.
-   - Lock Caddy to Cloudflare. The API trusts `CF-Connecting-IP`, `CF-IPCountry` and `CF-IPCity`, which nginx
-     forwards as received. If the origin answers requests that did not come through Cloudflare, anyone can set
-     those headers and dodge the rate limits. In the `ai_stack_infra` project (not here), restrict the
-     datonum.com site in Caddy to Cloudflare's published ranges (https://www.cloudflare.com/ips-v4 and
-     `/ips-v6`), for example:
-
-   ```caddy
-   datonum.com {
-       @not_cloudflare not remote_ip <ips-v4 and ips-v6 ranges, space separated>
-       respond @not_cloudflare 403
-       reverse_proxy datonum-website:80
-   }
-   ```
-
-   (or `trusted_proxies` plus a firewall rule on the VPS for ports 80 and 443). Refresh the ranges when
-   Cloudflare changes them.
-4. Back up the `pg_dump` files, not the database directory. The API writes a nightly dump to
-   `/data/backups` on the `datonum-api-data` volume; copy that directory off the VPS from a daily cron, for
-   example:
-
-   ```sh
-   docker run --rm -v datonum-api-data:/data:ro -v "$PWD":/out alpine tar czf /out/datonum-backups.tgz -C /data backups
-   ```
-
-   then ship the archive. A file copy of `datonum-db-data` while Postgres runs is inconsistent; copy that
-   volume only with `datonum-db` stopped.
-5. Deploy script. A push to `main` now runs `deploy/github-deploy.sh`, which, in order: checks that `.env.api`
-   and `.env.db` exist and are non-empty (so create them in step 1 before merging); starts `datonum-db`
-   with `up -d --no-recreate` and waits for it; takes a `pg_dump` into
-   `~/.local/state/datonum-website-deploy/<commit>/pre-deploy.dump` when the schema already exists (last 3 kept);
-   builds and starts `datonum-api` and waits for `/api/health` to be `{"ok":true,"db":true}`; then rolls out the
-   website as before. If the API is not healthy, the previous API image is restarted (or, on the first deploy, the
-   API is stopped), the deploy fails and the website is untouched. `rollback` restores the previous website and API
-   images. Details: `deploy/github-actions.md`. The VPS Docker Compose must support
-   `docker compose config --no-env-resolution` (the script says so if not). Nothing in `.github/` has to change
-   for this.
-
-   Optional `.github/workflows/website.yml` change (Ros): once the API is live, make the public check require it.
-   In the step "Verify public deployment" replace the command with
-
-   ```yaml
-   run: node deploy/verify-site.mjs --commit "$DEPLOY_SHA" --require-api
-   ```
-
-   Leave the CI step "Verify container serves this commit" as it is: that container runs without the API and
-   passes with the default check (JSON 503 `{"error":"unavailable"}` on `/api/health`).
-6. One-time check on the VPS after the first start (the site's own container is `datonum-website`):
-   - `curl -s https://datonum.com/api/health` returns `{"ok":true,"db":true}`.
-   - `docker stop datonum-api`: `curl -s -o /dev/null -w '%{http_code}\n' https://datonum.com/` prints 200, and
-     `curl -si https://datonum.com/api/health` is a 503 with `{"error":"unavailable"}`. Then `docker start datonum-api`.
-   - `docker stop datonum-db`: `/api/health` is a 503 with `{"ok":false,"db":false}`. Then
-     `docker start datonum-db` and `docker restart datonum-api` (it exits if it cannot reach the database at start).
-   - `docker compose ps` shows both `healthy` again.
-
-Unverified here: no Docker daemon in the workspace, so the images, the PGDG install, the compose stack and the
-deploy script's real Docker calls (`--no-recreate`, `pg_dump`, health probe, `config --no-env-resolution`) have not
-run; the deploy script is tested against a stub `docker` (`tests/deployment.test.mjs`).
+From then on the API writes no `scan_facts` or `funnel_events` for that account. Every analysis query over stored
+workflows (class C, prompt text) must join `users` and filter `not analytics_objected`. The saved workflows, the report
+and rescans keep working. The text goes only when the person deletes the account or the workflow.

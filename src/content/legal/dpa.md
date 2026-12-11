@@ -17,6 +17,8 @@ We ask you not to send personal data at all (see the Data terms). This agreement
 
 We process the data only to do the ordered work and as you instruct in writing, unless the law requires otherwise. If we think an instruction breaks data protection law, we tell you.
 
+We may create and use de-identified and aggregated data from the service. It identifies no person and no client, and we make it only from data with names, emails, phone numbers and URLs removed. We use it as set out in the Privacy Policy, for our own purposes, not on your behalf.
+
 ## 3. Confidentiality
 
 Only Rostyslav Bachyk, and anyone working for Datonum under a written duty of confidentiality, can access the data.
@@ -24,14 +26,14 @@ Only Rostyslav Bachyk, and anyone working for Datonum under a written duty of co
 ## 4. Security
 
 - Keys, webhook URLs and pinned data are removed from workflow files before they are stored.
-- Files are encrypted at rest and in transit.
+- Files are encrypted in transit.
 - n8n API keys are stored encrypted and used only to read.
 - Access needs a personal sign-in with a second factor.
 - Test runs use our own model accounts, not your API keys.
 
 ## 5. Sub-processors
 
-You authorise the sub-processors listed in the Privacy Policy (Cloudflare for storage, Brevo for sending emails). We tell you by email at least 14 days before adding or replacing one, and you can object. Each sub-processor is bound by data protection terms at least as strict as these.
+You authorise the sub-processors listed in the Privacy Policy (Hetzner Online GmbH for hosting, the database and files, Cloudflare for network and security, Brevo for sending emails). We tell you by email at least 14 days before adding or replacing one, and you can object. Each sub-processor is bound by data protection terms at least as strict as these.
 
 ## 6. Helping you
 

@@ -3,7 +3,7 @@
 // Before the visitor confirms an email (6-digit code) or signs in, the only data that leaves the page is
 // numbers: class-A facts (features.ts, numbers and enums only) and, once the email is confirmed, leadSummary() (counts,
 // sizes, rule ids) via submitScanLead(). After that the sanitized workflows are saved to the account
-// (the Worker sanitizes and scans them again). The one local write is sessionStorage while the visitor
+// (the API sanitizes and scans them again). The one local write is sessionStorage while the visitor
 // is away at Google or Microsoft: the sanitized workflows, removed as soon as the page is back.
 // States (data-state): idle | dragging | scanning | result | error. Copy: boards Scan-States,
 // Concept-6-Combined and Concept-6-Mobile; pure logic lives in src/lib/scanView.ts.
@@ -23,6 +23,7 @@ import {
   hotspotLabel, initialState, kindOf, layoutMap, nextState, reportNote, rowViews, showsCustom, totalLabel, workflowsScanned,
   OPEN_REPORT, PENDING_KEY, SAVED_COPY, SAVE_TOO_LARGE, SAVE_TOO_MANY, SCAN_RETURN, codeStepLine, packPending, saveItems, unpackPending,
   applyCollected, type BlockEvent, type BlockState, type Entry, type FileStatus, type Replacement,
+  NUMBERS_NOTE,
 } from '../lib/scanView';
 
 const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -67,8 +68,6 @@ class ScanBlock extends HTMLElement {
 
   connectedCallback(): void {
     this.input = this.querySelector<HTMLInputElement>('input[type=file]')!;
-    // Know early whether the visitor is signed in: the notes during and after the scan say where the file goes.
-    void this.loadUser();
     const zone = this.querySelector<HTMLElement>('[data-drop]')!;
 
     zone.addEventListener('click', (e) => {
@@ -171,6 +170,9 @@ class ScanBlock extends HTMLElement {
 
   private async scanFiles(files: File[]): Promise<void> {
     if (!files.length || this.state.phase === 'scanning') return;
+    // Know whether the visitor is signed in before the result: the notes during and after the scan say where the file goes.
+    // Asked on the first file pick, not on page load, so a visit that never scans makes no session request.
+    void this.loadUser();
     this.dispatch({ type: 'start' });
     let entries: Entry[] = [];
     let replaced: Replacement[] = [];
@@ -188,7 +190,7 @@ class ScanBlock extends HTMLElement {
         const [p] = parseWorkflowFiles([{ name: f.name, text, bytes: f.size }]);
         parsed.push(p);
         const nodes = p.ok ? p.workflows.reduce((s, w) => s + w.nodes.length, 0) : 0;
-        const where = this.user ? SAVED_COPY : 'Your file stays in your browser.';
+        const where = this.user ? SAVED_COPY : NUMBERS_NOTE;
         this.setText('[data-scan-note]', nodes
           ? `Checking ${nodes} ${nodes === 1 ? 'node' : 'nodes'} for the six cost patterns. ${where}`
           : where);
@@ -698,11 +700,15 @@ class ScanBlock extends HTMLElement {
     h?.focus();
   }
 
-  private async loadUser(): Promise<void> {
-    if (this.user !== undefined) return;
-    const timeout = new Promise<null>((r) => setTimeout(() => r(null), SESSION_WAIT_MS));
-    this.user = await Promise.race([me().catch(() => null), timeout]);
-    if (this.user && this.state.phase === 'scanning') this.setText('[data-scan-note]', SAVED_COPY);
+  private userLookup: Promise<void> | undefined;
+  /** One session lookup per page, shared by every caller (the first file pick starts it; later calls wait for it). */
+  private loadUser(): Promise<void> {
+    this.userLookup ??= (async () => {
+      const timeout = new Promise<null>((r) => setTimeout(() => r(null), SESSION_WAIT_MS));
+      this.user = await Promise.race([me().catch(() => null), timeout]);
+      if (this.user && this.state.phase === 'scanning') this.setText('[data-scan-note]', SAVED_COPY);
+    })();
+    return this.userLookup;
   }
 
   /** Back from Google or Microsoft: the scan kept in sessionStorage opens as a result; signed in, it is saved and the report opens. */
