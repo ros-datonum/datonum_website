@@ -20,7 +20,7 @@
     "test:pg": "vitest run --config vitest.worker.config.ts --reporter=verbose tests/worker/pg-concurrency.test.ts",
     "build:api": "node scripts/build-api.mjs",
     "test:e2e:portal": "playwright test --config playwright.portal.config.ts",
-    "postinstall": "patch-package"
+    "postinstall": "patch-package --error-on-fail"
   },
   "dependencies": {
     "@astrojs/sitemap": "^3.7.4",

@@ -102,7 +102,9 @@ const CLAIM = `update jobs set locked_until = ?2, attempts = attempts + 1
   returning id, kind, payload, attempts, locked_until`;
 
 // When the next queued job becomes claimable: its run_at, or just after its lease if that is later.
-const NEXT_DUE = `select min(greatest(run_at, coalesce(locked_until + 1, run_at))) as at from jobs where status = 'queued'`;
+// `future`: the earliest such time after ?1 (now), remembered for a run that fails (QA14).
+const NEXT_DUE = `select min(due) as at, min(due) filter (where due > ?1) as future
+  from (select greatest(run_at, coalesce(locked_until + 1, run_at)) as due from jobs where status = 'queued') q`;
 
 const errName = (e: unknown) => (e instanceof Error ? e.name : 'Error');
 
@@ -204,7 +206,10 @@ export function startJobRunner(env: Env, o: { now?: () => number } = {}): { wake
   let running: Promise<void> | null = null;
   let again = false;
   let failures = 0;
-  /** The next due time the last successful re-arm saw (null: nothing queued). Re-armed after repeated failures. */
+  /**
+   * The earliest due time still in the future when the last re-arm ran (null: none). Armed after repeated failures, so a
+   * job that keeps failing the run (the earliest one, say) does not hide a later one (QA14).
+   */
   let knownNext: number | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let unlisten: (() => Promise<void>) | null = null;
@@ -229,8 +234,9 @@ export function startJobRunner(env: Env, o: { now?: () => number } = {}): { wake
 
   /** Arms the timer for the next due job, or clears it when nothing is queued. */
   const rearm = async (ranHere: boolean) => {
-    const at = (await env.DB.prepare(NEXT_DUE).first<{ at: number | null }>())?.at ?? null;
-    knownNext = at;
+    const row = await env.DB.prepare(NEXT_DUE).bind(now()).first<{ at: number | null; future: number | null }>();
+    const at = row?.at ?? null;
+    knownNext = row?.future ?? null;
     if (stopped) return;
     if (at === null) return clearTimer();
     // After our own run a job can only be due already if it fell due after the last claim: run for it at once (the claim

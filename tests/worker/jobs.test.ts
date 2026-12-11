@@ -510,6 +510,54 @@ describe('failures, backoff and the lease', () => {
     }
   });
 
+  it('a job that keeps failing the run while already due does not hide a later one: the next future due time is armed (QA14)', async () => {
+    let down = false;
+    let fake: { at: number; future: number } | null = null;
+    const spy = spyDb(env.DB, { fakeListen: true });
+    const flaky: Db = new Proxy(spy.db, {
+      get(t, k) {
+        if (k === 'tryLock') return (key: number, fn: () => Promise<unknown>) => (down ? (spy.locks++, Promise.reject(new Error('lock timeout'))) : t.tryLock(key, fn));
+        if (k === 'prepare') {
+          return (sql: string) => {
+            // The re-arm after a run that saw a job fall due after its last claim: due now, and a later one at +10 min.
+            if (fake && sql.includes('as future')) {
+              const answer = fake;
+              fake = null;
+              return { bind: () => ({ first: async () => answer }) };
+            }
+            return t.prepare(sql);
+          };
+        }
+        const v = Reflect.get(t, k);
+        return typeof v === 'function' ? v.bind(t) : v;
+      },
+    });
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const r = start({ ...env, DB: flaky });
+      await settle(() => spy.locks === 1);
+      await settle();
+      fake = { at: T0, future: T0 + 10 * MIN };
+      r.wake();
+      await settle(() => spy.locks === 2 && fake === null);
+      down = true;
+      // The due job is armed at once; that run fails, then the 60 s retry fails.
+      await vi.advanceTimersByTimeAsync(0);
+      await settle(() => spy.locks === 3);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await settle(() => spy.locks === 4);
+      await settle();
+      expect(timers()).toBe(1);
+      await vi.advanceTimersByTimeAsync(10 * MIN - 60_000 - 1);
+      expect(spy.locks).toBe(4);
+      await vi.advanceTimersByTimeAsync(1);
+      await settle(() => spy.locks === 5);
+      expect(spy.locks).toBe(5);
+    } finally {
+      err.mockRestore();
+    }
+  });
+
   it('a job with no registered handler fails like a throwing one (retried, error class only)', async () => {
     await env.DB.prepare("insert into jobs (kind, payload, run_at, created_at) values ('refund', '{}', ?, ?)").bind(T0, T0).run();
     expect(await runDueJobs(env, T0)).toEqual({ done: 0, failed: 0 });

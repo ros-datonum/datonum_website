@@ -444,10 +444,13 @@ test('all deploy scripts pass bash -n',()=>{
 });
 test('the postgres driver patch (Ruling QA9) is applied by npm ci, also in the API image build',async()=>{
   const pkg=JSON.parse(await read('package.json'));
-  assert.equal(pkg.scripts.postinstall,'patch-package');assert(pkg.devDependencies['patch-package']);
+  assert.equal(pkg.scripts.postinstall,'patch-package --error-on-fail');assert(pkg.devDependencies['patch-package']);
   const patch=await read('patches/postgres+3.4.11.patch');
   assert.match(patch,/node_modules\/postgres\/src\/connection\.js/);assert.match(patch,/if \(socket === null\)/);
-  assert.equal(pkg.dependencies.postgres.replace(/^\^/,''),'3.4.11','the patch file name pins the driver version');
+  assert.equal(pkg.dependencies.postgres,'3.4.11','exact pin: the patch is for this version only');
+  const lock=JSON.parse(await read('package-lock.json'));
+  assert.equal(lock.packages['node_modules/postgres'].version,'3.4.11');
+  assert.match(patch,/node_modules\/postgres\/src\/index\.js/);assert.match(patch,/dead = e \|\| closedError\(\)/);
   const build=dockerfileApi.split(/^FROM /m)[1];
   assert(build.indexOf('COPY patches ./patches')>=0&&build.indexOf('COPY patches ./patches')<build.indexOf('RUN npm ci'),'patches/ is in the image before npm ci');
   assert.doesNotMatch(build,/npm ci[^\n]*(--omit=dev|--production|--ignore-scripts)/);

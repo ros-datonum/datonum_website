@@ -537,6 +537,107 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
     }
   });
 
+  // The dead-transaction scope (Ruling QA13, patches/postgres+3.4.11.patch): once a transaction's connection closes, its
+  // scope rejects every later statement and its own commit/rollback, never touches that Connection again, and the pool
+  // gets the connection back.
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const backendOf = (t: Db) => t.prepare('select pg_backend_pid() as p').first<number>('p');
+  const kill = (pid: number | null) => admin.unsafe('select pg_terminate_backend($1)', [pid]);
+  const noCrash = async (run: () => Promise<void>) => {
+    const caught: unknown[] = [];
+    const onUncaught = (e: unknown) => caught.push(e);
+    process.on('uncaughtException', onUncaught);
+    process.on('unhandledRejection', onUncaught);
+    try {
+      await run();
+      await sleep(50);
+      expect(caught).toEqual([]);
+    } finally {
+      process.off('uncaughtException', onUncaught);
+      process.off('unhandledRejection', onUncaught);
+    }
+  };
+  /** A transaction whose backend is killed; 300 ms later its code runs a statement and swallows the error (recordEvent's pattern). */
+  const incident = (db: Db) => {
+    let fnDone!: () => void;
+    const done = new Promise<void>((r) => (fnDone = r));
+    const tx = db.tx(async (t) => {
+      await kill(await backendOf(t));
+      await sleep(300);
+      // A statement with parameters, as recordEvent sends: the driver's execute() then returns false.
+      await t.prepare('select ?::int as n').bind(1).run().catch(() => undefined);
+      fnDone();
+    }).then(() => 'committed', (e: { code?: string }) => e.code ?? 'error');
+    return { tx, done };
+  };
+
+  it('pool capacity stays whole after dead transactions: max 2, three incidents, then 2 concurrent 0.3 s queries take ~0.3 s', async () => {
+    await noCrash(async () => {
+      const db = openPg(urlFor(names[0]!), { max: 2 });
+      opened.push(db);
+      for (let i = 0; i < 3; i++) {
+        const { tx, done } = incident(db);
+        expect(await tx).toBe('CONNECTION_CLOSED');
+        await done;
+        await sleep(50);
+      }
+      const started = Date.now();
+      const both = Promise.all([0, 1].map(() => db.prepare('select pg_sleep(0.3)').run()));
+      const r = await Promise.race([both.then(() => 'ok'), sleep(3000).then(() => 'hung')]);
+      expect(r).toBe('ok');
+      expect(Date.now() - started).toBeLessThan(550);
+    });
+  });
+
+  it("a dead transaction's late statement and its commit never reach another request's transaction on the reconnected connection", async () => {
+    await noCrash(async () => {
+      await target.DB.exec('drop table if exists xt; create table xt (v text)');
+      const db = openPg(urlFor(names[0]!), { max: 1 });
+      opened.push(db);
+      let bStarted = false;
+      let aDone = false;
+      let aLate: unknown = 'not run';
+      const a = db.tx(async (t) => {
+        await kill(await backendOf(t));
+        for (let i = 0; i < 200 && !bStarted; i++) await sleep(10);
+        aLate = await t.prepare("insert into xt values ('a')").run().then(() => 'inserted', (e: { code?: string }) => e.code ?? 'error');
+        aDone = true;
+      }).then(() => 'committed', (e: { code?: string }) => e.code ?? 'error');
+      expect(await a).toBe('CONNECTION_CLOSED');
+      const b = db.tx(async (t) => {
+        await t.prepare("insert into xt values ('b')").run();
+        bStarted = true;
+        for (let i = 0; i < 200 && !aDone; i++) await sleep(10);
+        await sleep(100);
+        throw new Error('roll back b');
+      }).then(() => 'committed', (e: Error) => e.message);
+      expect(await b).toBe('roll back b');
+      expect(aLate).toBe('CONNECTION_CLOSED');
+      expect(await target.DB.prepare('select count(*) as n from xt').first('n')).toBe(0);
+      await target.DB.exec('drop table xt');
+    });
+  });
+
+  it("an unrelated pool query issued in the same tick as a dead transaction's next statement and commit succeeds", async () => {
+    await noCrash(async () => {
+      const db = openPg(urlFor(names[0]!), { max: 1 });
+      opened.push(db);
+      for (let round = 0; round < 3; round++) {
+        let unrelated!: Promise<unknown>;
+        const tx = db.tx(async (t) => {
+          await kill(await backendOf(t));
+          await sleep(300);
+          unrelated = db.prepare('select 1 as ok').first('ok');
+          void t.prepare('select ?::int as n').bind(2).run().catch(() => undefined);
+          // Returning now schedules the scope's commit in this same tick.
+        }).then(() => 'committed', (e: { code?: string }) => e.code ?? 'error');
+        expect(await tx).toBe('CONNECTION_CLOSED');
+        for (let i = 0; i < 100 && !unrelated; i++) await sleep(10);
+        expect(await unrelated).toBe(1);
+      }
+    });
+  });
+
   it('a swallowed error (recordEvent in the transaction) after the backend died, then another statement: rejects, no crash, no hang', async () => {
     const db = open(names[0]!);
     const caught: unknown[] = [];
