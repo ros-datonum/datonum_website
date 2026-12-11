@@ -62,7 +62,9 @@ test('the report shows the map, numbered hotspot cards and the fix card for size
   await expect(fix).toContainText('All 3 hotspots fixed in a copy');
   await expect(fix).toContainText('Tested on 10–20 of your past inputs');
   await expect(fix).toContainText('Cost before and after, on your invoice');
-  await expect(fix).toContainText('90-day payback guarantee');
+  // No estimate yet: the guarantee is not listed as covered; its condition is.
+  await expect(fix.locator('.fix-list')).not.toContainText('guarantee');
+  await expect(page.getByTestId('fix-guarantee-condition')).toHaveText('90-day payback guarantee if you spend $1,000+ a month on models');
   await expect(fix).toContainText('One-time, ex. VAT. Delivery in 10 working days.');
   await expect(page.getByText('[n]')).toHaveCount(0);
   await expect(page.getByText('Want numbers in dollars?')).toBeVisible();
@@ -86,11 +88,29 @@ test('the guarantee line is for S and M only; the price follows the currency', a
   await expect(fix).toContainText('Size S');
   await expect(page.getByTestId('fix-price')).toHaveText('€179');
   await expect(fix).toContainText('One-time, ex. VAT. Delivery in 5 working days.');
-  await expect(fix).toContainText('90-day payback guarantee');
+  await expect(page.getByTestId('fix-guarantee-condition')).toHaveText('90-day payback guarantee if you spend €300+ a month on models');
   await open(page, await seed(page, 'three-agents-l.json'));
   await expect(page.getByTestId('fix-card')).toContainText('Size L');
   await expect(page.getByTestId('fix-card')).toContainText('Delivery in 14–21 working days.');
   await expect(page.getByTestId('fix-card')).not.toContainText('90-day payback guarantee');
+  await expect(page.getByTestId('fix-guarantee-condition')).toHaveCount(0);
+});
+
+test('the guarantee is a covered item only when the estimate reaches the threshold', async ({ page }) => {
+  await signedIn(page);
+  await open(page, await seed(page, 'demo-1-before.json'));
+  const fix = page.getByTestId('fix-card');
+  // Below $1,000 a month (these hotspots cost about $37 at 6,000 runs): the condition, not a checkmark.
+  await page.getByLabel('Runs per month').fill('6000');
+  await page.getByRole('button', { name: 'Show dollars' }).click();
+  await expect(page.getByTestId('dollar-totals')).toBeVisible();
+  await expect(fix.locator('.fix-list')).not.toContainText('guarantee');
+  await expect(page.getByTestId('fix-guarantee-condition')).toHaveText('90-day payback guarantee if you spend $1,000+ a month on models');
+  // Above it (about $1,238 at 200,000 runs): a covered item, no condition line.
+  await page.getByLabel('Runs per month').fill('200000');
+  await page.getByRole('button', { name: 'Update estimate' }).click();
+  await expect(fix.locator('.fix-list')).toContainText('90-day payback guarantee');
+  await expect(page.getByTestId('fix-guarantee-condition')).toHaveCount(0);
 });
 
 test('numbers in dollars: runs and model are saved, the dollar view and payback sentence appear, and they survive a reload', async ({ page }) => {

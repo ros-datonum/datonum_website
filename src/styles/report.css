@@ -102,6 +102,7 @@
 .rpt .fix-list{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:8px;font-size:14px}
 .rpt .fix-list li{display:flex;gap:8px;align-items:flex-start}
 .rpt .fix-list svg{flex-shrink:0;margin-top:2px;color:var(--acx)}
+.rpt .fix-cond{margin:0;font-size:14px;line-height:1.45;color:var(--tx2)}
 .rpt .fix-order{min-height:48px}
 .rpt .fix-terms{margin:0;font-size:12.5px;color:var(--tx3)}
 .rpt .totals{box-shadow:var(--e3)}

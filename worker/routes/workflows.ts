@@ -227,7 +227,7 @@ workflows.post('/', requireUser(), async (c) => {
     }
   }
   const dup = duplicates(await accountRows(c.env.DB, user.id));
-  return json(c, { saved: saved.map((r) => toRow(r, dup)), replaced });
+  return json(c, { saved: saved.map((r) => ({ ...toRow(r, dup), key: r.key })), replaced });
 });
 
 /** GET /api/workflows: every workflow of the account, oldest first. */

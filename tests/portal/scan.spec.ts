@@ -51,6 +51,48 @@ test('the code opens the report, saves the scan and sends the full report email'
   expect(mail.text).toContain('$690');
 });
 
+const USE_CASES = ['Support inbox', 'Lead qualification', 'Sales outreach', 'Content generation', 'Research and summaries', 'Data extraction and enrichment', 'Internal assistant or chat', 'Document processing', 'Monitoring and alerts', 'Other'];
+
+test('home report: "What does this workflow do?" only after the code, same copy as the portal, saves to the workflow', async ({ page }) => {
+  const { email, ip } = unique();
+  await asVisitor(page, ip);
+  await upload(page, 'demo-1-before.json');
+  // An anonymous (unsaved) result has no control.
+  await expect(page.getByTestId('workflow-row')).toHaveCount(1);
+  await expect(page.getByLabel('What does this workflow do?')).toHaveCount(0);
+  await askForCode(page, email);
+  await expect(page.getByLabel('What does this workflow do?')).toHaveCount(0);
+  const code = await lastCode(page, email);
+  for (let i = 0; i < 6; i++) await digit(page, i + 1).fill(code[i]!);
+  await expect(page.getByTestId('hotspot-card')).toHaveCount(3);
+  const select = page.getByLabel('What does this workflow do?');
+  await expect(select).toBeVisible();
+  expect(await select.evaluate((el) => el.tagName)).toBe('SELECT');
+  await expect(page.getByText('Optional. It helps us compare your workflow with similar ones.')).toBeVisible();
+  expect(await select.locator('option').allTextContents()).toEqual(['Choose one', ...USE_CASES]);
+  await expect(select).toHaveValue('');
+  await select.selectOption({ label: 'Lead qualification' });
+  await expect(page.locator('[data-r-uc-status]')).toHaveText('Saved');
+  // Saved on the workflow: the portal report shows the same choice.
+  await page.goto('/account');
+  await page.getByRole('link', { name: 'Open report' }).first().click();
+  await expect(page.getByLabel('What does this workflow do?')).toHaveValue('lead_qualification');
+});
+
+test('home report: a failed use-case save says so and puts the old choice back', async ({ page }) => {
+  const { email, ip } = unique();
+  await asVisitor(page, ip);
+  await upload(page, 'demo-1-before.json');
+  await askForCode(page, email);
+  const code = await lastCode(page, email);
+  for (let i = 0; i < 6; i++) await digit(page, i + 1).fill(code[i]!);
+  await expect(page.getByLabel('What does this workflow do?')).toBeVisible();
+  await page.route(/\/api\/workflows\/[^/]+$/, (route) => (route.request().method() === 'PATCH' ? route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"server_error"}' }) : route.continue()));
+  await page.getByLabel('What does this workflow do?').selectOption('other');
+  await expect(page.locator('[data-r-uc-status]')).toHaveText('We couldn’t save that. Try again.');
+  await expect(page.getByLabel('What does this workflow do?')).toHaveValue('');
+});
+
 test('with a live session the scan block skips the email step', async ({ page }) => {
   const { email, ip } = unique();
   await asVisitor(page, ip);

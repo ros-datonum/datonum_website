@@ -209,7 +209,7 @@ describe('results', () => {
     expect(rows[2]).toMatchObject({ hotspots: 'No AI nodes', size: '—', price: '—', hot: false });
     expect(rows[3]).toMatchObject({ hotspots: 'No cost hotspots', size: 'S', price: '—', hot: false });
     expect(q.total).toBe(889);
-    expect(rows.map((r) => r.guarantee)).toEqual([true, true, false, false]);
+    expect(rows.map((r) => r.guarantee)).toEqual(['90-day guarantee from $1,000/mo', '90-day guarantee from $300/mo', null, null]);
   });
   test('rows and totals in EUR and GBP', () => {
     const { entries } = collect(parse('demo-1-before.json', 'demo-3-before.json'), new Set());
@@ -217,6 +217,7 @@ describe('results', () => {
       const q = quote(entries.map((e) => ({ name: e.name, result: e.result })), c);
       return { prices: rowViews(entries, q, c).map((r) => r.price), total: q.total };
     };
+    expect(rowViews(entries, quote(entries.map((e) => ({ name: e.name, result: e.result })), 'EUR'), 'EUR').map((r) => r.guarantee)).toEqual(['90-day guarantee from €1,000/mo', '90-day guarantee from €300/mo']);
     expect(at('EUR')).toEqual({ prices: ['€639', '€179'], total: 818 });
     expect(at('GBP')).toEqual({ prices: ['£529', '£149'], total: 678 });
   });

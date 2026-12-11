@@ -5,7 +5,7 @@ import { keyId, parseWorkflowFiles, sanitizeWorkflow, workflowKey, MAX_FILE_BYTE
 import { scanWorkflow, type N8nWorkflow, type Note, type ScanResult, type Size } from './scanner/scan';
 import type { ClassAFacts } from './scanner/features';
 import { leadSummary, type Currency, type Quote } from './scanner/summary';
-import { GUARANTEE, formatPrice, hasGuarantee } from './quoteView';
+import { GUARANTEE, formatPrice, guaranteeFromLabel, hasGuarantee } from './quoteView';
 import { DISCOUNTS_CONFIRMED } from '../config/pricing';
 import { patternFor } from '../data/patterns';
 import type { IconName } from './icons';
@@ -200,8 +200,8 @@ export function kindOf(r: ScanResult): Kind {
   return 'no-hotspots';
 }
 
-/** `guarantee`: a priced S or M row, which the 90-day payback guarantee covers. */
-export interface RowView { name: string; nodes: string; hotspots: string; hot: boolean; size: string; price: string; guarantee: boolean }
+/** `guarantee`: for a priced S or M row, the short guarantee label with its spend condition ("90-day guarantee from $1,000/mo"); else null. */
+export interface RowView { name: string; nodes: string; hotspots: string; hot: boolean; size: string; price: string; guarantee: string | null }
 export function rowViews(entries: Entry[], q: Quote, currency: Currency): RowView[] {
   return entries.map((e, i) => {
     const line = q.lines[i];
@@ -210,13 +210,11 @@ export function rowViews(entries: Entry[], q: Quote, currency: Currency): RowVie
       : kind === 'no-ai' ? 'No AI nodes' : kind === 'sub-workflow' ? 'AI may run in a sub-workflow' : 'No cost hotspots';
     const size = e.result.size === 'custom' ? 'Custom' : e.result.size ?? '—';
     const price = line.price !== null ? formatPrice(line.price, currency) : line.size === 'custom' && line.hotspots > 0 ? 'Custom' : '—';
-    const guarantee = line.price !== null && hasGuarantee(line.size);
+    const guarantee = line.price !== null ? guaranteeFromLabel(line.size, currency) : null;
     return { name: e.name, nodes: `${e.wf.nodes.length} ${plural(e.wf.nodes.length, 'node', 'nodes')}`, hotspots, hot: kind === 'hotspots', size, price, guarantee };
   });
 }
 
-/** Marks a guaranteed row next to its price. */
-export const ROW_GUARANTEE = '90-day guarantee';
 /**
  * The footnote under the total when at least one priced row is S or M (null otherwise): which rows
  * the guarantee covers and its spend condition.

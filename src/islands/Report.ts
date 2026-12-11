@@ -2,7 +2,7 @@
 // Loads GET /api/workflows/:id (the sanitized workflow and the stored scan), draws the map, the hotspot cards and the fix card, and
 // with runs per month saved it estimates dollars in the browser (estimateCosts) and shows the dollar view. Pure view logic is in
 // src/lib/portalView.ts; markup shared with the scan block is in src/lib/reportHtml.ts. Every name from the file goes through esc().
-import { ApiError, getWorkflow, requireSession, rescanWorkflow, saveEstimateInputs, saveUseCase, sendEvent, type UseCase, type WorkflowDetail } from '../lib/api';
+import { ApiError, getWorkflow, requireSession, rescanWorkflow, saveEstimateInputs, saveUseCase, sendEvent, type WorkflowDetail } from '../lib/api';
 import { currentCurrency, initCurrency, onCurrencyChange } from '../lib/currencyChoice';
 import { iconSvg } from '../lib/icons';
 import { esc, hotspotCardsMarkup, mapMarkup, nodeListMarkup } from '../lib/reportHtml';
@@ -12,8 +12,8 @@ import { PRICES, priceOf } from '../lib/scanner/prices';
 import type { N8nWorkflow, ScanResult } from '../lib/scanner/scan';
 import { DELIVERY_DAYS } from '../config/pricing';
 import { FEATURES } from '../config/features';
-import { formatPrice, hasGuarantee } from '../lib/quoteView';
-import { USE_CASE_COPY, USE_CASE_OPTIONS } from '../lib/useCase';
+import { formatPrice, guaranteeCovered, guaranteeIfLine } from '../lib/quoteView';
+import { applyUseCaseChoice, useCaseMarkup } from '../lib/useCase';
 import { ESTIMATE_CAVEAT, REPORT, dollarRows, longDate, parseRuns, paybackSentence, usd, withAgentModel } from '../lib/portalView';
 
 const LOAD_FAILED = 'We couldn’t load this report. Try again in a minute.';
@@ -97,6 +97,16 @@ class ReportView extends HTMLElement {
     return { text: own !== null ? formatPrice(own, cur) : formatPrice(d.price.USD as number, 'USD'), usd: d.price.USD };
   }
 
+  /** The estimate's "before" monthly figure in USD (a lower bound of model spend); null without a dollar estimate. */
+  private monthlySpendUsd(): number | null {
+    const d = this.detail!;
+    const e = this.entry();
+    if (d.runsPerMonth === null || e.result.hotspots.length === 0) return null;
+    const est = estimateCosts(e.wf, withAgentModel(e.result, d.agentModel), { runsPerMonth: d.runsPerMonth });
+    const dr = dollarRows(e, est);
+    return dr.priced > 0 ? dr.totalNow : null;
+  }
+
   /* ---------- rendering ---------- */
 
   private render(): void {
@@ -148,19 +158,9 @@ class ReportView extends HTMLElement {
     this.drawMap(e, hot);
   }
 
-  /** One optional choice, saved on change. A native select: keyboard and screen readers work as they are. */
+  /** One optional choice, saved on change (shared markup in src/lib/useCase.ts). */
   private useCaseCard(): string {
-    const d = this.detail!;
-    const st = this.ucStatus;
-    return `<section class="card usecase">
-      <div class="field"><label for="uc-select">${esc(USE_CASE_COPY.label)}</label>
-        <p class="uc-hint" id="uc-hint">${esc(USE_CASE_COPY.hint)}</p>
-        <select class="inp" id="uc-select" data-r-usecase data-focus-key="usecase" aria-describedby="uc-hint uc-status">
-          <option value=""${d.useCase ? '' : ' selected'}>${esc(USE_CASE_COPY.placeholder)}</option>
-          ${USE_CASE_OPTIONS.map((o) => `<option value="${o.value}"${d.useCase === o.value ? ' selected' : ''}>${esc(o.label)}</option>`).join('')}
-        </select></div>
-      <p class="uc-status${st?.error ? ' err' : ''}" id="uc-status" data-r-uc-status aria-live="${st?.error ? 'assertive' : 'polite'}">${st ? esc(st.text) : ''}</p>
-    </section>`;
+    return useCaseMarkup(this.detail!.useCase, this.ucStatus);
   }
 
   private drawMap(e: Entry, hot: Set<string>): void {
@@ -180,11 +180,15 @@ class ReportView extends HTMLElement {
         <p class="fix-p">16+ AI nodes in one workflow. We price it from your scan.</p>
         <a href="/custom" class="btn btnq">Send request ${iconSvg('arrow', 18)}</a></section>`;
     }
-    const items = [...REPORT.includes(n), ...(hasGuarantee(size) ? [REPORT.guarantee] : [])];
+    // The guarantee is a covered item only when the estimate shows spend at or above the size's threshold; otherwise the condition.
+    const covered = guaranteeCovered(size, this.monthlySpendUsd());
+    const items = [...REPORT.includes(n), ...(covered ? [REPORT.guarantee] : [])];
+    const condition = covered ? null : guaranteeIfLine(size, currentCurrency());
     return `<section class="card fix" data-testid="fix-card" aria-labelledby="fix-h">
       <p class="fix-h" id="fix-h">${esc(REPORT.fixTitle)}</p>
       <div class="fix-row"><span class="fix-size">Size <b>${esc(size)}</b> · ${esc(size === 'S' ? '0–2 AI nodes' : size === 'M' ? '3–6 AI nodes' : '7–15 AI nodes')}</span><span class="mono fix-price" data-testid="fix-price">${esc(p.text)}</span></div>
       <ul class="fix-list">${items.map((t) => `<li>${iconSvg('check', 16, 1.8)}${esc(t)}</li>`).join('')}</ul>
+      ${condition ? `<p class="fix-cond" data-testid="fix-guarantee-condition">${esc(condition)}</p>` : ''}
       ${FEATURES.orders ? `<a href="/account/orders" class="btn bp fix-order">Order fix · ${esc(p.text)}</a>` : ''}
       <p class="fix-terms">${esc(REPORT.terms(DELIVERY_DAYS[size]))}</p></section>`;
   }
@@ -281,22 +285,9 @@ class ReportView extends HTMLElement {
   private async saveUseCase(select: HTMLSelectElement): Promise<void> {
     const d = this.detail;
     if (!d) return;
-    const value = (select.value || null) as UseCase | null;
-    const status = this.$<HTMLElement>('[data-r-uc-status]');
-    const show = (text: string, error: boolean) => {
-      this.ucStatus = { text, error };
-      if (!status) return;
-      status.textContent = text;
-      status.classList.toggle('err', error);
-      status.setAttribute('aria-live', error ? 'assertive' : 'polite');
-    };
-    try {
-      d.useCase = await saveUseCase(d.id, value);
-      show(USE_CASE_COPY.saved, false);
-    } catch {
-      show(USE_CASE_COPY.failed, true);
-      select.value = d.useCase ?? '';
-    }
+    const r = await applyUseCaseChoice(select, d.useCase, (v) => saveUseCase(d.id, v));
+    d.useCase = r.useCase;
+    this.ucStatus = r.status;
   }
 
   private async saveNumbers(): Promise<void> {

@@ -11,15 +11,16 @@ import { MAX_FILE_BYTES, parseWorkflowFiles, type ParsedFile } from '../lib/scan
 import { leadSummary, quote, type Currency } from '../lib/scanner/summary';
 import { submitScanLead } from '../lib/hubspot';
 import { attachFacts } from '../lib/factsClient';
-import { ApiError, type ApiErrorCode, me, requestCode, saveWorkflows, sendAnonymousScan, verifyCode, type SessionUser } from '../lib/api';
+import { ApiError, type ApiErrorCode, me, requestCode, saveUseCase, saveWorkflows, sendAnonymousScan, verifyCode, type SessionUser } from '../lib/api';
 import { clearCode, codeValue, wireCodeInput } from '../lib/codeInput';
 import { COPY as AUTH_COPY, noticeCopy, type Notice } from '../lib/authView';
 import { formatPrice } from '../lib/quoteView';
+import { applyUseCaseChoice, useCaseMarkup, type UseCaseStatus } from '../lib/useCase';
 import { currentCurrency, initCurrency, onCurrencyChange } from '../lib/currencyChoice';
 import { iconSvg } from '../lib/icons';
 import { esc, hotspotCardsMarkup, mapMarkup, nodeListMarkup } from '../lib/reportHtml';
 import {
-  ACCURACY_NOTE, CALM_CHECK, ROW_GUARANTEE, checkLine, checkNotes, collect, countLine, coverLine, discountNote, errorCopy, fileLine, guaranteeNote,
+  ACCURACY_NOTE, CALM_CHECK, checkLine, checkNotes, collect, countLine, coverLine, discountNote, errorCopy, fileLine, guaranteeNote,
   hotspotLabel, initialState, kindOf, layoutMap, nextState, reportNote, rowViews, showsCustom, totalLabel, workflowsScanned,
   OPEN_REPORT, PENDING_KEY, SAVED_COPY, SAVE_TOO_LARGE, SAVE_TOO_MANY, SCAN_RETURN, codeStepLine, packPending, saveItems, unpackPending,
   applyCollected, type BlockEvent, type BlockState, type Entry, type FileStatus, type Replacement,
@@ -56,6 +57,8 @@ class ScanBlock extends HTMLElement {
   private user: SessionUser | null | undefined;
   /** Keys of the rows already saved to the account. */
   private savedKeys = new Set<string>();
+  /** The use-case control of each saved row, by row key: the workflow id, the saved choice and the last status line. */
+  private saved = new Map<string, { id: string; useCase: UseCase | null; status: UseCaseStatus }>();
   private saving = false;
   private saveFailed = false;
   /** What the failed save said, for the message under the report button. */
@@ -120,6 +123,10 @@ class ScanBlock extends HTMLElement {
 
     this.addEventListener('click', (e) => this.onClick(e));
     this.addEventListener('submit', (e) => this.onSubmit(e));
+    this.addEventListener('change', (e) => {
+      const t = e.target as HTMLSelectElement;
+      if (t.matches?.('[data-r-usecase]')) void this.saveUseCaseChoice(t);
+    });
     window.addEventListener('resize', () => {
       clearTimeout(this.resizeTimer);
       this.resizeTimer = window.setTimeout(() => this.renderMap(), 150);
@@ -283,6 +290,8 @@ class ScanBlock extends HTMLElement {
     rowViews(this.entries, q, cur).forEach((r, i) => {
       const el = this.querySelector<HTMLElement>(`[data-row="${i}"] [data-row-price]`);
       if (el) el.textContent = r.price;
+      const g = this.querySelector<HTMLElement>(`[data-row="${i}"] [data-row-g]`);
+      if (g && r.guarantee) g.textContent = r.guarantee;
     });
     this.querySelector<HTMLElement>('[data-totals]')!.innerHTML = this.totalsHtml(q, cur);
   }
@@ -442,14 +451,15 @@ class ScanBlock extends HTMLElement {
             <span class="r-name">${iconSvg('file', 18)}<span class="mono r-file">${esc(r.name)}</span><span class="r-nodes">${esc(r.nodes)}</span></span>
             <span class="r-hot${r.hot ? ' wn' : ''}">${esc(r.hotspots)}</span>
             <span class="r-size">Size <b>${esc(r.size)}</b></span>
-            <span class="r-price"><span class="mono" data-row-price>${esc(r.price)}</span>${r.guarantee ? `<span class="r-g" data-testid="row-guarantee">${esc(ROW_GUARANTEE)}</span>` : ''}</span>
+            <span class="r-price"><span class="mono" data-row-price>${esc(r.price)}</span>${r.guarantee ? `<span class="r-g" data-testid="row-guarantee" data-row-g>${esc(r.guarantee)}</span>` : ''}</span>
           </button>`).join('')}
         </div>
         <div class="res-foot"><div data-totals>${this.totalsHtml(q, cur)}</div><div class="res-mail">${this.mailHtml()}</div></div>
         <p class="acc">${esc(ACCURACY_NOTE)}</p>
       </div>
       <div class="map-card" data-map-card></div>
-      <div class="cards" data-cards></div>`;
+      <div class="cards" data-cards></div>
+      <div class="uc-slot" data-uc></div>`;
   }
 
   /** The map card and, after the email, the hotspot cards for the selected workflow. */
@@ -473,6 +483,25 @@ class ScanBlock extends HTMLElement {
       </div>`;
     this.renderMap();
     this.renderCards();
+    this.renderUseCase();
+  }
+
+  /** "What does this workflow do?" for the selected row, once it is saved to the account (never for an unsaved result). */
+  private renderUseCase(): void {
+    const slot = this.querySelector<HTMLElement>('[data-uc]');
+    const e = this.entries[this.sel];
+    if (!slot || !e) return;
+    const s = this.saved.get(e.key);
+    slot.innerHTML = s ? useCaseMarkup(s.useCase, s.status, `uc-${this.sel}`, s.id) : '';
+  }
+
+  private async saveUseCaseChoice(select: HTMLSelectElement): Promise<void> {
+    const e = this.entries[this.sel];
+    const s = e && this.saved.get(e.key);
+    if (!s) return;
+    const r = await applyUseCaseChoice(select, s.useCase, (v) => saveUseCase(s.id, v));
+    s.useCase = r.useCase;
+    s.status = r.status;
   }
 
   private renderMap(): void {
@@ -548,6 +577,7 @@ class ScanBlock extends HTMLElement {
     this.lastFiles = [];
     this.unlockedUpTo = 0;
     this.savedKeys.clear();
+    this.saved.clear();
     this.mail = 'email';
     this.codeNotice = '';
     this.saveFailed = false;
@@ -676,7 +706,8 @@ class ScanBlock extends HTMLElement {
         }
         try {
           await this.factsReady;
-          await saveWorkflows(saveItems(todo), this.currency(), 'scan');
+          const { saved } = await saveWorkflows(saveItems(todo), this.currency(), 'scan');
+          for (const r of saved) if (r.key && r.id) this.saved.set(r.key, { id: r.id, useCase: this.saved.get(r.key)?.useCase ?? null, status: null });
         } catch (err) {
           this.saveFailed = true;
           this.saveError = err instanceof ApiError ? err.code : '';
@@ -691,6 +722,7 @@ class ScanBlock extends HTMLElement {
       this.saving = false;
     }
     if (this.state.phase !== 'result') return;
+    this.renderUseCase();
     const hasMail = this.entries.some((e) => e.result.hotspots.length > 0);
     if (!hasMail) return;
     this.renderResult();
