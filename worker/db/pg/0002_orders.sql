@@ -222,7 +222,8 @@ create table n8n_connections (
 -- n8n sync (P18): the n8n workflow id, when n8n last changed it, and runs per month from executions (never written to
 -- runs_per_month, which stays the client's own figure).
 alter table workflows add column n8n_id text, add column n8n_changed_at bigint, add column n8n_runs_per_month integer;
-create index workflows_n8n_idx on workflows (user_id, n8n_id);
+-- One row per n8n workflow per account (QA3); rows without an n8n id (uploads) are not constrained.
+create unique index workflows_n8n_idx on workflows (user_id, n8n_id) where n8n_id is not null;
 
 -- Data catalogue section F (class B): delivery outcomes. The order link goes to null when the order goes (and on
 -- account deletion or objection); the facts stay.

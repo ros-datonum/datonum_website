@@ -197,6 +197,19 @@ describe('0002 constraints', () => {
     expect(await count(db, 'n8n_connections')).toBe(0);
   });
 
+  it('one workflow row per n8n workflow per account; rows without an n8n id do not conflict (QA3)', async () => {
+    await insertUser(db, 'u10');
+    await insertUser(db, 'u11');
+    const wf = (id: string, user: string, key: string, n8nId: string | null) =>
+      db.prepare('insert into workflows (id, user_id, key, name, created_at, n8n_id) values (?, ?, ?, ?, 1, ?)').bind(id, user, key, 'n', n8nId).run();
+    await wf('w10a', 'u10', 'k1', 'n8n-1');
+    expect(isUniqueViolation(await fails(wf('w10b', 'u10', 'k2', 'n8n-1')))).toBe(true);
+    await wf('w11a', 'u11', 'k1', 'n8n-1');
+    await wf('w10c', 'u10', 'k3', null);
+    await wf('w10d', 'u10', 'k4', null);
+    expect(await count(db, "workflows where user_id = 'u10'")).toBe(3);
+  });
+
   it('order children cascade with the order; a deleted workflow leaves its order line', async () => {
     await insertUser(db, 'u9');
     await db.prepare("insert into workflows (id, user_id, key, name, created_at) values ('w9', 'u9', 'k9', 'n', 1)").run();

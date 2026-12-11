@@ -26,6 +26,8 @@ const BASE = process.env.TEST_DATABASE_URL;
 if (!BASE) console.warn('pg-concurrency: TEST_DATABASE_URL is not set, so the real-Postgres tests are skipped (see npm run test:pg).');
 
 const ROUNDS = 5;
+/** pg_locks rows of the current database only (advisory keys are per database; the server may run other tests). */
+const HERE = 'database = (select oid from pg_database where datname = current_database())';
 
 describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPED, set TEST_DATABASE_URL to a Postgres server to run them', () => {
   const suffix = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -106,7 +108,7 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
       const db2 = open(names[0]!);
       const r = await target.DB.tryLock(JOBS_LOCK, async () => {
         const inner = await db2.tryLock(JOBS_LOCK, async () => 'second');
-        const held = await target.DB.prepare("select count(*) as n from pg_locks where locktype = 'advisory' and granted").first<number>('n');
+        const held = await target.DB.prepare(`select count(*) as n from pg_locks where locktype = 'advisory' and granted and ${HERE}`).first<number>('n');
         return { inner, held };
       });
       expect(r).toEqual({ ran: true, value: { inner: { ran: false }, held: 1 } });
@@ -115,9 +117,49 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
       const [row] = await holder.unsafe('select pg_try_advisory_lock($1::bigint) as ok', [JOBS_LOCK]);
       expect(row!.ok).toBe(true);
       await holder.unsafe('select pg_advisory_unlock($1::bigint)', [JOBS_LOCK]);
-      expect(await target.DB.prepare("select count(*) as n from pg_locks where locktype = 'advisory'").first('n')).toBe(0);
+      expect(await target.DB.prepare(`select count(*) as n from pg_locks where locktype = 'advisory' and ${HERE}`).first('n')).toBe(0);
     } finally {
       await holder.end();
+    }
+  });
+
+  it('tryLock: the same key is refused to a second in-process caller on the same Db (one lock session per Db)', async () => {
+    let release!: () => void;
+    const first = target.DB.tryLock(JOBS_LOCK, () => new Promise<string>((r) => (release = () => r('first'))));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(await target.DB.tryLock(JOBS_LOCK, async () => 'second')).toEqual({ ran: false });
+    expect(await target.DB.tryLock(JOBS_LOCK + 1, async () => 'other key')).toEqual({ ran: true, value: 'other key' });
+    release();
+    expect(await first).toEqual({ ran: true, value: 'first' });
+    expect(await target.DB.prepare(`select count(*) as n from pg_locks where locktype = 'advisory' and ${HERE}`).first('n')).toBe(0);
+  });
+
+  it('tryLock: the lock-holder backend dying during fn does not crash the process; the pool still answers and a later tryLock works', async () => {
+    const uncaught: unknown[] = [];
+    const onUncaught = (e: unknown) => uncaught.push(e);
+    process.on('uncaughtException', onUncaught);
+    process.on('unhandledRejection', onUncaught);
+    try {
+      const settled = await target.DB.tryLock(JOBS_LOCK, async () => {
+        const [holder] = await admin.unsafe(
+          "select l.pid from pg_locks l join pg_database d on d.oid = l.database where l.locktype = 'advisory' and l.granted and d.datname = $1",
+          [names[0]!],
+        );
+        expect(holder).toBeDefined();
+        await admin.unsafe('select pg_terminate_backend($1)', [holder!.pid]);
+        await new Promise((r) => setTimeout(r, 300));
+        return target.DB.prepare('select 1 as one').first('one');
+      }).then((v) => ({ ok: v }), (e: unknown) => ({ err: e }));
+      expect(settled).toEqual({ ok: { ran: true, value: 1 } });
+      await new Promise((r) => setTimeout(r, 300));
+      expect(uncaught).toEqual([]);
+      expect(await target.DB.prepare('select 2 as two').first('two')).toBe(2);
+      const again = await target.DB.tryLock(JOBS_LOCK, () => target.DB.prepare(`select count(*) as n from pg_locks where locktype = 'advisory' and granted and ${HERE}`).first<number>('n'));
+      expect(again).toEqual({ ran: true, value: 1 });
+      expect(await target.DB.prepare(`select count(*) as n from pg_locks where locktype = 'advisory' and ${HERE}`).first('n')).toBe(0);
+    } finally {
+      process.off('uncaughtException', onUncaught);
+      process.off('unhandledRejection', onUncaught);
     }
   });
 
