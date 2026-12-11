@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Env } from './env';
 import { app, jobs } from './index';
+import { closeAll } from './lib/bus';
 import { runBackup, type DumpFn } from './platform/backup';
 import { openFiles } from './platform/files';
 import { MIGRATIONS_DIR, migrate } from './platform/migrate';
@@ -133,6 +134,8 @@ export async function startServer(opts: ServerOptions): Promise<ServerHandle> {
     (closing ??= (async () => {
       process.off('SIGTERM', onSignal);
       process.off('SIGINT', onSignal);
+      // Open SSE streams first: they never end by themselves, so server.close() would wait for the 10 s force below.
+      closeAll();
       for (const c of Object.values(crons)) c.stop();
       await new Promise<void>((resolve) => {
         const force = setTimeout(() => (server as { closeAllConnections?: () => void }).closeAllConnections?.(), 10_000);

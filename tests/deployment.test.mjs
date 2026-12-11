@@ -189,6 +189,22 @@ test('nginx: /api/geo stays first; /api/ proxies through a variable upstream wit
   assert.match(fb,/default_type application\/json;/);assert.match(fb,/add_header Cache-Control "no-store" always;/);
   assert.match(fb,/return 503 '\{"error":"unavailable"\}';/);
 });
+test('nginx: /api/stream (SSE) sits before /api/, unbuffered, held up to 1 h, with the same upstream and headers',()=>{
+  const at=nginx.indexOf('location = /api/stream {'),api=nginx.indexOf('location /api/');
+  assert(at>-1,'stream location present');assert(at<api,'stream before /api/');
+  const block=nginx.slice(at,nginx.indexOf('\n    }',at));
+  assert.match(block,/set \$api_upstream http:\/\/datonum-api:8787;/);
+  assert.match(block,/proxy_pass \$api_upstream;/);
+  assert.match(block,/proxy_http_version 1\.1;/);
+  assert.match(block,/proxy_set_header Connection '';/);
+  assert.match(block,/proxy_buffering off;/);
+  assert.match(block,/proxy_cache off;/);
+  assert.match(block,/proxy_read_timeout 1h;/);
+  assert.match(block,/resolver_timeout 2s;/);
+  for(const h of [/proxy_set_header Host \$host;/,/proxy_set_header X-Forwarded-Proto https;/,/proxy_set_header CF-Connecting-IP \$http_cf_connecting_ip;/,/proxy_set_header CF-IPCountry \$http_cf_ipcountry;/,/proxy_set_header CF-IPCity \$http_cf_ipcity;/])assert.match(block,h);
+  assert.match(block,/error_page 502 503 504 = @api_unavailable;/);
+  assert.doesNotMatch(nginx,/^\s*gzip on;/m,'gzip would buffer text/event-stream');
+});
 test('nginx: the trailing-slash and .html 301 never applies under /api/ (a 301 turns a POST into a GET)',()=>{
   const rule=nginx.split('\n').find(l=>/if \(\$request_uri ~ \^\(\?!\/api\/\)/.test(l));
   assert(rule,'the slash/.html rule excludes /api/');

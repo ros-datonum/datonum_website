@@ -1,4 +1,4 @@
-import type { SessionUser } from './lib/session';
+import type { SessionInfo, SessionUser } from './lib/session';
 import type { Files } from './platform/files';
 import type { Db } from './platform/pg';
 
@@ -22,4 +22,5 @@ export type Env = {
   MICROSOFT_CLIENT_SECRET: string;
 };
 
-export type AppEnv = { Bindings: Env; Variables: { user: SessionUser | null } };
+/** `user` and `session` are set by loadUser() on every /api request (null when signed out). */
+export type AppEnv = { Bindings: Env; Variables: { user: SessionUser | null; session: SessionInfo | null } };

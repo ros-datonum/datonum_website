@@ -62,7 +62,7 @@ async function post(formKind: 'scanForm' | 'customForm', fields: Record<string, 
   const form = cfg[formKind];
   if (!cfg.portal || !form) return 'error';
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
+  const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS); // timer-ok: request timeout, one shot, aborts the form post
   // hubspotUtk() returns nothing unless the visitor accepted marketing cookies.
   const hutk = typeof document !== 'undefined' ? hubspotUtk(document.cookie) : undefined;
   try {

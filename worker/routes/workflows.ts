@@ -6,6 +6,7 @@ import { priceOf } from '../../src/lib/scanner/prices';
 import type { ClassAFacts } from '../../src/lib/scanner/features';
 import { scanWorkflow, type ScanResult } from '../../src/lib/scanner/scan';
 import { formatPrice } from '../../src/lib/quoteView';
+import { publish } from '../lib/bus';
 import { fullReportEmail, fullReportsEmail } from '../lib/emails';
 import { factStatement, isObjected, readBrowserFacts, recordEvent, savedFacts } from '../lib/facts';
 import { fail, json } from '../lib/http';
@@ -226,7 +227,10 @@ workflows.post('/', requireUser(), async (c) => {
       }
     }
   }
-  const dup = duplicates(await accountRows(c.env.DB, user.id));
+  const all = await accountRows(c.env.DB, user.id);
+  // Live update (Task 3): the account's other open pages refetch the list. `count` is the account's workflows now.
+  if (saved.length) publish(user.id, { type: 'workflows', change: 'saved', count: all.length });
+  const dup = duplicates(all);
   return json(c, { saved: saved.map((r) => ({ ...toRow(r, dup), key: r.key })), replaced });
 });
 
@@ -301,6 +305,8 @@ workflows.delete('/:id', requireUser(), async (c) => {
   if (!row) return fail(c, 404, 'not_found');
   if (row.r2Key) await c.env.FILES.delete(row.r2Key);
   await c.env.DB.prepare('delete from workflows where id = ? and user_id = ?').bind(row.id, user.id).run();
+  const left = await c.env.DB.prepare('select count(*)::int as n from workflows where user_id = ?').bind(user.id).first<{ n: number }>();
+  publish(user.id, { type: 'workflows', change: 'deleted', count: left?.n ?? 0 });
   return c.body(null, 204);
 });
 
@@ -338,6 +344,7 @@ workflows.post('/:id/rescan', requireUser(), async (c) => {
     await recordEvent(c.env, { kind: 'scan_done', userId: user.id, workflowId: row.id, props: { origin: 'rescan', size: result.size ?? 'none', hotspots: result.hotspots.length, aiNodes: result.sizePoints, replaced: true } });
   }
   const rows = await accountRows(c.env.DB, user.id);
+  publish(user.id, { type: 'workflows', change: 'rescanned', count: rows.length });
   const mine = rows.find((r) => r.id === row.id)!;
   return json(c, toRow(mine, duplicates(rows)));
 });

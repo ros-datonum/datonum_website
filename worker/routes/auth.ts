@@ -72,6 +72,7 @@ auth.post('/verify', async (c) => {
 });
 
 auth.post('/sign-out', async (c) => {
+  // destroySession also ends this session's open streams (endSessions(userId, hash)); the account's other sessions stay.
   await destroySession(c.env, c.req.raw);
   c.header('Set-Cookie', clearCookie());
   return c.body(null, 204);

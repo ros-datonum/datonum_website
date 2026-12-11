@@ -7,6 +7,7 @@ import {
 } from '../lib/api';
 import { clearCode, codeValue, wireCodeInput } from '../lib/codeInput';
 import { iconSvg } from '../lib/icons';
+import { expectSignOut } from '../lib/live';
 import { FEATURES } from '../config/features';
 import { COPY, PROVIDERS, codeSent, emailChangeError, linkError, providerLine, sessionLine, type EmailChangeError } from '../lib/profileView';
 
@@ -367,10 +368,13 @@ class ProfileView extends HTMLElement {
     if (this.busy.has('signout')) return;
     this.busy.add('signout');
     this.draw();
+    // The stream's signed_out must not send this page to /sign-in: it goes home itself.
+    const failed = expectSignOut();
     try {
       await signOutEverywhere();
       location.assign('/');
     } catch {
+      failed();
       this.busy.delete('signout');
       this.status(COPY.signOutFailed, true);
       this.draw('signout-all');
@@ -403,10 +407,12 @@ class ProfileView extends HTMLElement {
     const d = this.dialog!;
     const btn = d.querySelector<HTMLButtonElement>('[data-dlg-confirm]')!;
     btn.disabled = true;
+    const failed = expectSignOut();
     try {
       await deleteAccount();
       location.assign('/');
     } catch {
+      failed();
       btn.disabled = false;
       d.querySelector<HTMLElement>('[data-dlg-err]')!.hidden = false;
     }

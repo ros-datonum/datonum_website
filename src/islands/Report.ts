@@ -4,6 +4,7 @@
 // src/lib/portalView.ts; markup shared with the scan block is in src/lib/reportHtml.ts. Every name from the file goes through esc().
 import { ApiError, getWorkflow, requireSession, rescanWorkflow, saveEstimateInputs, sendEvent, type WorkflowDetail } from '../lib/api';
 import { currentCurrency, initCurrency, onCurrencyChange } from '../lib/currencyChoice';
+import { onLive } from '../lib/live';
 import { iconSvg } from '../lib/icons';
 import { esc, hotspotCardsMarkup, mapMarkup, nodeListMarkup } from '../lib/reportHtml';
 import { hotspotCards, hotspotLabel, layoutMap, type Entry } from '../lib/scanView';
@@ -56,6 +57,13 @@ class ReportView extends HTMLElement {
     void initCurrency();
     onCurrencyChange(() => this.render());
     void requireSession().then(() => this.load());
+    // Live updates (src/lib/live.ts, through the portal shell): reload after a reconnect or a change to the account's
+    // workflows, unless this page's own action is running (it reloads itself) or the reader is typing numbers.
+    onLive((sig) => {
+      if (sig.type !== 'reconnect' && sig.type !== 'workflows') return;
+      const typing = (document.activeElement as HTMLElement | null)?.dataset.rField !== undefined;
+      if (!this.busy && !typing && this.state !== 'loading') void this.load();
+    });
   }
 
   private async load(): Promise<void> {

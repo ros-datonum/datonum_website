@@ -27,7 +27,7 @@ import {
 } from '../lib/scanView';
 
 const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms)); // timer-ok: scan animation pacing, fetches nothing
 const PAGE = () => ({ uri: location.origin + location.pathname, name: 'Home' });
 const EMAIL_INVALID = 'Enter your work email, for example you@company.com.';
 // HubSpot refused the address: the visitor can fix it. Anything else (no config, network,
@@ -122,7 +122,7 @@ class ScanBlock extends HTMLElement {
     this.addEventListener('submit', (e) => this.onSubmit(e));
     window.addEventListener('resize', () => {
       clearTimeout(this.resizeTimer);
-      this.resizeTimer = window.setTimeout(() => this.renderMap(), 150);
+      this.resizeTimer = window.setTimeout(() => this.renderMap(), 150); // timer-ok: resize debounce, redraws the map
     });
 
     if (window.matchMedia('(pointer: coarse)').matches) this.querySelector<HTMLElement>('[data-touch]')!.hidden = false;
@@ -706,7 +706,7 @@ class ScanBlock extends HTMLElement {
   /** One session lookup per page, shared by every caller (the first file pick starts it; later calls wait for it). */
   private loadUser(): Promise<void> {
     this.userLookup ??= (async () => {
-      const timeout = new Promise<null>((r) => setTimeout(() => r(null), SESSION_WAIT_MS));
+      const timeout = new Promise<null>((r) => setTimeout(() => r(null), SESSION_WAIT_MS)); // timer-ok: one-shot cap on the session lookup
       this.user = await Promise.race([me().catch(() => null), timeout]);
       if (this.user && this.state.phase === 'scanning') this.setText('[data-scan-note]', SAVED_COPY);
     })();

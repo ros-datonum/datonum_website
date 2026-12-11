@@ -1,9 +1,13 @@
 import type { MiddlewareHandler } from 'hono';
 import type { Env } from '../env';
 import { clientHints } from '../platform/request';
+import { endSessions } from './bus';
 import { fail } from './http';
 
 export type SessionUser = { id: string; email: string; name: string | null; company: string | null };
+/** The request's session: the stored hash of its token and when it ends (epoch ms, after any renewal by loadUser). */
+export type SessionInfo = { hash: string; expiresAt: number };
+type Vars = { user: SessionUser | null; session?: SessionInfo | null };
 
 export const COOKIE_NAME = '__Host-dn_session';
 export const SESSION_SECONDS = 2_592_000; // 30 days
@@ -92,10 +96,13 @@ export function readToken(req: Request): string | null {
   return null;
 }
 
-/** Deletes the session behind the request's cookie, if any. */
+/** Deletes the session behind the request's cookie, if any, and ends that session's live streams (sign-out, sign-in again). */
 export async function destroySession(env: Env, req: Request): Promise<void> {
   const token = readToken(req);
-  if (token) await env.DB.prepare('delete from sessions where id_hash = ?').bind(await sha256Hex(token)).run();
+  if (!token) return;
+  const hash = await sha256Hex(token);
+  const gone = await env.DB.prepare('delete from sessions where id_hash = ? returning user_id').bind(hash).first<{ user_id: string }>();
+  if (gone) endSessions(gone.user_id, hash);
 }
 
 /** Signing in again in a browser that already holds a session: that old session ends, a new one starts. Returns the Set-Cookie value. */
@@ -104,10 +111,14 @@ export async function replaceSession(env: Env, userId: string, req: Request): Pr
   return createSession(env, userId, req);
 }
 
-/** Sets c.var.user from the session cookie (null when absent, unknown or expired); renews sessions with under 15 days left. */
-export function loadUser(): MiddlewareHandler<{ Bindings: Env; Variables: { user: SessionUser | null } }> {
+/**
+ * Sets c.var.user from the session cookie (null when absent, unknown or expired) and c.var.session to its hash and expiry;
+ * renews sessions with under 15 days left.
+ */
+export function loadUser(): MiddlewareHandler<{ Bindings: Env; Variables: Vars }> {
   return async (c, next) => {
     c.set('user', null);
+    c.set('session', null);
     const token = readToken(c.req.raw);
     if (token) {
       const idHash = await sha256Hex(token);
@@ -121,6 +132,7 @@ export function loadUser(): MiddlewareHandler<{ Bindings: Env; Variables: { user
         c.set('user', { id: row.id, email: row.email, name: row.name, company: row.company });
         const renew = row.expires_at - now < RENEW_BELOW_MS;
         const seen = row.last_seen === null || now - row.last_seen >= SEEN_EVERY_MS;
+        c.set('session', { hash: idHash, expiresAt: renew ? now + SESSION_MS : row.expires_at });
         if (renew || seen) {
           // One batch covers both; last_seen moves at most once an hour per session, and the account's
           // last_seen_at moves with it so the dormant-account job never sees an active user as dormant.
@@ -139,7 +151,7 @@ export function loadUser(): MiddlewareHandler<{ Bindings: Env; Variables: { user
   };
 }
 
-export function requireUser(): MiddlewareHandler<{ Bindings: Env; Variables: { user: SessionUser | null } }> {
+export function requireUser(): MiddlewareHandler<{ Bindings: Env; Variables: Vars }> {
   return async (c, next) => {
     if (!c.get('user')) return fail(c, 401, 'signed_out');
     await next();

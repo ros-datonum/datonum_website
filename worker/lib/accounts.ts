@@ -1,4 +1,5 @@
 import type { Env } from '../env';
+import { endSessions } from './bus';
 
 /** Deletes every stored file under a prefix, one listing page at a time. */
 async function deletePrefix(env: Env, prefix: string): Promise<void> {
@@ -16,7 +17,7 @@ async function deletePrefix(env: Env, prefix: string): Promise<void> {
  * Removes an account and everything stored for it: the file prefix `u/{userId}/`, then in one transaction the facts' and events' links to the person (set to null), the sessions,
  * identities, workflows, pending provider links and unused codes for its email, and the user row. Used by
  * DELETE /api/me and by the dormant-account job. If the file store fails the error propagates and the database is left untouched,
- * so the call can simply be repeated. Hashed rate-limit events carry no personal data and expire on their own.
+ * so the call can simply be repeated. Any open live streams of the account end last. Hashed rate-limit events carry no personal data and expire on their own.
  */
 export async function deleteAccount(env: Env, userId: string): Promise<boolean> {
   const user = await env.DB.prepare('select email from users where id = ?').bind(userId).first<{ email: string }>();
@@ -36,5 +37,7 @@ export async function deleteAccount(env: Env, userId: string): Promise<boolean> 
   ]);
   // A save that was running while we deleted may have written one more object: sweep once more.
   await deletePrefix(env, prefix);
+  // Last, once the rows are gone: the open streams get `signed_out` and close (the route and the dormant job share this).
+  endSessions(userId);
   return true;
 }

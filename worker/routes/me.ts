@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import type { AppEnv } from '../env';
 import { deleteAccount } from '../lib/accounts';
+import { endSessions } from '../lib/bus';
 import { hmacHex, issueCode, normalizeEmail, reserveCodeSlots, verifyCode } from '../lib/codes';
 import { emailChangedEmail } from '../lib/emails';
 import { mailerFor } from '../lib/mailer';
@@ -158,6 +159,7 @@ me.get('/sessions', requireUser(), async (c) => {
 // Signs out everywhere, this device included.
 me.delete('/sessions', requireUser(), async (c) => {
   await c.env.DB.prepare('delete from sessions where user_id = ?').bind(c.get('user')!.id).run();
+  endSessions(c.get('user')!.id);
   c.header('Set-Cookie', clearCookie());
   return c.body(null, 204);
 });

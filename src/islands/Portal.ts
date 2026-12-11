@@ -2,12 +2,15 @@
 // Checks the session (signed-out visitors go to /sign-in), fills the user chip and the Workflows count, and on the Workflows page
 // lists the account's workflows, takes uploads and saves them through POST /api/workflows (sanitized here, sanitized and scanned
 // again by the API). Pure view logic lives in src/lib/portalView.ts.
+// It opens the page's one live stream (src/lib/live.ts) once the session is known and re-dispatches every event on `window`
+// (`datonum:live`) for the page's own island; it refetches the workflow list on a `workflows` event and once per reconnect.
 import { ApiError, deleteWorkflow, listWorkflows, requireSession, saveWorkflows, signOut, type SessionUser, type WorkflowRow } from '../lib/api';
 import { MAX_FILE_BYTES, parseWorkflowFiles, type ParsedFile } from '../lib/scanner/parse';
 import { attachFacts } from '../lib/factsClient';
 import { collect, saveItems, skippedLine } from '../lib/scanView';
 import { currentCurrency, initCurrency, onCurrencyChange } from '../lib/currencyChoice';
 import { iconSvg } from '../lib/icons';
+import { connectLive, dispatchLive, expectSignOut } from '../lib/live';
 import { FEATURES } from '../config/features';
 import { EMPTY, canSelect, emptyText, orderLabel, quoteFor, rowsFor, selectionLine, toggleLabel, type RowView } from '../lib/portalView';
 
@@ -24,6 +27,9 @@ class PortalApp extends HTMLElement {
   private loaded: 'loading' | 'ready' | 'error' = 'loading';
   private busy = false;
   private user: SessionUser | null = null;
+  private stopLive: (() => void) | null = null;
+  /** Uploads and removals in flight: they reload the list themselves, so their own `workflows` events are skipped. */
+  private mutating = 0;
 
   private get page(): string {
     return this.dataset.page ?? '';
@@ -36,6 +42,7 @@ class PortalApp extends HTMLElement {
     for (const b of this.querySelectorAll<HTMLButtonElement>('[data-sign-out]')) {
       b.addEventListener('click', async () => {
         b.disabled = true;
+        expectSignOut();
         await signOut().catch(() => {});
         location.assign('/');
       });
@@ -54,7 +61,22 @@ class PortalApp extends HTMLElement {
       this.user = user;
       this.renderChip();
       void this.load();
+      this.stopLive ??= connectLive({
+        onEvent: (e) => {
+          dispatchLive(e);
+          if (e.type === 'workflows' && !this.mutating) void this.load();
+        },
+        onReconnect: () => {
+          dispatchLive({ type: 'reconnect' });
+          void this.load();
+        },
+      });
     });
+  }
+
+  disconnectedCallback(): void {
+    this.stopLive?.();
+    this.stopLive = null;
   }
 
   private renderChip(): void {
@@ -194,6 +216,7 @@ class PortalApp extends HTMLElement {
   }
 
   private async removeWorkflow(id: string): Promise<void> {
+    this.mutating += 1;
     try {
       await deleteWorkflow(id);
     } catch (err) {
@@ -201,6 +224,8 @@ class PortalApp extends HTMLElement {
         this.status([{ text: REMOVE_FAILED, error: true }]);
         return;
       }
+    } finally {
+      this.mutating -= 1;
     }
     this.selected.delete(id);
     this.status([{ text: 'Upload removed.' }]);
@@ -213,6 +238,7 @@ class PortalApp extends HTMLElement {
   private async upload(files: File[]): Promise<void> {
     if (!files.length || this.busy) return;
     this.busy = true;
+    this.mutating += 1;
     this.renderList();
     const lines: { text: string; error?: boolean }[] = [];
     try {
@@ -236,6 +262,7 @@ class PortalApp extends HTMLElement {
       lines.push({ text: SAVE_FAILED, error: true });
     } finally {
       this.busy = false;
+      this.mutating -= 1;
     }
     this.status(lines);
     await this.load();
