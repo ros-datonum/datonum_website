@@ -12,9 +12,8 @@ import { estimateCosts } from '../lib/scanner/estimate';
 import { PRICES, priceOf } from '../lib/scanner/prices';
 import type { N8nWorkflow, ScanResult } from '../lib/scanner/scan';
 import { DELIVERY_DAYS } from '../config/pricing';
-import { FEATURES } from '../config/features';
 import { formatPrice, guaranteeCovered, guaranteeIfLine } from '../lib/quoteView';
-import { ESTIMATE_CAVEAT, REPORT, dollarRows, longDate, parseRuns, paybackSentence, usd, withAgentModel } from '../lib/portalView';
+import { ESTIMATE_CAVEAT, REPORT, dollarRows, dollarsText, reportConnectN8n, reportOrderLink, longDate, parseRuns, paybackSentence, usd, withAgentModel } from '../lib/portalView';
 
 const LOAD_FAILED = 'We couldn’t load this report. Try again in a minute.';
 const NOT_FOUND = 'We couldn’t find this report. It may have been removed.';
@@ -199,21 +198,23 @@ class ReportView extends HTMLElement {
     const covered = guaranteeCovered(size, this.monthlySpendUsd());
     const items = [...REPORT.includes(n), ...(covered ? [REPORT.guarantee] : [])];
     const condition = covered ? null : guaranteeIfLine(size, currentCurrency());
+    const order = reportOrderLink(p.text);
     return `<section class="card fix" data-testid="fix-card" aria-labelledby="fix-h">
       <p class="fix-h" id="fix-h">${esc(REPORT.fixTitle)}</p>
       <div class="fix-row"><span class="fix-size">Size <b>${esc(size)}</b> · ${esc(size === 'S' ? '0–2 AI nodes' : size === 'M' ? '3–6 AI nodes' : '7–15 AI nodes')}</span><span class="mono fix-price" data-testid="fix-price">${esc(p.text)}</span></div>
       <ul class="fix-list">${items.map((t) => `<li>${iconSvg('check', 16, 1.8)}${esc(t)}</li>`).join('')}</ul>
       ${condition ? `<p class="fix-cond" data-testid="fix-guarantee-condition">${esc(condition)}</p>` : ''}
-      ${FEATURES.orders ? `<a href="/account/orders" class="btn bp fix-order">Order fix · ${esc(p.text)}</a>` : ''}
+      ${order ? `<a href="${esc(order.href)}" class="btn bp fix-order">${esc(order.label)}</a>` : ''}
       <p class="fix-terms">${esc(REPORT.terms(DELIVERY_DAYS[size]))}</p></section>`;
   }
 
   /** The "Want numbers in dollars?" card (no numbers saved yet). */
   private numbersCard(): string {
+    const connect = reportConnectN8n();
     return `<section class="card numbers" aria-labelledby="num-h">
-      <div class="num-top">${iconSvg('bars', 20, 1.5)}<div><p class="num-h" id="num-h">${esc(REPORT.dollarsTitle)}</p><p class="num-p">${esc(FEATURES.n8n ? REPORT.dollarsText : REPORT.dollarsTextNoN8n)}</p></div></div>
+      <div class="num-top">${iconSvg('bars', 20, 1.5)}<div><p class="num-h" id="num-h">${esc(REPORT.dollarsTitle)}</p><p class="num-p">${esc(dollarsText())}</p></div></div>
       ${this.form()}
-      ${FEATURES.n8n ? '<a href="/account/n8n" class="lnk">Connect n8n</a>' : ''}
+      ${connect ? `<a href="${esc(connect.href)}" class="lnk">${esc(connect.label)}</a>` : ''}
     </section>`;
   }
 

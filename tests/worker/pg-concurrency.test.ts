@@ -13,6 +13,7 @@ import { testMailer } from '../../worker/lib/mailer';
 import { MIGRATIONS_DIR, migrate } from '../../worker/platform/migrate';
 import { copyFileSync } from 'node:fs';
 import { JOBS_LOCK, openPg, type Db } from '../../worker/platform/pg';
+import { enqueue, registerJob, startJobRunner } from '../../worker/lib/jobs';
 import { runBackup } from '../../worker/platform/backup';
 import { extractFeatures } from '../../src/lib/scanner/features';
 import { sanitizeWorkflow } from '../../src/lib/scanner/parse';
@@ -335,6 +336,128 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
       expect(await restored.prepare("select email from users where id = 'bk1'").first('email')).toBe('backup@acme.io');
     } finally {
       process.env.PATH = oldPath;
+    }
+  });
+
+  it('jsonb values are stored as objects, not as JSON strings (job payloads, event props, scan facts)', async () => {
+    await target.DB.exec('delete from jobs; delete from funnel_events');
+    await enqueue(target.DB, 'email', { template: 'x', n: 1 }, { runAt: Date.now() + 3_600_000 });
+    await target.DB.prepare("insert into funnel_events (at, kind, props) values (1, 'k', ?::jsonb)").bind(JSON.stringify({ a: 1 })).run();
+    await target.DB.prepare("insert into funnel_events (at, kind, props) values (2, 'k', ?)").bind({ b: 2 }).run();
+    expect(await target.DB.prepare('select jsonb_typeof(payload) as t, payload from jobs').first()).toEqual({ t: 'object', payload: { template: 'x', n: 1 } });
+    expect((await target.DB.prepare('select jsonb_typeof(props) as t, props from funnel_events order by at').all()).results)
+      .toEqual([{ t: 'object', props: { a: 1 } }, { t: 'object', props: { b: 2 } }]);
+    // A JSON string value is still a string.
+    expect(await target.DB.prepare("select ?::jsonb as v").bind(JSON.stringify('text')).first('v')).toBe('text');
+    await target.DB.exec('delete from jobs; delete from funnel_events');
+  });
+
+  /** A Db that counts the notifications its listener gets and the outcome of every tryLock. */
+  const watched = (db: Db) => {
+    const w = { notes: 0, locks: [] as boolean[], db };
+    w.db = new Proxy(db, {
+      get(t, k) {
+        if (k === 'listen') return (ch: string, n: (p: string) => void, l: () => void) => t.listen(ch, (p) => { w.notes++; n(p); }, l);
+        if (k === 'tryLock') return async (key: number, fn: () => Promise<unknown>) => { const r = await t.tryLock(key, fn); w.locks.push(r.ran); return r; };
+        const v = Reflect.get(t, k);
+        return typeof v === 'function' ? v.bind(t) : v;
+      },
+    });
+    return w;
+  };
+  const until = async (cond: () => boolean | Promise<boolean>, what: string) => {
+    for (let i = 0; i < 400 && !(await cond()); i++) await new Promise((r) => setTimeout(r, 25));
+    expect(await cond(), what).toBe(true);
+  };
+
+  it('one runner on postgres: two runners on two pools both get the notification, each job is handled once, one tryLock wins', async () => {
+    await target.DB.exec('delete from jobs');
+    const handled: number[] = [];
+    registerJob('email', async (_e, p) => {
+      handled.push((p as { n: number }).n);
+      await new Promise((r) => setTimeout(r, 150));
+    });
+    const a = watched(open(names[0]!));
+    const b = watched(open(names[0]!));
+    const ra = startJobRunner({ ...target, DB: a.db });
+    const rb = startJobRunner({ ...target, DB: b.db });
+    try {
+      await until(() => a.locks.length > 0 && b.locks.length > 0, 'startup runs');
+      await target.DB.tx(async (t) => {
+        for (let n = 1; n <= 6; n++) await enqueue(t, 'email', { n });
+      });
+      await until(async () => (await count("jobs where status = 'done'")) === 6, 'all six done');
+      expect(handled.sort((x, y) => x - y)).toEqual([1, 2, 3, 4, 5, 6]);
+      await until(() => a.notes >= 1 && b.notes >= 1, 'both runners notified');
+      expect([...a.locks, ...b.locks]).toContain(false);
+      expect(await count('jobs where attempts <> 1')).toBe(0);
+    } finally {
+      await ra.stop();
+      await rb.stop();
+    }
+  });
+
+  it('dedupe on postgres (P1): parallel enqueues with one key leave one queued job; a new one is accepted once it is done', async () => {
+    await target.DB.exec('delete from jobs');
+    const dbs = [open(names[0]!), open(names[0]!)];
+    await Promise.all(Array.from({ length: 10 }, (_, i) => dbs[i % 2]!.tx((t) => enqueue(t, 'n8n-sync', { i }, { dedupeKey: 'n8n-sync:u1', runAt: Date.now() + 3_600_000 }))));
+    expect(await count("jobs where dedupe_key = 'n8n-sync:u1'")).toBe(1);
+    await target.DB.exec("update jobs set status = 'done'");
+    await enqueue(target.DB, 'n8n-sync', { again: true }, { dedupeKey: 'n8n-sync:u1', runAt: Date.now() + 3_600_000 });
+    expect(await count("jobs where dedupe_key = 'n8n-sync:u1' and status = 'queued'")).toBe(1);
+    expect(await count("jobs where dedupe_key = 'n8n-sync:u1'")).toBe(2);
+  });
+
+  it('a lost LISTEN connection: the driver re-listens, onListen runs a recovery scan that picks up a job nobody announced (QA2)', async () => {
+    await target.DB.exec('delete from jobs');
+    const handled: unknown[] = [];
+    registerJob('email', async (_e, p) => void handled.push(p));
+    const name = `${names[0]}_l`;
+    await admin.unsafe(`create database ${name}`);
+    names.push(name);
+    const own = open(name);
+    await migrate(own);
+    const w = watched(own);
+    const r = startJobRunner({ ...target, DB: w.db });
+    try {
+      await until(() => w.locks.length === 1, 'startup run');
+      // Written without enqueue: no notification, no in-process kick.
+      await own.prepare("insert into jobs (kind, payload, run_at, created_at) values ('email', '{\"quiet\":1}', ?, ?)").bind(Date.now(), Date.now()).run();
+      await new Promise((res) => setTimeout(res, 200));
+      expect(handled).toEqual([]);
+      const pids = await admin.unsafe("select pid from pg_stat_activity where datname = $1 and query ilike 'listen %'", [name]);
+      expect(pids.length).toBeGreaterThan(0);
+      for (const { pid } of pids) await admin.unsafe('select pg_terminate_backend($1)', [pid]);
+      await until(() => handled.length === 1, 'job run after the re-listen');
+      expect(handled).toEqual([{ quiet: 1 }]);
+      expect(w.locks.length).toBeGreaterThanOrEqual(2);
+    } finally {
+      await r.stop();
+    }
+  });
+
+  // KNOWN DRIVER BUG (postgres 3.4.11, Task 2 report): a statement sent inside `sql.begin` after its backend died can
+  // schedule a write on a connection whose socket is already gone; the driver's setImmediate(nextWrite) then throws
+  // "Cannot read properties of null (reading 'write')" outside any promise (an uncaughtException). It shows when this
+  // runs after the other tests (timing), not alone. Skipped until a ruling on a driver fix; un-skip to reproduce.
+  it.skip('a transaction whose backend dies rejects without crashing the process, and the pool answers afterwards', async () => {
+    const db = open(names[0]!);
+    const caught: unknown[] = [];
+    const onUncaught = (e: unknown) => caught.push(e);
+    process.on('uncaughtException', onUncaught);
+    process.on('unhandledRejection', onUncaught);
+    try {
+      await expect(db.tx(async (t) => {
+        const pid = await t.prepare('select pg_backend_pid() as p').first<number>('p');
+        await admin.unsafe('select pg_terminate_backend($1)', [pid]);
+        await t.prepare('select 1').run();
+      })).rejects.toBeDefined();
+      await new Promise((r) => setTimeout(r, 100));
+      expect(await db.prepare('select 1 as ok').first('ok')).toBe(1);
+      expect(caught).toEqual([]);
+    } finally {
+      process.off('uncaughtException', onUncaught);
+      process.off('unhandledRejection', onUncaught);
     }
   });
 });

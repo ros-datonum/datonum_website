@@ -50,5 +50,5 @@ app.all('/api/*', (c) => fail(c, 404, 'not_found'));
 // Anything outside /api: a JSON 404 (nginx serves the site; the local e2e server adds static files in its own entry).
 app.all('*', (c) => fail(c, 404, 'not_found'));
 
-/** The scheduled jobs; worker/server.ts runs them in-process with croner (V11). */
+/** The daily housekeeping runs; worker/server.ts runs them in-process with croner (V11). Background jobs are worker/lib/jobs.ts. */
 export const jobs = { runRetention };

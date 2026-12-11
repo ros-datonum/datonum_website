@@ -11,7 +11,23 @@ import { runBackup, BACKUP_KEEP, LAST_SUCCESS, type DumpFn } from '../../worker/
 import { openPg, type Db } from '../../worker/platform/pg';
 import { clientHints, publicRequest } from '../../worker/platform/request';
 import { checkEnv, main, MissingEnvError, SCHEDULES, startServer, type ServerHandle } from '../../worker/server';
+import { enqueue, registerJob } from '../../worker/lib/jobs';
+import * as croner from 'croner';
 import { BINDINGS, createEnv, tempDir } from './env';
+
+// Every croner schedule the server creates, by pattern (the real Cron still runs underneath).
+vi.mock('croner', async (orig) => {
+  const m = await orig<typeof import('croner')>();
+  const made: string[] = [];
+  class Cron extends m.Cron {
+    constructor(pattern: string, options: object, fn: () => unknown) {
+      super(pattern, options as never, fn as never);
+      made.push(pattern);
+    }
+  }
+  return { ...m, Cron, made };
+});
+const cronsMade = (croner as unknown as { made: string[] }).made;
 
 const ENV = {
   DATABASE_URL: 'postgres://user:db-secret-value@db:5432/datonum',
@@ -197,6 +213,34 @@ describe('jobs', () => {
     expect((await boot({ env: { ...ENV, JOBS: 'off' } })).handle.jobs).toEqual({});
     expect((await boot({ env: { ...ENV, JOBS: 'OFF' } })).handle.jobs).toEqual({});
     expect(Object.keys((await boot({ env: { ...ENV, JOBS: 'on' } })).handle.jobs).sort()).toEqual(['backup', 'retention']);
+  });
+  it('the server creates no croner schedule besides retention and backup (no jobs sweep, P32)', async () => {
+    cronsMade.length = 0;
+    await boot({ dumpFn: vi.fn() as unknown as DumpFn });
+    expect(cronsMade).toEqual(['17 3 * * *', '47 3 * * *']);
+    cronsMade.length = 0;
+    await boot({ env: { ...ENV, TEST_HOOKS: '1' } });
+    expect(cronsMade).toEqual([]);
+  });
+  it('with jobsEnabled off (TEST_HOOKS) the job runner still starts (request-driven work), the daily runs do not', async () => {
+    const ran: unknown[] = [];
+    registerJob('email', async (_e, p) => void ran.push(p));
+    const { handle, db } = await boot({ env: { ...ENV, TEST_HOOKS: '1' } });
+    expect(handle.jobs).toEqual({});
+    await db.tx(async (t) => enqueue(t, 'email', { hello: 1 }));
+    await vi.waitFor(() => expect(ran).toEqual([{ hello: 1 }]));
+    await vi.waitFor(async () => expect(await db.prepare('select status from jobs').first('status')).toBe('done'));
+  });
+  it('close() stops the job runner before closing the pool', async () => {
+    const db = openPg(new PGlite());
+    const order: string[] = [];
+    const realClose = db.close.bind(db);
+    vi.spyOn(db, 'close').mockImplementation(async () => { order.push('db'); await realClose(); });
+    const handle = await startServer({ port: 0, dataDir: tempDir(), env: { ...ENV, TEST_HOOKS: '1' }, db });
+    const realStop = handle.runner.stop.bind(handle.runner);
+    vi.spyOn(handle.runner, 'stop').mockImplementation(async () => { order.push('runner'); await realStop(); });
+    await handle.close();
+    expect(order).toEqual(['runner', 'db']);
   });
   it('the startup line says whether the jobs are on', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});

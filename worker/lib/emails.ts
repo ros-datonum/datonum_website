@@ -183,3 +183,22 @@ export function fullReportsEmail(o: {
   parts.push(FULL_FOOTER);
   return { subject: `Full report: ${n} cost hotspots in ${k} workflows`, preheader, html, text: parts.join('\n\n') + '\n' };
 }
+
+/**
+ * Admin notice: a background job gave up after its last retry (worker/lib/jobs.ts). Sent directly, not through the job
+ * queue (P43), to every ADMIN_EMAILS address. Names the job id and kind only: no payload, no client data.
+ */
+export function jobFailedEmail(jobId: number, kind: string): Email {
+  const preheader = `Job #${jobId} (${kind}) failed after its last retry.`;
+  const html = layout(preheader, [
+    p(`Job <span style="${MONO}">#${esc(String(jobId))}</span> (<span style="${MONO}">${esc(kind)}</span>) failed after its last retry. It will not run again by itself.`),
+    p('Check the server log and the jobs table, fix the cause, then queue the work again by hand.'),
+  ]);
+  const text = `Datonum
+
+Job #${jobId} (${kind}) failed after its last retry. It will not run again by itself.
+
+Check the server log and the jobs table, fix the cause, then queue the work again by hand.
+`;
+  return { subject: `Job failed: ${kind} #${jobId}`, preheader, html, text };
+}

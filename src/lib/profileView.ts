@@ -1,6 +1,7 @@
 // Copy and small helpers for the portal's Profile page (board Portal, "Profile"). Pure, so tests/unit covers it;
 // src/islands/Profile.ts renders it. Strings marked "not on the board" are new and went through the humanizer.
 import { shortDate } from './portalView';
+import { FEATURES } from '../config/features';
 import type { SessionRow } from './api';
 
 export const COPY = {
@@ -96,3 +97,8 @@ export function emailChangeError(kind: EmailChangeError, retryAfter?: number): s
 export function codeSent(email: string): string {
   return `We sent a code to ${email}. Type it here to switch to this address.`;
 }
+
+/** The Delete account text: it names the n8n connection only while n8n is on (P12: unit tests inject FEATURES). */
+export const deleteText = (features: { n8n: boolean } = FEATURES): string => (features.n8n ? COPY.deleteTextN8n : COPY.deleteText);
+/** The delete dialog text, by the same rule. */
+export const dialogText = (features: { n8n: boolean } = FEATURES): string => (features.n8n ? COPY.dialogTextN8n : COPY.dialogText);

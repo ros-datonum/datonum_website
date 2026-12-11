@@ -8,8 +8,7 @@ import {
 import { clearCode, codeValue, wireCodeInput } from '../lib/codeInput';
 import { iconSvg } from '../lib/icons';
 import { expectSignOut } from '../lib/live';
-import { FEATURES } from '../config/features';
-import { COPY, PROVIDERS, codeSent, emailChangeError, linkError, providerLine, sessionLine, type EmailChangeError } from '../lib/profileView';
+import { COPY, PROVIDERS, codeSent, deleteText, dialogText, emailChangeError, linkError, providerLine, sessionLine, type EmailChangeError } from '../lib/profileView';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
@@ -101,7 +100,7 @@ class ProfileView extends HTMLElement {
       ${this.sessionsCard()}
     </div>
     <section class="danger-zone" aria-labelledby="del-h">
-      <div><h2 id="del-h">${COPY.delete}</h2><p>${esc(FEATURES.n8n ? COPY.deleteTextN8n : COPY.deleteText)}</p></div>
+      <div><h2 id="del-h">${COPY.delete}</h2><p>${esc(deleteText())}</p></div>
       <button type="button" class="btn danger sm" data-delete data-focus-key="delete">${COPY.delete}</button>
     </section>`;
   }
@@ -391,7 +390,7 @@ class ProfileView extends HTMLElement {
       d.setAttribute('aria-describedby', 'dlg-t');
       d.innerHTML = `<form method="dialog" class="dlg-box">
         <h2 id="dlg-h">${COPY.dialogTitle}</h2>
-        <p id="dlg-t">${esc(FEATURES.n8n ? COPY.dialogTextN8n : COPY.dialogText)}</p>
+        <p id="dlg-t">${esc(dialogText())}</p>
         <p class="err" role="alert" data-dlg-err hidden>${COPY.deleteFailed}</p>
         <div class="acts"><button type="submit" value="cancel" class="btn btnq" autofocus data-dlg-cancel>${COPY.cancel}</button>
           <button type="button" class="btn danger" data-dlg-confirm>${COPY.delete}</button></div></form>`;

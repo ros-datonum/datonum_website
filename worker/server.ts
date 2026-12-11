@@ -7,6 +7,9 @@ import { pathToFileURL } from 'node:url';
 import type { Env } from './env';
 import { app, jobs } from './index';
 import { closeAll, openBus } from './lib/bus';
+import { apiFeatures } from './lib/features';
+import { startJobRunner } from './lib/jobs';
+import { outboundConfig } from './lib/outbound';
 import { runBackup, type DumpFn } from './platform/backup';
 import { openFiles } from './platform/files';
 import { MIGRATIONS_DIR, migrate } from './platform/migrate';
@@ -14,7 +17,10 @@ import { openPg, type Db } from './platform/pg';
 import { publicRequest } from './platform/request';
 import { staticHandler } from './platform/static';
 
-/** Ruling AK2: the jobs run unless this is a test/dev server (TEST_HOOKS set) or JOBS=off. */
+/**
+ * Ruling AK2: the daily housekeeping runs (retention, backup) run unless this is a test/dev server (TEST_HOOKS set) or
+ * JOBS=off. The job runner (worker/lib/jobs.ts) is not housekeeping: it always starts, because requests queue work on it.
+ */
 export function jobsEnabled(source: Source): boolean {
   return !source.TEST_HOOKS && source.JOBS?.trim().toLowerCase() !== 'off';
 }
@@ -56,11 +62,16 @@ export type ServerOptions = {
 export type ServerHandle = {
   port: number;
   jobs: { retention?: Cron; backup?: Cron };
+  /** The event-driven job runner (worker/lib/jobs.ts); runs whatever JOBS and TEST_HOOKS say. */
+  runner: { wake(): void; stop(): Promise<void> };
   /** Stops the jobs, the HTTP server and the pool. Safe to call twice. */
   close(): Promise<void>;
 };
 
-function buildEnv(source: Source, db: Db, dataDir: string): Env {
+/** A comma list, trimmed, empties dropped. */
+const list = (v: string | undefined) => (v ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+
+export function buildEnv(source: Source, db: Db, dataDir: string): Env {
   return {
     DB: db,
     FILES: openFiles(join(dataDir, 'files')),
@@ -74,6 +85,16 @@ function buildEnv(source: Source, db: Db, dataDir: string): Env {
     GOOGLE_CLIENT_SECRET: source.GOOGLE_CLIENT_SECRET ?? '',
     MICROSOFT_CLIENT_ID: source.MICROSOFT_CLIENT_ID ?? '',
     MICROSOFT_CLIENT_SECRET: source.MICROSOFT_CLIENT_SECRET ?? '',
+    STRIPE_SECRET_KEY: source.STRIPE_SECRET_KEY ?? '',
+    STRIPE_WEBHOOK_SECRET: source.STRIPE_WEBHOOK_SECRET ?? '',
+    STRIPE_TAX_RATE_ES: source.STRIPE_TAX_RATE_ES ?? '',
+    HOLDED_API_KEY: source.HOLDED_API_KEY ?? '',
+    HOLDED_SERIES_ID: source.HOLDED_SERIES_ID ?? '',
+    HOLDED_TREASURY_ID: source.HOLDED_TREASURY_ID ?? '',
+    N8N_KEY_SECRET: source.N8N_KEY_SECRET ?? '',
+    N8N_DENY_IPS: list(source.N8N_DENY_IPS),
+    FEATURES: apiFeatures(source),
+    OUTBOUND: outboundConfig(source),
   };
 }
 
@@ -131,6 +152,9 @@ export async function startServer(opts: ServerOptions): Promise<ServerHandle> {
     });
   }
 
+  // Wakes on pg_notify, an in-process kick after each enqueue, a one-shot timer at the next due time, and onListen.
+  const runner = startJobRunner(env);
+
   let closing: Promise<void> | undefined;
   const close = () =>
     (closing ??= (async () => {
@@ -139,6 +163,8 @@ export async function startServer(opts: ServerOptions): Promise<ServerHandle> {
       // Open SSE streams first: they never end by themselves, so server.close() would wait for the 10 s force below.
       closeAll();
       for (const c of Object.values(crons)) c.stop();
+      // Before the pool closes: a run in progress gets a few seconds; an unfinished job keeps its lease and runs later.
+      await runner.stop();
       await new Promise<void>((resolve) => {
         const force = setTimeout(() => (server as { closeAllConnections?: () => void }).closeAllConnections?.(), 10_000);
         force.unref();
@@ -158,7 +184,7 @@ export async function startServer(opts: ServerOptions): Promise<ServerHandle> {
   process.on('SIGINT', onSignal);
 
   console.log(`api listening on ${port}${withJobs ? ' (jobs on)' : ' (jobs off)'}`);
-  return { port, jobs: crons, close };
+  return { port, jobs: crons, runner, close };
 }
 
 /** The process entry: reads the environment, starts the server, exits naming only the variable that is missing. */

@@ -135,6 +135,30 @@ export const workflowsSub = (features: { orders: boolean; n8n: boolean } = FEATU
   `${features.n8n ? 'From your n8n and from uploads.' : 'The workflows you uploaded.'}${canSelect(features) ? ' Select several to order the fixes together.' : ''}`;
 
 
+/* ---------- feature-gated links (P12): the islands and pages render these; unit tests inject FEATURES ---------- */
+
+type Flags = { orders: boolean; billing: boolean; n8n: boolean };
+export type Link = { href: string; label: string };
+
+/** The second button on the Workflows empty state ("Connect n8n"), or null while n8n is off. */
+export const n8nEmptyLink = (features: Pick<Flags, 'n8n'> = FEATURES): Link | null =>
+  features.n8n ? { href: '/account/n8n', label: EMPTY.workflows.second } : null;
+/** "Sync n8n" in the Workflows header, or null while n8n is off. */
+export const syncN8nLink = (features: Pick<Flags, 'n8n'> = FEATURES): Link | null => (features.n8n ? { href: '/account/n8n', label: 'Sync n8n' } : null);
+/** The order button on the selection bar, or null while ordering is off. */
+export const orderBarLink = (selected: number, q: Quote, currency: Currency, features: Pick<Flags, 'orders'> = FEATURES): Link | null =>
+  features.orders ? { href: '/account/orders', label: orderLabel(selected, q, currency) } : null;
+/** "Add billing details" on the invoices empty state, or null while billing is off. */
+export const billingDetailsLink = (features: Pick<Flags, 'billing'> = FEATURES): Link | null =>
+  features.billing ? { href: '#billing-details', label: EMPTY.billing.action } : null;
+/** "Order fix · $690" on the report's fix card, or null while ordering is off. */
+export const reportOrderLink = (priceText: string, features: Pick<Flags, 'orders'> = FEATURES): Link | null =>
+  features.orders ? { href: '/account/orders', label: `Order fix · ${priceText}` } : null;
+/** "Connect n8n" under the report's dollars card, or null while n8n is off. */
+export const reportConnectN8n = (features: Pick<Flags, 'n8n'> = FEATURES): Link | null => (features.n8n ? { href: '/account/n8n', label: 'Connect n8n' } : null);
+/** The dollars card text: it mentions n8n only while n8n is on. */
+export const dollarsText = (features: Pick<Flags, 'n8n'> = FEATURES): string => (features.n8n ? REPORT.dollarsText : REPORT.dollarsTextNoN8n);
+
 /* ---------- report in dollars (board Portal-Report-Dollars) ---------- */
 
 export interface DollarRow { title: string; found: string; change: string; now: number | null; after: number | null }

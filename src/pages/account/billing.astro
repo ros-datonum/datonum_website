@@ -2,8 +2,8 @@
 // Invoices and billing (board Portal-Empty: "No invoices yet"). The billing details form comes with FEATURES.billing.
 import Portal from '../../layouts/Portal.astro';
 import EmptyCard from '../../components/portal/EmptyCard.astro';
-import { EMPTY, emptyText } from '../../lib/portalView';
-import { FEATURES } from '../../config/features';
+import { EMPTY, billingDetailsLink, emptyText } from '../../lib/portalView';
+const details = billingDetailsLink();
 ---
 
 <Portal title="Invoices and billing" active="billing">
@@ -14,6 +14,6 @@ import { FEATURES } from '../../config/features';
     </div>
   </div>
   <EmptyCard icon="receipt" title={EMPTY.billing.title} text={emptyText('billing')}>
-    {FEATURES.billing && <a href="#billing-details" class="btn btnq">{EMPTY.billing.action}</a>}
+    {details && <a href={details.href} class="btn btnq">{details.label}</a>}
   </EmptyCard>
 </Portal>

@@ -49,7 +49,8 @@ test('shows the board copy, noindex, and Order updates as always on', async ({ p
   await expect(page.getByRole('link', { name: 'Connect Google' })).toHaveAttribute('href', '/api/auth/google/start?link=1&return=%2Faccount%2Fprofile');
   await expect(page.getByText('A sign-in lasts 30 days on each device.')).toBeVisible();
   await expect(page.getByText('this device')).toBeVisible();
-  await expect(page.getByText('Removes your scans and reports. Invoices stay on file, as tax law requires.')).toBeVisible();
+  // n8n is on in this build (the off text is a unit test, P12).
+  await expect(page.getByText('Removes your scans, reports and n8n connection. Invoices stay on file, as tax law requires.')).toBeVisible();
 });
 
 test('details save, discard, persist and update the shell chip; the switches save at once', async ({ page }) => {

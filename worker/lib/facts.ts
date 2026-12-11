@@ -1,13 +1,13 @@
 // Data capture (docs/data-catalogue.md): class-A scan facts and funnel events. Nothing is stored that
 // the catalogue does not list. A person who objected (`users.analytics_objected`, V9) gets no new facts or events.
-import type { Env } from '../env';
+import type { Db, Env } from '../env';
 import { classAFactsSchema, extractFeatures, type ClassAFacts } from '../../src/lib/scanner/features';
 import { PRICES_V } from '../../src/lib/scanner/prices';
 import { SCANNER_V, scanWorkflow, type N8nWorkflow, type ScanResult } from '../../src/lib/scanner/scan';
 import { pepperHash } from './pepper';
 
 /** Kinds the browser may report through POST /api/events. Every other kind is written by a server route. */
-export const CLIENT_EVENT_KINDS = ['report_opened', 'dollars_used'] as const;
+export const CLIENT_EVENT_KINDS = ['report_opened', 'dollars_used', 'order_dialog_opened', 'custom_quote_requested'] as const;
 
 export const MAX_FACTS_ITEMS = 50;
 export const MAX_FACTS_BODY = 256 * 1024;
@@ -39,8 +39,8 @@ export async function readLimited(req: Request, max: number): Promise<string | n
   return new TextDecoder().decode(all);
 }
 
-export async function isObjected(env: Env, userId: string): Promise<boolean> {
-  const row = await env.DB.prepare('select analytics_objected as o from users where id = ?').bind(userId).first<{ o: boolean }>();
+export async function isObjected(env: Env, userId: string, db: Db = env.DB): Promise<boolean> {
+  const row = await db.prepare('select analytics_objected as o from users where id = ?').bind(userId).first<{ o: boolean }>();
   return row?.o === true;
 }
 
@@ -97,15 +97,35 @@ export function savedFacts(
 
 export { scanWorkflow };
 
-/** Writes a funnel event unless the account objected. Never throws: analytics must not break a request. */
+/**
+ * Writes a funnel event unless the account objected. Never throws: analytics must not break a request.
+ * Inside a transaction pass its `db` (P5): the event then commits or rolls back with it (on PGlite an `env.DB` statement
+ * inside `tx` would wait forever). There it runs under a savepoint, so a failed insert (an unknown order id, say) is
+ * undone on its own and does not abort the caller's transaction. `db` is `env.DB` or the Db of an open transaction.
+ */
 export async function recordEvent(
-  env: Env, e: { kind: string; userId: string | null; workflowId?: string | null; props?: Record<string, string | number | boolean | null> },
+  env: Env,
+  e: { kind: string; userId: string | null; workflowId?: string | null; orderId?: string | null; props?: Record<string, string | number | boolean | null> },
+  db: Db = env.DB,
 ): Promise<void> {
+  const inTx = db !== env.DB;
+  let saved = false;
   try {
-    if (e.userId && (await isObjected(env, e.userId))) return;
-    await env.DB.prepare('insert into funnel_events (at, user_id, workflow_id, kind, props) values (?, ?, ?, ?, ?::jsonb)')
-      .bind(Date.now(), e.userId, e.workflowId ?? null, e.kind, JSON.stringify(e.props ?? {})).run();
+    if (inTx) {
+      await db.prepare('savepoint record_event').run();
+      saved = true;
+    }
+    if (!(e.userId && (await isObjected(env, e.userId, db)))) {
+      await db.prepare('insert into funnel_events (at, user_id, workflow_id, order_id, kind, props) values (?, ?, ?, ?, ?, ?::jsonb)')
+        .bind(Date.now(), e.userId, e.workflowId ?? null, e.orderId ?? null, e.kind, JSON.stringify(e.props ?? {})).run();
+    }
+    if (saved) await db.prepare('release savepoint record_event').run();
   } catch (err) {
+    if (saved) {
+      await db.prepare('rollback to savepoint record_event').run()
+        .then(() => db.prepare('release savepoint record_event').run())
+        .catch(() => undefined);
+    }
     console.error('event not recorded', e.kind, err instanceof Error ? err.name : 'error');
   }
 }

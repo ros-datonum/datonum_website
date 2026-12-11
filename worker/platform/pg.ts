@@ -26,6 +26,12 @@ export interface Db {
    * A `tx` inside a `tx` joins the outer transaction.
    */
   tx<T>(fn: (db: Db) => Promise<T>): Promise<T>;
+  /**
+   * Calls `fn` once the current transaction has committed (on the Db passed to a `tx` callback, after the outermost
+   * transaction commits; never after a rollback). On a Db outside a transaction every statement has already committed,
+   * so `fn` runs at once. Errors thrown by `fn` are logged, never passed on. Used by the jobs runner's in-process kick (QA5).
+   */
+  afterCommit(fn: () => void): void;
   /** Runs one or more statements without parameters (migrations, test fixtures). */
   exec(sql: string): Promise<void>;
   /**
@@ -354,11 +360,21 @@ class PgStmt implements Stmt {
   }
 }
 
+function runHook(fn: () => void): void {
+  try {
+    fn();
+  } catch (err) {
+    console.error(`after-commit hook failed (${err instanceof Error ? err.name : 'error'})`);
+  }
+}
+
 class PgDb implements Db {
   constructor(
     private readonly ex: Exec,
     private readonly inTx: boolean,
     private readonly prims: Primitives,
+    /** The outermost transaction's after-commit hooks (null outside a transaction). */
+    private readonly hooks: (() => void)[] | null = null,
   ) {}
 
   prepare(sql: string): Stmt {
@@ -379,9 +395,17 @@ class PgDb implements Db {
     });
   }
 
-  tx<T>(fn: (db: Db) => Promise<T>): Promise<T> {
+  async tx<T>(fn: (db: Db) => Promise<T>): Promise<T> {
     if (this.inTx) return fn(this);
-    return this.ex.transaction((ex) => fn(new PgDb(ex, true, this.prims)));
+    const hooks: (() => void)[] = [];
+    const value = await this.ex.transaction((ex) => fn(new PgDb(ex, true, this.prims, hooks)));
+    for (const h of hooks) runHook(h);
+    return value;
+  }
+
+  afterCommit(fn: () => void): void {
+    if (this.hooks) this.hooks.push(fn);
+    else runHook(fn);
   }
 
   tryLock<T>(key: number, fn: () => Promise<T>): Promise<Locked<T>> {
@@ -425,7 +449,13 @@ export function openPg(target: string | PgliteLike, opts: PgOptions = {}): Db {
       statement_timeout: opts.statementTimeoutMs ?? PG_TIMEOUTS.statementTimeoutMs,
       idle_in_transaction_session_timeout: opts.idleInTransactionTimeoutMs ?? PG_TIMEOUTS.idleInTransactionTimeoutMs,
     },
-    types: { int8: { to: 20, from: [20, 1700], serialize: (x: unknown) => String(x), parse: toNumber } },
+    types: {
+      int8: { to: 20, from: [20, 1700], serialize: (x: unknown) => String(x), parse: toNumber },
+      // json/jsonb parameters: toParam has already turned objects into JSON text, so a string goes out as it is. The
+      // driver's default would JSON.stringify it again and store a JSON string scalar instead of the object (PGlite
+      // never did); every `?::jsonb` and every insert into a jsonb column relies on this.
+      json: { to: 114, from: [114, 3802], serialize: (x: unknown) => (typeof x === 'string' ? x : JSON.stringify(x)), parse: (x: string) => JSON.parse(x) },
+    },
   } satisfies postgres.Options<Record<string, postgres.PostgresType>>;
   const sql = postgres(target, { ...common, max: opts.max ?? 10, idle_timeout: 30 });
   // The advisory-lock session (tryLock): one connection that stays open, never recycled while it may hold a lock.

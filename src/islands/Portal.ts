@@ -12,8 +12,7 @@ import { collect, saveItems, skippedLine } from '../lib/scanView';
 import { currentCurrency, initCurrency, onCurrencyChange } from '../lib/currencyChoice';
 import { iconSvg } from '../lib/icons';
 import { connectLive, dispatchLive, expectSignOut } from '../lib/live';
-import { FEATURES } from '../config/features';
-import { EMPTY, canSelect, emptyText, orderLabel, quoteFor, rowsFor, selectionLine, toggleLabel, type RowView } from '../lib/portalView';
+import { EMPTY, canSelect, emptyText, n8nEmptyLink, orderBarLink, quoteFor, rowsFor, selectionLine, toggleLabel, type RowView } from '../lib/portalView';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const LOAD_FAILED = 'We couldn’t load your workflows. Try again in a minute.';
@@ -150,13 +149,14 @@ class PortalApp extends HTMLElement {
     }
     if (!this.rows.length) {
       if (acts) acts.hidden = true;
+      const second = n8nEmptyLink();
       host.innerHTML = `<section class="card empty">
         <span class="tile">${iconSvg('grid', 24, 1.5)}</span>
         <h2>${esc(EMPTY.workflows.title)}</h2>
         <p>${esc(emptyText('workflows'))}</p>
         <div class="acts">
           <button type="button" class="btn bp" data-upload${this.busy ? ' disabled' : ''}>${iconSvg('upload', 18, 1.5)}${esc(EMPTY.workflows.action)}</button>
-          ${FEATURES.n8n ? `<a href="/account/n8n" class="btn btnq">${iconSvg('plug', 18, 1.5)}${esc(EMPTY.workflows.second)}</a>` : ''}
+          ${second ? `<a href="${esc(second.href)}" class="btn btnq">${iconSvg('plug', 18, 1.5)}${esc(second.label)}</a>` : ''}
         </div></section>`;
       return;
     }
@@ -174,8 +174,9 @@ class PortalApp extends HTMLElement {
     if (noAi.length) html += `<div class="more"><button type="button" class="linkbtn" data-toggle-noai data-focus-key="toggle-noai" aria-expanded="${this.noAiOpen}">${esc(toggleLabel(noAi.length, this.noAiOpen))}</button></div>`;
     if (picked.length) {
       const q = quoteFor(picked, currency);
+      const order = orderBarLink(picked.length, q, currency);
       html += `<div class="bar"><span data-selection>${selectionLineHtml(selectionLine(picked.length, q, currency))}</span>${
-        FEATURES.orders ? `<a class="btn bp" href="/account/orders">${esc(orderLabel(picked.length, q, currency))}</a>` : ''
+        order ? `<a class="btn bp" href="${esc(order.href)}">${esc(order.label)}</a>` : ''
       }</div>`;
     }
     html += '</div>';

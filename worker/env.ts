@@ -20,6 +20,22 @@ export type Env = {
   GOOGLE_CLIENT_SECRET: string;
   MICROSOFT_CLIENT_ID: string;
   MICROSOFT_CLIENT_SECRET: string;
+  /** Plan 3. Missing values never stop the server: the routes that need them answer 503 `unavailable`. */
+  STRIPE_SECRET_KEY: string;
+  STRIPE_WEBHOOK_SECRET: string;
+  /** The Stripe tax rate id for Spanish IVA 21%. */
+  STRIPE_TAX_RATE_ES: string;
+  HOLDED_API_KEY: string;
+  HOLDED_SERIES_ID: string;
+  HOLDED_TREASURY_ID: string;
+  /** 32 random bytes, base64: seals stored n8n API keys. */
+  N8N_KEY_SECRET: string;
+  /** The VPS's own public addresses, refused as n8n targets (from the comma list in N8N_DENY_IPS). */
+  N8N_DENY_IPS: string[];
+  /** From FEATURES (worker/lib/features.ts); a route behind a flag that is off answers 404. */
+  FEATURES: { orders: boolean; billing: boolean; n8n: boolean };
+  /** Outbound HTTP (worker/lib/outbound.ts): base URLs and the fetch every outbound call uses (P43). */
+  OUTBOUND: { stripe: string; holded: string; vies: string; fetch: typeof fetch };
 };
 
 /** `user` and `session` are set by loadUser() on every /api request (null when signed out). */
