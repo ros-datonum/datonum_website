@@ -84,7 +84,8 @@
 .rpt .inp{min-height:44px;box-sizing:border-box;width:100%;padding:0 14px;border-radius:var(--r-md);border:0;font:15px var(--font-sans);color:var(--tx);background:var(--bg2);box-shadow:inset 0 0 0 1.5px var(--line2);outline-color:var(--acx)}
 .rpt .inp.mono{font-family:var(--font-mono)}
 .rpt .inp[aria-invalid='true']{box-shadow:inset 0 0 0 1.5px var(--err)}
-.rpt .f-err{font-size:12.5px;font-weight:500;color:var(--err);line-height:1.4}
+.rpt .f-err{font-size:12.5px;font-weight:500;color:var(--tx);line-height:1.4}
+.rpt .f-err::before{content:'';display:inline-block;width:8px;height:8px;margin-right:8px;border-radius:50%;background:var(--err)}
 .rpt .inputs .est-form .field:nth-child(1){width:170px}
 .rpt .inputs .est-form .field:nth-child(2){width:240px}
 .rpt .inputs .est-form .btn{align-self:flex-end}
@@ -144,4 +145,5 @@
 .rpt .usecase .uc-hint{font-size:13px;font-weight:400;color:var(--tx2);line-height:1.45;margin:0}
 .rpt .usecase select.inp{cursor:pointer}
 .rpt .usecase .uc-status{font-size:13px;font-weight:500;color:var(--tx2);margin:8px 0 0;min-height:1.45em}
-.rpt .usecase .uc-status.err{color:var(--err)}
+.rpt .usecase .uc-status.err{color:var(--tx)}
+.rpt .usecase .uc-status.err::before{content:'';display:inline-block;width:8px;height:8px;margin-right:8px;border-radius:50%;background:var(--err)}

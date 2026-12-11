@@ -1,7 +1,7 @@
 // <scan-block>: the in-browser n8n cost scan on the homepage.
 // Files are read and scanned here; only sanitized workflows and scan results stay in memory.
 // Before the visitor confirms an email (6-digit code) or signs in, the only data that leaves the page is
-// numbers: the four-number anonymous summary and, once the email is confirmed, leadSummary() (counts,
+// numbers: class-A facts (features.ts, numbers and enums only) and, once the email is confirmed, leadSummary() (counts,
 // sizes, rule ids) via submitScanLead(). After that the sanitized workflows are saved to the account
 // (the Worker sanitizes and scans them again). The one local write is sessionStorage while the visitor
 // is away at Google or Microsoft: the sanitized workflows, removed as soon as the page is back.
@@ -217,10 +217,11 @@ class ScanBlock extends HTMLElement {
         if (this.state.phase === 'result') {
           this.renderResult();
           this.querySelector<HTMLElement>('[data-focus]')?.focus({ preventScroll: true });
+          // Class-A facts, once per scan result and only after the result is shown (features.ts loads by dynamic import).
+          // Set before the save starts: the save waits for it, so a signed-in save carries the facts.
+          if (fresh.length) this.factsReady = this.captureFacts(fresh);
           if (this.user) void this.syncSaved();
-        }
-        // Class-A facts, once per scan result and only after the result is shown (features.ts loads by dynamic import).
-        if (fresh.length) this.factsReady = this.captureFacts(fresh);
+        } else if (fresh.length) this.factsReady = this.captureFacts(fresh);
       } catch {
         /* a render failure must not leave the block stuck; the state is already set */
       }

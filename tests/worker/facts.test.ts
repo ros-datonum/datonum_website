@@ -250,16 +250,26 @@ describe('saved workflows write scan_facts (recomputed in the API)', () => {
     expect(row!.instance_hash).toBeNull();
   });
 
-  it('browser facts that fail the schema (text, extra keys) refuse the whole save with 400', async () => {
+  it('AP2: browser facts that fail the schema are dropped: the save succeeds, the facts row has errorWorkflowSet false and no instance hash', async () => {
     const { cookie } = await signIn();
-    const bad = clone(savedFacts(demo1)) as any;
+    const raw = clone(demo1) as Record<string, any>;
+    raw.settings = { errorWorkflow: 'e1' };
+    raw.meta = { instanceId: 'inst-bad' };
+    const bad = clone(savedFacts(raw)) as any;
     bad.workflow.nodeTypes['My secret node'] = 1;
-    const res = await save(cookie, { fileName: 'a.json', workflow: sanitizeWorkflow(clone(demo1) as never), facts: bad });
-    expect(res.status).toBe(400);
-    expect(await n('workflows')).toBe(0);
-    expect(await n('scan_facts')).toBe(0);
-    const extra = { ...clone(savedFacts(demo1)), workflowName: 'x' };
-    expect((await save(cookie, { fileName: 'a.json', workflow: sanitizeWorkflow(clone(demo1) as never), facts: extra })).status).toBe(400);
+    const extra = { ...clone(savedFacts(raw)), workflowName: 'x' };
+    for (const facts of [bad, extra, 'text', 5]) {
+      const res = await save(cookie, { fileName: `a${Math.random()}.json`, workflow: { ...sanitizeWorkflow(clone(raw) as never), id: `w${Math.random()}` }, facts });
+      expect(res.status).toBe(200);
+    }
+    expect(await n('workflows')).toBe(4);
+    const rows = await factRows();
+    expect(rows).toHaveLength(4);
+    for (const r of rows) {
+      expect(r.facts.workflow.errorWorkflowSet).toBe(false);
+      expect(r.instance_hash).toBeNull();
+    }
+    expect(JSON.stringify(rows)).not.toContain('My secret node');
   });
 
   it('a replaced workflow writes a new fact row for the same workflow id; rescan too, carrying the two raw-export fields', async () => {

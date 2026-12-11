@@ -180,6 +180,18 @@ test('after the code is confirmed the saved workflows carry class-A facts, the s
   expect(calls.anon).toHaveLength(1); // the save is not a second anonymous scan
 });
 
+test('a signed-in visitor\'s save from the scan block carries class-A facts', async ({ page }) => {
+  await page.route(HS, r => r.fulfill({ status: 200, body: '{}' }));
+  const calls = await stubApi(page, { signedIn: true });
+  await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
+  await expect(page.getByTestId('hotspot-card')).toHaveCount(3);
+  await expect.poll(() => calls.save.length).toBe(1);
+  const item = calls.save[0].items[0];
+  expect(item.facts).toBeTruthy();
+  expect(classAFactsSchema.safeParse(item.facts).success).toBe(true);
+  expect(calls.anon).toHaveLength(0); // signed in: the saved copy carries the facts
+});
+
 test('the Google link keeps the scan in sessionStorage, never in the URL', async ({ page }) => {
   await page.route(HS, r => r.fulfill({ status: 200, body: '{}' }));
   await stubApi(page);

@@ -115,14 +115,15 @@ workflows.post('/', requireUser(), async (c) => {
     if (!it.workflow || typeof it.workflow !== 'object' || Array.isArray(it.workflow)) return fail(c, 400, 'bad_request');
     // AG2: the browser's class-A facts must pass the schema (no text); only two fields of them are used, below.
     const hints = readBrowserFacts(it.facts);
-    if (hints === 'invalid') return fail(c, 400, 'bad_request');
+    // Ruling AP2: facts that fail the schema are dropped, not a reason to refuse the save.
+    if (hints === 'invalid') console.error('browser facts dropped: failed the schema');
     const text = JSON.stringify(it.workflow);
     const [parsed] = parseWorkflowFiles([{ name: fileName, text, bytes: text.length }]);
     if (!parsed || !parsed.ok) return fail(c, 400, 'bad_request');
     try {
       const wf = sanitizeWorkflow(parsed.workflows[0]!);
       const name = (typeof wf.name === 'string' && wf.name.trim().slice(0, 200)) || fileName.replace(/\.json$/i, '');
-      clean.push({ fileName, key: workflowKey(wf), name, wf, result: scanWorkflow(wf), hints });
+      clean.push({ fileName, key: workflowKey(wf), name, wf, result: scanWorkflow(wf), hints: hints === 'invalid' ? null : hints });
     } catch {
       return fail(c, 400, 'bad_request');
     }
