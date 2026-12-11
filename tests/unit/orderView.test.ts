@@ -138,5 +138,11 @@ describe('fixed copy', () => {
     expect(quoteErrorText('not_found')).toBeTruthy();
     expect(quoteErrorText('not_orderable')).toBeTruthy();
     expect(quoteErrorText('server_error')).toBeTruthy();
+    expect(quoteErrorText('not_orderable')).toBe('One of these workflows has no fix we can offer at a fixed price.');
+    expect(quoteErrorText('currency_mismatch')).toBe('Prices changed since this page loaded. Reload to see them.');
+  });
+  test('the stated-spend hint (QA21)', () => {
+    expect(ORDER_COPY.spendLabel).toBe('Your monthly model spend');
+    expect(ORDER_COPY.spendHint).toBe('Use the figure from your model provider’s invoice. The payback guarantee depends on it.');
   });
 });

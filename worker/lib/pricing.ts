@@ -7,11 +7,11 @@
 //   'estimate' — the dollar view's estimate from the runs and model the client entered (workflows.runs_per_month),
 //   'n8n'      — the same estimate with the runs read from n8n executions (workflows.n8n_runs_per_month, Task 15),
 //   'stated'   — the monthly spend the client states in the order dialog (proof uploaded later, Task 8).
-// L is never offered. VIES is never called here: a stored vies_valid null counts as not valid (P43); order creation asks
+// The order currency is the billing row's (QA19). L is never offered. VIES is never called here: a stored vies_valid null counts as not valid (P43); order creation asks
 // VIES once (worker/lib/orders.ts).
 import type { Db, Env } from '../env';
 import { DISCOUNTS, PRICES } from '../../src/config/pricing';
-import type { Currency } from '../../src/lib/currency';
+import { currencyFor, type Currency } from '../../src/lib/currency';
 import type { ServerQuote, ServerQuoteLine, SpendBasis } from '../../src/lib/orderView';
 import { availableCurrencies, guaranteeCovered, guaranteeMinSpend, lineAmount, toMinor } from '../../src/lib/quoteView';
 import type { N8nWorkflow, ScanResult } from '../../src/lib/scanner/scan';
@@ -56,16 +56,28 @@ export function parseQuoteInput(body: unknown): QuoteInput {
 
 /** The billing row as the quote and the order snapshot need it. */
 export type BillingRow = {
+  /** The order currency (QA19): the billing row's currency, set from the country. */
+  currency: Currency;
   companyName: string; vatId: string | null; viesValid: boolean | null; viesCheckedAt: number | null; billingEmail: string; country: string;
   addressLine1: string | null; addressLine2: string | null; city: string | null; postcode: string | null; region: string | null;
 };
 const BILLING_COLUMNS =
   'company_name as "companyName", vat_id as "vatId", vies_valid as "viesValid", vies_checked_at as "viesCheckedAt", billing_email as "billingEmail", ' +
-  'country, address_line1 as "addressLine1", address_line2 as "addressLine2", city, postcode, region';
+  'country, address_line1 as "addressLine1", address_line2 as "addressLine2", city, postcode, region, currency';
 
 export async function loadBilling(db: Db, userId: string): Promise<BillingRow | null> {
-  const row = await db.prepare(`select ${BILLING_COLUMNS} from billing where user_id = ?`).bind(userId).first<BillingRow>();
-  return row ? { ...row, country: row.country.trim() } : null;
+  const row = await db.prepare(`select ${BILLING_COLUMNS} from billing where user_id = ?`).bind(userId).first<Omit<BillingRow, 'currency'> & { currency: Currency | null }>();
+  if (!row) return null;
+  const country = row.country.trim();
+  return { ...row, country, currency: row.currency ?? currencyFor(country) };
+}
+
+/**
+ * QA19: an order is priced, charged and invoiced in one currency, the billing row's. A request in another currency (a page
+ * loaded before the billing details changed) is 400 `currency_mismatch`, so no mixed order can be created.
+ */
+export function checkCurrency(input: QuoteInput, billing: BillingRow): void {
+  if (input.currency !== billing.currency) throw new QuoteError(400, 'currency_mismatch');
 }
 
 type WorkflowRow = {
@@ -75,6 +87,7 @@ type WorkflowRow = {
 
 /** The quote for `input` with the given billing row (order creation passes the row it froze in the snapshot). */
 export async function quoteWith(env: Env, userId: string, input: QuoteInput, billing: BillingRow): Promise<ServerQuote> {
+  checkCurrency(input, billing);
   const marks = input.workflowIds.map(() => '?').join(', ');
   const { results } = await env.DB.prepare(
     `select id, name, file_name as "fileName", size, hotspots, result_json as "resultJson", r2_key as "r2Key", runs_per_month as "runs",
@@ -139,7 +152,7 @@ async function scanOf(env: Env, r: WorkflowRow): Promise<{ wf: N8nWorkflow; resu
   }
 }
 
-/** POST /api/orders/quote: the quote for the caller's own workflows. Throws QuoteError (404, 400, 409 `billing_required`). */
+/** POST /api/orders/quote: the quote for the caller's own workflows. Throws QuoteError (404, 400 incl. `currency_mismatch`, 409 `billing_required`). */
 export async function serverQuote(env: Env, userId: string, input: QuoteInput): Promise<ServerQuote> {
   const billing = await loadBilling(env.DB, userId);
   if (!billing) throw new QuoteError(409, 'billing_required');

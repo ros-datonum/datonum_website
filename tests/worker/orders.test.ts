@@ -15,6 +15,7 @@ import { taxForLines } from '../../worker/lib/tax';
 import { ORDER_STATUSES, type OrderStatus } from '../../worker/lib/orderStatus';
 import { estimatedMonthlySpend } from '../../src/lib/spend';
 import { scanWorkflow } from '../../src/lib/scanner/scan';
+import { currencyFor } from '../../src/lib/currency';
 
 type Body = Record<string, any>;
 const fixture = (name: string) => JSON.parse(readFileSync(join(__dirname, '..', 'fixtures', `${name}.json`), 'utf8'));
@@ -50,16 +51,17 @@ async function seed(cookie: string, name: string, wfId?: string): Promise<string
 }
 
 /** A billing row written directly, so a test controls viesValid. */
-async function billing(userId: string, o: { country: string; vatId?: string | null; viesValid?: boolean | null; company?: string }) {
+async function billing(userId: string, o: { country: string; vatId?: string | null; viesValid?: boolean | null; company?: string; currency?: string }) {
   await env.DB.prepare(
     `insert into billing (user_id, company_name, vat_id, vies_valid, billing_email, country, address_line1, city, postcode, currency, updated_at)
-     values (?, ?, ?, ?, 'ap@acme.example', ?, '1 Street', 'Town', '1000', 'EUR', 1)
-     on conflict (user_id) do update set company_name = excluded.company_name, vat_id = excluded.vat_id, vies_valid = excluded.vies_valid, country = excluded.country`,
-  ).bind(userId, o.company ?? 'Acme Ltd', o.vatId ?? null, o.viesValid ?? null, o.country).run();
+     values (?, ?, ?, ?, 'ap@acme.example', ?, '1 Street', 'Town', '1000', ?, 1)
+     on conflict (user_id) do update set company_name = excluded.company_name, vat_id = excluded.vat_id, vies_valid = excluded.vies_valid,
+       country = excluded.country, currency = excluded.currency`,
+  ).bind(userId, o.company ?? 'Acme Ltd', o.vatId ?? null, o.viesValid ?? null, o.country, o.currency ?? currencyFor(o.country)).run();
 }
 
-/** A signed-in account with billing details (GB unless given). */
-async function account(country = 'GB', extra: { vatId?: string | null; viesValid?: boolean | null } = {}) {
+/** A signed-in account with billing details (US, so USD, unless given; the currency follows the country unless given). */
+async function account(country = 'US', extra: { vatId?: string | null; viesValid?: boolean | null; currency?: string } = {}) {
   const s = await signIn();
   const userId = await userIdOf(s.email);
   await billing(userId, { country, ...extra });
@@ -137,23 +139,23 @@ describe('server prices only', () => {
   it('3 workflows: each line −10% in minor units; total = sum of lines + per-line tax', async () => {
     const a = await account('ES');
     const ids = [await seed(a.cookie, 'demo-3-before'), await seed(a.cookie, 'demo-1-before'), await seed(a.cookie, 'gemini-classifier')];
-    const q = (await (await quote(a.cookie, { workflowIds: ids, currency: 'USD' })).json()) as Body;
+    const q = (await (await quote(a.cookie, { workflowIds: ids, currency: 'EUR' })).json()) as Body;
     expect(q.discountPct).toBe(10);
     expect(q.lines.map((l: Body) => [l.size, l.unitMinor, l.discountPct, l.amountMinor])).toEqual([
-      ['S', 19900, 10, 17910],
-      ['M', 69000, 10, 62100],
-      ['S', 19900, 10, 17910],
+      ['S', 17900, 10, 16110],
+      ['M', 63900, 10, 57510],
+      ['S', 17900, 10, 16110],
     ]);
-    expect(q.lines.map((l: Body) => l.taxMinor)).toEqual([3761, 13041, 3761]);
-    expect(q.subtotalMinor).toBe(108800);
-    expect(q.netMinor).toBe(17910 + 62100 + 17910);
-    expect(q.taxMinor).toBe(3761 + 13041 + 3761);
+    expect(q.lines.map((l: Body) => l.taxMinor)).toEqual([3383, 12077, 3383]);
+    expect(q.subtotalMinor).toBe(99700);
+    expect(q.netMinor).toBe(16110 + 57510 + 16110);
+    expect(q.taxMinor).toBe(3383 + 12077 + 3383);
     expect(q.totalMinor).toBe(q.netMinor + q.taxMinor);
     expect(q.tax).toEqual({ kind: 'spanish-vat', ratePct: 21, note: null });
   });
 
   it('€639 M is unit_minor 63900 on the order line', async () => {
-    const a = await account('US');
+    const a = await account('DE');
     const id = await seed(a.cookie, 'demo-1-before');
     const made = await create(a.cookie, { workflowIds: [id], currency: 'EUR', acceptTerms: true });
     expect(made.status).toBe(201);
@@ -188,7 +190,8 @@ describe('tax per line (P7)', () => {
   });
 
   it('five GBP M lines at −15% (44,965 each) with spanish-vat give taxMinor 47,215, not 47,213', async () => {
-    const a = await account('ES');
+    // The brief's numbers: a GBP billing row with Spanish VAT, written directly (PUT /api/billing sets EUR for Spain).
+    const a = await account('ES', { currency: 'GBP' });
     const ids: string[] = [];
     for (let i = 0; i < 5; i++) ids.push(await seed(a.cookie, 'demo-1-before', `wf-gbp-${i}`));
     const q = (await (await quote(a.cookie, { workflowIds: ids, currency: 'GBP' })).json()) as Body;
@@ -203,6 +206,16 @@ describe('tax per line (P7)', () => {
     expect(o).toEqual({ t: 47215, total: 272040, k: 'spanish-vat', r: 21 });
     const lines = await env.DB.prepare('select tax_minor as t from order_lines where order_id = ? order by id').bind(orderId).all<{ t: number }>();
     expect(lines.results.map((r) => r.t)).toEqual([9443, 9443, 9443, 9443, 9443]);
+  });
+
+  it('the reachable case: five EUR M lines at −15% (54,315 each) in Spain give 57,030, not 57,031', async () => {
+    const a = await account('ES');
+    const ids: string[] = [];
+    for (let i = 0; i < 5; i++) ids.push(await seed(a.cookie, 'demo-1-before', `wf-eur-${i}`));
+    const q = (await (await quote(a.cookie, { workflowIds: ids, currency: 'EUR' })).json()) as Body;
+    expect(q.lines.map((l: Body) => [l.amountMinor, l.taxMinor])).toEqual(Array(5).fill([54315, 11406]));
+    expect(q.taxMinor).toBe(57030);
+    expect(Math.round(q.netMinor * 0.21)).toBe(57031);
   });
 });
 
@@ -223,7 +236,9 @@ describe('the guarantee basis', () => {
     const low = (await (await quote(a.cookie, { workflowIds: [id], currency: 'USD', statedMonthlySpend: 999 })).json()) as Body;
     expect(low.lines[0].guarantee.offered).toBe(false);
     // QA1: the same number in the order's currency, no FX.
-    const eur = (await (await quote(a.cookie, { workflowIds: [id], currency: 'EUR', statedMonthlySpend: 1000 })).json()) as Body;
+    const de = await account('DE');
+    const deId = await seed(de.cookie, 'demo-2-before');
+    const eur = (await (await quote(de.cookie, { workflowIds: [deId], currency: 'EUR', statedMonthlySpend: 1000 })).json()) as Body;
     expect(eur.lines[0].guarantee).toMatchObject({ offered: true, minMinor: 100000 });
   });
 
@@ -370,9 +385,34 @@ describe('POST /api/orders', () => {
     for (const country of ['ES', 'US']) {
       const a = await account(country, { vatId: country === 'ES' ? 'ESB12345678' : 'US123', viesValid: null });
       const id = await seed(a.cookie, 'demo-1-before');
-      expect((await create(a.cookie, { workflowIds: [id], currency: 'USD', acceptTerms: true })).status).toBe(201);
+      expect((await create(a.cookie, { workflowIds: [id], currency: currencyFor(country), acceptTerms: true })).status).toBe(201);
     }
     expect(viesCalls).toBe(0);
+  });
+});
+
+describe('the order currency is the billing currency (QA19)', () => {
+  it('a GBP billing row with a USD request is 400 currency_mismatch on both routes; nothing is created and VIES is not asked', async () => {
+    const a = await account('GB');
+    const id = await seed(a.cookie, 'demo-1-before');
+    for (const res of [await quote(a.cookie, { workflowIds: [id], currency: 'USD' }), await create(a.cookie, { workflowIds: [id], currency: 'USD', acceptTerms: true })]) {
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: 'currency_mismatch' });
+    }
+    expect(await env.DB.prepare('select count(*) as n from orders where user_id = ?').bind(a.userId).first<number>('n')).toBe(0);
+    const ok = (await (await quote(a.cookie, { workflowIds: [id], currency: 'GBP' })).json()) as Body;
+    expect(ok.lines[0].unitMinor).toBe(52900);
+
+    const de = await account('DE', { vatId: 'DE123456789', viesValid: null });
+    const deId = await seed(de.cookie, 'demo-1-before');
+    expect((await create(de.cookie, { workflowIds: [deId], currency: 'USD', acceptTerms: true })).status).toBe(400);
+    expect(viesCalls).toBe(0);
+  });
+
+  it('an unavailable currency is still bad_currency, before the billing check', async () => {
+    const a = await account('GB');
+    const id = await seed(a.cookie, 'demo-1-before');
+    expect(await (await quote(a.cookie, { workflowIds: [id], currency: 'JPY' })).json()).toEqual({ error: 'bad_currency' });
   });
 });
 

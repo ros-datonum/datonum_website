@@ -126,16 +126,17 @@ test('Order 2 fixes: board copy, server amounts, the box gates the button, one q
   expect(quotes(seen)).toHaveLength(2);
 });
 
-test('Spanish VAT: a "VAT 21%" row and a total that includes it; Cancel closes the dialog', async ({ page }) => {
+test('Spanish VAT, priced in the billing currency (EUR) while the site shows USD; Cancel closes the dialog', async ({ page }) => {
   await signedIn(page);
   await saveBilling(page, 'ES', 'Acme SL');
   const id = await seed(page, 'demo-1-before.json', 'lead-qualifier.json', 'wf-es');
   await page.goto(`/account/report?id=${id}`);
   await page.getByRole('button', { name: 'Order fix · $690' }).click();
   const dialog = page.getByRole('dialog', { name: 'Order fix' });
-  await expect(dialog.getByTestId('order-vat')).toHaveText(/VAT 21%\s*\$144\.90/);
-  await expect(dialog.getByText('incl. VAT · USD')).toBeVisible();
-  await expect(dialog.getByTestId('order-total')).toHaveText('$834.90');
+  await expect(dialog.getByTestId('order-line')).toContainText('€639');
+  await expect(dialog.getByTestId('order-vat')).toHaveText(/VAT 21%\s*€134\.19/);
+  await expect(dialog.getByText('incl. VAT · EUR')).toBeVisible();
+  await expect(dialog.getByTestId('order-total')).toHaveText('€773.19');
   await expect(dialog.getByTestId('order-tax-note')).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
@@ -156,4 +157,22 @@ test('without billing details the dialog asks for them first', async ({ page }) 
   expect(quotes(seen)).toHaveLength(0);
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
+test('the dialog prices in the billing currency (GBP) when the site switch is USD (QA19)', async ({ page }) => {
+  await signedIn(page);
+  await saveBilling(page, 'GB');
+  await seed(page, 'demo-1-before.json', 'lead-qualifier.json', 'wf-gb');
+  const seen = watch(page);
+  await page.goto('/account');
+  await page.getByRole('checkbox', { name: 'Select lead-qualifier.json' }).check();
+  // The selection bar follows the site switch (USD); the order follows the billing details.
+  await page.getByRole('button', { name: 'Order 1 fix · $690' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Order fix' });
+  await expect(dialog.getByTestId('order-line')).toContainText('£529');
+  await expect(dialog.getByText('ex. VAT · GBP')).toBeVisible();
+  await expect(dialog.getByTestId('order-total')).toHaveText('£529');
+  await expect(dialog.getByTestId('order-guarantee-condition')).toHaveText('90-day payback guarantee if you spend £1,000+ a month on models');
+  expect(quotes(seen)).toHaveLength(1);
+  expect(quotes(seen)[0]!.body).toMatchObject({ currency: 'GBP' });
 });

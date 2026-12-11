@@ -1,7 +1,8 @@
 // Orders API (plan 3, Task 5), mounted behind requireFeature('orders'). Owner only; the browser never sends a price.
 //   POST /api/orders/quote { workflowIds, currency, statedMonthlySpend? }               -> ServerQuote (never calls VIES)
 //   POST /api/orders { workflowIds, currency, statedMonthlySpend?, acceptTerms: true } -> 201 { orderId } in pending_payment
-// Any other body field (price, amount, guarantee…) is ignored. Errors: 400 bad_request | bad_currency | not_orderable |
+// `currency` must be the billing row's (QA19). Any other body field (price, amount, guarantee…) is ignored.
+// Errors: 400 bad_request | bad_currency | currency_mismatch | not_orderable |
 // terms_required, 404 not_found (a workflow that is not the caller's), 409 billing_required.
 // Payment (Task 6) adds the checkout and the order reads.
 import { Hono } from 'hono';

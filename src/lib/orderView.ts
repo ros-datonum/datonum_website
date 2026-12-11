@@ -34,7 +34,7 @@ export const ORDER_COPY = {
   close: 'Close',
   /** Not on the board: the stated-spend field (the guarantee's `stated` basis). */
   spendLabel: 'Your monthly model spend',
-  spendHint: 'As on your provider’s invoice. The payback guarantee depends on it.',
+  spendHint: 'Use the figure from your model provider’s invoice. The payback guarantee depends on it.',
   loading: 'Pricing your order.',
   creating: 'Creating your order.',
   retry: 'Try again',
@@ -54,7 +54,7 @@ export function deliveryDaysText(sizes: readonly Size[]): string {
 
 /** What the opener knows about each workflow (the portal row or the report's detail). */
 export type DialogRow = { id: string; name: string; nodes: number; hotspots: number };
-/** The saved billing details the dialog needs. */
+/** The saved billing details the dialog needs. The order is priced in their currency (QA19). */
 export type DialogBilling = { companyName: string; country: string; vatId: string | null; viesValid: boolean | null };
 
 export interface OrderDialogView {
@@ -121,7 +121,8 @@ export function orderDialogView(q: ServerQuote, rows: readonly DialogRow[], bill
 export function quoteErrorText(code: string): string {
   if (code === 'billing_required') return 'Add your billing details first. We need them for the invoice.';
   if (code === 'not_found') return 'We couldn’t find one of these workflows. It may have been removed.';
-  if (code === 'not_orderable') return 'One of these workflows has nothing we can fix at a fixed price.';
+  if (code === 'not_orderable') return 'One of these workflows has no fix we can offer at a fixed price.';
+  if (code === 'currency_mismatch') return 'Prices changed since this page loaded. Reload to see them.';
   if (code === 'create_failed') return 'We couldn’t create your order just now. Try again in a minute.';
   return 'We couldn’t price this order just now. Try again in a minute.';
 }

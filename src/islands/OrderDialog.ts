@@ -1,15 +1,15 @@
 // The order dialog (board Portal-Dialogs #2): "Order 2 fixes" from the Workflows selection bar, "Order fix" from the report.
 // It shows the server's quote (POST /api/orders/quote, one request when it opens and one per change the reader makes: the
 // stated monthly spend, or "Try again"; never on a timer) and creates the order (POST /api/orders). The browser sends ids, the
-// currency and the stated spend, never a price. Pure view logic and copy: src/lib/orderView.ts. Every name goes through esc().
+// currency and the stated spend, never a price. The order currency is the billing row's (QA19), whatever the site switch shows. Pure view logic and copy: src/lib/orderView.ts. Every name goes through esc().
 import { ApiError, createOrder, getBilling, quoteOrder, sendEvent, type Billing } from '../lib/api';
-import { currentCurrency } from '../lib/currencyChoice';
+import { currencyFor } from '../lib/currency';
 import { iconSvg } from '../lib/icons';
 import { ORDER_COPY, orderDialogView, orderTitle, quoteErrorText, type DialogRow, type ServerQuote } from '../lib/orderView';
 import type { Currency } from '../lib/scanner/summary';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
-const BAD_SPEND = 'Enter a whole amount, like 1,200.';
+const BAD_SPEND = 'Enter an amount, like 1,200.';
 
 type Phase = 'loading' | 'ready' | 'billing' | 'error' | 'creating';
 
@@ -35,13 +35,13 @@ class OrderDialog {
   private sentSpend: number | undefined = undefined;
   /** Only the newest quote request's answer is shown. */
   private seq = 0;
-  private readonly currency: Currency;
+  /** The billing row's currency, known once the billing details have loaded. */
+  private currency: Currency = 'USD';
 
   constructor(
     private readonly rows: DialogRow[],
     private readonly opener: HTMLElement | null,
   ) {
-    this.currency = currentCurrency();
     this.el = document.createElement('dialog');
     this.el.className = 'odlg';
     this.el.setAttribute('aria-labelledby', 'odlg-h');
@@ -63,7 +63,10 @@ class OrderDialog {
     void this.start();
   }
 
+  /** Loads the billing details (and with them the order currency), then the quote. "Try again" starts here too. */
   private async start(): Promise<void> {
+    this.phase = 'loading';
+    this.render();
     try {
       this.billing = await getBilling();
     } catch {
@@ -75,6 +78,7 @@ class OrderDialog {
       this.phase = 'billing';
       return this.render();
     }
+    this.currency = this.billing.currency ?? currencyFor(this.billing.country);
     await this.requote();
   }
 
@@ -111,7 +115,7 @@ class OrderDialog {
     } catch (err) {
       const code = err instanceof ApiError ? err.code : 'server_error';
       if (code === 'billing_required') this.phase = 'billing';
-      else if (code === 'not_found' || code === 'not_orderable') this.phase = 'error';
+      else if (code === 'not_found' || code === 'not_orderable' || code === 'currency_mismatch') this.phase = 'error';
       else this.phase = 'ready';
       this.error = quoteErrorText(code);
       this.status = this.phase === 'ready' ? quoteErrorText('create_failed') : '';
@@ -124,7 +128,8 @@ class OrderDialog {
   private onClick(e: Event): void {
     const t = (e.target as HTMLElement).closest<HTMLElement>('[data-o-close],[data-o-cancel],[data-o-retry]');
     if (!t) return;
-    if (t.hasAttribute('data-o-retry')) void this.requote();
+    // "Try again" reloads the billing details too: a currency_mismatch means they changed since the dialog opened.
+    if (t.hasAttribute('data-o-retry')) void this.start();
     else this.el.close();
   }
 

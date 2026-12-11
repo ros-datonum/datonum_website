@@ -12,7 +12,7 @@ import { HttpError } from './http';
 import { randomId } from './ids';
 import { enqueue } from './jobs';
 import type { OrderStatus } from './orderStatus';
-import { loadBilling, quoteWith, QuoteError, type QuoteInput } from './pricing';
+import { checkCurrency, loadBilling, quoteWith, QuoteError, type QuoteInput } from './pricing';
 import { checkVies, taxTreatment, type TaxTreatment } from './tax';
 
 export type { OrderStatus };
@@ -151,6 +151,7 @@ export const UNPAID_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export async function createOrder(env: Env, userId: string, input: QuoteInput): Promise<{ orderId: string }> {
   let billing = await loadBilling(env.DB, userId);
   if (!billing) throw new QuoteError(409, 'billing_required');
+  checkCurrency(input, billing);
   if (billing.vatId && billing.viesValid === null && EU_27.has(billing.country) && billing.country !== 'ES') {
     const r = await checkVies(env, billing.vatId);
     const checkedAt = r.valid === null ? null : r.checkedAt;
@@ -163,7 +164,8 @@ export async function createOrder(env: Env, userId: string, input: QuoteInput): 
     if (!billing) throw new QuoteError(409, 'billing_required');
   }
   const q = await quoteWith(env, userId, input, billing);
-  const snapshot: BillingSnapshot = { ...billing, tax: q.tax };
+  const { currency: _currency, ...details } = billing;
+  const snapshot: BillingSnapshot = { ...details, tax: q.tax };
   const orderId = randomId();
   await env.DB.tx(async (db) => {
     const now = Date.now();
