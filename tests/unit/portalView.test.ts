@@ -3,7 +3,7 @@ import { quote } from '../../src/lib/scanner/summary';
 import type { ScanResult } from '../../src/lib/scanner/scan';
 import type { WorkflowRow } from '../../src/lib/api';
 import {
-  EMPTY, emptyText, NAV, REPORT, billingDetailsLink, canSelect, dollarsText, n8nEmptyLink, orderBarLink, reportConnectN8n, reportOrderLink, syncN8nLink,
+  EMPTY, emptyText, NAV, REPORT, billingDetailsLink, billingPageView, canSelect, dollarsText, n8nEmptyLink, orderBarLink, reportConnectN8n, reportOrderLink, syncN8nLink,
   workflowsSub, navItems, orderLabel, quoteFor, rowsFor, selectionLine, shortDate, toggleLabel,
 } from '../../src/lib/portalView';
 import { deleteText, dialogText } from '../../src/lib/profileView';
@@ -165,6 +165,16 @@ describe('feature-off states with FEATURES injected (P12)', () => {
     expect(syncN8nLink(ON)).toEqual({ href: '/account/n8n', label: 'Sync n8n' });
     expect(orderBarLink(2, q, 'USD', ON)).toEqual({ href: '/account/orders', label: orderLabel(2, q, 'USD') });
     expect(orderBarLink(2, q, 'USD', ON)!.label).toMatch(/^Order 2 fix/);
+  });
+  test('Invoices page view (P37): with billing off it is the plan-2 empty state and has no form; with it on, the form and the board text', () => {
+    const off = billingPageView(OFF);
+    expect(off.form).toBe(false);
+    expect(off.empty).toEqual({ title: 'No invoices yet', text: 'Invoices appear here after your first payment.', link: null });
+    const on = billingPageView(ON);
+    expect(on.form).toBe(true);
+    expect(on.empty).toEqual({ title: 'No invoices yet', text: EMPTY.billing.text, link: { href: '#billing-details', label: 'Add billing details' } });
+    // The build's own flags are off in shipped config.
+    expect(billingPageView().form).toBe(false);
   });
   test('Invoices page: no "Add billing details" while billing is off', () => {
     expect(billingDetailsLink(OFF)).toBeNull();

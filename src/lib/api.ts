@@ -3,7 +3,7 @@ import { safeReturnPath } from './authView';
 
 export type SessionUser = { id: string; email: string; name: string | null; company: string | null };
 
-export type ApiErrorCode = 'bad_email' | 'too_many' | 'mail_failed' | 'wrong_code' | 'expired' | 'signed_out' | 'too_many_workflows' | 'too_large' | 'not_found' | 'bad_request' | 'email_in_use' | 'same_email' | 'not_linked' | 'network' | 'server_error';
+export type ApiErrorCode = 'bad_email' | 'too_many' | 'mail_failed' | 'wrong_code' | 'expired' | 'signed_out' | 'too_many_workflows' | 'too_large' | 'not_found' | 'bad_request' | 'email_in_use' | 'same_email' | 'not_linked' | 'company_required' | 'bad_country' | 'bad_vat_id' | 'network' | 'server_error';
 
 /** A failed API call. `network` covers an unreachable API (offline, or the static nginx-only preview that has no /api). */
 export class ApiError extends Error {
@@ -38,7 +38,7 @@ function post<T>(path: string, data?: unknown) {
   });
 }
 
-const KNOWN: ApiErrorCode[] = ['bad_email', 'too_many', 'mail_failed', 'wrong_code', 'expired', 'signed_out', 'too_many_workflows', 'too_large', 'not_found', 'bad_request', 'email_in_use', 'same_email', 'not_linked'];
+const KNOWN: ApiErrorCode[] = ['bad_email', 'too_many', 'mail_failed', 'wrong_code', 'expired', 'signed_out', 'too_many_workflows', 'too_large', 'not_found', 'bad_request', 'email_in_use', 'same_email', 'not_linked', 'company_required', 'bad_country', 'bad_vat_id'];
 
 function fail(status: number, body: { error?: string; retryAfter?: number }): never {
   const code = KNOWN.find((k) => k === body.error) ?? 'server_error';
@@ -257,4 +257,32 @@ export async function disconnectProvider(provider: 'google' | 'microsoft'): Prom
 export async function deleteAccount(): Promise<void> {
   const { status, body } = await call<{ error?: string }>('/api/me', { method: 'DELETE' });
   if (status !== 204) fail(status, body);
+}
+
+/** GET and PUT /api/billing: the account's billing details and the tax treatment they give (worker/lib/tax.ts). */
+export type Billing = {
+  companyName: string; vatId: string | null; viesValid: boolean | null; viesCheckedAt: number | null; billingEmail: string; country: string;
+  addressLine1: string | null; addressLine2: string | null; city: string | null; postcode: string | null; region: string | null;
+  currency: 'USD' | 'EUR' | 'GBP' | null; updatedAt: number | null;
+  tax: { kind: 'not-subject' | 'reverse-charge' | 'spanish-vat'; ratePct: 0 | 21; note: string | null };
+};
+export type BillingInput = {
+  companyName: string; vatId?: string; billingEmail: string; country: string; addressLine1: string; addressLine2?: string; city: string; postcode: string; region?: string;
+};
+
+/** The saved details, or null before the first save. */
+export async function getBilling(): Promise<Billing | null> {
+  const { status, body } = await call<(Billing & { error?: string }) | null>('/api/billing', { headers: { accept: 'application/json' } });
+  if (status === 200) return body && body.companyName ? body : null;
+  return fail(status, body ?? {});
+}
+
+export async function saveBilling(input: BillingInput): Promise<Billing> {
+  const { status, body } = await call<Billing & { error?: string }>('/api/billing', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  if (status === 200 && body.companyName) return body;
+  return fail(status, body);
 }

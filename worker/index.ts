@@ -1,8 +1,10 @@
 import { Hono } from 'hono';
 import type { AppEnv } from './env';
 import { fail, json, jsonError, sameOrigin } from './lib/http';
+import { requireFeature } from './lib/features';
 import { loadUser } from './lib/session';
 import { auth } from './routes/auth';
+import { billing } from './routes/billing';
 import { runRetention } from './cron';
 import { events } from './routes/events';
 import { geo } from './routes/geo';
@@ -42,6 +44,8 @@ app.route('/api/me', me);
 app.route('/api/scans', scans);
 app.route('/api/events', events);
 app.route('/api/workflows', workflows);
+app.use('/api/billing', requireFeature('billing'));
+app.route('/api/billing', billing);
 app.route('/api/stream', stream);
 app.route('/api/test', testHooks);
 

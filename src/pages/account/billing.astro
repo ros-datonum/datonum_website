@@ -1,9 +1,11 @@
 ---
-// Invoices and billing (board Portal-Empty: "No invoices yet"). The billing details form comes with FEATURES.billing.
+// Invoices and billing (board Portal-Empty: "No invoices yet"; board Portal: billing details). The form is the <billing-form>
+// island and exists only with FEATURES.billing (P37: without it, the plan-2 empty state).
 import Portal from '../../layouts/Portal.astro';
 import EmptyCard from '../../components/portal/EmptyCard.astro';
-import { EMPTY, billingDetailsLink, emptyText } from '../../lib/portalView';
-const details = billingDetailsLink();
+import '../../styles/billing.css';
+import { billingPageView } from '../../lib/portalView';
+const view = billingPageView();
 ---
 
 <Portal title="Invoices and billing" active="billing">
@@ -13,7 +15,18 @@ const details = billingDetailsLink();
       <p>Invoices are issued after each payment. Amounts are shown without VAT.</p>
     </div>
   </div>
-  <EmptyCard icon="receipt" title={EMPTY.billing.title} text={emptyText('billing')}>
-    {details && <a href={details.href} class="btn btnq">{details.label}</a>}
+  <EmptyCard icon="receipt" title={view.empty.title} text={view.empty.text}>
+    {view.empty.link && <a href={view.empty.link.href} class="btn btnq">{view.empty.link.label}</a>}
   </EmptyCard>
+  {view.form && (
+    <billing-form class="bill" id="billing-details" tabindex="-1">
+      <p class="note" data-status role="status" aria-live="polite" hidden></p>
+      <div data-form><p class="loading">Loading your billing details.</p></div>
+    </billing-form>
+  )}
 </Portal>
+
+<script>
+  // Defines <billing-form>; with FEATURES.billing off the page has none, so this does nothing.
+  import '../../islands/Billing';
+</script>

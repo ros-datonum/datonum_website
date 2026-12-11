@@ -151,6 +151,14 @@ export const orderBarLink = (selected: number, q: Quote, currency: Currency, fea
 /** "Add billing details" on the invoices empty state, or null while billing is off. */
 export const billingDetailsLink = (features: Pick<Flags, 'billing'> = FEATURES): Link | null =>
   features.billing ? { href: '#billing-details', label: EMPTY.billing.action } : null;
+/**
+ * The Invoices and billing page: the details form exists only with FEATURES.billing; without it the page keeps the plan-2
+ * empty state (board Portal-Empty, billing-free text) and no "Add billing details" button.
+ */
+export const billingPageView = (features: Pick<Flags, 'billing'> = FEATURES): { form: boolean; empty: { title: string; text: string; link: Link | null } } => ({
+  form: features.billing,
+  empty: { title: EMPTY.billing.title, text: emptyText('billing', { orders: false, n8n: false, ...features }), link: billingDetailsLink(features) },
+});
 /** "Order fix · $690" on the report's fix card, or null while ordering is off. */
 export const reportOrderLink = (priceText: string, features: Pick<Flags, 'orders'> = FEATURES): Link | null =>
   features.orders ? { href: '/account/orders', label: `Order fix · ${priceText}` } : null;
