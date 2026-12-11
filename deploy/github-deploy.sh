@@ -241,7 +241,7 @@ prune_state() {
   while read -r _ name; do
     n=$((n + 1))
     [[ -d "$state_root/$name" && ! -L "$state_root/$name" ]] || continue
-    if (( n > 3 )); then rm -f "$state_root/$name/pre-deploy.dump"; fi
+    if (( n > 3 )); then find "$state_root/$name" -maxdepth 1 -type f -name 'pre-deploy*.dump' -delete; fi
     if (( n > 10 )); then
       keep=false
       for protected in "$target" "$web_current" "$api_current"; do [[ "$name" = "$protected" ]] && keep=true; done
@@ -270,18 +270,39 @@ wait_db_healthy
 schema_present=$(docker exec "$db_service" psql -U datonum -d datonum -tAc "select to_regclass('public.schema_migrations') is not null")
 if [[ "$schema_present" == t ]]; then
   printf 'dumping\n' > "$state/status"
+  # Never overwrite an earlier dump of this commit: after a failed attempt the schema may already be migrated, and the
+  # first dump is the only copy from before the migration. A retry writes pre-deploy.<epoch>.dump instead.
+  dump_file="$state/pre-deploy.dump"
+  if [[ -e "$dump_file" ]]; then
+    dump_file="$state/pre-deploy.$(date +%s).dump"
+    [[ ! -e "$dump_file" ]] || dump_file="$state/pre-deploy.$(date +%s).$$.dump"
+  fi
   if ! docker exec "$db_service" pg_dump -U datonum -d datonum -Fc > "$state/pre-deploy.dump.partial" || [[ ! -s "$state/pre-deploy.dump.partial" ]]; then
     rm -f "$state/pre-deploy.dump.partial"
     echo 'Pre-migration pg_dump failed; not migrating.' >&2
     exit 1
   fi
-  mv -f "$state/pre-deploy.dump.partial" "$state/pre-deploy.dump"
+  mv "$state/pre-deploy.dump.partial" "$dump_file"
   prune_state || echo 'Pruning old dumps failed (ignored).' >&2
 else
   echo 'Database has no schema yet; no pre-migration dump needed.'
 fi
 printf 'building-api\n' > "$state/status"
 docker compose --project-name "$project" build --build-arg "DEPLOY_SHA=$target" "$api_service"
+if [[ "$web_current" != "$target" ]]; then
+  printf 'building\n' > "$state/status"
+  docker compose --project-name "$project" build --build-arg "DEPLOY_SHA=$target" "$service"
+fi
+
+# Both images are built. Re-check newest main once, immediately before activating anything. From the API's activation
+# to the website's there is no superseded exit: an activation in progress is never cancelled.
+git fetch origin main
+if [[ $(git rev-parse origin/main) != "$target" ]]; then
+  if [[ "$web_current" != "$target" ]]; then docker tag "$previous" "$image"; fi
+  if [[ -s "$state/previous-api-image" ]]; then docker tag "$(cat "$state/previous-api-image")" "$api_tag"; fi
+  echo 'DEPLOY_RESULT=superseded'
+  exit 0
+fi
 printf 'activating-api\n' > "$state/status"
 if ! docker compose --project-name "$project" up -d --no-deps --no-build "$api_service" || ! wait_api_healthy; then
   api_rollout_failed
@@ -293,16 +314,6 @@ if [[ "$web_current" == "$target" ]]; then
   printf 'origin_verified\n' > "$state/status"
   prune_state || echo 'Pruning old deploy state failed (ignored).' >&2
   echo 'DEPLOY_RESULT=deployed'
-  exit 0
-fi
-printf 'building\n' > "$state/status"
-docker compose --project-name "$project" build --build-arg "DEPLOY_SHA=$target" "$service"
-
-# Re-check newest main immediately before activation. Never cancel an in-progress activation.
-git fetch origin main
-if [[ $(git rev-parse origin/main) != "$target" ]]; then
-  docker tag "$previous" "$image"
-  echo 'DEPLOY_RESULT=superseded'
   exit 0
 fi
 activation_started=false

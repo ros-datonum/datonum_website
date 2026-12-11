@@ -337,12 +337,12 @@ The volume names `datonum-db-data` and `datonum-api-data` and the network `daton
 
    `SITE_URL`, `MAIL_FROM` and `ADMIN_EMAILS` are public and already set in `docker-compose.yml`.
    `TEST_HOOKS` and `JOBS` must never be set there.
-2. Start the API: `docker compose up -d --build datonum-api`. It pulls `datonum-db` in through `depends_on`
-   (and waits for it to be healthy), and it does not rebuild the website image without its `DEPLOY_SHA`.
-   The API creates and migrates its schema at start; `docker compose ps` should show `datonum-db` and
-   `datonum-api` `healthy`. If `datonum-api-data` already exists from an earlier run as root, change its
-   owner once: `docker run --rm -v datonum-api-data:/data alpine chown -R 1000:1000 /data` (the `node` user is
-   uid 1000). A new volume inherits the right owner from the image.
+2. Do not start the API by hand: the first deploy of the merged branch (step 5) creates `datonum-db`, builds and
+   starts `datonum-api`, and the API creates and migrates its schema at start. After that deploy,
+   `docker compose ps` should show `datonum-db` and `datonum-api` `healthy`. The `datonum-api-data` volume is
+   created by that first start, with the right owner (the image's `node` user, uid 1000). Only if the volume
+   already exists from an earlier manual run as root, fix its owner once, before the first deploy:
+   `docker run --rm -v datonum-api-data:/data alpine chown -R 1000:1000 /data`.
 3. Cloudflare and Caddy.
    - In the Cloudflare dashboard for datonum.com, turn on the Managed Transform "Add visitor location
      headers" (Rules, Settings, Managed Transforms). Without it `CF-IPCity` is never sent.

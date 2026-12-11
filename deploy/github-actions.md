@@ -79,11 +79,12 @@ gh run watch RUN_ID --exit-status
    1. Start `datonum-db` with `up -d --no-recreate` (never `down`, `-v` or a recreate) and wait until healthy.
    2. If the database already has its schema, stream a `pg_dump -Fc` into
       `<state>/<commit>/pre-deploy.dump`. A failed dump stops the deploy before any migration.
-   3. Build `datonum-api` with `DEPLOY_SHA` (image label `org.opencontainers.image.revision`), start it
-      (it runs its additive migrations at start) and wait until `/api/health` is
-      `{"ok":true,"db":true}`.
-   4. Build with the server's production `.env`, recreate only `datonum-website`, then check its
-      origin version marker.
+   3. Build `datonum-api` with `DEPLOY_SHA` (image label `org.opencontainers.image.revision`) and the
+      website image with the server's production `.env`. Re-check that `main` is still the target; if
+      not, nothing is activated (`DEPLOY_RESULT=superseded`).
+   4. Activate the API (it runs its additive migrations at start) and wait until `/api/health` is
+      `{"ok":true,"db":true}`; then recreate only `datonum-website` and check its origin version
+      marker. No superseded exit happens between the two activations.
 6. Purge the Datonum zone's cache and verify the **canonical public** `/deployment.json`
    commit plus `/`, `/custom`, `/privacy`, `/terms`, robots, sitemap and Bing verification. No cache-busting query is
    used to hide stale canonical content.
@@ -118,12 +119,28 @@ The previous images and Compose snapshots must remain available; do not prune ro
 without a retention policy. Backups are under the deploy user's state directory
 (`~/.local/state/datonum-website-deploy/<commit>/`), not Git. The script keeps the state of the last
 10 deploys (never the current target's or the running baselines') and the `pre-deploy.dump` of the
-last 3. To restore the database from a dump, stop `datonum-api` and use `pg_restore` into
+last 3 deploys (all dumps of each). To restore the database from a dump, stop `datonum-api` and use `pg_restore` into
 `datonum-db` by hand; no script does that automatically.
 
-Manual rollback: `bash deploy/actions-ssh.sh rollback` with `DEPLOY_SHA` set to the deployed commit
-puts the previous website image and the previous API image back (a first API deploy is stopped
+Manual rollback runs on the VPS (`actions-ssh.sh` needs the Actions runner's key and cannot be used by hand):
+
+```sh
+cd /opt/datonum_website && bash deploy/github-deploy.sh rollback <deployed-commit-sha>
+# or from a machine that can ssh in: ssh deploy@HOST 'bash -s -- rollback <sha>' < deploy/github-deploy.sh
+```
+
+It puts the previous website image and the previous API image back (a first API deploy is stopped
 instead). It refuses to touch a different, newer deployment. It never rolls the database back.
+
+Restoring the database from a pre-deploy dump is manual and replaces current data, so do it only when a
+migration damaged the data. A retry of the same commit never overwrites the first dump: later ones are
+`pre-deploy.<epoch>.dump` next to it. Stop the API, restore, start the API:
+
+```sh
+docker stop datonum-api
+docker exec -i datonum-db pg_restore -U datonum -d datonum --clean --if-exists < ~/.local/state/datonum-website-deploy/<commit>/pre-deploy.dump
+docker start datonum-api
+```
 
 The server's Git checkout records the desired source and can remain at the failed commit;
 the running image and public version marker determine what is deployed. Rollback never

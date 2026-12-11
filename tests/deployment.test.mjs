@@ -67,7 +67,7 @@ const initialWorld=()=>({
   web:{image:'sha256:web-old',rev:'oldweb',running:true},api:{image:'sha256:api-old',rev:'oldapi',running:true},db:{health:'healthy'},schema:true,
   tags:{'datonum-website:latest':'sha256:web-old','datonum-api:latest':'sha256:api-old'},revOf:{'sha256:web-old':'oldweb','sha256:api-old':'oldapi'},health:{},buildFails:{}
 });
-async function bingFixture({different=false,failMerge=false,world={},envApi='API_SECRET=do-not-print\n',envDb='DB_SECRET=do-not-print\n'}={}) {
+async function bingFixture({different=false,failMerge=false,world={},supersede=false,envApi='API_SECRET=do-not-print\n',envDb='DB_SECRET=do-not-print\n'}={}) {
   const f=await fixture();
   const git=(...args)=>{const r=spawnSync('/usr/bin/git',args,{cwd:`${f.dir}/repo`,encoding:'utf8'});assert.equal(r.status,0,r.stderr);return r.stdout.trim();};
   git('init','-b','main');git('config','user.email','test@example.invalid');git('config','user.name','Test');
@@ -75,7 +75,8 @@ async function bingFixture({different=false,failMerge=false,world={},envApi='API
   await fs.mkdir(`${f.dir}/repo/public`);await fs.writeFile(`${f.dir}/repo/public/BingSiteAuth.xml`,'<users><user>fixture</user></users>');git('add','.');git('commit','-m','preserve Bing');const target=git('rev-parse','HEAD');git('update-ref','refs/remotes/origin/main',target);git('reset','--hard',base);
   await fs.mkdir(`${f.dir}/repo/public`,{recursive:true});await fs.writeFile(`${f.dir}/repo/public/BingSiteAuth.xml`,different?'different server verification':'<users><user>fixture</user></users>');await fs.writeFile(`${f.dir}/repo/.env`,'PUBLIC_FIXTURE=true');
   if(envApi!==null)await fs.writeFile(`${f.dir}/repo/.env.api`,envApi);if(envDb!==null)await fs.writeFile(`${f.dir}/repo/.env.db`,envDb);
-  await fs.writeFile(`${f.dir}/bin/git`,`#!/bin/sh\ncase "$1" in\nremote) echo git@github.com:ros-datonum/datonum_website.git;;\nfetch) exit 0;;\n${failMerge?'merge) echo "fixture merge failure" >&2; exit 1;;':''}\n*) exec /usr/bin/git "$@";;\nesac\n`,{mode:0o755});
+  await fs.writeFile(`${f.dir}/bin/git`,`#!/bin/sh\ncase "$1" in\nremote) echo git@github.com:ros-datonum/datonum_website.git;;\nfetch) n=$(cat "$0.n" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$0.n"; if [ -f "$0.supersede" ] && [ $n -ge 2 ]; then /usr/bin/git update-ref refs/remotes/origin/main ${base}; fi; exit 0;;\n${failMerge?'merge) echo "fixture merge failure" >&2; exit 1;;':''}\n*) exec /usr/bin/git "$@";;\nesac\n`,{mode:0o755});
+  if(supersede)await fs.writeFile(`${f.dir}/bin/git.supersede`,'');
   await fs.symlink(fakeDocker,`${f.dir}/bin/docker`);
   await fs.writeFile(f.env.FAKE_DOCKER_STATE,JSON.stringify({...initialWorld(),...world}));await fs.writeFile(f.env.FAKE_DOCKER_LOG,'');
   const run=(...args)=>spawnSync('bash',[script,...args],{env:f.env,encoding:'utf8'});
@@ -237,9 +238,9 @@ test('deploy: db is started without recreate, dumped before the API starts, API 
     const dbUp=index(c,/^compose --project-name datonum_website up -d --no-recreate datonum-db$/),psql=index(c,/^exec datonum-db psql /),dump=index(c,/^exec datonum-db pg_dump -U datonum -d datonum -Fc$/);
     const apiBuild=index(c,new RegExp(`^compose --project-name datonum_website build --build-arg DEPLOY_SHA=${f.target} datonum-api$`)),apiUp=index(c,/up -d --no-deps --no-build datonum-api$/),health=index(c,/^exec datonum-api node /,apiUp);
     const webBuild=index(c,/build .* datonum-website$/),webUp=index(c,/up -d --no-deps --no-build datonum-website$/);
-    const order=[dbUp,psql,dump,apiBuild,apiUp,health,webBuild,webUp];assert(order.every(n=>n>=0),JSON.stringify(order));
+    const order=[dbUp,psql,dump,apiBuild,webBuild,apiUp,health,webUp];assert(order.every(n=>n>=0),JSON.stringify(order));
     assert.deepEqual([...order].sort((a,b)=>a-b),order,'steps run in this order');
-    assert.equal(await fs.readFile(`${f.stateDir}/pre-deploy.dump`,'utf8'),'PGDMP-FAKE-DUMP\n');
+    assert.equal(await fs.readFile(`${f.stateDir}/pre-deploy.dump`,'utf8'),'PGDMP-FAKE-DUMP-1\n');
     assert.equal((await fs.stat(`${f.stateDir}/pre-deploy.dump`)).mode&0o777,0o600);
     assert.equal(await fs.readFile(`${f.stateDir}/previous-api-image`,'utf8'),'sha256:api-old\n');
     assert.equal((await f.state()).api.rev,f.target);assert.equal((await f.state()).web.rev,f.target);
@@ -270,8 +271,7 @@ test('deploy: an unhealthy new API with a previous image restores the previous i
     const restart=index(c,/up -d --no-deps --no-build datonum-api$/,tag);assert(restart>tag,'and restarted after the re-tag');
     assert(c[restart].includes(`-f ${f.stateDir}/compose.api.yaml`));
     assert.equal(w.api.image,'sha256:api-old');assert.equal(w.web.image,'sha256:web-old');
-    assert.equal(index(c,/datonum-website/),index(c,/^inspect .*datonum-website$/),'no website build, tag or up');
-    assert.equal(index(c,/(build|up) .*datonum-website$/),-1);assert.deepEqual(forbidden(c),[]);
+    assert.equal(index(c,/up .*datonum-website$/),-1,'website never activated');assert.deepEqual(forbidden(c),[]);
   }finally{await f.clean();}
 });
 test('deploy: an unhealthy first API deploy stops the API and fails; the website keeps its image',async()=>{
@@ -279,7 +279,7 @@ test('deploy: an unhealthy first API deploy stops the API and fails; the website
     const r=f.run('deploy',f.target);assert.notEqual(r.status,0);assert.doesNotMatch(r.stdout,/DEPLOY_RESULT/);
     const c=await f.calls();const w=await f.state();
     assert(index(c,/^compose --project-name datonum_website -f \S+compose\.api\.yaml stop datonum-api$/)>=0);
-    assert.equal(w.api.running,false);assert.equal(w.web.image,'sha256:web-old');assert.equal(index(c,/(build|up) .*datonum-website$/),-1);
+    assert.equal(w.api.running,false);assert.equal(w.web.image,'sha256:web-old');assert.equal(index(c,/up .*datonum-website$/),-1);
     assert.deepEqual(forbidden(c),[]);
   }finally{await f.clean();}
 });
@@ -374,4 +374,27 @@ test('Dockerfile.api labels the image with DEPLOY_SHA; nginx bounds the resolver
   assert.match(dockerfileApi,/^ARG DEPLOY_SHA=local$/m);assert.match(dockerfileApi,/^LABEL org\.opencontainers\.image\.revision=\$DEPLOY_SHA$/m);
   assert(dockerfileApi.indexOf('ARG DEPLOY_SHA')>dockerfileApi.lastIndexOf('apt-get'),'after the slow layers');
   const api=nginx.indexOf('location /api/');assert.match(nginx.slice(api,nginx.indexOf('\n    }',api)),/resolver_timeout 2s;/);
+});
+
+test('deploy: a retry of the same commit never overwrites the first pre-migration dump',async()=>{
+  const f=await bingFixture({world:{webProbe:false}});try{
+    assert.notEqual(f.run('deploy',f.target).status,0);
+    const first=await fs.readFile(`${f.stateDir}/pre-deploy.dump`,'utf8');assert.equal(first,'PGDMP-FAKE-DUMP-1\n');
+    const w=await f.state();w.webProbe=true;await fs.writeFile(f.env.FAKE_DOCKER_STATE,JSON.stringify(w));
+    const r=f.run('deploy',f.target);assert.equal(r.status,0,r.stderr);
+    assert.equal(await fs.readFile(`${f.stateDir}/pre-deploy.dump`,'utf8'),first,'first dump unchanged');
+    const extra=(await fs.readdir(f.stateDir)).filter(n=>/^pre-deploy\.\d+(\.\d+)?\.dump$/.test(n));
+    assert.equal(extra.length,1);assert.equal(await fs.readFile(`${f.stateDir}/${extra[0]}`,'utf8'),'PGDMP-FAKE-DUMP-2\n');
+  }finally{await f.clean();}
+});
+test('deploy: superseded at the re-check activates neither service and restores both tags; no superseded exit follows the API activation',async()=>{
+  const f=await bingFixture({supersede:true});try{
+    const r=f.run('deploy',f.target);assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/^DEPLOY_RESULT=superseded$/m);
+    const c=await f.calls();assert.equal(index(c,/ up -d --no-deps/),-1,'no activation');
+    assert(index(c,/build .* datonum-api$/)>=0&&index(c,/build .* datonum-website$/)>=0,'both images were built first');
+    const w=await f.state();assert.equal(w.tags['datonum-website:latest'],'sha256:web-old');assert.equal(w.tags['datonum-api:latest'],'sha256:api-old');
+    assert.equal(w.api.rev,'oldapi');assert.equal(w.web.rev,'oldweb');
+  }finally{await f.clean();}
+  const src=await read('deploy/github-deploy.sh');const apiUp=src.indexOf('if ! docker compose --project-name "$project" up -d --no-deps --no-build "$api_service"');
+  assert(apiUp>0&&src.lastIndexOf('DEPLOY_RESULT=superseded')<apiUp,'superseded is only decided before the API is activated'); // static check
 });

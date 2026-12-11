@@ -20,10 +20,11 @@ this order. Details and rollback are in [GitHub Actions deployment](github-actio
    `datonum-db-data` volume.
 3. If the database already has its schema, a `pg_dump -Fc` is written to
    `~/.local/state/datonum-website-deploy/<commit>/pre-deploy.dump` (mode 600) before the new API
-   can migrate. The dumps of the last 3 deploys are kept. A fresh database is not dumped.
-4. `datonum-api` is built with `DEPLOY_SHA`, started, and waited on until `/api/health` answers
-   `{"ok":true,"db":true}` (probed inside the API container).
-5. Only then the website image is built and started, as before.
+   can migrate; a retry of the same commit adds `pre-deploy.<epoch>.dump` and never overwrites the first.
+   The dumps of the last 3 deploys are kept. A fresh database is not dumped.
+4. `datonum-api` (with `DEPLOY_SHA`) and the website image are built; `main` is re-checked once.
+5. The API is started and waited on until `/api/health` answers `{"ok":true,"db":true}` (probed inside the
+   API container); only then the website is started, as before.
 
 Pre-deploy dumps are a safety copy for a deploy, not the backup: the nightly dumps are in
 `/data/backups` on the `datonum-api-data` volume (see `docs/launch.md`). The dumps contain user data;

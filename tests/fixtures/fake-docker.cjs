@@ -39,7 +39,7 @@ if (sub === 'exec') {
   }
   if (name === 'datonum-db') {
     if (rest[0] === 'psql') { out(st.schema ? 't' : 'f'); process.exit(0); }
-    if (rest[0] === 'pg_dump') { if (st.dumpFails) process.exit(1); out('PGDMP-FAKE-DUMP'); process.exit(0); }
+    if (rest[0] === 'pg_dump') { if (st.dumpFails) process.exit(1); st.dumps = (st.dumps || 0) + 1; save(); out(`PGDMP-FAKE-DUMP-${st.dumps}`); process.exit(0); }
   }
   if (name === 'datonum-api' && rest[0] === 'node') {
     const c = st.api;
