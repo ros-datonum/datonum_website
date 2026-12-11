@@ -43,13 +43,8 @@ app.route('/api/test', testHooks);
 
 app.all('/api/*', (c) => fail(c, 404, 'not_found'));
 
-// Anything outside /api: static assets when bound (wrangler dev, preview), otherwise a JSON 404.
-app.all('*', (c) => (c.env.ASSETS ? c.env.ASSETS.fetch(c.req.raw) : fail(c, 404, 'not_found')));
+// Anything outside /api: a JSON 404 (nginx serves the site; the local e2e server adds static files in its own entry).
+app.all('*', (c) => fail(c, 404, 'not_found'));
 
-// The Workers entry (fetch + the retention cron). Plan 2b Task 3 replaces it with the Node server.
-export default {
-  fetch: app.fetch,
-  scheduled: async (controller: { scheduledTime: number }, env: import('./env').Env, ctx: { waitUntil(p: Promise<unknown>): void }) => {
-    ctx.waitUntil(runRetention(env, controller.scheduledTime));
-  },
-};
+/** The scheduled jobs; worker/server.ts runs them in-process with croner (V11). */
+export const jobs = { runRetention };

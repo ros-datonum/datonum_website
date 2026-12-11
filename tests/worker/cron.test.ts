@@ -1,6 +1,6 @@
 import { env } from './env';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import worker from '../../worker/index';
+import { jobs } from '../../worker/index';
 import {
   deleteDormantAccounts, pruneAnonScans, pruneCodes, pruneEmailCodes, pruneIdentities, pruneRateEvents, monthsBefore, pruneSessions, runRetention,
 } from '../../worker/cron';
@@ -193,14 +193,11 @@ describe('scheduled run', () => {
     expect(logs.join('\n')).not.toMatch(/dormant-secret|boom/);
   });
 
-  it('the default export has a scheduled handler that runs the jobs', async () => {
+  it('the exported retention job runs the jobs', async () => {
     const t = Date.now();
     await user('old-user', monthsAgo(13, t));
     await code('old', 'a@acme.io', 'sign-in', t - 2 * DAY, t - 2 * DAY);
-    const pending: Promise<unknown>[] = [];
-    const ctx = { waitUntil: (p: Promise<unknown>) => void pending.push(p) };
-    await worker.scheduled!({ scheduledTime: t }, E, ctx);
-    await Promise.all(pending);
+    await jobs.runRetention(E, t);
     expect(await count('users')).toBe(0);
     expect(await count('email_codes')).toBe(0);
   });

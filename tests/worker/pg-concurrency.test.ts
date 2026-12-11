@@ -1,6 +1,10 @@
 // Real-Postgres tests (V4, V5): what PGlite cannot prove, because it runs one connection and serialises everything.
 // Run with `npm run test:pg` and TEST_DATABASE_URL pointing at a server where the user may create databases; each run
 // works in a database of its own and drops it at the end. Without TEST_DATABASE_URL the suite is skipped.
+import { execFile } from 'node:child_process';
+import { readdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Env } from '../../worker/env';
@@ -8,7 +12,10 @@ import { hmacHex } from '../../worker/lib/codes';
 import { testMailer } from '../../worker/lib/mailer';
 import { migrate } from '../../worker/platform/migrate';
 import { openPg, type Db } from '../../worker/platform/pg';
-import { callWith, createEnv, ORIGIN } from './env';
+import { runBackup } from '../../worker/platform/backup';
+import { callWith, createEnv, ORIGIN, tempDir } from './env';
+
+const execFileP = promisify(execFile);
 
 const BASE = process.env.TEST_DATABASE_URL;
 if (!BASE) console.warn('pg-concurrency: TEST_DATABASE_URL is not set, so the real-Postgres tests are skipped (see npm run test:pg).');
@@ -132,5 +139,53 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
     ]);
     expect(res.map((r) => r.meta.changes)).toEqual([1, 1]);
     expect(await db.prepare('select name, created_at as c from users').first()).toEqual({ name: 'B', c: 1 });
+  });
+
+  it('every pooled connection carries the lock, statement and idle-in-transaction timeouts (AE2)', async () => {
+    const rows = await Promise.all(Array.from({ length: 5 }, () => target.DB.prepare(
+      "select current_setting('lock_timeout') as l, current_setting('statement_timeout') as s, current_setting('idle_in_transaction_session_timeout') as i, pg_sleep(0.05)",
+    ).first<{ l: string; s: string; i: string }>()));
+    for (const r of rows) expect([r!.l, r!.s, r!.i]).toEqual(['5s', '15s', '30s']);
+  });
+
+  it('a request waiting on a held lock gives up after the lock timeout instead of queueing forever', async () => {
+    const db = open(names[0]!);
+    const short = openPg(urlFor(names[0]!), { max: 2, lockTimeoutMs: 300 });
+    opened.push(short);
+    let release!: () => void;
+    const held = db.tx(async (t) => {
+      await t.prepare("select pg_advisory_xact_lock(hashtext('ae2'))").run();
+      await new Promise<void>((r) => (release = r));
+    });
+    await new Promise((r) => setTimeout(r, 100));
+    const started = Date.now();
+    await expect(short.tx(async (t) => { await t.prepare("select pg_advisory_xact_lock(hashtext('ae2'))").run(); })).rejects.toMatchObject({ code: '55P03' });
+    expect(Date.now() - started).toBeLessThan(3000);
+    release();
+    await held;
+  });
+
+  it('a real pg_dump backup is written, restorable and pruned to 7', async () => {
+    const dir = tempDir();
+    await target.DB.prepare('insert into users (id, email, created_at) values (?, ?, ?)').bind('bk1', 'backup@acme.io', 1).run();
+    const url = urlFor(names[0]!);
+    const withBin = { ...process.env, PATH: `/usr/lib/postgresql/16/bin:${process.env.PATH}` };
+    const oldPath = process.env.PATH;
+    process.env.PATH = withBin.PATH;
+    try {
+      let file = '';
+      for (let i = 1; i <= 8; i++) file = await runBackup({ dataDir: dir, databaseUrl: url, now: new Date(Date.UTC(2026, 11, i, 3, 47)) });
+      expect(readdirSync(join(dir, 'backups'))).toHaveLength(7);
+      expect(statSync(file).size).toBeGreaterThan(1000);
+      // Restore into the second database and read the row back.
+      await admin.unsafe(`drop database if exists ${names[1]}_r with (force)`);
+      await admin.unsafe(`create database ${names[1]}_r`);
+      names.push(`${names[1]}_r`);
+      await execFileP('pg_restore', ['--no-owner', '-d', urlFor(`${names[1]}_r`), file]);
+      const restored = open(`${names[1]}_r`);
+      expect(await restored.prepare("select email from users where id = 'bk1'").first('email')).toBe('backup@acme.io');
+    } finally {
+      process.env.PATH = oldPath;
+    }
   });
 });

@@ -1,5 +1,6 @@
 import type { MiddlewareHandler } from 'hono';
 import type { Env } from '../env';
+import { clientHints } from '../platform/request';
 import { fail } from './http';
 
 export type SessionUser = { id: string; email: string; name: string | null; company: string | null };
@@ -71,9 +72,9 @@ export function placeLabel(cf: { city?: string; country?: string } | undefined):
 export async function createSession(env: Env, userId: string, req: Request): Promise<string> {
   const token = base64url(crypto.getRandomValues(new Uint8Array(32)));
   const now = Date.now();
-  const cf = (req as Request & { cf?: { city?: string; country?: string } }).cf;
+  const hints = clientHints(req);
   await env.DB.prepare('insert into sessions (id_hash, user_id, created_at, expires_at, device, place, last_seen) values (?, ?, ?, ?, ?, ?, ?)')
-    .bind(await sha256Hex(token), userId, now, now + SESSION_MS, deviceLabel(req.headers.get('user-agent')), placeLabel(cf), now)
+    .bind(await sha256Hex(token), userId, now, now + SESSION_MS, deviceLabel(req.headers.get('user-agent')), placeLabel({ city: hints.city ?? undefined, country: hints.country ?? undefined }), now)
     .run();
   return sessionCookie(token);
 }

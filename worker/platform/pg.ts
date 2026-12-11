@@ -269,7 +269,16 @@ class PgDb implements Db {
   }
 }
 
-export type PgOptions = { max?: number };
+export type PgOptions = {
+  max?: number;
+  /** Server-side limits set on every pooled connection (AE2); milliseconds. */
+  lockTimeoutMs?: number;
+  statementTimeoutMs?: number;
+  idleInTransactionTimeoutMs?: number;
+};
+
+/** A request waits at most 5 s for a lock, no statement runs over 15 s, and a transaction left open and idle is ended after 30 s. */
+export const PG_TIMEOUTS = { lockTimeoutMs: 5_000, statementTimeoutMs: 15_000, idleInTransactionTimeoutMs: 30_000 } as const;
 
 /** A Db over a Postgres URL (`postgres` driver, a small pool) or over a PGlite instance (tests). */
 export function openPg(target: string | PgliteLike, opts: PgOptions = {}): Db {
@@ -279,7 +288,12 @@ export function openPg(target: string | PgliteLike, opts: PgOptions = {}): Db {
     idle_timeout: 30,
     connect_timeout: 10,
     onnotice: () => {},
-    connection: { application_name: 'datonum-api' },
+    connection: {
+      application_name: 'datonum-api',
+      lock_timeout: opts.lockTimeoutMs ?? PG_TIMEOUTS.lockTimeoutMs,
+      statement_timeout: opts.statementTimeoutMs ?? PG_TIMEOUTS.statementTimeoutMs,
+      idle_in_transaction_session_timeout: opts.idleInTransactionTimeoutMs ?? PG_TIMEOUTS.idleInTransactionTimeoutMs,
+    },
     types: { int8: { to: 20, from: [20, 1700], serialize: (x: unknown) => String(x), parse: toNumber } },
   });
   return new PgDb(porsagerExec(sql, sql), false);

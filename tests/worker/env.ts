@@ -45,7 +45,7 @@ export async function createEnv(opts: { db?: Db; filesRoot?: string } = {}): Pro
   return { ...BINDINGS, DB: db, FILES: openFiles(opts.filesRoot ?? tempDir()) };
 }
 
-/** RequestInit plus `cf`, the request properties the Workers runtime used to attach (city, country). */
+/** RequestInit plus `cf`: the visitor's city and country, which the proxy now passes as CF-IPCity and CF-IPCountry headers. */
 export type CallInit = RequestInit & { cf?: Record<string, string> };
 
 /**
@@ -59,8 +59,9 @@ export function callWith(target: Env) {
     const headers = new Headers(rest.headers);
     if (!headers.has('host')) headers.set('host', new URL(url).host);
     if (!headers.has('cf-connecting-ip')) headers.set('cf-connecting-ip', '127.0.0.1');
+    if (cf?.country) headers.set('cf-ipcountry', cf.country);
+    if (cf?.city) headers.set('cf-ipcity', cf.city);
     const req = new Request(url, { ...rest, headers });
-    if (cf) Object.defineProperty(req, 'cf', { value: cf });
     return Promise.resolve(app.request(req, undefined, target));
   };
 }

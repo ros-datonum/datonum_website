@@ -1,0 +1,284 @@
+// The Node server (worker/server.ts) and its platform helpers: header trust behind nginx, env check, jobs, backups,
+// graceful shutdown. The app itself is covered by the route tests; here it is started for real on an ephemeral port.
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import { join } from 'node:path';
+import { PGlite } from '@electric-sql/pglite';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { reserveCodeSlots } from '../../worker/lib/codes';
+import { createSession } from '../../worker/lib/session';
+import { runBackup, BACKUP_KEEP, type DumpFn } from '../../worker/platform/backup';
+import { openPg, type Db } from '../../worker/platform/pg';
+import { clientHints, publicRequest } from '../../worker/platform/request';
+import { checkEnv, main, MissingEnvError, SCHEDULES, startServer, type ServerHandle } from '../../worker/server';
+import { BINDINGS, createEnv, tempDir } from './env';
+
+const ENV = {
+  DATABASE_URL: 'postgres://user:db-secret-value@db:5432/datonum',
+  CODE_PEPPER: 'pepper-secret-value',
+  SITE_URL: 'https://datonum.com',
+  MAIL_FROM: 'Datonum <hello@datonum.com>',
+  BREVO_API_KEY: 'test',
+};
+
+const started: ServerHandle[] = [];
+afterEach(async () => {
+  for (const s of started.splice(0)) await s.close();
+});
+
+async function boot(extra: Partial<Parameters<typeof startServer>[0]> = {}) {
+  const dataDir = tempDir();
+  const db = openPg(new PGlite());
+  const handle = await startServer({ port: 0, dataDir, env: ENV, db, ...extra });
+  started.push(handle);
+  return { handle, dataDir, db };
+}
+
+/** A raw HTTP request (Node's fetch will not let a test set Host), the way nginx sends it. */
+function raw(port: number, method: string, path: string, headers: Record<string, string>): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, method, path, headers }, (res) => {
+      let body = '';
+      res.on('data', (d) => (body += d));
+      res.on('end', () => resolve({ status: res.statusCode!, body }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+describe('publicRequest and clientHints', () => {
+  it('rebuilds the public URL from Host and X-Forwarded-Proto', () => {
+    const r = publicRequest(new Request('http://datonum-api:8787/api/health?x=1', { headers: { host: 'datonum.com', 'x-forwarded-proto': 'https' } }));
+    expect(r.url).toBe('https://datonum.com/api/health?x=1');
+  });
+  it('stays http without the forwarded proto, takes the first of a list, and keeps method, body and headers', async () => {
+    const plain = publicRequest(new Request('http://datonum-api:8787/a', { headers: { host: 'datonum.com' } }));
+    expect(plain.url).toBe('http://datonum.com/a');
+    const r = publicRequest(
+      new Request('http://datonum-api:8787/p', { method: 'POST', body: 'hello', headers: { host: 'datonum.com', 'x-forwarded-proto': 'https, http', origin: 'https://datonum.com' } }),
+    );
+    expect(r.url).toBe('https://datonum.com/p');
+    expect(r.method).toBe('POST');
+    expect(r.headers.get('origin')).toBe('https://datonum.com');
+    expect(await r.text()).toBe('hello');
+  });
+  it('leaves the request alone when Host is missing or not a plain host', () => {
+    expect(publicRequest(new Request('http://datonum-api:8787/a')).url).toBe('http://datonum-api:8787/a');
+    expect(publicRequest(new Request('http://datonum-api:8787/a', { headers: { host: 'evil.example/x@y' } })).url).toBe('http://datonum-api:8787/a');
+  });
+  it('reads ip, country and city from the Cloudflare headers', () => {
+    const h = clientHints(new Request('https://datonum.com/', { headers: { 'cf-connecting-ip': '203.0.113.9', 'cf-ipcountry': 'es', 'cf-ipcity': 'Alicante' } }));
+    expect(h).toEqual({ ip: '203.0.113.9', country: 'ES', city: 'Alicante' });
+  });
+  it('gives empty hints without them, and treats XX and T1 as no country', () => {
+    expect(clientHints(new Request('https://datonum.com/'))).toEqual({ ip: '', country: null, city: null });
+    expect(clientHints(new Request('https://datonum.com/', { headers: { 'cf-ipcountry': 'XX' } })).country).toBeNull();
+    expect(clientHints(new Request('https://datonum.com/', { headers: { 'cf-ipcountry': 'T1' } })).country).toBeNull();
+  });
+});
+
+describe('same-origin behind proxy', () => {
+  it('accepts the public origin when nginx forwards Host and X-Forwarded-Proto', async () => {
+    const { handle } = await boot();
+    const headers = { host: 'datonum.com', 'x-forwarded-proto': 'https', origin: 'https://datonum.com', 'cf-connecting-ip': '203.0.113.5' };
+    const ok = await raw(handle.port, 'POST', '/api/health', headers);
+    expect(ok.status).not.toBe(403);
+    const internal = await raw(handle.port, 'POST', '/api/health', { ...headers, origin: 'http://datonum-api:8787' });
+    expect(internal.status).toBe(403);
+    const other = await raw(handle.port, 'POST', '/api/health', { ...headers, origin: 'https://evil.example' });
+    expect(other.status).toBe(403);
+    const noProto = await raw(handle.port, 'POST', '/api/health', { host: 'datonum.com', origin: 'https://datonum.com' });
+    expect(noProto.status).toBe(403);
+  });
+  it('serves health and answers JSON 404 for unknown paths', async () => {
+    const { handle } = await boot();
+    const h = await raw(handle.port, 'GET', '/api/health', { host: 'datonum.com' });
+    expect(h.status).toBe(200);
+    expect(JSON.parse(h.body)).toEqual({ ok: true, db: true });
+    const nf = await raw(handle.port, 'GET', '/somewhere', { host: 'datonum.com' });
+    expect(nf.status).toBe(404);
+    expect(JSON.parse(nf.body)).toEqual({ error: 'not_found' });
+  });
+});
+
+describe('client hints in routes', () => {
+  it('the session place label comes from CF-IPCity and CF-IPCountry', async () => {
+    const env = await createEnv();
+    await env.DB.prepare("insert into users (id, email, created_at) values ('u1', 'a@acme.io', 1)").run();
+    const req = new Request('https://datonum.com/', { headers: { 'cf-ipcity': 'Alicante', 'cf-ipcountry': 'ES', 'user-agent': 'x' } });
+    await createSession(env, 'u1', req);
+    expect(await env.DB.prepare('select place from sessions').first<string>('place')).toBe('Alicante, ES');
+    await env.DB.prepare('delete from sessions').run();
+    await createSession(env, 'u1', new Request('https://datonum.com/', { headers: { 'cf-ipcountry': 'ES' } }));
+    expect(await env.DB.prepare('select place from sessions').first<string>('place')).toBe('ES');
+    await env.DB.prepare('delete from sessions').run();
+    await createSession(env, 'u1', new Request('https://datonum.com/'));
+    expect(await env.DB.prepare('select place from sessions').first('place')).toBeNull();
+  });
+  it('GET /api/geo answers from CF-IPCountry, XX without it', async () => {
+    const { handle } = await boot();
+    const es = await raw(handle.port, 'GET', '/api/geo', { host: 'datonum.com', 'cf-ipcountry': 'GB' });
+    expect(JSON.parse(es.body)).toEqual({ country: 'GB' });
+    const none = await raw(handle.port, 'GET', '/api/geo', { host: 'datonum.com' });
+    expect(JSON.parse(none.body)).toEqual({ country: 'XX' });
+  });
+});
+
+describe('rate-limit reservation (AE2)', () => {
+  it('does not prune the global rate_events table inside the locked transaction', async () => {
+    const env = await createEnv();
+    const calls: string[] = [];
+    const real = env.DB.tx.bind(env.DB);
+    const spy: Db = {
+      ...env.DB,
+      prepare: env.DB.prepare.bind(env.DB),
+      batch: env.DB.batch.bind(env.DB),
+      exec: env.DB.exec.bind(env.DB),
+      close: env.DB.close.bind(env.DB),
+      tx: (fn) =>
+        real((inner) => {
+          const wrapped: Db = { ...inner, prepare: (sql: string) => (calls.push(sql), inner.prepare(sql)), tx: inner.tx.bind(inner), batch: inner.batch.bind(inner), exec: inner.exec.bind(inner), close: inner.close.bind(inner) };
+          return fn(wrapped);
+        }),
+    };
+    await env.DB.prepare('insert into rate_events (key, at) values (?, ?)').bind('old', Date.now() - 2 * 86_400_000).run();
+    const r = await reserveCodeSlots({ ...env, DB: spy }, 'x@acme.io', '203.0.113.1');
+    expect(r.ok).toBe(true);
+    expect(calls.some((s) => s.includes('delete from rate_events'))).toBe(false);
+    expect(calls.some((s) => s.includes('pg_advisory_xact_lock'))).toBe(true);
+    // The prune still happens, after the transaction.
+    expect(await env.DB.prepare("select count(*) as n from rate_events where key = 'old'").first<number>('n')).toBe(0);
+  });
+});
+
+describe('environment check', () => {
+  it.each(['DATABASE_URL', 'CODE_PEPPER', 'SITE_URL', 'MAIL_FROM'])('names %s when it is missing, and nothing else', (name) => {
+    const env = { ...ENV, [name]: undefined } as Record<string, string | undefined>;
+    let err: unknown;
+    try {
+      checkEnv(env);
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(MissingEnvError);
+    const msg = (err as Error).message;
+    expect(msg).toContain(name);
+    expect(msg).not.toContain('secret-value');
+  });
+  it('treats an empty value as missing', () => {
+    expect(() => checkEnv({ ...ENV, CODE_PEPPER: '' })).toThrow(/CODE_PEPPER/);
+  });
+  it('startServer refuses to start without them', async () => {
+    await expect(startServer({ port: 0, dataDir: tempDir(), env: { ...ENV, SITE_URL: undefined } })).rejects.toThrow(/SITE_URL/);
+  });
+  it('main exits 1 printing only the variable name', async () => {
+    const exit = vi.fn();
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await main({ ...ENV, MAIL_FROM: undefined }, exit as never);
+    const out = err.mock.calls.flat().join(' ');
+    err.mockRestore();
+    expect(exit).toHaveBeenCalledWith(1);
+    expect(out).toContain('MAIL_FROM');
+    expect(out).not.toContain('secret-value');
+  });
+});
+
+describe('jobs', () => {
+  it('schedules retention at 17 3 * * * and the backup at 47 3 * * * (UTC) in production only', async () => {
+    expect(SCHEDULES).toEqual({ retention: '17 3 * * *', backup: '47 3 * * *' });
+    const dev = await boot();
+    expect(dev.handle.jobs).toEqual({});
+    const prod = await boot({ production: true, dumpFn: vi.fn() as unknown as DumpFn });
+    expect(prod.handle.jobs.retention!.getPattern()).toBe('17 3 * * *');
+    expect(prod.handle.jobs.backup!.getPattern()).toBe('47 3 * * *');
+    expect((prod.handle.jobs.backup as unknown as { options: { timezone: string } }).options.timezone).toBe('UTC');
+  });
+  it('the retention job runs the retention jobs', async () => {
+    const { handle, db } = await boot({ production: true, dumpFn: vi.fn() as unknown as DumpFn });
+    await db.prepare('insert into rate_events (key, at) values (?, ?)').bind('old', Date.now() - 3 * 86_400_000).run();
+    await handle.jobs.retention!.trigger();
+    expect(await db.prepare('select count(*) as n from rate_events').first<number>('n')).toBe(0);
+  });
+  it('the backup job runs pg_dump into <dataDir>/backups', async () => {
+    const dumpFn = vi.fn(async (_url: string, file: string) => writeFileSync(file, 'dump'));
+    const { handle, dataDir } = await boot({ production: true, dumpFn });
+    await handle.jobs.backup!.trigger();
+    expect(dumpFn).toHaveBeenCalledOnce();
+    expect(readdirSync(join(dataDir, 'backups'))).toHaveLength(1);
+  });
+});
+
+describe('backups', () => {
+  const stub: DumpFn = async (_url, file) => writeFileSync(file, 'PGDMP-stub');
+  const day = (n: number) => new Date(Date.UTC(2026, 11, n, 3, 47, 0));
+
+  it('writes a dated file into <dataDir>/backups with owner-only permissions', async () => {
+    const dir = tempDir();
+    const file = await runBackup({ dataDir: dir, databaseUrl: ENV.DATABASE_URL, dumpFn: stub, now: day(1) });
+    expect(file).toBe(join(dir, 'backups', 'datonum-20261201T034700Z.dump'));
+    expect(readFileSync(file, 'utf8')).toBe('PGDMP-stub');
+    expect(statSync(file).mode & 0o077).toBe(0);
+  });
+  it('keeps the newest 7 and removes older ones, leaving other files alone', async () => {
+    expect(BACKUP_KEEP).toBe(7);
+    const dir = tempDir();
+    writeFileSync(join(dir, 'notes.txt'), 'x');
+    for (let i = 1; i <= 10; i++) await runBackup({ dataDir: dir, databaseUrl: ENV.DATABASE_URL, dumpFn: stub, now: day(i) });
+    const names = readdirSync(join(dir, 'backups')).sort();
+    expect(names).toHaveLength(7);
+    expect(names[0]).toBe('datonum-20261204T034700Z.dump');
+    expect(names.at(-1)).toBe('datonum-20261210T034700Z.dump');
+    expect(existsSync(join(dir, 'notes.txt'))).toBe(true);
+  });
+  it('a failed dump keeps the earlier backups, leaves no partial file and does not print the URL', async () => {
+    const dir = tempDir();
+    for (let i = 1; i <= 7; i++) await runBackup({ dataDir: dir, databaseUrl: ENV.DATABASE_URL, dumpFn: stub, now: day(i) });
+    const failing: DumpFn = async (_u, file) => {
+      writeFileSync(file, 'partial');
+      throw new Error(`pg_dump failed for ${ENV.DATABASE_URL}`);
+    };
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await expect(runBackup({ dataDir: dir, databaseUrl: ENV.DATABASE_URL, dumpFn: failing, now: day(8) })).rejects.toThrow('backup failed');
+    const logged = err.mock.calls.flat().join(' ');
+    err.mockRestore();
+    expect(logged).not.toContain('secret-value');
+    const names = readdirSync(join(dir, 'backups')).sort();
+    expect(names).toHaveLength(7);
+    expect(names.every((n) => n.endsWith('.dump'))).toBe(true);
+  });
+  it('passes the database URL to the dump function, not on a command line it builds itself', async () => {
+    const seen: string[] = [];
+    await runBackup({ dataDir: tempDir(), databaseUrl: ENV.DATABASE_URL, dumpFn: async (u, f) => (seen.push(u), writeFileSync(f, 'x')), now: day(1) });
+    expect(seen).toEqual([ENV.DATABASE_URL]);
+  });
+});
+
+describe('shutdown', () => {
+  it('SIGTERM stops the jobs, the HTTP server and closes the pool, then exits 0', async () => {
+    const db = openPg(new PGlite());
+    const close = vi.spyOn(db, 'close');
+    const exit = vi.fn();
+    const handle = await startServer({ port: 0, dataDir: tempDir(), env: ENV, db, production: true, dumpFn: vi.fn() as unknown as DumpFn, exit: exit as never });
+    const port = handle.port;
+    process.emit('SIGTERM');
+    await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0));
+    expect(close).toHaveBeenCalledOnce();
+    expect(handle.jobs.retention!.isRunning()).toBe(false);
+    await expect(raw(port, 'GET', '/api/health', { host: 'datonum.com' })).rejects.toThrow();
+    expect(process.listenerCount('SIGTERM')).toBe(0);
+  });
+  it('close() is idempotent and removes the signal handlers', async () => {
+    const before = process.listenerCount('SIGTERM');
+    const db = openPg(new PGlite());
+    const close = vi.spyOn(db, 'close');
+    const handle = await startServer({ port: 0, dataDir: tempDir(), env: ENV, db });
+    expect(process.listenerCount('SIGTERM')).toBe(before + 1);
+    await handle.close();
+    await handle.close();
+    expect(close).toHaveBeenCalledOnce();
+    expect(process.listenerCount('SIGTERM')).toBe(before);
+  });
+});
+
+void BINDINGS;

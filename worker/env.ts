@@ -9,8 +9,6 @@ export type Env = {
   DB: Db;
   /** Sanitized workflow copies on the data volume (worker/platform/files.ts). */
   FILES: Files;
-  /** Present only in the assets deployment (wrangler dev / preview); removed with the Workers tooling. */
-  ASSETS?: { fetch(req: Request): Promise<Response> };
   SITE_URL: string;
   MAIL_FROM: string;
   ADMIN_EMAILS: string;

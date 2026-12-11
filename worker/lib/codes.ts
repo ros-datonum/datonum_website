@@ -127,12 +127,14 @@ export async function reserveCodeSlots(env: Env, email: string, ip: string): Pro
 
   const ok = await env.DB.tx(async (db) => {
     for (const key of [addrKey, netKey].sort()) await db.prepare('select pg_advisory_xact_lock(hashtext(?))').bind(key).run();
-    await db.prepare('delete from rate_events where at <= ?').bind(now - DAY_MS).run();
     if (!(await hasRoom(db, addrKey, now, PER_ADDRESS_PER_HOUR, PER_ADDRESS_PER_DAY))) return false;
     if (!(await hasRoom(db, netKey, now, PER_NETWORK_PER_HOUR, null))) return false;
     await db.prepare('insert into rate_events (key, at) values (?, ?), (?, ?)').bind(addrKey, now, netKey, now).run();
     return true;
   });
+  // Old events are removed here, after the locks are released (AE2): a global delete inside the transaction would hold
+  // the key locks for as long as it ran. Counting ignores events older than a day, so a failure here changes nothing.
+  await env.DB.prepare('delete from rate_events where at <= ?').bind(now - DAY_MS).run().catch(() => undefined);
   if (ok) return { ok: true };
   return { ok: false, reason: 'too_many', retryAfter: await retryAfterFor(env, addrKey, netKey, now) };
 }
