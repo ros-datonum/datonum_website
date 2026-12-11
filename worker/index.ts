@@ -1,18 +1,52 @@
-// /api/geo returns the visitor's country; the pricing island maps it to a currency
-// (src/lib/currency.ts). Everything else is a static asset.
-interface Env {
-  ASSETS: { fetch(request: Request): Promise<Response> };
-}
+import { Hono } from 'hono';
+import type { AppEnv } from './env';
+import { fail, json, jsonError, sameOrigin } from './lib/http';
+import { loadUser } from './lib/session';
+import { auth } from './routes/auth';
+import { runRetention } from './cron';
+import { events } from './routes/events';
+import { geo } from './routes/geo';
+import { me } from './routes/me';
+import { scans } from './routes/scans';
+import { workflows } from './routes/workflows';
+import { testHooks } from './routes/test-hooks';
 
-export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
-    const url = new URL(request.url);
-    if (url.pathname === '/api/geo') {
-      const country = (request as Request & { cf?: { country?: string } }).cf?.country ?? 'XX';
-      return new Response(JSON.stringify({ country }), {
-        headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
-      });
-    }
-    return env.ASSETS.fetch(request);
-  },
-};
+export type { AppEnv };
+
+export const app = new Hono<AppEnv>();
+
+app.onError(jsonError);
+
+// Nothing under /api is cacheable: it all depends on the session, the visitor's country or a one-time code.
+app.use('/api/*', async (c, next) => {
+  await next();
+  c.res.headers.set('Cache-Control', 'no-store');
+});
+app.use('/api/*', sameOrigin());
+app.use('/api/*', loadUser());
+
+app.get('/api/health', async (c) => {
+  let db = false;
+  try {
+    const row = await c.env.DB.prepare('select 1 as ok').first<{ ok: number }>();
+    db = row?.ok === 1;
+  } catch {
+    db = false;
+  }
+  return json(c, { ok: db, db }, db ? 200 : 503);
+});
+app.route('/api/geo', geo);
+app.route('/api/auth', auth);
+app.route('/api/me', me);
+app.route('/api/scans', scans);
+app.route('/api/events', events);
+app.route('/api/workflows', workflows);
+app.route('/api/test', testHooks);
+
+app.all('/api/*', (c) => fail(c, 404, 'not_found'));
+
+// Anything outside /api: a JSON 404 (nginx serves the site; the local e2e server adds static files in its own entry).
+app.all('*', (c) => fail(c, 404, 'not_found'));
+
+/** The scheduled jobs; worker/server.ts runs them in-process with croner (V11). */
+export const jobs = { runRetention };

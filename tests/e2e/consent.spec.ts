@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { confirm, stubApi } from './api-stub';
 
 // vanilla-cookieconsent hides itself from automated browsers (navigator.webdriver), so these
 // tests clear the flag to see what a visitor sees. Every request off localhost is blocked and
@@ -109,12 +110,12 @@ test('the HubSpot form gets hutk only with marketing consent', async ({ page }) 
   await visitor(page);
   const bodies: string[] = [];
   await page.route(HS, (r) => { bodies.push(r.request().postData() || ''); r.fulfill({ status: 200, body: '{}' }); });
+  await stubApi(page);
   await page.context().addCookies([{ name: 'hubspotutk', value: '0123456789abcdef0123456789abcdef', url: 'http://localhost:4321' }]);
 
   const send = async () => {
     await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
-    await page.getByLabel('Work email').fill('ros@example.com');
-    await page.getByRole('button', { name: 'Send me the full report' }).click();
+    await confirm(page);
     await expect(page.getByTestId('hotspot-card')).toHaveCount(3);
   };
 

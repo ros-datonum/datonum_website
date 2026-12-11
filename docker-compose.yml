@@ -1,7 +1,12 @@
 # Deploy on the VPS: `docker compose up -d --build`
 # Caddy runs as a separate, shared container on the ai_stack_public_proxy network. It
-# terminates TLS and reverse-proxies to this container's port 80 over that network; no port
-# is published on the host.
+# terminates TLS and reverse-proxies to the website container's port 80 over that network; no port
+# is published on the host by any service here.
+#
+# datonum-website (nginx) serves the static site and proxies /api/* to datonum-api over
+# datonum_internal; datonum-api talks to datonum-db on the same network. datonum_internal is an
+# ordinary bridge network (it does not restrict outbound traffic) so the API can reach Brevo and the OAuth providers.
+# Secrets live in .env.api and .env.db on the VPS only (examples: .env.api.example, .env.db.example).
 services:
   datonum-website:
     build: .
@@ -10,6 +15,7 @@ services:
     restart: unless-stopped
     networks:
       - ai_stack_public_proxy
+      - datonum_internal
     expose:
       - "80"
     # nginx keeps no access log (nginx.conf); this caps the remaining error log at 2 × 1 MB.
@@ -20,7 +26,85 @@ services:
         max-size: "1m"
         max-file: "2"
 
+  datonum-api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    image: datonum-api
+    container_name: datonum-api
+    restart: unless-stopped
+    env_file: .env.api
+    # Public values (from the retired wrangler.jsonc). Secrets are in .env.api.
+    environment:
+      SITE_URL: https://datonum.com
+      MAIL_FROM: "Datonum <hello@datonum.com>"
+      ADMIN_EMAILS: hello@datonum.com
+    depends_on:
+      datonum-db:
+        condition: service_healthy
+    networks:
+      - datonum_internal
+    expose:
+      - "8787"
+    volumes:
+      - datonum-api-data:/data
+    read_only: true
+    # The API needs no Linux capabilities and must not gain any.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=64m
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "1m"
+        max-file: "2"
+
+  datonum-db:
+    image: postgres:17-alpine
+    container_name: datonum-db
+    restart: unless-stopped
+    env_file: .env.db
+    environment:
+      POSTGRES_USER: datonum
+      POSTGRES_DB: datonum
+    networks:
+      - datonum_internal
+    volumes:
+      - datonum-db-data:/var/lib/postgresql/data
+    # -h forces TCP: the image's temporary init server listens only on the unix socket, so a socket check
+    # could pass before the real server is up and the API's first connection would fail.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U datonum -d datonum"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "1m"
+        max-file: "2"
+
 networks:
   ai_stack_public_proxy:
     external: true
     name: ai_stack_public_proxy
+  datonum_internal:
+    name: datonum_internal
+
+# Names are pinned so every project name and every `docker run -v ...` command in docs/launch.md
+# resolves to the same volumes instead of `<project>_datonum-*`.
+volumes:
+  datonum-db-data:
+    name: datonum-db-data
+  datonum-api-data:
+    name: datonum-api-data

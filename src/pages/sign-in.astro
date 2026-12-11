@@ -1,0 +1,135 @@
+---
+// Sign in and sign up (board Auth, states 1-3). One flow: Google, Microsoft or a 6-digit code by email.
+// The <sign-in-flow> island runs the steps; without scripts the provider links still work.
+import Base from '../layouts/Base.astro';
+import Header from '../components/v2/Header.astro';
+import Footer from '../components/v2/Footer.astro';
+import Ico from '../components/v2/Ico.astro';
+import { COPY } from '../lib/authView';
+import { routes } from '../lib/routes';
+
+const digits = [1, 2, 3, 4, 5, 6];
+---
+
+<Base title="Sign in · Datonum" description="Sign in to Datonum with Google, Microsoft or a 6-digit code by email." noindex>
+  <Header base="/" />
+  <main class="page">
+    <sign-in-flow class="box" role="region" aria-label="Sign in">
+      <section data-view="email">
+        <div class="head">
+          <h1 tabindex="-1">{COPY.title}</h1>
+          <p class="sub">{COPY.sub}</p>
+        </div>
+        <a class="btn btnq prov" href="/api/auth/google/start" data-provider="google">
+          <img src="/auth/google.svg" alt="" width="20" height="20" />{COPY.google}
+        </a>
+        <a class="btn btnq prov" href="/api/auth/microsoft/start" data-provider="microsoft">
+          <img src="/auth/microsoft.svg" alt="" width="20" height="20" />{COPY.microsoft}
+        </a>
+        <div class="or" aria-hidden="true"><span></span>{COPY.or}<span></span></div>
+        <form class="stack" data-email-form novalidate>
+          <div class="field">
+            <label for="si-email">{COPY.emailLabel}</label>
+            <input class="inp" id="si-email" name="email" type="email" autocomplete="email" inputmode="email" autocapitalize="none" spellcheck="false" aria-describedby="si-email-err" />
+            <p class="err" id="si-email-err" role="alert" data-email-err hidden></p>
+          </div>
+          <button type="submit" class="btn bp cta" data-email-cta>{COPY.emailCta}</button>
+        </form>
+        <p class="fine">
+          {COPY.fineprint}{' '}
+          <a href={routes.terms} class="lnk">Terms</a> · <a href={routes.privacy} class="lnk">Privacy</a>
+        </p>
+      </section>
+
+      <section data-view="code" hidden>
+        <button type="button" class="lnk back" data-back>
+          <Ico name="chevron" size={14} stroke={1.5} class="flip" />{COPY.back}
+        </button>
+        <div class="head">
+          <h1 tabindex="-1" data-code-title>{COPY.codeTitle}</h1>
+          <p class="sub" data-sent></p>
+        </div>
+        <form class="stack" data-code-form novalidate>
+          <div class="digits" role="group" aria-label="6-digit code" data-digits>
+            {digits.map((n) => (
+              <input
+                class="inp mono dig"
+                type="text"
+                inputmode="numeric"
+                pattern="[0-9]*"
+                autocomplete={n === 1 ? 'one-time-code' : 'off'}
+                aria-label={`Digit ${n}`}
+                data-digit
+              />
+            ))}
+          </div>
+          <p class="err" role="alert" data-code-err hidden></p>
+          <button type="submit" class="btn bp cta" data-code-cta>{COPY.codeCta}</button>
+        </form>
+        <p class="small" data-resend>
+          <span data-resend-before></span><span class="wait" data-resend-wait></span><button type="button" class="lnk linkbtn" data-resend-action hidden></button><span data-resend-after></span>
+        </p>
+        <button type="button" class="lnk linkbtn newcode" data-send-new hidden>{COPY.sendNew}</button>
+      </section>
+    </sign-in-flow>
+  </main>
+  <Footer />
+</Base>
+
+<script>
+  import '../islands/SignIn';
+</script>
+
+<style>
+  .page { background: var(--bg2); padding: 64px 0 112px; line-height: 1.6; }
+  .box {
+    display: block; box-sizing: border-box; width: min(440px, calc(100% - 2 * var(--sp-md))); margin: 0 auto; padding: 32px;
+    border-radius: var(--r-xl); background: var(--sf); box-shadow: var(--e3);
+  }
+  section { display: flex; flex-direction: column; gap: 18px; }
+  section[hidden] { display: none; }
+  h1 { font-size: 24px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.25; }
+  h1:focus-visible { outline: none; }
+  .sub { margin: 6px 0 0; font-size: 15px; line-height: 1.5; color: var(--tx2); }
+  .sub :global(b) { color: var(--tx); font-weight: 600; overflow-wrap: anywhere; }
+  .prov { min-height: 48px; gap: 12px; }
+  .prov img { display: block; flex-shrink: 0; }
+  .or { display: flex; align-items: center; gap: 12px; font-size: 13px; color: var(--tx3); }
+  .or span { flex: 1; height: 1px; background: var(--line); }
+  .stack { display: flex; flex-direction: column; gap: 18px; }
+  .field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .field label { font-size: 13px; font-weight: 600; color: var(--tx2); }
+  .inp {
+    min-height: 44px; width: 100%; box-sizing: border-box; min-width: 0; padding: 0 14px; border-radius: var(--r-md); border: 0;
+    font: 15px var(--font-sans); color: var(--tx); background: var(--bg2); box-shadow: inset 0 0 0 1.5px var(--line2);
+  }
+  .inp:focus-visible { outline: 2px solid var(--acx); outline-offset: 2px; }
+  .inp[aria-invalid='true'] { box-shadow: inset 0 0 0 1.5px var(--errRing); background: var(--errBg); }
+  .cta { min-height: 48px; }
+  .cta:disabled { opacity: 0.6; cursor: default; transform: none; }
+  .fine { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--tx3); }
+  .fine .lnk { font-weight: 500; }
+  .err { margin: 0; display: flex; gap: 8px; align-items: flex-start; font-size: 14px; line-height: 1.5; color: var(--tx); }
+  .err::before { content: ''; flex-shrink: 0; width: 8px; height: 8px; margin-top: 7px; border-radius: 50%; background: var(--err); }
+  .err[hidden] { display: none; }
+
+  .back { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; min-height: 44px; margin: -10px 0; padding: 0; border: 0; background: none; font: 500 14px var(--font-sans); cursor: pointer; }
+  .back :global(.flip) { transform: rotate(180deg); }
+  .digits { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--sp-xs); }
+  .dig { min-height: 56px; padding: 0; text-align: center; font-size: 22px; }
+  .dig:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--ac); }
+  .dig[aria-invalid='true']:focus-visible { box-shadow: inset 0 0 0 2px var(--err); }
+  .small { margin: 0; font-size: 13px; line-height: 1.5; color: var(--tx3); }
+  .wait { color: var(--tx2); }
+  .linkbtn { padding: 0; border: 0; background: none; font-family: var(--font-sans); font-size: inherit; font-weight: 600; cursor: pointer; text-decoration: none; }
+  .linkbtn[hidden] { display: none; }
+  .small .linkbtn { font-size: inherit; }
+  .newcode { align-self: flex-start; min-height: 44px; margin-top: -8px; font-size: 14px; }
+
+  @media (max-width: 640px) {
+    .page { padding: 24px 0 64px; }
+    .box { padding: 24px 20px; }
+    .digits { gap: 6px; }
+    .dig { min-height: 52px; font-size: 20px; }
+  }
+</style>

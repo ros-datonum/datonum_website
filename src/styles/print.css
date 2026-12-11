@@ -1,0 +1,13 @@
+/* Print and "Download PDF": the report content in black on white; navigation, buttons, the cookie banner and the sign-out controls stay off the page. */
+@media print {
+  html,body,.shell,.main{background:#fff!important;color:#000!important}
+  .shell{display:block}
+  .main{padding:0}
+  .side,.skip,.head-acts,.crumb,.map-view,.map-foot,.note,#cc-main,.cc_div,button,.btn,.linkbtn,.fix-order,.numbers form,.est-form{display:none!important}
+  .card,.hcard,.dcard,.map-card{box-shadow:none!important;background:#fff!important;border:1px solid #999;break-inside:avoid}
+  .rpt-grid{display:block}
+  .rpt-aside{position:static;margin-top:16px}
+  .rpt .nodes{position:static;width:auto;height:auto;margin:0;padding:0 8px;overflow:visible;clip:auto;white-space:normal}
+  *{color:#000!important;text-shadow:none!important}
+  a{text-decoration:none}
+}

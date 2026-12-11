@@ -1,5 +1,8 @@
 # Datonum site v2, plan 3 of 4: orders, payment, invoices, delivery and the n8n connection — Implementation Plan
 
+> **Superseded on 11 Dec 2026** by `docs/plans/2026-12-11-site-v2-plan-3-orders-and-delivery.md` (VPS + Postgres revision). Kept for history; do not execute.
+
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A signed-in client orders fixes for scanned workflows, pays by card through Stripe, gets a Holded invoice, sends past inputs, receives the fixed workflow, confirms it is live, sees the measured saving, and can claim the payback guarantee; agencies can connect n8n through its API instead of uploading files.

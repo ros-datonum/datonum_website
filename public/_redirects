@@ -1,5 +1,6 @@
-# Cloudflare Workers static assets: removed v1 pages go to the homepage (301).
-# nginx has the same list in nginx.conf; keep the two in step.
+# Removed v1 pages go to the homepage (301). Nothing in production reads this file: nginx.conf has the
+# same list and answers the redirects. It stays as the readable list that tests/e2e/seo.spec.ts checks
+# against the built site; keep the two in step.
 /about / 301
 /approach / 301
 /ai-vs-automation / 301

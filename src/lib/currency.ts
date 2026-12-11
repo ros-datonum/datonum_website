@@ -1,5 +1,5 @@
 // Visitor currency from the country code that /api/geo returns (Cloudflare's request.cf.country).
-// Shared by the Worker and the pricing island.
+// Shared by the API and the pricing island.
 import type { Currency } from './scanner/summary';
 
 export type { Currency };

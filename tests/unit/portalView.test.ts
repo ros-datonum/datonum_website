@@ -1,0 +1,143 @@
+import { describe, expect, test } from 'vitest';
+import { quote } from '../../src/lib/scanner/summary';
+import type { ScanResult } from '../../src/lib/scanner/scan';
+import type { WorkflowRow } from '../../src/lib/api';
+import { EMPTY, emptyText, NAV, canSelect, workflowsSub, navItems, orderLabel, quoteFor, rowsFor, selectionLine, shortDate, toggleLabel } from '../../src/lib/portalView';
+import { FEATURES } from '../../src/config/features';
+
+const T = Date.UTC(2026, 11, 4, 10, 0);
+const row = (o: Partial<WorkflowRow> & { id: string }): WorkflowRow => ({
+  name: o.id, source: 'upload', fileName: `${o.id}.json`, nodes: 6, aiNodes: 3, size: 'M', hotspots: 4,
+  price: { USD: 690, EUR: 639, GBP: 529 }, scannedAt: T, duplicateOf: null, ...o,
+});
+const m = (id: string) => row({ id });
+const s = (id: string) => row({ id, size: 'S', hotspots: 1, price: { USD: 199, EUR: 179, GBP: 149 } });
+const entries = (rows: WorkflowRow[]) => rows.map((r) => ({ name: r.name, result: { size: r.size, hotspots: Array(r.hotspots).fill({}) } as unknown as ScanResult }));
+
+describe('rowsFor', () => {
+  test('formats a row: file name, node count, source date, found, size, price in the chosen currency', () => {
+    const { shown } = rowsFor([row({ id: 'a', fileName: 'weekly-report.json', nodes: 9, hotspots: 2 })], 'USD');
+    expect(shown[0]).toMatchObject({
+      id: 'a', name: 'weekly-report.json', nodes: '9 nodes', source: 'Uploaded 4 Dec', found: '2 cost hotspots', size: 'M', price: '$690',
+      selectable: true, reportHref: '/account/report?id=a',
+    });
+    expect(rowsFor([row({ id: 'a' })], 'EUR').shown[0]!.price).toBe('€639');
+    expect(rowsFor([row({ id: 'a', nodes: 1, hotspots: 1 })], 'GBP').shown[0]).toMatchObject({ nodes: '1 node', found: '1 cost hotspot', price: '£529' });
+  });
+
+  test('a duplicate names the original, cannot be selected and offers its removal', () => {
+    const { shown } = rowsFor([row({ id: 'a', fileName: 'support-inbox' }), row({ id: 'b', fileName: 'support-inbox.json', duplicateOf: 'a' })], 'USD');
+    expect(shown[1]).toMatchObject({ duplicate: { of: 'support-inbox' }, selectable: false });
+    expect(shown[0]!.duplicate).toBeNull();
+  });
+
+  test('a duplicate whose original is gone from the list is an ordinary row', () => {
+    expect(rowsFor([row({ id: 'b', duplicateOf: 'gone' })], 'USD').shown[0]).toMatchObject({ duplicate: null, selectable: true });
+  });
+
+  test('no hotspots: nothing to fix, no price, no checkbox; custom size: custom price', () => {
+    const { shown } = rowsFor([row({ id: 'a', hotspots: 0 }), row({ id: 'b', size: 'custom', price: { USD: null, EUR: null, GBP: null } })], 'USD');
+    expect(shown[0]).toMatchObject({ found: 'No cost hotspots', price: '—', selectable: false });
+    expect(shown[1]).toMatchObject({ size: 'Custom', price: 'Custom', selectable: true });
+  });
+
+  test('workflows with no AI nodes go to their own group', () => {
+    const { shown, noAi } = rowsFor([m('a'), row({ id: 'b', size: null, aiNodes: 0, hotspots: 0, price: { USD: null, EUR: null, GBP: null } })], 'USD');
+    expect(shown.map((r) => r.id)).toEqual(['a']);
+    expect(noAi.map((r) => r.id)).toEqual(['b']);
+    expect(noAi[0]).toMatchObject({ found: 'No AI nodes', selectable: false });
+  });
+
+  test('a currency without a price falls back to USD', () => {
+    expect(rowsFor([row({ id: 'a', price: { USD: 199, EUR: null, GBP: null } })], 'EUR').shown[0]!.price).toBe('$199');
+  });
+});
+
+describe('selectionLine', () => {
+  test('2 workflows: the board line', () => {
+    const sel = [m('a'), m('b')];
+    expect(selectionLine(2, quote(entries(sel), 'USD'), 'USD')).toBe('2 selected · $1,380 · volume discount starts at 3 workflows');
+  });
+  test('3 workflows: 10% off', () => {
+    const q = quote(entries([m('a'), m('b'), s('c')]), 'USD');
+    expect(q.total).toBe(Math.round(((690 + 690 + 199) * 90) / 100));
+    expect(selectionLine(3, q, 'USD')).toBe('3 selected · $1,421 · 10% volume discount applied');
+  });
+  test('5 workflows: 15% off', () => {
+    const q = quote(entries([m('a'), m('b'), m('c'), s('d'), s('e')]), 'USD');
+    expect(selectionLine(5, q, 'USD')).toBe('5 selected · $2,098 · 15% volume discount applied');
+  });
+  test('1 workflow and a custom-size workflow', () => {
+    expect(selectionLine(1, quote(entries([s('a')]), 'USD'), 'USD')).toBe('1 selected · $199 · volume discount starts at 3 workflows');
+    const custom = row({ id: 'c', size: 'custom', price: { USD: null, EUR: null, GBP: null } });
+    expect(selectionLine(2, quote(entries([m('a'), custom]), 'USD'), 'USD')).toBe('2 selected · $690 + custom quote · volume discount starts at 3 workflows');
+    expect(selectionLine(1, quote(entries([custom]), 'USD'), 'USD')).toBe('1 selected · custom quote');
+  });
+  test('in euros', () => {
+    expect(selectionLine(2, quote(entries([m('a'), m('b')]), 'EUR'), 'EUR')).toBe('2 selected · €1,278 · volume discount starts at 3 workflows');
+  });
+});
+
+describe('orderLabel and quoteFor', () => {
+  test('button label', () => {
+    expect(orderLabel(2, quote(entries([m('a'), m('b')]), 'USD'), 'USD')).toBe('Order 2 fixes · $1,380');
+    expect(orderLabel(1, quote(entries([m('a')]), 'USD'), 'USD')).toBe('Order 1 fix · $690');
+  });
+  test('quoteFor prices the selected rows', () => {
+    expect(quoteFor([m('a'), s('b')], 'USD').total).toBe(889);
+  });
+});
+
+describe('copy and navigation', () => {
+  test('empty states: Portal-Empty copy, verbatim', () => {
+    expect(EMPTY.workflows).toMatchObject({ title: 'No workflows yet', text: 'Upload a workflow export, or connect n8n and we pull them in. Each one gets a free scan.' });
+    expect(EMPTY.orders).toMatchObject({ title: 'No orders yet', text: 'When you order a fix, you follow it here: from payment to the saving on your invoice.', action: 'Go to workflows' });
+    expect(EMPTY.billing).toMatchObject({ title: 'No invoices yet', text: 'Invoices appear here after your first payment. Add your company details now so they come out right.', action: 'Add billing details' });
+  });
+  test('no-AI toggle', () => {
+    expect(toggleLabel(2, false)).toBe('Show 2 workflows with no AI nodes');
+    expect(toggleLabel(1, false)).toBe('Show 1 workflow with no AI nodes');
+    expect(toggleLabel(2, true)).toBe('Hide 2 workflows with no AI nodes');
+  });
+  test('short dates', () => {
+    expect(shortDate(T)).toBe('4 Dec');
+    expect(shortDate(Date.UTC(2026, 0, 31))).toBe('31 Jan');
+  });
+  test('nav hides n8n while its flag is off and keeps the board order', () => {
+    expect(FEATURES).toEqual({ orders: false, billing: false, n8n: false });
+    expect(NAV.map((n) => n.label)).toEqual(['Workflows', 'Orders', 'Invoices and billing', 'n8n connection', 'Profile']);
+    expect(navItems({ ...FEATURES }).map((n) => n.label)).toEqual(['Workflows', 'Orders', 'Invoices and billing', 'Profile']);
+    expect(navItems({ ...FEATURES, n8n: true }).map((n) => n.label)).toContain('n8n connection');
+  });
+  test('selection is off until ordering is on (Ruling W)', () => {
+    expect(canSelect()).toBe(false);
+    expect(canSelect({ orders: false })).toBe(false);
+    expect(canSelect({ orders: true })).toBe(true);
+    expect(workflowsSub({ orders: false, n8n: false })).toBe('The workflows you uploaded.');
+    expect(workflowsSub({ orders: false, n8n: true })).toBe('From your n8n and from uploads.');
+    expect(workflowsSub({ orders: true, n8n: false })).toBe('The workflows you uploaded. Select several to order the fixes together.');
+    expect(workflowsSub({ orders: true, n8n: true })).toBe('From your n8n and from uploads. Select several to order the fixes together.');
+    expect(workflowsSub({ ...FEATURES, n8n: false })).not.toMatch(/n8n/);
+    expect(workflowsSub()).toBe(workflowsSub({ ...FEATURES }));
+  });
+});
+
+describe('empty-state copy follows FEATURES (Ruling AK)', () => {
+  it('no n8n on the Workflows empty state while n8n is off, the board text once it is on', () => {
+    const off = emptyText('workflows', { orders: false, billing: false, n8n: false });
+    expect(off).toBe('Upload a workflow export. Each one gets a free scan.');
+    expect(off).not.toMatch(/n8n/i);
+    expect(emptyText('workflows', { orders: false, billing: false, n8n: true })).toBe(EMPTY.workflows.text);
+  });
+  it('no "add your company details" on the invoices empty state while billing is off, the board text once it is on', () => {
+    const off = emptyText('billing', { orders: false, billing: false, n8n: false });
+    expect(off).toBe('Invoices appear here after your first payment.');
+    expect(off).not.toMatch(/company details/i);
+    expect(emptyText('billing', { orders: false, billing: true, n8n: false })).toBe(EMPTY.billing.text);
+  });
+  it('the orders text does not depend on a feature, and the default is today\'s FEATURES', () => {
+    expect(emptyText('orders', { orders: false, billing: false, n8n: false })).toBe(EMPTY.orders.text);
+    expect(emptyText('workflows')).toBe(emptyText('workflows', { ...FEATURES }));
+    expect(emptyText('billing')).toBe(emptyText('billing', { ...FEATURES }));
+  });
+});

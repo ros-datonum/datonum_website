@@ -12,20 +12,28 @@
     "preview": "astro preview",
     "astro": "astro",
     "indexnow": "node scripts/indexnow.mjs",
-    "test": "vitest run",
+    "test": "vitest run && vitest run --config vitest.worker.config.ts",
     "prelaunch": "vitest run --config vitest.prelaunch.config.ts",
     "test:e2e": "playwright test",
-    "deploy:preview": "npm run build && wrangler deploy"
+    "test:unit": "vitest run",
+    "test:worker": "vitest run --config vitest.worker.config.ts",
+    "test:pg": "vitest run --config vitest.worker.config.ts --reporter=verbose tests/worker/pg-concurrency.test.ts",
+    "build:api": "node scripts/build-api.mjs",
+    "test:e2e:portal": "playwright test --config playwright.portal.config.ts"
   },
   "dependencies": {
     "@astrojs/sitemap": "^3.7.4",
+    "@hono/node-server": "^2.1.11",
     "astro": "^7.2.0",
+    "croner": "^11.1.0",
+    "hono": "^5.0.1",
+    "postgres": "^3.4.11",
     "vanilla-cookieconsent": "3.1.0"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^5.20261208.1",
+    "@electric-sql/pglite": "^0.6.3",
     "@playwright/test": "^1.65.2",
-    "vitest": "^5.1.2",
-    "wrangler": "^4.172.1"
+    "esbuild": "^0.28.2",
+    "vitest": "^5.1.2"
   }
 }

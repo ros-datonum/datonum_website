@@ -62,9 +62,11 @@ test('robots.txt points at the sitemap and llms.txt states the prices', async ({
   for (const s of ['$199', '$690', '$1,690', '€179', '€639', '€1,549', '£149', '£529', '£1,299', 'n8n']) expect(llms).toContain(s);
   // Insights stay out until they are rewritten for v2 (docs/launch.md).
   expect(llms).not.toContain('/insights/');
+  // The file is not uploaded during the free scan only; a copy without keys is saved after sign-in.
+  expect(llms).toContain('the file is not uploaded during the free scan');
 });
 
-test('the Worker redirects file sends every removed v1 path home with a 301', async ({ request }) => {
+test('the redirects file lists every removed v1 path home with a 301', async ({ request }) => {
   const rules = (await (await request.get('/_redirects')).text())
     .split('\n')
     .filter((l) => l && !l.startsWith('#'))

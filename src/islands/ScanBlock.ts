@@ -1,22 +1,31 @@
 // <scan-block>: the in-browser n8n cost scan on the homepage.
-// Files are read and scanned here; only sanitized workflows and scan results stay in memory,
-// and nothing is written to storage. The only data that leaves the page is the email plus
-// leadSummary() (counts, sizes, rule ids), sent by submitScanLead().
+// Files are read and scanned here; only sanitized workflows and scan results stay in memory.
+// Before the visitor confirms an email (6-digit code) or signs in, the only data that leaves the page is
+// numbers: class-A facts (features.ts, numbers and enums only) and, once the email is confirmed, leadSummary() (counts,
+// sizes, rule ids) via submitScanLead(). After that the sanitized workflows are saved to the account
+// (the API sanitizes and scans them again). The one local write is sessionStorage while the visitor
+// is away at Google or Microsoft: the sanitized workflows, removed as soon as the page is back.
 // States (data-state): idle | dragging | scanning | result | error. Copy: boards Scan-States,
 // Concept-6-Combined and Concept-6-Mobile; pure logic lives in src/lib/scanView.ts.
 import { MAX_FILE_BYTES, parseWorkflowFiles, type ParsedFile } from '../lib/scanner/parse';
 import { leadSummary, quote, type Currency } from '../lib/scanner/summary';
 import { submitScanLead } from '../lib/hubspot';
+import { attachFacts } from '../lib/factsClient';
+import { ApiError, type ApiErrorCode, me, requestCode, saveWorkflows, sendAnonymousScan, verifyCode, type SessionUser } from '../lib/api';
+import { clearCode, codeValue, wireCodeInput } from '../lib/codeInput';
+import { COPY as AUTH_COPY, noticeCopy, type Notice } from '../lib/authView';
 import { formatPrice } from '../lib/quoteView';
 import { currentCurrency, initCurrency, onCurrencyChange } from '../lib/currencyChoice';
 import { iconSvg } from '../lib/icons';
+import { esc, hotspotCardsMarkup, mapMarkup, nodeListMarkup } from '../lib/reportHtml';
 import {
-  ACCURACY_NOTE, CALM_CHECK, ROW_GUARANTEE, checkLine, checkNotes, collect, countLine, coverLine, discountNote, errorCopy, fileLine, guaranteeNote, hotspotCards,
-  hotspotLabel, initialState, kindOf, layoutMap, nextState, nodeList, reportNote, rowViews, showsCustom, totalLabel, workflowsScanned,
+  ACCURACY_NOTE, CALM_CHECK, checkLine, checkNotes, collect, countLine, coverLine, discountNote, errorCopy, fileLine, guaranteeNote,
+  hotspotLabel, initialState, kindOf, layoutMap, nextState, reportNote, rowViews, showsCustom, totalLabel, workflowsScanned,
+  OPEN_REPORT, PENDING_KEY, SAVED_COPY, SAVE_TOO_LARGE, SAVE_TOO_MANY, SCAN_RETURN, codeStepLine, packPending, saveItems, unpackPending,
   applyCollected, type BlockEvent, type BlockState, type Entry, type FileStatus, type Replacement,
+  NUMBERS_NOTE,
 } from '../lib/scanView';
 
-const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const PAGE = () => ({ uri: location.origin + location.pathname, name: 'Home' });
@@ -25,6 +34,8 @@ const EMAIL_INVALID = 'Enter your work email, for example you@company.com.';
 // HubSpot down) is not their fault.
 const SEND_INVALID = 'We couldn’t send that. Check the address and try again.';
 const SEND_FAILED = 'We couldn’t send it just now. Try again in a minute.';
+const SAVE_FAILED = 'We couldn’t save your scan just now. Try again in a minute.';
+const SESSION_WAIT_MS = 3000;
 const looksLikeEmail = (e: string) => /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/.test(e);
 const ZOOM_MIN = 0.7, ZOOM_MAX = 1.5, ZOOM_STEP = 0.1;
 
@@ -32,12 +43,24 @@ class ScanBlock extends HTMLElement {
   private state: BlockState = initialState;
   private seen = new Set<string>();
   private entries: Entry[] = [];
+  private factsReady: Promise<void> = Promise.resolve();
   private lastFiles: FileStatus[] = [];
   private sel = 0;
   /** Rows 0 .. unlockedUpTo-1 were covered by a sent email; rows added later are locked again. */
   private unlockedUpTo = 0;
   private lastEmail = '';
   private sending = false;
+  /** The email step of the report: the field, or the code step once a code was sent. */
+  private mail: 'email' | 'code' = 'email';
+  /** The signed-in visitor: undefined until checked, null when signed out. */
+  private user: SessionUser | null | undefined;
+  /** Keys of the rows already saved to the account. */
+  private savedKeys = new Set<string>();
+  private saving = false;
+  private saveFailed = false;
+  /** What the failed save said, for the message under the report button. */
+  private saveError: ApiErrorCode | '' = '';
+  private codeNotice = '';
   private zoom = 1;
   private dragDepth = 0;
   private input!: HTMLInputElement;
@@ -107,6 +130,7 @@ class ScanBlock extends HTMLElement {
     void initCurrency();
     onCurrencyChange(() => this.refreshPrices());
     this.show();
+    void this.restorePending();
   }
 
   /* ---------- state ---------- */
@@ -146,6 +170,9 @@ class ScanBlock extends HTMLElement {
 
   private async scanFiles(files: File[]): Promise<void> {
     if (!files.length || this.state.phase === 'scanning') return;
+    // Know whether the visitor is signed in before the result: the notes during and after the scan say where the file goes.
+    // Asked on the first file pick, not on page load, so a visit that never scans makes no extra session request.
+    void this.loadUser();
     this.dispatch({ type: 'start' });
     let entries: Entry[] = [];
     let replaced: Replacement[] = [];
@@ -163,9 +190,10 @@ class ScanBlock extends HTMLElement {
         const [p] = parseWorkflowFiles([{ name: f.name, text, bytes: f.size }]);
         parsed.push(p);
         const nodes = p.ok ? p.workflows.reduce((s, w) => s + w.nodes.length, 0) : 0;
+        const where = this.user ? SAVED_COPY : NUMBERS_NOTE;
         this.setText('[data-scan-note]', nodes
-          ? `Checking ${nodes} ${nodes === 1 ? 'node' : 'nodes'} for the six cost patterns. Nothing leaves your browser.`
-          : 'Nothing leaves your browser.');
+          ? `Checking ${nodes} ${nodes === 1 ? 'node' : 'nodes'} for the six cost patterns. ${where}`
+          : where);
         this.setBar((i + 1) / files.length);
         await wait(pause);
       }
@@ -182,17 +210,31 @@ class ScanBlock extends HTMLElement {
       else if (replaced.length) this.sel = replaced[replaced.length - 1].index;
       this.entries = applyCollected(this.entries, { entries, replaced });
       this.lastFiles = statuses;
+      const fresh = [...entries, ...replaced.map((r) => r.entry)];
+      // A signed-in visitor skips the email step: know before the result renders.
+      if (this.entries.length) await this.loadUser();
       this.dispatch({ type: 'done', rows: this.entries.length, failed });
       try {
         if (this.state.phase === 'error') this.renderError();
         if (this.state.phase === 'result') {
           this.renderResult();
           this.querySelector<HTMLElement>('[data-focus]')?.focus({ preventScroll: true });
-        }
+          // Class-A facts, once per scan result and only after the result is shown (features.ts loads by dynamic import).
+          // Set before the save starts: the save waits for it, so a signed-in save carries the facts.
+          if (fresh.length) this.factsReady = this.captureFacts(fresh);
+          if (this.user) void this.syncSaved();
+        } else if (fresh.length) this.factsReady = this.captureFacts(fresh);
       } catch {
         /* a render failure must not leave the block stuck; the state is already set */
       }
     }
+  }
+
+  /** Facts of the fresh entries; a visitor without a session sends them (numbers and enums only), a signed-in one saves them with the workflows. */
+  private async captureFacts(fresh: Entry[]): Promise<void> {
+    const signedIn = !!this.user;
+    await attachFacts(fresh, { source: signedIn ? 'upload' : 'anonymous', page: 'home', currency: this.currency() });
+    if (!signedIn) void sendAnonymousScan(fresh.flatMap((e) => (e.facts ? [e.facts] : [])));
   }
 
   private setBar(f: number): void {
@@ -241,6 +283,8 @@ class ScanBlock extends HTMLElement {
     rowViews(this.entries, q, cur).forEach((r, i) => {
       const el = this.querySelector<HTMLElement>(`[data-row="${i}"] [data-row-price]`);
       if (el) el.textContent = r.price;
+      const g = this.querySelector<HTMLElement>(`[data-row="${i}"] [data-row-g]`);
+      if (g && r.guarantee) g.textContent = r.guarantee;
     });
     this.querySelector<HTMLElement>('[data-totals]')!.innerHTML = this.totalsHtml(q, cur);
   }
@@ -259,14 +303,28 @@ class ScanBlock extends HTMLElement {
     const single = this.entries.length === 1 && kindOf(this.entries[0].result) !== 'hotspots';
     box.innerHTML = partial + (single ? this.calmHtml(this.entries[0]) : this.listHtml(q, cur));
     if (!single) this.renderSelection();
+    if (this.mail === 'code') this.wireCode(false);
   }
 
-  /** The email step for rows with hotspots: a form while any of them is locked, else a thank-you line. */
+  private hasLocked(): boolean {
+    return this.entries.some((e, i) => i >= this.unlockedUpTo && e.result.hotspots.length > 0);
+  }
+
+  /** The email step for rows with hotspots: the field, then the code step (board Auth, state 4), then a thank-you line. */
   private mailHtml(): string {
     const withHotspots = this.entries.filter((e) => e.result.hotspots.length > 0).length;
     if (withHotspots === 0) return '';
-    const locked = this.entries.some((e, i) => i >= this.unlockedUpTo && e.result.hotspots.length > 0);
-    if (!locked) return `<p class="mail-ok" role="status">Thanks. The full report is open below.</p>`;
+    if (!this.hasLocked()) return `<p class="mail-ok" role="status">Thanks. The full report is open below.</p>`;
+    if (this.user) {
+      // Signed in: nothing to confirm. A failed save can be tried again.
+      if (!this.saveFailed) return '';
+      return `
+      <div class="mail">
+        <p class="msg err" role="alert">${esc(this.saveError === 'too_many_workflows' ? SAVE_TOO_MANY : this.saveError === 'too_large' ? SAVE_TOO_LARGE : SAVE_FAILED)}</p>
+        <button type="button" class="btn bp" data-act="retry-save">${esc(OPEN_REPORT)}</button>
+      </div>`;
+    }
+    if (this.mail === 'code') return this.codeHtml(withHotspots);
     return `
       <form class="mail" data-form="report" novalidate>
         <div class="mail-row">
@@ -276,6 +334,44 @@ class ScanBlock extends HTMLElement {
         <p class="mail-note">${esc(reportNote(withHotspots))}</p>
         <p class="msg err" role="alert" data-mail-err hidden></p>
       </form>`;
+  }
+
+  /** Board Auth state 4: the field turns into the code step in the same place. */
+  private codeHtml(withHotspots: number): string {
+    const ret = encodeURIComponent(SCAN_RETURN);
+    const wrong = !!this.codeNotice;
+    return `
+      <form class="mail code" data-form="code" novalidate>
+        <span class="code-line">${esc(codeStepLine(this.lastEmail)).replace(esc(this.lastEmail), `<b>${esc(this.lastEmail)}</b>`)}</span>
+        <div class="code-digits" role="group" aria-label="6-digit code">${[1, 2, 3, 4, 5, 6].map((n) => `
+          <input class="inp mono dig" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" autocomplete="${n === 1 ? 'one-time-code' : 'off'}" aria-label="Digit ${n}" data-digit${wrong ? ' aria-invalid="true"' : ''} />`).join('')}
+        </div>
+        <p class="msg err" role="alert" data-code-err${wrong ? '' : ' hidden'}>${esc(this.codeNotice)}</p>
+        <div class="code-act">
+          <button type="submit" class="btn bp" data-code-cta>${esc(OPEN_REPORT)}</button>
+          <span class="code-or">or <a class="lnk" href="/api/auth/google/start?return=${ret}" data-provider="google">Google</a> · <a class="lnk" href="/api/auth/microsoft/start?return=${ret}" data-provider="microsoft">Microsoft</a></span>
+        </div>
+        <p class="mail-note">${esc(reportNote(withHotspots))}</p>
+        <span class="code-links"><button type="button" class="lnk linkbtn" data-act="code-back">${esc(AUTH_COPY.back)}</button>${wrong ? `<button type="button" class="lnk linkbtn" data-act="code-new">${esc(AUTH_COPY.sendNew)}</button>` : ''}</span>
+      </form>`;
+  }
+
+  /** Called after the code step is drawn: boxes empty, wired, first box focused. */
+  private wireCode(focus: boolean): void {
+    const digits = [...this.querySelectorAll<HTMLInputElement>('[data-digit]')];
+    if (!digits.length) return;
+    wireCodeInput(digits, {
+      onEdit: () => {
+        if (!this.codeNotice) return;
+        this.codeNotice = '';
+        digits.forEach((d) => d.removeAttribute('aria-invalid'));
+        const err = this.querySelector<HTMLElement>('[data-code-err]');
+        if (err) err.hidden = true;
+        this.querySelector('[data-act=code-new]')?.remove();
+      },
+      onComplete: () => void this.submitCode(),
+    });
+    if (focus) digits[0]!.focus();
   }
 
   private calmHtml(e: Entry): string {
@@ -340,7 +436,7 @@ class ScanBlock extends HTMLElement {
     return `
       <div class="res-card" data-testid="scan-summary">
         <div class="res-head">
-          <span class="res-count" tabindex="-1" data-focus><b>${esc(workflowsScanned(this.entries.length))}</b> · read in your browser</span>
+          <span class="res-count" tabindex="-1" data-focus><b>${esc(workflowsScanned(this.entries.length))}</b> · ${this.user ? 'a copy without keys is saved to your account' : 'read in your browser'}</span>
           <button type="button" class="lnk" data-act="reset">Scan other files</button>
         </div>
         <div class="rows" role="group" aria-label="Scanned workflows">${rows.map((r, i) => `
@@ -348,7 +444,7 @@ class ScanBlock extends HTMLElement {
             <span class="r-name">${iconSvg('file', 18)}<span class="mono r-file">${esc(r.name)}</span><span class="r-nodes">${esc(r.nodes)}</span></span>
             <span class="r-hot${r.hot ? ' wn' : ''}">${esc(r.hotspots)}</span>
             <span class="r-size">Size <b>${esc(r.size)}</b></span>
-            <span class="r-price"><span class="mono" data-row-price>${esc(r.price)}</span>${r.guarantee ? `<span class="r-g" data-testid="row-guarantee">${esc(ROW_GUARANTEE)}</span>` : ''}</span>
+            <span class="r-price"><span class="mono" data-row-price>${esc(r.price)}</span>${r.guarantee ? `<span class="r-g" data-testid="row-guarantee" data-row-g>${esc(r.guarantee)}</span>` : ''}</span>
           </button>`).join('')}
         </div>
         <div class="res-foot"><div data-totals>${this.totalsHtml(q, cur)}</div><div class="res-mail">${this.mailHtml()}</div></div>
@@ -364,7 +460,6 @@ class ScanBlock extends HTMLElement {
     const card = this.querySelector<HTMLElement>('[data-map-card]');
     if (!e || !card) return;
     this.querySelectorAll<HTMLElement>('[data-row]').forEach((b) => b.setAttribute('aria-pressed', String(Number(b.dataset.row) === this.sel)));
-    const items = nodeList(e);
     const open = this.sel < this.unlockedUpTo;
     const legend = open ? 'Cost hotspot. Details below.' : 'Cost hotspot. Details in the full report.';
     card.innerHTML = `
@@ -373,10 +468,7 @@ class ScanBlock extends HTMLElement {
         <span class="zoom"><button type="button" class="btn zb" data-act="zoom-out" aria-label="Zoom out">−</button><span class="mono zl" data-zoom-label></span><button type="button" class="btn zb" data-act="zoom-in" aria-label="Zoom in">+</button></span>
       </div>
       <div class="map-view" data-map aria-hidden="true"></div>
-      <ul class="nodes" data-testid="node-list" aria-label="Nodes in ${esc(e.name)}">${items.map((n) => `
-        <li><span class="li-ico${n.hot ? ' hot' : ''}">${iconSvg(n.icon, 18)}</span>
-          <span class="li-text"><span class="li-name">${esc(n.name)}</span>${n.note ? `<span class="li-note${n.hot ? '' : ' calm-note'}">${esc(n.note)}</span>` : ''}${(n.checks ?? []).map((c) => `<span class="li-check" data-testid="scan-check"><span class="ck-k">Check:</span> ${esc(c)}</span>`).join('')}</span></li>`).join('')}
-      </ul>
+      ${nodeListMarkup(e)}
       <div class="map-foot">
         <span class="legend"><span class="badge">${open ? '' : iconSvg('lock', 12)}</span>${esc(legend)}</span>
         ${this.entries.length > 1 ? '<span class="dim">Pick a workflow above to see its map.</span>' : ''}
@@ -395,20 +487,7 @@ class ScanBlock extends HTMLElement {
     const fit = Math.min(1.1, avail / m.width);
     const s = fit * this.zoom;
     const lock = this.sel < this.unlockedUpTo ? '' : `<span class="badge lock" title="Details in the full report">${iconSvg('lock', 12)}</span>`;
-    view.innerHTML = `
-      <div class="map-size" style="width:${Math.ceil(m.width * s)}px;height:${Math.ceil(m.height * s)}px">
-        <div class="map-canvas" style="width:${m.width}px;height:${m.height}px;transform:scale(${s})">
-          <svg width="${m.width}" height="${m.height}" viewBox="0 0 ${m.width} ${m.height}" class="wires">
-            <g fill="none" stroke-width="2.5" stroke-linecap="round">${m.edges.map((x) =>
-              `<path d="${x.d}" class="${x.hot ? 'w-hot' : 'w-cold'}"${x.dashed ? ' stroke-dasharray="1 6"' : ''}></path>`).join('')}</g>
-          </svg>
-          ${m.nodes.map((n) => `
-            <div class="m-node" style="left:${n.x}px;top:${n.y}px;width:${n.w}px">
-              <div class="m-tile${n.hot ? ' hot' : ''}${n.wide ? ' wide' : ''}">${iconSvg(n.icon, 24)}${n.wide ? `<span class="m-wide">${esc(n.label)}</span>` : ''}${n.hot ? lock : ''}</div>
-              ${n.wide ? '' : `<span class="m-label">${esc(n.label)}</span>`}
-            </div>`).join('')}
-        </div>
-      </div>`;
+    view.innerHTML = mapMarkup(m, s, lock);
     this.setText('[data-zoom-label]', `${Math.round(this.zoom * 100)}%`);
   }
 
@@ -420,18 +499,7 @@ class ScanBlock extends HTMLElement {
       box.innerHTML = '';
       return;
     }
-    box.innerHTML = `<h3 class="cards-h" tabindex="-1" data-cards-h>${esc(hotspotLabel(e.result.hotspots.length))} in <span class="mono">${esc(e.name)}</span></h3>` + hotspotCards(e).map((c) => `
-      <article class="hcard" data-testid="hotspot-card">
-        <span class="h-ico">${iconSvg(c.icon, 20)}</span>
-        <div class="h-main">
-          <div class="h-top"><h4 class="h-title">${esc(c.title)}</h4><span class="h-eff"><span class="dot"></span>${esc(c.effect)}</span></div>
-          <p class="mono h-found">${esc(c.found)}</p>
-          <div class="h-cols">
-            <div><p class="h-k">Why it adds to your bill</p><p class="h-why">${esc(c.why)}</p></div>
-            <div><p class="h-k">What to change</p><p class="h-fix">${esc(c.fix)}</p></div>
-          </div>
-        </div>
-      </article>`).join('');
+    box.innerHTML = `<h3 class="cards-h" tabindex="-1" data-cards-h>${esc(hotspotLabel(e.result.hotspots.length))} in <span class="mono">${esc(e.name)}</span></h3>` + hotspotCardsMarkup(e);
   }
 
   /* ---------- events ---------- */
@@ -444,8 +512,21 @@ class ScanBlock extends HTMLElement {
       this.renderSelection();
       return;
     }
+    const provider = t.closest<HTMLElement>('[data-provider]');
+    if (provider) {
+      // Keep the scan (sanitized workflows) in this tab while the visitor is at the provider; the page removes it on return.
+      try { sessionStorage.setItem(PENDING_KEY, packPending(this.entries)); } catch { /* storage full or blocked: the scan can be run again */ }
+      return;
+    }
     const act = t.closest<HTMLElement>('[data-act]')?.dataset.act;
-    if (act === 'pick') this.openPicker();
+    if (act === 'retry-save') void this.syncSaved();
+    else if (act === 'code-back') {
+      this.mail = 'email';
+      this.codeNotice = '';
+      this.renderResult();
+      this.querySelector<HTMLInputElement>('input[type=email]')?.focus();
+    } else if (act === 'code-new') void this.sendCode(this.lastEmail, true);
+    else if (act === 'pick') this.openPicker();
     else if (act === 'reset' || act === 'again') {
       this.reset();
       if (act === 'again') this.openPicker();
@@ -468,6 +549,10 @@ class ScanBlock extends HTMLElement {
     this.seen.clear();
     this.lastFiles = [];
     this.unlockedUpTo = 0;
+    this.savedKeys.clear();
+    this.mail = 'email';
+    this.codeNotice = '';
+    this.saveFailed = false;
     this.sel = 0;
     this.zoom = 1;
     this.querySelector<HTMLElement>('[data-view=result]')!.innerHTML = '';
@@ -477,6 +562,7 @@ class ScanBlock extends HTMLElement {
   private async onSubmit(ev: SubmitEvent): Promise<void> {
     const form = ev.target as HTMLFormElement;
     ev.preventDefault();
+    if (form.dataset.form === 'code') return void this.submitCode();
     if (this.sending) return;
     const touch = form.hasAttribute('data-touch-form');
     const input = form.querySelector<HTMLInputElement>('input[type=email]')!;
@@ -496,27 +582,158 @@ class ScanBlock extends HTMLElement {
     this.sending = true;
     button.disabled = true;
     form.setAttribute('aria-busy', 'true');
-    const summary = touch ? null : leadSummary(this.entries.map((e) => ({ name: e.name, result: e.result })));
-    const res = await submitScanLead(email, summary, PAGE());
+    if (!touch) {
+      // The report step: a code goes to the address; nothing about the workflows is sent yet.
+      this.lastEmail = email;
+      const problem = await this.sendCode(email, false);
+      this.sending = false;
+      button.disabled = false;
+      form.removeAttribute('aria-busy');
+      if (problem) fail(problem);
+      return;
+    }
+    const res = await submitScanLead(email, null, PAGE());
     this.sending = false;
     button.disabled = false;
     form.removeAttribute('aria-busy');
     if (res === 'invalid') return fail(SEND_INVALID);
     if (res !== 'ok') return fail(SEND_FAILED);
-    if (touch) {
-      form.hidden = true;
-      this.querySelector<HTMLElement>('[data-touch-open]')!.hidden = true;
-      const ok = this.querySelector<HTMLElement>('[data-touch-ok]')!;
-      ok.textContent = 'Thanks. We’ll email you the link.';
-      ok.hidden = false;
+    form.hidden = true;
+    this.querySelector<HTMLElement>('[data-touch-open]')!.hidden = true;
+    const ok = this.querySelector<HTMLElement>('[data-touch-ok]')!;
+    ok.textContent = 'Thanks. We’ll email you the link.';
+    ok.hidden = false;
+  }
+
+  /** Asks for a code. On success the field turns into the code step; otherwise returns the line to show. */
+  private async sendCode(email: string, again: boolean): Promise<string | null> {
+    try {
+      await requestCode(email);
+    } catch (err) {
+      const e = err instanceof ApiError ? err : null;
+      const kind: Notice['kind'] = e?.code === 'too_many' || e?.code === 'bad_email' || e?.code === 'mail_failed' ? e.code : 'network';
+      if (kind === 'bad_email') return EMAIL_INVALID;
+      const line = noticeCopy({ kind }, Math.ceil(e?.retryAfter ?? 30));
+      if (again) { this.codeNotice = line; this.renderResult(); }
+      return line;
+    }
+    this.mail = 'code';
+    this.codeNotice = '';
+    this.renderResult();
+    this.wireCode(true);
+    return null;
+  }
+
+  private async submitCode(): Promise<void> {
+    if (this.sending) return;
+    const digits = [...this.querySelectorAll<HTMLInputElement>('[data-digit]')];
+    const code = codeValue(digits);
+    if (code.length !== 6) return void digits[Math.max(0, code.length)]?.focus();
+    this.sending = true;
+    const cta = this.querySelector<HTMLButtonElement>('[data-code-cta]');
+    if (cta) { cta.disabled = true; cta.setAttribute('aria-busy', 'true'); }
+    digits.forEach((d) => (d.disabled = true));
+    let user: SessionUser | null = null;
+    let problem = '';
+    try {
+      user = (await verifyCode(this.lastEmail, code)).user;
+    } catch (err) {
+      const c = err instanceof ApiError ? err.code : 'network';
+      problem = c === 'wrong_code' ? AUTH_COPY.wrong : c === 'expired' ? AUTH_COPY.expired : noticeCopy({ kind: 'network' }, 0);
+    }
+    this.sending = false;
+    if (!user) {
+      this.codeNotice = problem;
+      this.renderResult();
+      // A wrong or expired code starts again from an empty row.
+      const fresh = [...this.querySelectorAll<HTMLInputElement>('[data-digit]')];
+      clearCode(fresh, true);
       return;
     }
-    this.lastEmail = email;
-    this.unlockedUpTo = this.entries.length;
+    this.user = user;
+    await this.syncSaved();
+  }
+
+  /**
+   * The visitor is signed in (a live session, or the code just confirmed): save every row that is not saved yet, however
+   * it got here (new, a newer export replacing a row, dropped while a save was running, a calm result). Rows with hotspots
+   * open. A file added during a save is picked up by the next round of the loop.
+   */
+  private async syncSaved(): Promise<void> {
+    if (this.saving || !this.user) return;
+    this.saving = true;
+    this.saveFailed = false;
+    this.saveError = '';
+    let hotspotsOpened = false;
+    try {
+      for (;;) {
+        const todo = this.entries.filter((e) => !this.savedKeys.has(e.key));
+        if (!todo.length) break;
+        const covered = this.entries.length;
+        const withHotspots = todo.some((e) => e.result.hotspots.length > 0);
+        if (withHotspots) {
+          // The lead summary (counts, sizes, rule ids) goes to HubSpot now, not before. Its answer holds nothing up.
+          this.lastEmail = this.user.email;
+          void submitScanLead(this.user.email, leadSummary(this.entries.map((e) => ({ name: e.name, result: e.result }))), PAGE()).catch(() => {});
+        }
+        try {
+          await this.factsReady;
+          await saveWorkflows(saveItems(todo), this.currency(), 'scan');
+        } catch (err) {
+          this.saveFailed = true;
+          this.saveError = err instanceof ApiError ? err.code : '';
+          break;
+        }
+        todo.forEach((e) => this.savedKeys.add(e.key));
+        this.unlockedUpTo = Math.max(this.unlockedUpTo, covered);
+        this.mail = 'email';
+        hotspotsOpened ||= withHotspots;
+      }
+    } finally {
+      this.saving = false;
+    }
+    if (this.state.phase !== 'result') return;
+    const hasMail = this.entries.some((e) => e.result.hotspots.length > 0);
+    if (!hasMail) return;
     this.renderResult();
+    if (this.saveFailed || !hotspotsOpened) return;
     const h = this.querySelector<HTMLElement>('[data-cards-h]') ?? this.querySelector<HTMLElement>('.mail-ok');
     h?.setAttribute('tabindex', '-1');
     h?.focus();
+  }
+
+  private userLookup: Promise<void> | undefined;
+  /** One session lookup per page, shared by every caller (the first file pick starts it; later calls wait for it). */
+  private loadUser(): Promise<void> {
+    this.userLookup ??= (async () => {
+      const timeout = new Promise<null>((r) => setTimeout(() => r(null), SESSION_WAIT_MS));
+      this.user = await Promise.race([me().catch(() => null), timeout]);
+      if (this.user && this.state.phase === 'scanning') this.setText('[data-scan-note]', SAVED_COPY);
+    })();
+    return this.userLookup;
+  }
+
+  /** Back from Google or Microsoft: the scan kept in sessionStorage opens as a result; signed in, it is saved and the report opens. */
+  private async restorePending(): Promise<void> {
+    const q = new URLSearchParams(location.search);
+    if (q.get('scan') !== 'report') return;
+    let text: string | null = null;
+    try {
+      text = sessionStorage.getItem(PENDING_KEY);
+      sessionStorage.removeItem(PENDING_KEY);
+    } catch { /* blocked: nothing to restore */ }
+    history.replaceState(null, '', location.pathname + location.hash);
+    const rows = unpackPending(text);
+    if (!rows) return;
+    this.entries = rows;
+    rows.forEach((e) => this.seen.add(e.key));
+    this.lastFiles = [];
+    this.dispatch({ type: 'start' });
+    await this.loadUser();
+    this.dispatch({ type: 'done', rows: rows.length, failed: 0 });
+    this.renderResult();
+    this.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth' });
+    if (this.user) await this.syncSaved();
   }
 
   private setText(sel: string, text: string): void {

@@ -11,3 +11,6 @@ design
 scratchpad
 # NOTE: .env is intentionally NOT ignored — the PUBLIC_HUBSPOT_* values must be
 # present at build time so they inline into the client bundle.
+.env.api
+.env.db
+dist-api

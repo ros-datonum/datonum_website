@@ -1,0 +1,136 @@
+{
+  "id": "Rq7mV2kT9xLd4PaE",
+  "name": "Docs assistant",
+  "nodes": [
+    {
+      "id": "7a1c0d52-3b9e-4f10-8d6a-5e2f9c4b1a01",
+      "name": "When chat message received",
+      "type": "@n8n/n8n-nodes-langchain.chatTrigger",
+      "typeVersion": 1.1,
+      "position": [0, 0],
+      "parameters": { "options": {} }
+    },
+    {
+      "id": "7a1c0d52-3b9e-4f10-8d6a-5e2f9c4b1a02",
+      "name": "Docs agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 2.2,
+      "position": [240, 0],
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.chatInput }}",
+        "options": {
+          "maxIterations": 6,
+          "systemMessage": "You are a documentation assistant.\n\n## Task\nAnswer the question using only the knowledge base tool.\n\n## Rules\n- Never invent a feature.\n- Do not answer questions that are not about the product.\n- You must cite the article title.\n\nThink step by step before you answer. Reply in Markdown."
+        }
+      }
+    },
+    {
+      "id": "7a1c0d52-3b9e-4f10-8d6a-5e2f9c4b1a03",
+      "name": "Anthropic Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.3,
+      "position": [160, 220],
+      "parameters": {
+        "model": { "__rl": true, "value": "claude-sonnet-4-5-20250929", "mode": "list" },
+        "options": { "temperature": 0.2, "maxTokensToSample": 1024 }
+      },
+      "credentials": { "anthropicApi": { "id": "c1", "name": "Anthropic account" } }
+    },
+    {
+      "id": "7a1c0d52-3b9e-4f10-8d6a-5e2f9c4b1a04",
+      "name": "Window Buffer Memory",
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.3,
+      "position": [300, 220],
+      "parameters": { "sessionIdType": "fromInput", "contextWindowLength": 8 }
+    },
+    {
+      "id": "7a1c0d52-3b9e-4f10-8d6a-5e2f9c4b1a05",
+      "name": "Knowledge base",
+      "type": "@n8n/n8n-nodes-langchain.toolVectorStore",
+      "typeVersion": 1,
+      "position": [440, 220],
+      "parameters": { "name": "knowledge_base", "description": "Search the product documentation and return the most relevant passages.", "topK": 5 }
+    },
+    {
+      "id": "7a1c0d52-3b9e-4f10-8d6a-5e2f9c4b1a06",
+      "name": "Qdrant Vector Store",
+      "type": "@n8n/n8n-nodes-langchain.vectorStoreQdrant",
+      "typeVersion": 1.3,
+      "position": [440, 420],
+      "parameters": { "mode": "retrieve", "qdrantCollection": { "__rl": true, "value": "product-docs", "mode": "list" }, "topK": 6 }
+    },
+    {
+      "id": "7a1c0d52-3b9e-4f10-8d6a-5e2f9c4b1a07",
+      "name": "Embeddings OpenAI",
+      "type": "@n8n/n8n-nodes-langchain.embeddingsOpenAi",
+      "typeVersion": 1.2,
+      "position": [440, 620],
+      "parameters": { "model": "text-embedding-3-small", "options": {} }
+    },
+    {
+      "id": "7a1c0d52-3b9e-4f10-8d6a-5e2f9c4b1a08",
+      "name": "Tool model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.2,
+      "position": [600, 420],
+      "parameters": { "model": { "__rl": true, "value": "gpt-4o-mini", "mode": "list" }, "options": {} }
+    },
+    {
+      "id": "7a1c0d52-3b9e-4f10-8d6a-5e2f9c4b1a09",
+      "name": "Qdrant insert",
+      "type": "@n8n/n8n-nodes-langchain.vectorStoreQdrant",
+      "typeVersion": 1.3,
+      "position": [0, 800],
+      "parameters": { "mode": "insert", "qdrantCollection": { "__rl": true, "value": "product-docs", "mode": "list" } }
+    },
+    {
+      "id": "7a1c0d52-3b9e-4f10-8d6a-5e2f9c4b1a10",
+      "name": "Default Data Loader",
+      "type": "@n8n/n8n-nodes-langchain.documentDefaultDataLoader",
+      "typeVersion": 1,
+      "position": [0, 1000],
+      "parameters": { "dataType": "binary", "options": {} }
+    },
+    {
+      "id": "7a1c0d52-3b9e-4f10-8d6a-5e2f9c4b1a11",
+      "name": "Recursive splitter",
+      "type": "@n8n/n8n-nodes-langchain.textSplitterRecursiveCharacterTextSplitter",
+      "typeVersion": 1,
+      "position": [0, 1200],
+      "parameters": { "chunkSize": 800, "chunkOverlap": 100, "options": {} }
+    },
+    {
+      "id": "7a1c0d52-3b9e-4f10-8d6a-5e2f9c4b1a12",
+      "name": "Embeddings for insert",
+      "type": "@n8n/n8n-nodes-langchain.embeddingsOpenAi",
+      "typeVersion": 1.2,
+      "position": [200, 1000],
+      "parameters": { "model": "text-embedding-3-large", "options": {} }
+    },
+    {
+      "id": "7a1c0d52-3b9e-4f10-8d6a-5e2f9c4b1a13",
+      "name": "Manual start",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [-200, 800],
+      "parameters": {}
+    }
+  ],
+  "connections": {
+    "When chat message received": { "main": [[{ "node": "Docs agent", "type": "main", "index": 0 }]] },
+    "Anthropic Chat Model": { "ai_languageModel": [[{ "node": "Docs agent", "type": "ai_languageModel", "index": 0 }]] },
+    "Window Buffer Memory": { "ai_memory": [[{ "node": "Docs agent", "type": "ai_memory", "index": 0 }]] },
+    "Knowledge base": { "ai_tool": [[{ "node": "Docs agent", "type": "ai_tool", "index": 0 }]] },
+    "Qdrant Vector Store": { "ai_vectorStore": [[{ "node": "Knowledge base", "type": "ai_vectorStore", "index": 0 }]] },
+    "Embeddings OpenAI": { "ai_embedding": [[{ "node": "Qdrant Vector Store", "type": "ai_embedding", "index": 0 }]] },
+    "Tool model": { "ai_languageModel": [[{ "node": "Knowledge base", "type": "ai_languageModel", "index": 0 }]] },
+    "Manual start": { "main": [[{ "node": "Qdrant insert", "type": "main", "index": 0 }]] },
+    "Default Data Loader": { "ai_document": [[{ "node": "Qdrant insert", "type": "ai_document", "index": 0 }]] },
+    "Recursive splitter": { "ai_textSplitter": [[{ "node": "Default Data Loader", "type": "ai_textSplitter", "index": 0 }]] },
+    "Embeddings for insert": { "ai_embedding": [[{ "node": "Qdrant insert", "type": "ai_embedding", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1", "errorWorkflow": "Ez9aB3cD" },
+  "meta": { "instanceId": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90" }
+}

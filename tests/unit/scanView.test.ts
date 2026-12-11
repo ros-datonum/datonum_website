@@ -106,6 +106,12 @@ describe('collect', () => {
     const { entries } = collect(parse('cli-export-array.json'), new Set());
     expect(entries.map((e) => e.name)).toEqual(['Flow A', 'Flow B', 'Flow C']);
   });
+  test('keepRaw: false leaves the raw export out (the /custom page never computes facts)', () => {
+    expect(collect(parse('with-secrets.json'), new Set()).entries[0].raw).toBeDefined();
+    const { entries } = collect(parse('with-secrets.json'), new Set(), [], { keepRaw: false });
+    expect(entries).toHaveLength(1);
+    expect('raw' in entries[0]).toBe(false);
+  });
   test('keeps only sanitized workflows', () => {
     const { entries } = collect(parse('with-secrets.json'), new Set());
     expect(JSON.stringify(entries[0].wf)).not.toMatch(/sk-test-123|Bearer abc|hook-path-xyz/);
@@ -203,7 +209,7 @@ describe('results', () => {
     expect(rows[2]).toMatchObject({ hotspots: 'No AI nodes', size: '—', price: '—', hot: false });
     expect(rows[3]).toMatchObject({ hotspots: 'No cost hotspots', size: 'S', price: '—', hot: false });
     expect(q.total).toBe(889);
-    expect(rows.map((r) => r.guarantee)).toEqual([true, true, false, false]);
+    expect(rows.map((r) => r.guarantee)).toEqual(['90-day guarantee from $1,000/mo', '90-day guarantee from $300/mo', null, null]);
   });
   test('rows and totals in EUR and GBP', () => {
     const { entries } = collect(parse('demo-1-before.json', 'demo-3-before.json'), new Set());
@@ -211,6 +217,7 @@ describe('results', () => {
       const q = quote(entries.map((e) => ({ name: e.name, result: e.result })), c);
       return { prices: rowViews(entries, q, c).map((r) => r.price), total: q.total };
     };
+    expect(rowViews(entries, quote(entries.map((e) => ({ name: e.name, result: e.result })), 'EUR'), 'EUR').map((r) => r.guarantee)).toEqual(['90-day guarantee from €1,000/mo', '90-day guarantee from €300/mo']);
     expect(at('EUR')).toEqual({ prices: ['€639', '€179'], total: 818 });
     expect(at('GBP')).toEqual({ prices: ['£529', '£149'], total: 678 });
   });
@@ -314,4 +321,35 @@ describe('layoutMap', () => {
 test('demo-3-after keeps a seen-list, so it has no note', () => {
   const [e] = collect(parse('demo-3-after.json'), new Set()).entries;
   expect(e.result.notes).toEqual([]);
+});
+
+describe('code step and saving (Auth board state 4)', () => {
+  const rows = () => collect(parse('demo-1-before.json', 'demo-3-before.json'), new Set()).entries;
+
+  test('copy is the board text', async () => {
+    const v = await import('../../src/lib/scanView');
+    expect(v.codeStepLine('ros@acme.io')).toBe('Enter the code we sent to ros@acme.io to open the full report.');
+    expect(v.OPEN_REPORT).toBe('Open the report');
+    expect(reportNote(1)).toContain('comes to your email');
+  });
+
+  test('saveItems carries the file name and the sanitized workflow', async () => {
+    const v = await import('../../src/lib/scanView');
+    const items = v.saveItems(rows());
+    expect(items.map((i) => i.fileName)).toEqual(['demo-1-before.json', 'demo-3-before.json']);
+    expect(Array.isArray(items[0].workflow.nodes)).toBe(true);
+  });
+
+  test('a pending scan survives a round trip with the same keys, names and results', async () => {
+    const v = await import('../../src/lib/scanView');
+    const before = rows();
+    const back = v.unpackPending(v.packPending(before))!;
+    expect(back.map((e) => [e.file, e.name, e.key])).toEqual(before.map((e) => [e.file, e.name, e.key]));
+    expect(back[0].result.hotspots.length).toBe(before[0].result.hotspots.length);
+  });
+
+  test('unpackPending refuses anything that is not a pending scan', async () => {
+    const v = await import('../../src/lib/scanView');
+    for (const bad of [null, '', 'x', '{}', '{"v":2,"items":[]}', '{"v":1,"items":[]}', '{"v":1,"items":[{"file":1}]}']) expect(v.unpackPending(bad)).toBeNull();
+  });
 });

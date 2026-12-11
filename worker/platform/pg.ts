@@ -1,0 +1,300 @@
+import postgres from 'postgres';
+
+// The database interface the routes use: the small D1-shaped surface plan 2 was written against
+// (`prepare(sql).bind(...).first/all/run`, `batch`), on Postgres. Two drivers sit behind it: `postgres` (porsager) for a
+// real server, and an in-process PGlite instance for tests. SQL keeps `?` / `?n` placeholders; `toPg` maps them to `$n`.
+
+export type RunResult = { meta: { changes: number } };
+export type AllResult<T> = { results: T[]; success: true; meta: { changes: number } };
+export type BatchResult = { results: Record<string, unknown>[]; meta: { changes: number } };
+
+export interface Stmt {
+  bind(...values: unknown[]): Stmt;
+  /** The first row, or null. With a column name: that column of the first row, or null. */
+  first<T = Record<string, unknown>>(col?: string): Promise<T | null>;
+  all<T = Record<string, unknown>>(): Promise<AllResult<T>>;
+  run(): Promise<RunResult>;
+}
+
+export interface Db {
+  prepare(sql: string): Stmt;
+  /** Runs the statements in order in one transaction: all of them or none. */
+  batch(stmts: Stmt[]): Promise<BatchResult[]>;
+  /**
+   * Runs `fn` in one transaction (commit on return, rollback on throw). Inside, use only the `db` passed to `fn`:
+   * statements prepared on the outer Db run outside the transaction (and on PGlite would wait for it forever).
+   * A `tx` inside a `tx` joins the outer transaction.
+   */
+  tx<T>(fn: (db: Db) => Promise<T>): Promise<T>;
+  /** Runs one or more statements without parameters (migrations, test fixtures). */
+  exec(sql: string): Promise<void>;
+  close(): Promise<void>;
+}
+
+/** The part of a PGlite instance (or its transaction) this adapter uses; PGlite itself stays a dev dependency. */
+export interface PgliteLike {
+  query<T>(sql: string, params?: unknown[], opts?: { parsers?: Record<number, (x: string, typeId?: number) => unknown> }): Promise<{ rows: T[]; affectedRows?: number }>;
+  exec(sql: string): Promise<unknown>;
+  transaction?<T>(fn: (tx: PgliteLike) => Promise<T>): Promise<T>;
+  close?(): Promise<void>;
+}
+
+// ---- placeholders -------------------------------------------------------------------------------------------------
+
+/**
+ * Maps `?` (in order) and `?n` (by number) to `$n`, outside string literals, quoted identifiers, comments and
+ * dollar-quoted bodies. A statement uses one style or the other. Postgres' jsonb `?`, `?|`, `?&` operators cannot be
+ * written in this SQL; use `jsonb_exists()` and friends.
+ */
+export function toPg(sql: string): string {
+  return translate(sql).text;
+}
+
+/** `toPg` plus how many values the statement takes (the count of `?`, or the highest `?n`). */
+export function translate(sql: string): { text: string; arity: number } {
+  let out = '';
+  let highest = 0;
+  let next = 0;
+  let numbered = false;
+  let i = 0;
+  const len = sql.length;
+  while (i < len) {
+    const ch = sql[i]!;
+    const two = sql.slice(i, i + 2);
+    if (ch === "'") {
+      // A string literal; E'...' strings also take backslash escapes.
+      const escapes = i > 0 && /[eE]/.test(sql[i - 1]!) && (i < 2 || !/[A-Za-z0-9_]/.test(sql[i - 2]!));
+      let j = i + 1;
+      while (j < len) {
+        if (escapes && sql[j] === '\\') j += 2;
+        else if (sql[j] === "'" && sql[j + 1] === "'") j += 2;
+        else if (sql[j] === "'") break;
+        else j++;
+      }
+      out += sql.slice(i, j + 1);
+      i = j + 1;
+    } else if (ch === '"') {
+      let j = i + 1;
+      while (j < len && !(sql[j] === '"' && sql[j + 1] !== '"')) j += sql[j] === '"' ? 2 : 1;
+      out += sql.slice(i, j + 1);
+      i = j + 1;
+    } else if (two === '--') {
+      const j = sql.indexOf('\n', i);
+      const end = j < 0 ? len : j;
+      out += sql.slice(i, end);
+      i = end;
+    } else if (two === '/*') {
+      let depth = 0;
+      let j = i;
+      while (j < len) {
+        if (sql.startsWith('/*', j)) { depth++; j += 2; }
+        else if (sql.startsWith('*/', j)) { depth--; j += 2; if (depth === 0) break; }
+        else j++;
+      }
+      out += sql.slice(i, j);
+      i = j;
+    } else if (ch === '$' && (i === 0 || !/[A-Za-z0-9_]/.test(sql[i - 1]!))) {
+      const m = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(i));
+      if (!m) { out += ch; i++; continue; }
+      const tag = m[0];
+      const close = sql.indexOf(tag, i + tag.length);
+      const end = close < 0 ? len : close + tag.length;
+      out += sql.slice(i, end);
+      i = end;
+    } else if (ch === '?') {
+      const m = /^\?(\d+)/.exec(sql.slice(i));
+      if (m) {
+        if (next > 0) throw new Error('SQL must not mix ? and ?n placeholders');
+        numbered = true;
+        highest = Math.max(highest, Number(m[1]));
+        out += `$${m[1]}`;
+        i += m[0].length;
+      } else {
+        if (numbered) throw new Error('SQL must not mix ? and ?n placeholders');
+        out += `$${++next}`;
+        i++;
+      }
+    } else {
+      out += ch;
+      i++;
+    }
+  }
+  return { text: out, arity: numbered ? highest : next };
+}
+
+// ---- values -------------------------------------------------------------------------------------------------------
+
+function toParam(v: unknown, i: number): unknown {
+  if (v === undefined) throw new TypeError(`SQL value ${i + 1} is undefined (use null)`);
+  if (typeof v === 'number' && !Number.isFinite(v)) throw new TypeError(`SQL value ${i + 1} is not a finite number`);
+  if (v === null || typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' || typeof v === 'bigint') return v;
+  if (v instanceof Uint8Array || v instanceof Date) return v;
+  return JSON.stringify(v);
+}
+
+/** int8 (count(*), sums, epoch-ms columns) and numeric as JS numbers; a value past 2^53 stays a string rather than lose digits. */
+function toNumber(x: string): number | string {
+  const n = Number(x);
+  return Number.isSafeInteger(n) || (!Number.isInteger(n) && Number.isFinite(n)) ? n : x;
+}
+
+/** True for a Postgres unique violation (SQLSTATE 23505), from either driver. */
+export function isUniqueViolation(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && (err as { code?: unknown }).code === '23505';
+}
+
+// ---- executors ----------------------------------------------------------------------------------------------------
+
+type Rows = { rows: Record<string, unknown>[]; changes: number };
+interface Exec {
+  query(sql: string, params: unknown[]): Promise<Rows>;
+  exec(sql: string): Promise<void>;
+  transaction<T>(fn: (ex: Exec) => Promise<T>): Promise<T>;
+  close(): Promise<void>;
+}
+
+function porsagerExec(sql: postgres.Sql | postgres.TransactionSql, owner: postgres.Sql | null): Exec {
+  return {
+    async query(text, params) {
+      const r = await sql.unsafe(text, params as postgres.ParameterOrJSON<never>[]);
+      return { rows: r as unknown as Record<string, unknown>[], changes: r.count ?? 0 };
+    },
+    async exec(text) {
+      await sql.unsafe(text).simple();
+    },
+    transaction(fn) {
+      if (!owner) return fn(this);
+      return owner.begin((t) => fn(porsagerExec(t, null))) as Promise<never>;
+    },
+    async close() {
+      if (owner) await owner.end({ timeout: 5 });
+    },
+  };
+}
+
+const PARSERS = { 20: toNumber, 1700: toNumber };
+
+function pgliteExec(pg: PgliteLike, root: boolean): Exec {
+  return {
+    async query(text, params) {
+      const r = await pg.query<Record<string, unknown>>(text, params, { parsers: PARSERS });
+      return { rows: r.rows, changes: r.affectedRows ?? 0 };
+    },
+    async exec(text) {
+      await pg.exec(text);
+    },
+    transaction(fn) {
+      if (!root || !pg.transaction) return fn(this);
+      return pg.transaction((t) => fn(pgliteExec(t, false)));
+    },
+    async close() {
+      if (root) await pg.close?.();
+    },
+  };
+}
+
+// ---- Db over an executor ------------------------------------------------------------------------------------------
+
+class PgStmt implements Stmt {
+  constructor(
+    private readonly ex: Exec,
+    readonly text: string,
+    readonly arity: number,
+    readonly params: unknown[] = [],
+  ) {}
+
+  bind(...values: unknown[]): Stmt {
+    return new PgStmt(this.ex, this.text, this.arity, values.map(toParam));
+  }
+
+  /** Runs on the given executor (a batch's transaction) or the one it was prepared on. */
+  async exec(ex: Exec = this.ex): Promise<Rows> {
+    if (this.arity !== this.params.length) throw new TypeError(`SQL expects ${this.arity} values, got ${this.params.length}`);
+    return ex.query(this.text, this.params);
+  }
+
+  async first<T>(col?: string): Promise<T | null> {
+    const { rows } = await this.exec();
+    const row = rows[0];
+    if (!row) return null;
+    return (col === undefined ? row : (row[col] ?? null)) as T;
+  }
+
+  async all<T>(): Promise<AllResult<T>> {
+    const { rows, changes } = await this.exec();
+    return { results: rows as T[], success: true, meta: { changes } };
+  }
+
+  async run(): Promise<RunResult> {
+    const { changes } = await this.exec();
+    return { meta: { changes } };
+  }
+}
+
+class PgDb implements Db {
+  constructor(
+    private readonly ex: Exec,
+    private readonly inTx: boolean,
+  ) {}
+
+  prepare(sql: string): Stmt {
+    const { text, arity } = translate(sql);
+    return new PgStmt(this.ex, text, arity);
+  }
+
+  batch(stmts: Stmt[]): Promise<BatchResult[]> {
+    return this.tx(async (db) => {
+      const ex = (db as PgDb).ex;
+      const out: BatchResult[] = [];
+      for (const s of stmts) {
+        if (!(s instanceof PgStmt)) throw new TypeError('batch takes statements from prepare()');
+        const r = await s.exec(ex);
+        out.push({ results: r.rows, meta: { changes: r.changes } });
+      }
+      return out;
+    });
+  }
+
+  tx<T>(fn: (db: Db) => Promise<T>): Promise<T> {
+    if (this.inTx) return fn(this);
+    return this.ex.transaction((ex) => fn(new PgDb(ex, true)));
+  }
+
+  exec(sql: string): Promise<void> {
+    return this.ex.exec(sql);
+  }
+
+  close(): Promise<void> {
+    return this.ex.close();
+  }
+}
+
+export type PgOptions = {
+  max?: number;
+  /** Server-side limits set on every pooled connection (AE2); milliseconds. */
+  lockTimeoutMs?: number;
+  statementTimeoutMs?: number;
+  idleInTransactionTimeoutMs?: number;
+};
+
+/** A request waits at most 5 s for a lock, no statement runs over 15 s, and a transaction left open and idle is ended after 30 s. */
+export const PG_TIMEOUTS = { lockTimeoutMs: 5_000, statementTimeoutMs: 15_000, idleInTransactionTimeoutMs: 30_000 } as const;
+
+/** A Db over a Postgres URL (`postgres` driver, a small pool) or over a PGlite instance (tests). */
+export function openPg(target: string | PgliteLike, opts: PgOptions = {}): Db {
+  if (typeof target !== 'string') return new PgDb(pgliteExec(target, true), false);
+  const sql = postgres(target, {
+    max: opts.max ?? 10,
+    idle_timeout: 30,
+    connect_timeout: 10,
+    onnotice: () => {},
+    connection: {
+      application_name: 'datonum-api',
+      lock_timeout: opts.lockTimeoutMs ?? PG_TIMEOUTS.lockTimeoutMs,
+      statement_timeout: opts.statementTimeoutMs ?? PG_TIMEOUTS.statementTimeoutMs,
+      idle_in_transaction_session_timeout: opts.idleInTransactionTimeoutMs ?? PG_TIMEOUTS.idleInTransactionTimeoutMs,
+    },
+    types: { int8: { to: 20, from: [20, 1700], serialize: (x: unknown) => String(x), parse: toNumber } },
+  });
+  return new PgDb(porsagerExec(sql, sql), false);
+}

@@ -1,10 +1,11 @@
 // Pure view logic for the <scan-block> island: state transitions, collecting scanned files,
 // copy (boards Scan-States and Concept-6-Combined), row and card data, and the workflow map
 // layout. No DOM here, so all of it is unit-tested.
-import { keyId, parseWorkflowFiles, sanitizeWorkflow, MAX_FILE_BYTES, type ParsedFile } from './scanner/parse';
+import { keyId, parseWorkflowFiles, sanitizeWorkflow, workflowKey, MAX_FILE_BYTES, type ParsedFile } from './scanner/parse';
 import { scanWorkflow, type N8nWorkflow, type Note, type ScanResult, type Size } from './scanner/scan';
-import type { Currency, Quote } from './scanner/summary';
-import { GUARANTEE, formatPrice, hasGuarantee } from './quoteView';
+import type { ClassAFacts } from './scanner/features';
+import { leadSummary, type Currency, type Quote } from './scanner/summary';
+import { GUARANTEE, formatPrice, guaranteeFromLabel, hasGuarantee } from './quoteView';
 import { DISCOUNTS_CONFIRMED } from '../config/pricing';
 import { patternFor } from '../data/patterns';
 import type { IconName } from './icons';
@@ -50,7 +51,17 @@ export function nextState(s: BlockState, e: BlockEvent): BlockState {
 
 /* ---------- collecting files ---------- */
 
-export interface Entry { file: string; name: string; key: string; wf: N8nWorkflow; result: ScanResult }
+export interface Entry {
+  file: string; name: string; key: string; wf: N8nWorkflow; result: ScanResult;
+  /**
+   * The export as read (it may hold secrets), kept only until its class-A facts are computed or that fails
+   * (src/lib/factsClient.ts `attachFacts` always lets go of it); never saved or sent. Not set when `collect` is
+   * called with `keepRaw: false`, as on /custom, which never computes facts.
+   */
+  raw?: N8nWorkflow;
+  /** Class-A facts of this workflow (numbers and enums, no text). */
+  facts?: ClassAFacts;
+}
 export interface FileStatus {
   name: string; error?: ParseError; duplicate?: boolean; workflows: number; hotspots: number; size: Size | null; kind: Kind | null;
 }
@@ -70,6 +81,7 @@ export function collect(
   parsed: ParsedFile[],
   seen: Set<string>,
   prior: readonly Entry[] = [],
+  opts: { keepRaw?: boolean } = {},
 ): { entries: Entry[]; replaced: Replacement[]; files: FileStatus[] } {
   const entries: Entry[] = [];
   const replaced: Replacement[] = [];
@@ -87,7 +99,7 @@ export function collect(
         if (seen.has(key) || entries.some((e) => e.key === key) || mine.some((e) => e.key === key)) return;
         const wf = sanitizeWorkflow(raw);
         const name = p.workflows.length === 1 ? p.name : (typeof wf.name === 'string' && wf.name.trim()) || `${p.name} · ${i + 1}`;
-        mine.push({ file: p.name, name, key, wf, result: scanWorkflow(wf) });
+        mine.push({ file: p.name, name, key, wf, result: scanWorkflow(wf), ...(opts.keepRaw === false ? {} : { raw }) });
       });
     } catch {
       files.push(failed(p.name, 'not-workflow'));
@@ -188,8 +200,8 @@ export function kindOf(r: ScanResult): Kind {
   return 'no-hotspots';
 }
 
-/** `guarantee`: a priced S or M row, which the 90-day payback guarantee covers. */
-export interface RowView { name: string; nodes: string; hotspots: string; hot: boolean; size: string; price: string; guarantee: boolean }
+/** `guarantee`: for a priced S or M row, the short guarantee label with its spend condition ("90-day guarantee from $1,000/mo"); else null. */
+export interface RowView { name: string; nodes: string; hotspots: string; hot: boolean; size: string; price: string; guarantee: string | null }
 export function rowViews(entries: Entry[], q: Quote, currency: Currency): RowView[] {
   return entries.map((e, i) => {
     const line = q.lines[i];
@@ -198,13 +210,11 @@ export function rowViews(entries: Entry[], q: Quote, currency: Currency): RowVie
       : kind === 'no-ai' ? 'No AI nodes' : kind === 'sub-workflow' ? 'AI may run in a sub-workflow' : 'No cost hotspots';
     const size = e.result.size === 'custom' ? 'Custom' : e.result.size ?? '—';
     const price = line.price !== null ? formatPrice(line.price, currency) : line.size === 'custom' && line.hotspots > 0 ? 'Custom' : '—';
-    const guarantee = line.price !== null && hasGuarantee(line.size);
+    const guarantee = line.price !== null ? guaranteeFromLabel(line.size, currency) : null;
     return { name: e.name, nodes: `${e.wf.nodes.length} ${plural(e.wf.nodes.length, 'node', 'nodes')}`, hotspots, hot: kind === 'hotspots', size, price, guarantee };
   });
 }
 
-/** Marks a guaranteed row next to its price. */
-export const ROW_GUARANTEE = '90-day guarantee';
 /**
  * The footnote under the total when at least one priced row is S or M (null otherwise): which rows
  * the guarantee covers and its spend condition.
@@ -419,4 +429,45 @@ export function layoutMap(wf: N8nWorkflow, hot: Set<string>): MapLayout {
       edges.push({ d: `M${x1} ${y1} C${x1 + dx} ${y1} ${x2 - dx} ${y2} ${x2} ${y2}`, hot: hot.has(t), dashed: false });
     }
   return { nodes, edges, width: x - COL_GAP + MARGIN_X, height: height + MARGIN_Y / 2 };
+}
+
+/* ---------- code step, saving, OAuth return (board Auth, state 4) ---------- */
+
+export const OPEN_REPORT = 'Open the report';
+/** The scan note before sign-in: what leaves the browser (docs/data-catalogue.md class A). */
+export const NUMBERS_NOTE = 'Only numbers about the workflow and its prompts leave your browser, never the text.';
+/** Said instead of "stays in your browser" once the visitor is signed in: the save follows the scan at once. */
+export const SAVED_COPY = 'A copy without keys is saved to your account.';
+export const SAVE_TOO_MANY = 'You can keep up to 200 workflows. Remove some, then try again.';
+export const SAVE_TOO_LARGE = 'This scan is too big to save at once. Try fewer files.';
+export const codeStepLine = (email: string) => `Enter the code we sent to ${email} to open the full report.`;
+/** Where a provider sign-in started from the scan block comes back to: the home page, with a marker. */
+export const SCAN_RETURN = '/?scan=report';
+export const PENDING_KEY = 'datonum:pending-scan';
+
+/** What the browser sends to save: the file name and the sanitized workflow (`Entry.wf` is sanitized). */
+export const saveItems = (entries: readonly Entry[]) => entries.map((e) => ({ fileName: e.file, workflow: e.wf, ...(e.facts ? { facts: e.facts } : {}) }));
+
+/** The scan kept in sessionStorage while the visitor is away at Google or Microsoft. Sanitized workflows only. */
+export function packPending(entries: readonly Entry[]): string {
+  return JSON.stringify({ v: 1, items: entries.map((e) => ({ file: e.file, name: e.name, wf: e.wf, ...(e.facts ? { facts: e.facts } : {}) })) });
+}
+
+/** Rebuilds the rows from packPending() text (re-sanitized and re-scanned); null if it is not one. */
+export function unpackPending(text: string | null): Entry[] | null {
+  if (!text) return null;
+  try {
+    const d = JSON.parse(text) as { v?: number; items?: { file?: unknown; name?: unknown; wf?: unknown; facts?: unknown }[] };
+    if (d?.v !== 1 || !Array.isArray(d.items) || d.items.length === 0) return null;
+    return d.items.map((i) => {
+      if (typeof i.file !== 'string' || typeof i.name !== 'string') throw new Error('bad item');
+      const text = JSON.stringify(i.wf);
+      const [p] = parseWorkflowFiles([{ name: i.file, text, bytes: text.length }]);
+      if (!p.ok) throw new Error('bad workflow');
+      const wf = sanitizeWorkflow(p.workflows[0]);
+      return { file: i.file, name: i.name, key: workflowKey(wf), wf, result: scanWorkflow(wf), ...(i.facts && typeof i.facts === 'object' ? { facts: i.facts as ClassAFacts } : {}) };
+    });
+  } catch {
+    return null;
+  }
 }

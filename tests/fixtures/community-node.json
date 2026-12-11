@@ -1,0 +1,68 @@
+{
+  "id": "Cm4nPq8Rs2TvWx6Y",
+  "name": "Acme invoice intake",
+  "nodes": [
+    {
+      "id": "3d5e8a10-6c2b-4a77-9e01-0b1f2c3d4e01",
+      "name": "Invoice webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "parameters": { "path": "acme-invoices-7f3a", "httpMethod": "POST", "responseMode": "onReceived" }
+    },
+    {
+      "id": "3d5e8a10-6c2b-4a77-9e01-0b1f2c3d4e02",
+      "name": "Acme Ledger",
+      "type": "n8n-nodes-acme-ledger.acmeLedger",
+      "typeVersion": 1,
+      "position": [220, 0],
+      "parameters": { "operation": "getInvoice", "invoiceId": "={{ $json.body.invoiceId }}" }
+    },
+    {
+      "id": "3d5e8a10-6c2b-4a77-9e01-0b1f2c3d4e03",
+      "name": "Extract fields",
+      "type": "@n8n/n8n-nodes-langchain.informationExtractor",
+      "typeVersion": 1,
+      "position": [440, 0],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "parameters": {
+        "text": "={{ $json.rawText }}",
+        "hasOutputParser": true,
+        "options": { "systemPromptTemplate": "Extract the invoice number, total and due date." }
+      }
+    },
+    {
+      "id": "3d5e8a10-6c2b-4a77-9e01-0b1f2c3d4e04",
+      "name": "Google Gemini Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [400, 220],
+      "parameters": { "modelName": "models/gemini-2.5-flash", "options": { "temperature": 0 } }
+    },
+    {
+      "id": "3d5e8a10-6c2b-4a77-9e01-0b1f2c3d4e05",
+      "name": "Notify finance",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [660, 0],
+      "parameters": { "resource": "message", "operation": "post", "channel": "finance-alerts" }
+    },
+    {
+      "id": "3d5e8a10-6c2b-4a77-9e01-0b1f2c3d4e06",
+      "name": "Other custom node",
+      "type": "CUSTOM.northwindTransformer",
+      "typeVersion": 1,
+      "position": [880, 0],
+      "parameters": {}
+    }
+  ],
+  "connections": {
+    "Invoice webhook": { "main": [[{ "node": "Acme Ledger", "type": "main", "index": 0 }]] },
+    "Acme Ledger": { "main": [[{ "node": "Extract fields", "type": "main", "index": 0 }]] },
+    "Google Gemini Chat Model": { "ai_languageModel": [[{ "node": "Extract fields", "type": "ai_languageModel", "index": 0 }]] },
+    "Extract fields": { "main": [[{ "node": "Notify finance", "type": "main", "index": 0 }]] },
+    "Notify finance": { "main": [[{ "node": "Other custom node", "type": "main", "index": 0 }]] }
+  }
+}

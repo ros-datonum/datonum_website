@@ -1,6 +1,5 @@
 ---
-// Not-found page. The Worker serves it for unknown paths (wrangler.jsonc not_found_handling),
-// and nginx serves the built /404.html until the cutover. Kept out of search results.
+// Not-found page. nginx serves the built /404.html for unknown paths. Kept out of search results.
 import Base from '../layouts/Base.astro';
 import Header from '../components/v2/Header.astro';
 import Footer from '../components/v2/Footer.astro';

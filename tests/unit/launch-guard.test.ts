@@ -109,19 +109,23 @@ test('the volume discount is confirmed', () => {
   ).toBe(true);
 });
 
-// Live copy that promises what plan 1 does not have (accounts, the n8n API, emailed reports,
-// a currency switch at the top of the page, connected workflows as one job). Wording is
+// Live copy that promises what plans 1 and 2 do not have (the n8n API, a currency switch at the top
+// of the page, connected workflows as one job, inputs, delivery and the saving shown in the account). Wording is
 // Ros's call; see docs/launch.md §1 "Copy that promises plan 2/3 features".
 const PROMISES: { phrase: RegExp }[] = [
   { phrase: /switch the currency at the top/i },
-  { phrase: /\byour account\b/i },
   { phrase: /\bn8n API\b/i },
-  { phrase: /comes to your email/i },
-  { phrase: /to your inbox/i },
   { phrase: /count as one job/i },
+  // Plan 2 ships sign-in, saved scans, the report email and the profile, so "your account" alone is fine.
+  // These lines still promise plan 3 (inputs, delivery, the saving, ordering) and stay guarded until it ships.
+  { phrase: /inputs from your account/i },
+  { phrase: /both weeks in your account/i },
+  { phrase: /available in your account/i },
+  { phrase: /It.s live.{1,3}in your account/i },
+  { phrase: /accept it in your account/i },
 ];
 
-test('no copy promises accounts, the n8n API, emailed reports or other plan 2/3 features', () => {
+test('no copy promises the n8n API, ordering, delivery or other plan 3 features', () => {
   const found = files('src', /\.(md|astro|ts)$/).flatMap((f) => {
     const rel = relative(ROOT, f);
     return readFileSync(f, 'utf8').split('\n').flatMap((line, i) =>

@@ -1,0 +1,23 @@
+---
+// Workflows (board Portal; empty state: board Portal-Empty). The <portal-app> island loads GET /api/workflows and renders into [data-list].
+import Portal from '../../layouts/Portal.astro';
+import Ico from '../../components/v2/Ico.astro';
+import { FEATURES } from '../../config/features';
+import { workflowsSub } from '../../lib/portalView';
+---
+
+<Portal title="Workflows" active="workflows">
+  <div class="head">
+    <div class="head-text">
+      <h1>Workflows</h1>
+      <p>{workflowsSub()}</p>
+    </div>
+    <div class="head-acts" data-head-acts hidden>
+      {FEATURES.n8n && <a href="/account/n8n" class="btn btnq"><Ico name="sync" size={18} stroke={1.5} />Sync n8n</a>}
+      <button type="button" class="btn bp" data-upload><Ico name="upload" size={18} stroke={1.5} />Upload files</button>
+    </div>
+  </div>
+  <p class="note" data-status role="status" aria-live="polite" hidden></p>
+  <div data-list tabindex="-1" role="region" aria-label="Workflows"><p class="loading">Loading your workflows.</p></div>
+  <input type="file" data-file accept=".json,application/json" multiple hidden aria-hidden="true" tabindex="-1" />
+</Portal>

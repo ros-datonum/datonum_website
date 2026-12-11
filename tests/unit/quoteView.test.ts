@@ -1,4 +1,4 @@
-import { DELIVERY_LINE, GUARANTEE, SIZE_COPY, availableCurrencies, pickCurrency, formatPrice, hasGuarantee } from '../../src/lib/quoteView';
+import { DELIVERY_LINE, GUARANTEE, SIZE_COPY, availableCurrencies, pickCurrency, formatPrice, hasGuarantee, guaranteeCovered, guaranteeIfLine, guaranteeFromLabel } from '../../src/lib/quoteView';
 import { PRICES } from '../../src/config/pricing';
 
 const partial = { S: { USD: 199, EUR: 180, GBP: null }, M: { USD: 690, EUR: null, GBP: null }, L: { USD: 1690, EUR: 1500, GBP: null } };
@@ -48,4 +48,24 @@ test('guarantee copy states both spend conditions', () => {
     'If the fix doesn’t save its price in 90 days, we refund it. It applies when you spend $300+ a month on models for S, or $1,000+ for M (or the same in EUR or GBP). L has no payback guarantee.',
   );
   expect(GUARANTEE.none).toBe('No payback guarantee on L.');
+});
+
+test('the guarantee is covered only when the estimate reaches the size threshold', () => {
+  expect(guaranteeCovered('M', 124)).toBe(false);
+  expect(guaranteeCovered('M', 999.4)).toBe(false);
+  expect(guaranteeCovered('M', 1000)).toBe(true);
+  expect(guaranteeCovered('M', 25000)).toBe(true);
+  expect(guaranteeCovered('S', 299)).toBe(false);
+  expect(guaranteeCovered('S', 300)).toBe(true);
+  expect(guaranteeCovered('M', null)).toBe(false);
+  expect(guaranteeCovered('L', 1_000_000)).toBe(false);
+  expect(guaranteeCovered(null, 5000)).toBe(false);
+});
+
+test('the guarantee condition lines follow the currency and are empty for L', () => {
+  expect(guaranteeIfLine('M', 'USD')).toBe('90-day payback guarantee if you spend $1,000+ a month on models');
+  expect(guaranteeIfLine('S', 'EUR')).toBe('90-day payback guarantee if you spend €300+ a month on models');
+  expect(guaranteeIfLine('L', 'USD')).toBeNull();
+  expect(guaranteeFromLabel('M', 'GBP')).toBe('90-day guarantee from £1,000/mo');
+  expect(guaranteeFromLabel('L', 'USD')).toBeNull();
 });

@@ -1,0 +1,9 @@
+{
+  "extends": "../node_modules/astro/tsconfigs/strict.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": ["node"],
+    "noEmit": true
+  },
+  "include": ["./**/*.ts", "../tests/worker/**/*.ts", "../vitest.worker.config.ts"]
+}

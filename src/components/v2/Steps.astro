@@ -3,11 +3,13 @@
 // prefers-reduced-motion every step is shown lit and nothing moves. The two prices render in USD
 // and follow the currency picked on the price card (src/scripts/prices.ts).
 import Ico from './Ico.astro';
-import { PRICES } from '../../config/pricing';
+import { GUARANTEE_MIN_SPEND, PRICES } from '../../config/pricing';
 import { formatPrice } from '../../lib/quoteView';
 
 const pS = formatPrice(PRICES.S.USD, 'USD');
 const pM = formatPrice(PRICES.M.USD, 'USD');
+const gS = formatPrice(GUARANTEE_MIN_SPEND.S ?? 0, 'USD');
+const gM = formatPrice(GUARANTEE_MIN_SPEND.M ?? 0, 'USD');
 ---
 
 <section id="how" class="sec">
@@ -76,7 +78,7 @@ const pM = formatPrice(PRICES.M.USD, 'USD');
             <li><Ico name="check" size={16} class="ok" /><span>A fixed workflow, ready to import</span></li>
             <li><Ico name="check" size={16} class="ok" /><span>Tested on 10–20 of your past inputs</span></li>
             <li><Ico name="check" size={16} class="ok" /><span>Cost before and after, on your invoice</span></li>
-            <li><Ico name="check" size={16} class="ok" /><span>90-day payback guarantee on S and M</span></li>
+            <li><Ico name="check" size={16} class="ok" /><span>90-day payback guarantee on S and M, from <span data-price-guarantee="S" data-price-pending>{gS}</span> / <span data-price-guarantee="M" data-price-pending>{gM}</span> a month on models</span></li>
           </ul>
         </div>
         <div class="prev">

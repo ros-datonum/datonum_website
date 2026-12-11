@@ -14,6 +14,7 @@ test('USD by default, with all three currencies on the price card', async ({ pag
   await expect(page.getByTestId('step-price-m')).toHaveText('$690');
   await expect(page.getByTestId('step-price-s')).toHaveText('$199');
   await expect(page.getByTestId('scan-free')).toHaveText('$0');
+  await expect(page.locator('.ticks li', { hasText: '90-day payback guarantee' })).toHaveText('90-day payback guarantee on S and M, from $300 / $1,000 a month on models');
 });
 
 test('switching the currency changes the quote, the step prices and the scan totals', async ({ page }) => {
@@ -26,6 +27,7 @@ test('switching the currency changes the quote, the step prices and the scan tot
   await expect(page.getByTestId('step-price-m')).toHaveText('€639');
   await expect(page.getByTestId('step-price-s')).toHaveText('€179');
   await expect(page.getByTestId('scan-free')).toHaveText('€0');
+  await expect(page.locator('.ticks li', { hasText: '90-day payback guarantee' })).toHaveText('90-day payback guarantee on S and M, from €300 / €1,000 a month on models');
   await expect(page.getByTestId('workflow-row').nth(0)).toContainText('€639');
   await expect(page.getByTestId('workflow-row').nth(1)).toContainText('€179');
   await expect(page.getByTestId('scan-total')).toHaveText('€818');
@@ -102,11 +104,14 @@ test('the scan marks the guarantee only on S and M rows', async ({ page }) => {
   await expect(rows.nth(0).getByTestId('row-guarantee')).toHaveCount(1);
   await expect(rows.nth(1).getByTestId('row-guarantee')).toHaveCount(1);
   await expect(rows.nth(2).getByTestId('row-guarantee')).toHaveCount(0);
+  await expect(rows.nth(0).getByTestId('row-guarantee')).toHaveText('90-day guarantee from $1,000/mo');
+  await expect(rows.nth(1).getByTestId('row-guarantee')).toHaveText('90-day guarantee from $300/mo');
   await expect(page.getByTestId('scan-guarantee')).toContainText('The 90-day payback guarantee covers the S and M fixes.');
   await expect(page.getByTestId('scan-total')).toHaveText('$2,321');
   await pick(page, 'EUR');
   // (639 + 179 + 1549) × 0.9 = 2130.3
   await expect(page.getByTestId('scan-total')).toHaveText('€2,130');
+  await expect(rows.nth(0).getByTestId('row-guarantee')).toHaveText('90-day guarantee from €1,000/mo');
 });
 
 test('an L-only scan has no guarantee note', async ({ page }) => {

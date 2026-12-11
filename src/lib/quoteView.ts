@@ -40,6 +40,31 @@ export const DELIVERY_LINE = `${DELIVERY_DAYS.S} working days for S, ${DELIVERY_
 export const hasGuarantee = (size: string | null | undefined): boolean =>
   (size === 'S' || size === 'M' || size === 'L') && GUARANTEE_MIN_SPEND[size] != null;
 
+/** The monthly model spend (in USD, or the same number in EUR or GBP) the guarantee needs for this size; null when the size has none. */
+export const guaranteeMinSpend = (size: string | null | undefined): number | null =>
+  size === 'S' || size === 'M' || size === 'L' ? GUARANTEE_MIN_SPEND[size] : null;
+
+/**
+ * Whether the guarantee applies, from a dollar estimate: the size has one and the estimated monthly model spend
+ * (the "before" figure, a lower bound of total spend) is at or above its threshold. No estimate (null): not shown as covered.
+ */
+export function guaranteeCovered(size: string | null | undefined, monthlySpendUsd: number | null): boolean {
+  const min = guaranteeMinSpend(size);
+  return min !== null && monthlySpendUsd !== null && Math.round(monthlySpendUsd) >= min;
+}
+
+/** "90-day payback guarantee if you spend $1,000+ a month on models" for S and M, in the visitor's currency; null for L. */
+export function guaranteeIfLine(size: string | null | undefined, currency: Currency): string | null {
+  const min = guaranteeMinSpend(size);
+  return min === null ? null : `90-day payback guarantee if you spend ${formatPrice(min, currency)}+ a month on models`;
+}
+
+/** The short label next to a price in the scan result: "90-day guarantee from $1,000/mo"; null for L. */
+export function guaranteeFromLabel(size: string | null | undefined, currency: Currency): string | null {
+  const min = guaranteeMinSpend(size);
+  return min === null ? null : `90-day guarantee from ${formatPrice(min, currency)}/mo`;
+}
+
 const spend = (s: Size) => `${formatPrice(GUARANTEE_MIN_SPEND[s] ?? 0, 'USD')}+`;
 /** The guarantee in one wording for the price card, the scan result and the other short mentions. */
 export const GUARANTEE = {

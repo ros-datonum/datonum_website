@@ -1,0 +1,69 @@
+// Portal e2e server: the production bundle (dist-api/server.mjs) on a fresh Postgres database, serving the built site
+// from dist/ on the same origin. Needs TEST_DATABASE_URL (a server where the user may create databases, as for
+// `npm run test:pg`). Creates `datonum_e2e_<random>`, drops it (and any older leftovers) and its temp data directory
+// on exit. TEST_HOOKS and BREVO_API_KEY=test live only here, never in production config.
+import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import postgres from 'postgres';
+
+const admin = process.env.TEST_DATABASE_URL;
+if (!admin) {
+  console.error('e2e-api: set TEST_DATABASE_URL to a Postgres server where the user can create databases (see npm run test:pg).');
+  process.exit(1);
+}
+const name = `datonum_e2e_${randomBytes(4).toString('hex')}`;
+const port = process.env.E2E_PORT || '8788';
+const dataDir = mkdtempSync(join(tmpdir(), 'datonum-e2e-'));
+const sql = postgres(admin, { max: 1, onnotice: () => {} });
+
+let child;
+let done = false;
+async function cleanup() {
+  if (done) return;
+  done = true;
+  rmSync(dataDir, { recursive: true, force: true });
+  try {
+    await sql.unsafe(`drop database if exists ${name} with (force)`);
+  } finally {
+    await sql.end({ timeout: 5 });
+  }
+}
+function stop(code) {
+  if (child && child.exitCode === null) child.kill('SIGTERM');
+  cleanup().finally(() => process.exit(code));
+}
+process.on('SIGTERM', () => stop(0));
+process.on('SIGINT', () => stop(0));
+
+try {
+  // Leftovers from a run that was killed hard.
+  const stale = await sql`select datname from pg_database where datname like 'datonum\\_e2e\\_%' and datname <> ${name}`;
+  for (const { datname } of stale) await sql.unsafe(`drop database if exists ${datname} with (force)`);
+  await sql.unsafe(`create database ${name}`);
+} catch (err) {
+  console.error(`e2e-api: cannot prepare the database (${err instanceof Error ? err.message : 'error'})`);
+  await cleanup().catch(() => undefined);
+  process.exit(1);
+}
+
+const url = new URL(admin);
+url.pathname = `/${name}`;
+child = spawn('node', ['dist-api/server.mjs'], {
+  stdio: 'inherit',
+  env: {
+    ...process.env,
+    PORT: port,
+    DATA_DIR: dataDir,
+    DATABASE_URL: url.toString(),
+    STATIC_DIR: 'dist',
+    TEST_HOOKS: '1',
+    BREVO_API_KEY: 'test',
+    CODE_PEPPER: 'e2e-pepper',
+    SITE_URL: `http://localhost:${port}`,
+    MAIL_FROM: 'Datonum <hello@example.test>',
+  },
+});
+child.on('exit', (code) => stop(code ?? 1));

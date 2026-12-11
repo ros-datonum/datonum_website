@@ -1,0 +1,111 @@
+// Data capture (docs/data-catalogue.md): class-A scan facts and funnel events. Nothing is stored that
+// the catalogue does not list. A person who objected (`users.analytics_objected`, V9) gets no new facts or events.
+import type { Env } from '../env';
+import { classAFactsSchema, extractFeatures, type ClassAFacts } from '../../src/lib/scanner/features';
+import { PRICES_V } from '../../src/lib/scanner/prices';
+import { SCANNER_V, scanWorkflow, type N8nWorkflow, type ScanResult } from '../../src/lib/scanner/scan';
+import { pepperHash } from './pepper';
+
+/** Kinds the browser may report through POST /api/events. Every other kind is written by a server route. */
+export const CLIENT_EVENT_KINDS = ['report_opened', 'dollars_used'] as const;
+
+export const MAX_FACTS_ITEMS = 50;
+export const MAX_FACTS_BODY = 256 * 1024;
+
+/**
+ * Reads a request body as text and gives up with `null` once it passes `max` bytes: a declared length over the limit is
+ * refused without reading, and a stream (no length, or a wrong one) is cut off as soon as it crosses the line.
+ */
+export async function readLimited(req: Request, max: number): Promise<string | null> {
+  const declared = Number(req.headers.get('content-length') ?? 0);
+  if (declared > max) return null;
+  if (!req.body) return '';
+  const reader = req.body.getReader();
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    parts.push(value);
+  }
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const p of parts) { all.set(p, at); at += p.byteLength; }
+  return new TextDecoder().decode(all);
+}
+
+export async function isObjected(env: Env, userId: string): Promise<boolean> {
+  const row = await env.DB.prepare('select analytics_objected as o from users where id = ?').bind(userId).first<{ o: boolean }>();
+  return row?.o === true;
+}
+
+type FactInput = {
+  facts: ClassAFacts;
+  source: 'anonymous' | 'upload' | 'n8n';
+  country: string | null;
+  userId: string | null;
+  workflowId: string | null;
+  /** Already peppered; used instead of the browser's instance hash when the API carries it over from an earlier scan. */
+  instanceHash?: string | null;
+};
+
+/**
+ * One scan_facts row. The browser's unpeppered hashes are replaced by HMAC(CODE_PEPPER, hash) in the columns and removed
+ * from the stored JSON; `source` and `country` are set here, never taken from the sender.
+ */
+export function factStatement(env: Env, now: number, i: FactInput) {
+  const { hashes, ...rest } = i.facts;
+  const stored = { ...rest, outcome: { ...rest.outcome, source: i.source, country: i.country } };
+  const content = pepperHash(env.CODE_PEPPER, hashes.content);
+  const instance = i.instanceHash !== undefined ? i.instanceHash : pepperHash(env.CODE_PEPPER, hashes.instance);
+  return env.DB.prepare(
+    'insert into scan_facts (created_at, source, features_v, scanner_v, prices_v, content_hash, instance_hash, user_id, workflow_id, country, facts) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)',
+  ).bind(now, i.source, stored.featuresV, stored.scannerV, stored.pricesV, content, instance, i.userId, i.workflowId, i.country, JSON.stringify(stored));
+}
+
+/** The two facts that need the raw export (errorWorkflowSet, instance hash), as the browser sent them (AG2). */
+export type RawExportHints = { errorWorkflowSet: boolean; instanceHash: string | null };
+
+/** Validates browser facts sent with a saved workflow; null for none, `'invalid'` when they fail classAFactsSchema. */
+export function readBrowserFacts(v: unknown): ClassAFacts | null | 'invalid' {
+  if (v === undefined || v === null) return null;
+  const r = classAFactsSchema.safeParse(v);
+  return r.success ? r.data : 'invalid';
+}
+
+/**
+ * Facts of a saved workflow (AG2): everything is extracted again from the stored sanitized copy and its scan. The sanitized
+ * copy has no `settings` or `meta`, so `errorWorkflowSet` and the instance hash come from `hints` (the validated browser
+ * facts, or the earlier row on a rescan). The content hash is the API's own.
+ */
+export function savedFacts(
+  wf: N8nWorkflow, result: ScanResult,
+  o: { source: 'upload' | 'n8n'; currency: 'USD' | 'EUR' | 'GBP'; page: 'portal' | 'home'; country: string | null; runsPerMonth?: number | null; errorWorkflowSet: boolean },
+): ClassAFacts {
+  const f = extractFeatures(wf, result, {
+    pricesV: PRICES_V, scannerV: SCANNER_V, currency: o.currency, page: o.page, source: o.source, country: o.country,
+    ...(o.runsPerMonth ? { runsPerMonth: o.runsPerMonth } : {}),
+  });
+  f.workflow.errorWorkflowSet = o.errorWorkflowSet;
+  return f;
+}
+
+export { scanWorkflow };
+
+/** Writes a funnel event unless the account objected. Never throws: analytics must not break a request. */
+export async function recordEvent(
+  env: Env, e: { kind: string; userId: string | null; workflowId?: string | null; props?: Record<string, string | number | boolean | null> },
+): Promise<void> {
+  try {
+    if (e.userId && (await isObjected(env, e.userId))) return;
+    await env.DB.prepare('insert into funnel_events (at, user_id, workflow_id, kind, props) values (?, ?, ?, ?, ?::jsonb)')
+      .bind(Date.now(), e.userId, e.workflowId ?? null, e.kind, JSON.stringify(e.props ?? {})).run();
+  } catch (err) {
+    console.error('event not recorded', e.kind, err instanceof Error ? err.name : 'error');
+  }
+}

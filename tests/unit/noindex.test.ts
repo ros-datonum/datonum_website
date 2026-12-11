@@ -1,0 +1,28 @@
+// Every portal page and /sign-in is noindex and stays out of the sitemap.
+// The source checks run in `npm test`. The dist checks need `npm run build` first and are skipped without it.
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const ROOT = join(__dirname, '..', '..');
+const DIST = join(ROOT, 'dist');
+const accountPages = readdirSync(join(ROOT, 'src/pages/account')).filter((f) => f.endsWith('.astro'));
+const routes = ['/sign-in', ...accountPages.map((f) => (f === 'index.astro' ? '/account' : `/account/${f.replace('.astro', '')}`))];
+
+test('the portal pages use the noindex Portal layout and sign-in sets noindex', () => {
+  expect(accountPages.length).toBeGreaterThan(0);
+  for (const f of accountPages) expect(readFileSync(join(ROOT, 'src/pages/account', f), 'utf8'), f).toContain('<Portal');
+  expect(readFileSync(join(ROOT, 'src/layouts/Portal.astro'), 'utf8')).toMatch(/<Base[^>]*\bnoindex\b/);
+  expect(readFileSync(join(ROOT, 'src/pages/sign-in.astro'), 'utf8')).toMatch(/<Base[^>]*\bnoindex\b/);
+});
+
+describe.skipIf(!existsSync(join(DIST, 'sign-in.html')))('built output (run npm run build first)', () => {
+  test.each(routes)('%s carries robots noindex', (route) => {
+    expect(readFileSync(join(DIST, `${route}.html`), 'utf8')).toMatch(/<meta name="robots" content="noindex"/);
+  });
+
+  test('no portal route is in the sitemap', () => {
+    const maps = readdirSync(DIST).filter((f) => /^sitemap.*\.xml$/.test(f)).map((f) => readFileSync(join(DIST, f), 'utf8')).join('\n');
+    expect(maps).toContain('<loc>');
+    for (const r of routes) expect(maps, r).not.toMatch(new RegExp(`<loc>[^<]*${r}</loc>`));
+  });
+});
