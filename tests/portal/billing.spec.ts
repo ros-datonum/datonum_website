@@ -20,7 +20,7 @@ async function signedIn(page: Page): Promise<void> {
 
 async function fill(page: Page, v: { company?: string; vat?: string; email?: string; country: string; line1?: string; city?: string; postcode?: string }) {
   await page.getByLabel('Company name').fill(v.company ?? 'Acme Ltd');
-  if (v.vat !== undefined) await page.getByLabel('VAT number').fill(v.vat);
+  if (v.vat !== undefined) await page.getByLabel('VAT or tax ID').fill(v.vat);
   await page.getByLabel('Billing email').fill(v.email ?? 'ap@acme.example');
   await page.getByLabel('Country').selectOption(v.country);
   await page.getByLabel('Address', { exact: true }).fill(v.line1 ?? '1 High Street');
@@ -36,17 +36,17 @@ test('billing page: form with the board currency line, saved details, tax line, 
   await expect(page.getByRole('heading', { name: 'Billing details' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Add billing details' })).toHaveAttribute('href', '#billing-details');
 
-  await expect(page.getByRole('button', { name: 'Save' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Save details' })).toBeDisabled();
   await fill(page, { country: 'GB' });
   await expect(page.getByText('Currency: GBP, set from your country')).toBeVisible();
   await page.getByLabel('Country').selectOption('DE');
   await expect(page.getByText('Currency: EUR, set from your country')).toBeVisible();
   await page.getByLabel('Country').selectOption('GB');
-  await page.getByRole('button', { name: 'Save' }).click();
+  await page.getByRole('button', { name: 'Save details' }).click();
   await expect(page.getByText('Saved.')).toBeVisible();
-  await expect(page.getByText('No Spanish VAT on your invoices.')).toBeVisible();
+  await expect(page.getByText('No Spanish VAT on your invoices.', { exact: true })).toBeVisible();
   await expect(page.getByLabel('Company name')).toHaveValue('Acme Ltd');
-  await expect(page.getByRole('button', { name: 'Save' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Save details' })).toBeDisabled();
 
   // A reload shows the saved details.
   await page.reload();
@@ -67,16 +67,16 @@ test('VAT: a valid EU number is reverse charge, an invalid one is 21%, an unreac
   await signedIn(page);
   await page.goto('/account/billing');
   await fill(page, { country: 'DE', vat: 'DE 123.456-789', city: 'Berlin', postcode: '10115' });
-  await page.getByRole('button', { name: 'Save' }).click();
-  await expect(page.getByText('No Spanish VAT on your invoices. Your VAT number checked out.')).toBeVisible();
-  await expect(page.getByLabel('VAT number')).toHaveValue('DE123456789');
+  await page.getByRole('button', { name: 'Save details' }).click();
+  await expect(page.getByText('No Spanish VAT on your invoices. Your VAT number is valid in VIES.')).toBeVisible();
+  await expect(page.getByLabel('VAT or tax ID')).toHaveValue('DE123456789');
 
-  await page.getByLabel('VAT number').fill('DE123456000');
-  await page.getByRole('button', { name: 'Save' }).click();
-  await expect(page.getByText(/didn’t check out, so 21% Spanish VAT applies/)).toBeVisible();
+  await page.getByLabel('VAT or tax ID').fill('DE123456000');
+  await page.getByRole('button', { name: 'Save details' }).click();
+  await expect(page.getByText(/doesn’t list that VAT number, so 21% Spanish VAT applies/)).toBeVisible();
 
-  await page.getByLabel('VAT number').fill('DE123456999');
-  await page.getByRole('button', { name: 'Save' }).click();
+  await page.getByLabel('VAT or tax ID').fill('DE123456999');
+  await page.getByRole('button', { name: 'Save details' }).click();
   await expect(page.getByText(/couldn’t check your VAT number just now, so 21% Spanish VAT applies/)).toBeVisible();
 });
 
@@ -85,7 +85,7 @@ test('a missing company name is refused with a message and focus on the field', 
   await page.goto('/account/billing');
   await fill(page, { country: 'US', company: 'x' });
   await page.getByLabel('Company name').fill('   ');
-  await page.getByRole('button', { name: 'Save' }).click();
+  await page.getByRole('button', { name: 'Save details' }).click();
   await expect(page.getByText('Add your company name.')).toBeVisible();
   await expect(page.getByLabel('Company name')).toBeFocused();
   await expect(page.getByLabel('Company name')).toHaveAttribute('aria-invalid', 'true');

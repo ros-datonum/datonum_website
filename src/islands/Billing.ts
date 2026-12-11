@@ -26,12 +26,12 @@ class BillingForm extends HTMLElement {
     this.addEventListener('input', () => this.sync());
     this.addEventListener('change', () => this.sync());
     this.addEventListener('click', (e) => {
-      const t = (e.target as HTMLElement).closest<HTMLElement>('[data-retry],[data-discard]');
+      const t = (e.target as HTMLElement).closest<HTMLElement>('[data-retry]');
       if (t?.hasAttribute('data-retry')) {
         this.loaded = 'loading';
         this.draw();
         void this.load();
-      } else if (t?.hasAttribute('data-discard')) this.draw();
+      }
     });
     // The portal shell opens the stream and sends the first `reconnect` on its first hello: that is this page's first load.
     // After that, a `billing` event or a reconnect reloads, unless the visitor has unsaved edits or a save is running.
@@ -108,9 +108,7 @@ class BillingForm extends HTMLElement {
     if (!form) return;
     const dirty = this.dirty();
     const save = form.querySelector<HTMLButtonElement>('[data-save]');
-    const discard = form.querySelector<HTMLButtonElement>('[data-discard]');
     if (save) save.disabled = !dirty || this.saving;
-    if (discard) discard.disabled = !dirty;
     const line = this.$('[data-currency]');
     if (line) line.textContent = currencyLine(this.values().country);
   }
@@ -175,7 +173,7 @@ class BillingForm extends HTMLElement {
     const tax = this.billing ? `<p class="hint tax" data-tax>${esc(taxLine(this.billing))}</p>` : '';
     return `<form class="card pad" novalidate aria-labelledby="bill-h">
       <div class="card-head"><div><h2 id="bill-h">${COPY.title}</h2><p class="sub">${COPY.sub}</p></div>
-        <div class="acts"><button type="button" class="btn ghost sm" data-discard disabled>Discard</button><button type="submit" class="btn bp sm" data-save disabled>${COPY.save}</button></div></div>
+</div>
       <div class="two">
         ${input('companyName', COPY.company, { auto: 'organization' })}
         ${input('vatId', COPY.vatId, { optional: true, hint: COPY.vatHint, max: 60 })}
@@ -183,8 +181,7 @@ class BillingForm extends HTMLElement {
       ${input('billingEmail', COPY.email, { auto: 'email', type: 'email', max: 254 })}
       <div class="two">
         <div class="field"><label for="f-country">${COPY.country}</label>
-          <select class="inp" id="f-country" name="country" autocomplete="country" aria-describedby="h-currency"><option value=""${o.country ? '' : ' selected'} disabled>${COPY.countryPlaceholder}</option>${countries}</select>
-          <small class="hint" id="h-currency" data-currency>${esc(currencyLine(o.country))}</small></div>
+          <select class="inp" id="f-country" name="country" autocomplete="country" aria-describedby="h-currency"><option value=""${o.country ? '' : ' selected'} disabled>${COPY.countryPlaceholder}</option>${countries}</select></div>
         ${input('region', COPY.region, { auto: 'address-level1', optional: true })}
       </div>
       ${input('addressLine1', COPY.line1, { auto: 'address-line1' })}
@@ -194,6 +191,7 @@ class BillingForm extends HTMLElement {
         ${input('postcode', COPY.postcode, { auto: 'postal-code', max: 40 })}
       </div>
       ${tax}
+      <div class="foot"><span class="hint" id="h-currency" data-currency>${esc(currencyLine(o.country))}</span><button type="submit" class="btn bp" data-save disabled>${COPY.save}</button></div>
     </form>`;
   }
 }
