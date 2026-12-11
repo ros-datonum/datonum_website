@@ -10,8 +10,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Env } from '../../worker/env';
 import { hmacHex } from '../../worker/lib/codes';
 import { testMailer } from '../../worker/lib/mailer';
-import { migrate } from '../../worker/platform/migrate';
-import { openPg, type Db } from '../../worker/platform/pg';
+import { MIGRATIONS_DIR, migrate } from '../../worker/platform/migrate';
+import { copyFileSync } from 'node:fs';
+import { JOBS_LOCK, openPg, type Db } from '../../worker/platform/pg';
 import { runBackup } from '../../worker/platform/backup';
 import { extractFeatures } from '../../src/lib/scanner/features';
 import { sanitizeWorkflow } from '../../src/lib/scanner/parse';
@@ -58,11 +59,100 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
   });
 
   it('the schema applies once, even with two servers migrating at the same time', async () => {
-    expect(await count('schema_migrations')).toBe(1);
+    expect(await count('schema_migrations')).toBe(2);
     const [a, b] = [open(names[1]!), open(names[1]!)];
     const results = await Promise.all([migrate(a), migrate(b)]);
-    expect(results.flat()).toEqual(['0001_init.sql']);
-    expect(await a.prepare('select count(*) as n from schema_migrations').first('n')).toBe(1);
+    expect(results.flat()).toEqual(['0001_init.sql', '0002_orders.sql']);
+    expect(await a.prepare('select count(*) as n from schema_migrations').first('n')).toBe(2);
+    expect(await migrate(a)).toEqual([]);
+  });
+
+  it('0002 applies on top of a 0001 database with data in it (the previous image\'s schema)', async () => {
+    const name = `${names[0]}_o`;
+    await admin.unsafe(`create database ${name}`);
+    names.push(name);
+    const db = open(name);
+    const only1 = tempDir();
+    copyFileSync(join(MIGRATIONS_DIR, '0001_init.sql'), join(only1, '0001_init.sql'));
+    expect(await migrate(db, only1)).toEqual(['0001_init.sql']);
+    await db.exec("insert into users (id, email, created_at) values ('u', 'u@acme.io', 1); insert into funnel_events (at, user_id, kind) values (1, 'u', 'scan_done')");
+    expect(await migrate(db)).toEqual(['0002_orders.sql']);
+    expect(await migrate(db)).toEqual([]);
+    // Money and order numbers as numbers; the outcome and funnel links set null with the order; one outcome per order.
+    await db.exec(`insert into orders (id, user_id, status, currency, subtotal_minor, discount_pct, net_minor, tax_kind, tax_rate_pct, tax_minor, total_minor, billing_snapshot, created_at)
+      values ('o', 'u', 'paid', 'USD', 429900000, 0, 429900000, 'not-subject', 0, 0, 429900000, '{}', 1)`);
+    expect(await db.prepare("select number, total_minor from orders where id = 'o'").first()).toEqual({ number: 1001, total_minor: 429_900_000 });
+    await db.exec("insert into order_outcomes (order_id, at) values ('o', 1); insert into funnel_events (at, order_id, kind) values (1, 'o', 'paid')");
+    await expect(db.exec("insert into order_outcomes (order_id, at) values ('o', 2)")).rejects.toMatchObject({ code: '23505' });
+    await db.exec("insert into jobs (kind, payload, dedupe_key, status, run_at, created_at) values ('k', '{}', 'd', 'done', 1, 1), ('k', '{}', 'd', 'queued', 1, 1)");
+    await expect(db.exec("insert into jobs (kind, payload, dedupe_key, status, run_at, created_at) values ('k', '{}', 'd', 'queued', 1, 1)")).rejects.toMatchObject({ code: '23505' });
+    await db.exec("delete from users where id = 'u'");
+    expect(await db.prepare("select user_id from orders where id = 'o'").first('user_id')).toBeNull();
+    await db.exec("delete from orders where id = 'o'");
+    expect(await db.prepare('select count(*) as n from order_outcomes where order_id is null').first('n')).toBe(1);
+    expect(await db.prepare("select count(*) as n from funnel_events where kind = 'paid' and order_id is null").first('n')).toBe(1);
+  });
+
+  it('tryLock: refused while another connection holds the key, runs once it is free, releases after fn throws', async () => {
+    const holder = postgres(urlFor(names[0]!), { max: 1, onnotice: () => {} });
+    try {
+      await holder.unsafe('select pg_advisory_lock($1::bigint)', [JOBS_LOCK]);
+      let called = false;
+      expect(await target.DB.tryLock(JOBS_LOCK, async () => { called = true; return 1; })).toEqual({ ran: false });
+      expect(called).toBe(false);
+      await holder.unsafe('select pg_advisory_unlock($1::bigint)', [JOBS_LOCK]);
+
+      // fn uses the normal pool while the lock is held on the reserved connection.
+      const db2 = open(names[0]!);
+      const r = await target.DB.tryLock(JOBS_LOCK, async () => {
+        const inner = await db2.tryLock(JOBS_LOCK, async () => 'second');
+        const held = await target.DB.prepare("select count(*) as n from pg_locks where locktype = 'advisory' and granted").first<number>('n');
+        return { inner, held };
+      });
+      expect(r).toEqual({ ran: true, value: { inner: { ran: false }, held: 1 } });
+
+      await expect(target.DB.tryLock(JOBS_LOCK, async () => { throw new Error('boom'); })).rejects.toThrow('boom');
+      const [row] = await holder.unsafe('select pg_try_advisory_lock($1::bigint) as ok', [JOBS_LOCK]);
+      expect(row!.ok).toBe(true);
+      await holder.unsafe('select pg_advisory_unlock($1::bigint)', [JOBS_LOCK]);
+      expect(await target.DB.prepare("select count(*) as n from pg_locks where locktype = 'advisory'").first('n')).toBe(0);
+    } finally {
+      await holder.end();
+    }
+  });
+
+  it('listen: committed notify delivered once, rolled-back never; onListen runs again after the listen connection is terminated', async () => {
+    const db = open(names[0]!);
+    const got: string[] = [];
+    let listens = 0;
+    const waitFor = async (cond: () => boolean, what: string) => {
+      for (let i = 0; i < 400 && !cond(); i++) await new Promise((r) => setTimeout(r, 25));
+      expect(cond(), what).toBe(true);
+    };
+    const sub = await db.listen('jobs', (p) => got.push(p), () => listens++);
+    expect(listens).toBe(1);
+    const notify = (t: Db, payload: string) => t.prepare('select pg_notify(?, ?)').bind('jobs', payload).run();
+    await expect(target.DB.tx(async (t) => { await notify(t, 'rolled-back'); throw new Error('stop'); })).rejects.toThrow('stop');
+    await target.DB.tx(async (t) => { await notify(t, 'committed'); });
+    await notify(target.DB, 'after');
+    await waitFor(() => got.length >= 2, 'two notifications');
+    expect(got).toEqual(['committed', 'after']);
+
+    const pids = await admin.unsafe(
+      "select pid from pg_stat_activity where datname = $1 and query ilike 'listen %' and pid <> pg_backend_pid()",
+      [names[0]!],
+    );
+    expect(pids.length).toBeGreaterThan(0);
+    for (const { pid } of pids) await admin.unsafe('select pg_terminate_backend($1)', [pid]);
+    await waitFor(() => listens === 2, 'onListen after the reconnect');
+    await notify(target.DB, 'reconnected');
+    await waitFor(() => got.length >= 3, 'a notification after the reconnect');
+    expect(got).toEqual(['committed', 'after', 'reconnected']);
+
+    await sub.unlisten();
+    await notify(target.DB, 'unlistened');
+    await new Promise((r) => setTimeout(r, 200));
+    expect(got).toHaveLength(3);
   });
 
   it('10 parallel code requests for one address: exactly one 202', async () => {

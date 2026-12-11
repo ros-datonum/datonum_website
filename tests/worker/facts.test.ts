@@ -394,6 +394,10 @@ describe('deleting the account unlinks the facts and events', () => {
     const a = await signIn();
     const id = await saveOne(a.cookie);
     const userA = await uid(a.email);
+    // funnel_events.order_id references orders since 0002, so the event points at a real order.
+    await env.DB.prepare(
+      "insert into orders (id, user_id, status, currency, subtotal_minor, discount_pct, net_minor, tax_kind, tax_rate_pct, tax_minor, total_minor, billing_snapshot, created_at) values ('ord1', ?, 'paid', 'USD', 69000, 0, 69000, 'not-subject', 0, 0, 69000, '{}', 1)",
+    ).bind(userA).run();
     await env.DB.prepare("insert into funnel_events (at, user_id, workflow_id, order_id, kind) values (?, ?, ?, 'ord1', 'order_opened')").bind(Date.now(), userA, id).run();
     expect(await deleteAccount(env, userA)).toBe(true);
     expect(await n("funnel_events where kind = 'order_opened' and order_id is null and user_id is null and workflow_id is null")).toBe(1);

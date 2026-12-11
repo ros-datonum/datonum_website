@@ -28,14 +28,34 @@ export interface Db {
   tx<T>(fn: (db: Db) => Promise<T>): Promise<T>;
   /** Runs one or more statements without parameters (migrations, test fixtures). */
   exec(sql: string): Promise<void>;
+  /**
+   * Runs `fn` only if no one else holds the advisory lock `key`; otherwise returns `{ ran: false }` at once without
+   * waiting. The lock is released when `fn` settles, also when it throws (the error is passed on). `fn` uses the normal
+   * Db. Real server: a session-level `pg_try_advisory_lock` on one reserved connection, held for the whole of `fn`
+   * (that connection is out of the pool meanwhile, so the pool needs `max` of 2 or more).
+   * PGlite (one session, where advisory locks are re-entrant): an in-process set of held keys per database (P27).
+   */
+  tryLock<T>(key: number, fn: () => Promise<T>): Promise<{ ran: true; value: T } | { ran: false }>;
+  /**
+   * LISTEN on `channel`: `onNotify` gets each notification's payload (Postgres delivers a `pg_notify` only when its
+   * transaction commits). `onListen` runs once listening has started and, on a real server, again after every reconnect
+   * of the driver's listen connection (notifications sent while it was down are lost, so catch up there). Nothing is
+   * delivered after `unlisten()`. Do not call it inside `tx`.
+   */
+  listen(channel: string, onNotify: (payload: string) => void, onListen: () => void): Promise<{ unlisten(): Promise<void> }>;
   close(): Promise<void>;
 }
+
+/** The advisory lock key of the jobs runner (Task 2); differs from the migration lock in migrate.ts. */
+export const JOBS_LOCK = 4_720_261_211;
 
 /** The part of a PGlite instance (or its transaction) this adapter uses; PGlite itself stays a dev dependency. */
 export interface PgliteLike {
   query<T>(sql: string, params?: unknown[], opts?: { parsers?: Record<number, (x: string, typeId?: number) => unknown> }): Promise<{ rows: T[]; affectedRows?: number }>;
   exec(sql: string): Promise<unknown>;
   transaction?<T>(fn: (tx: PgliteLike) => Promise<T>): Promise<T>;
+  /** Resolves to the function that stops this listener. */
+  listen(channel: string, cb: (payload: string) => void): Promise<() => Promise<void>>;
   close?(): Promise<void>;
 }
 
@@ -193,6 +213,77 @@ function pgliteExec(pg: PgliteLike, root: boolean): Exec {
   };
 }
 
+// ---- locks and notifications -------------------------------------------------------------------------------------
+
+/** What a Db needs beyond statements; shared by the root Db and every transaction's Db. */
+type Primitives = Pick<Db, 'tryLock' | 'listen'>;
+
+type Locked<T> = { ran: true; value: T } | { ran: false };
+
+/** Wraps the driver's subscription so that nothing reaches the caller after `unlisten()`, even across reconnects. */
+async function guardedListen(
+  start: (onNotify: (p: string) => void, onListen: () => void) => Promise<() => Promise<void>>,
+  onNotify: (payload: string) => void,
+  onListen: () => void,
+): Promise<{ unlisten(): Promise<void> }> {
+  let active = true;
+  const stop = await start((p) => { if (active) onNotify(p); }, () => { if (active) onListen(); });
+  return {
+    async unlisten() {
+      if (!active) return;
+      active = false;
+      await stop();
+    },
+  };
+}
+
+function porsagerPrimitives(sql: postgres.Sql): Primitives {
+  return {
+    async tryLock<T>(key: number, fn: () => Promise<T>): Promise<Locked<T>> {
+      const conn = await sql.reserve();
+      try {
+        const [row] = await conn.unsafe('select pg_try_advisory_lock($1::bigint) as ok', [key]);
+        if (!row?.ok) return { ran: false };
+        try {
+          return { ran: true, value: await fn() };
+        } finally {
+          await conn.unsafe('select pg_advisory_unlock($1::bigint)', [key]);
+        }
+      } finally {
+        conn.release();
+      }
+    },
+    listen(channel, onNotify, onListen) {
+      // The driver listens on a connection of its own; after a drop it reconnects, listens again and calls onListen.
+      return guardedListen(async (n, l) => (await sql.listen(channel, n, l)).unlisten, onNotify, onListen);
+    },
+  };
+}
+
+/** Advisory keys held through tryLock, per PGlite database (its one session would grant the same key twice). */
+const pgliteHeld = new WeakMap<PgliteLike, Set<number>>();
+
+function pglitePrimitives(pg: PgliteLike): Primitives {
+  let held = pgliteHeld.get(pg);
+  if (!held) pgliteHeld.set(pg, (held = new Set()));
+  const keys = held;
+  return {
+    async tryLock<T>(key: number, fn: () => Promise<T>): Promise<Locked<T>> {
+      if (keys.has(key)) return { ran: false };
+      keys.add(key);
+      try {
+        return { ran: true, value: await fn() };
+      } finally {
+        keys.delete(key);
+      }
+    },
+    listen(channel, onNotify, onListen) {
+      // One session, no reconnects: onListen runs once.
+      return guardedListen(async (n, l) => { const stop = await pg.listen(channel, n); l(); return () => stop(); }, onNotify, onListen);
+    },
+  };
+}
+
 // ---- Db over an executor ------------------------------------------------------------------------------------------
 
 class PgStmt implements Stmt {
@@ -235,6 +326,7 @@ class PgDb implements Db {
   constructor(
     private readonly ex: Exec,
     private readonly inTx: boolean,
+    private readonly prims: Primitives,
   ) {}
 
   prepare(sql: string): Stmt {
@@ -257,7 +349,15 @@ class PgDb implements Db {
 
   tx<T>(fn: (db: Db) => Promise<T>): Promise<T> {
     if (this.inTx) return fn(this);
-    return this.ex.transaction((ex) => fn(new PgDb(ex, true)));
+    return this.ex.transaction((ex) => fn(new PgDb(ex, true, this.prims)));
+  }
+
+  tryLock<T>(key: number, fn: () => Promise<T>): Promise<Locked<T>> {
+    return this.prims.tryLock(key, fn);
+  }
+
+  listen(channel: string, onNotify: (payload: string) => void, onListen: () => void): Promise<{ unlisten(): Promise<void> }> {
+    return this.prims.listen(channel, onNotify, onListen);
   }
 
   exec(sql: string): Promise<void> {
@@ -282,7 +382,7 @@ export const PG_TIMEOUTS = { lockTimeoutMs: 5_000, statementTimeoutMs: 15_000, i
 
 /** A Db over a Postgres URL (`postgres` driver, a small pool) or over a PGlite instance (tests). */
 export function openPg(target: string | PgliteLike, opts: PgOptions = {}): Db {
-  if (typeof target !== 'string') return new PgDb(pgliteExec(target, true), false);
+  if (typeof target !== 'string') return new PgDb(pgliteExec(target, true), false, pglitePrimitives(target));
   const sql = postgres(target, {
     max: opts.max ?? 10,
     idle_timeout: 30,
@@ -296,5 +396,5 @@ export function openPg(target: string | PgliteLike, opts: PgOptions = {}): Db {
     },
     types: { int8: { to: 20, from: [20, 1700], serialize: (x: unknown) => String(x), parse: toNumber } },
   });
-  return new PgDb(porsagerExec(sql, sql), false);
+  return new PgDb(porsagerExec(sql, sql), false, porsagerPrimitives(sql));
 }
