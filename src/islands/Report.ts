@@ -2,7 +2,7 @@
 // Loads GET /api/workflows/:id (the sanitized workflow and the stored scan), draws the map, the hotspot cards and the fix card, and
 // with runs per month saved it estimates dollars in the browser (estimateCosts) and shows the dollar view. Pure view logic is in
 // src/lib/portalView.ts; markup shared with the scan block is in src/lib/reportHtml.ts. Every name from the file goes through esc().
-import { ApiError, getWorkflow, requireSession, rescanWorkflow, saveEstimateInputs, sendEvent, type WorkflowDetail } from '../lib/api';
+import { ApiError, getWorkflow, rescanWorkflow, saveEstimateInputs, sendEvent, type WorkflowDetail } from '../lib/api';
 import { currentCurrency, initCurrency, onCurrencyChange } from '../lib/currencyChoice';
 import { onLive } from '../lib/live';
 import { iconSvg } from '../lib/icons';
@@ -56,17 +56,37 @@ class ReportView extends HTMLElement {
     });
     void initCurrency();
     onCurrencyChange(() => this.render());
-    void requireSession().then(() => this.load());
-    // Live updates (src/lib/live.ts, through the portal shell): reload after a reconnect or a change to the account's
-    // workflows, unless this page's own action is running (it reloads itself) or the reader is typing numbers.
+    // No load of its own here: the portal shell checks the session, opens the live stream and sends the first `reconnect`
+    // signal on its first hello (src/lib/live.ts onReady), so a change made before the subscription cannot be missed.
+    // Later: reload after a reconnect or a change to the account's workflows, unless this page's own action is running
+    // (it reloads itself) or the reader is typing numbers.
     onLive((sig) => {
       if (sig.type !== 'reconnect' && sig.type !== 'workflows') return;
       const typing = (document.activeElement as HTMLElement | null)?.dataset.rField !== undefined;
-      if (!this.busy && !typing && this.state !== 'loading') void this.load();
+      if (this.detail === null || (!this.busy && !typing)) void this.load();
     });
   }
 
-  private async load(): Promise<void> {
+  private fetching: Promise<void> | null = null;
+  private again = false;
+
+  /** Loads the workflow; a call while a load runs makes one more load after it, never two at once. */
+  private load(): Promise<void> {
+    if (this.fetching) {
+      this.again = true;
+      return this.fetching;
+    }
+    this.fetching = this.loadOnce().finally(() => {
+      this.fetching = null;
+      if (this.again) {
+        this.again = false;
+        void this.load();
+      }
+    });
+    return this.fetching;
+  }
+
+  private async loadOnce(): Promise<void> {
     if (!this.workflowId) {
       this.state = 'missing';
       return this.render();

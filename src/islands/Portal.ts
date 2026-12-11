@@ -64,7 +64,11 @@ class PortalApp extends HTMLElement {
       // The list loads on the stream's first hello (or its first failure), so a change between this load and the
       // subscription cannot be missed.
       this.stopLive ??= connectLive({
-        onReady: () => void this.load(),
+        onReady: () => {
+          // The page's own island (report, later orders) loads on this first signal too.
+          dispatchLive({ type: 'reconnect' });
+          void this.load();
+        },
         onEvent: (e) => {
           dispatchLive(e);
           if (e.type === 'workflows' && !this.mutating) void this.load();

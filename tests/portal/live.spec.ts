@@ -90,3 +90,30 @@ test('a workflow saved from a second request context appears on the open /accoun
   // One refetch of the list for the event, nothing else.
   expect(paths(seen)).toEqual(['GET /api/workflows']);
 });
+
+test('the report page loads once, on the stream’s first signal, and so shows a change made before the subscription', async ({ page }) => {
+  await signedIn(page);
+  const origin = new URL(page.url()).origin;
+  const res = await page.request.post('/api/workflows', { headers: { Origin: origin }, data: await body('demo-1-before.json') });
+  const id = ((await res.json()) as { saved: { id: string }[] }).saved[0]!.id;
+  // Hold the stream request; meanwhile the workflow changes (no event: PATCH publishes none). A page that loaded before
+  // subscribing would show the old numbers until the next event.
+  let held = false;
+  await page.route('**/api/stream', async (route) => {
+    if (!held) {
+      held = true;
+      const patch = await page.request.patch(`/api/workflows/${id}`, { headers: { Origin: origin }, data: { runsPerMonth: 43200 } });
+      expect(patch.status()).toBe(200);
+    }
+    await route.continue();
+  });
+  const seen = apiRequests(page);
+  await page.goto(`/account/report?id=${id}`);
+  await expect(page.getByTestId('dollar-totals')).toBeVisible();
+  await expect(page.getByLabel('Runs per month')).toHaveValue('43,200');
+  await page.waitForTimeout(500);
+  const order = paths(seen);
+  const detail = `GET /api/workflows/${id}`;
+  expect(order.filter((p) => p === detail)).toHaveLength(1);
+  expect(order.indexOf(detail)).toBeGreaterThan(order.indexOf('GET /api/stream'));
+});

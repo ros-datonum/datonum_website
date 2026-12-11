@@ -1,6 +1,6 @@
 // src/lib/live.ts: one EventSource per page, one refetch per reconnect, never anything on a timer while the stream is open.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { connectLive, expectSignOut, LIVE_EVENT, RECONNECT_BACKOFF_MS } from '../../src/lib/live';
+import { connectLive, expectSignOut, LIVE_EVENT, RECONNECT_BACKOFF_MS, STABLE_MS } from '../../src/lib/live';
 
 type Listener = (e: { data?: string }) => void;
 
@@ -84,22 +84,66 @@ describe('connectLive', () => {
     expect(LIVE_EVENT).toBe('datonum:live');
   });
 
-  it('calls onReconnect exactly once per reconnect (after an error, on the next hello)', () => {
+  it('calls onReconnect exactly once per reconnect (after an error, on the next hello)', async () => {
+    probeAnswers(200);
     const { onReconnect } = start();
     last().emit('hello');
+    await vi.advanceTimersByTimeAsync(STABLE_MS);
     last().fail(false);
-    last().fail(false);
+    await flush();
     expect(onReconnect).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(FakeEventSource.all).toHaveLength(2);
     last().emit('hello');
     expect(onReconnect).toHaveBeenCalledTimes(1);
     last().emit('hello');
     expect(onReconnect).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(STABLE_MS);
     last().fail(false);
+    await flush();
+    await vi.advanceTimersByTimeAsync(5_000);
     last().emit('hello');
     expect(onReconnect).toHaveBeenCalledTimes(2);
-    // The browser reconnected by itself: no extra source and no request.
-    expect(FakeEventSource.all).toHaveLength(1);
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(FakeEventSource.all).toHaveLength(3);
+  });
+
+  it('never lets the browser auto-retry: any error closes the source; unreachable server → 5, 15, 60 s, then only a wake', async () => {
+    fetchMock.mockRejectedValue(new TypeError('unreachable'));
+    start();
+    last().emit('hello');
+    last().fail(false); // CONNECTING: the browser would retry every `retry` ms
+    expect(FakeEventSource.all[0]!.readyState).toBe(2);
+    for (const ms of RECONNECT_BACKOFF_MS) {
+      await flush();
+      await vi.advanceTimersByTimeAsync(ms);
+      last().fail(false);
+      expect(last().readyState).toBe(2);
+    }
+    await flush();
+    expect(FakeEventSource.all).toHaveLength(4);
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
+    expect(FakeEventSource.all).toHaveLength(4);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    doc.dispatchEvent(new Event('visibilitychange'));
+    expect(FakeEventSource.all).toHaveLength(5);
+  });
+
+  it('a server that accepts and drops at once does not reset the steps: three waits, then only a wake', async () => {
+    probeAnswers(200);
+    start();
+    for (const ms of RECONNECT_BACKOFF_MS) {
+      last().emit('hello');
+      last().fail(false);
+      await flush();
+      await vi.advanceTimersByTimeAsync(ms);
+    }
+    last().emit('hello');
+    last().fail(false);
+    await flush();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
+    expect(FakeEventSource.all).toHaveLength(4);
   });
 
   it('never does anything on a timer while the stream is open', async () => {
@@ -113,13 +157,16 @@ describe('connectLive', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('the first hello calls onReady (the page loads then), once; later hellos are reconnects', () => {
+  it('the first hello calls onReady (the page loads then), once; later hellos are reconnects', async () => {
     const { onReady, onReconnect } = start();
     expect(onReady).not.toHaveBeenCalled();
     last().emit('hello');
     expect(onReady).toHaveBeenCalledOnce();
     expect(onReconnect).not.toHaveBeenCalled();
+    probeAnswers(200);
     last().fail(false);
+    await flush();
+    await vi.advanceTimersByTimeAsync(5_000);
     last().emit('hello');
     expect(onReady).toHaveBeenCalledOnce();
     expect(onReconnect).toHaveBeenCalledOnce();
@@ -184,7 +231,7 @@ describe('connectLive', () => {
     }
   });
 
-  it('other failures (503, network): one-shot waits of 5, 15 and 60 s, then only a wake reconnects; a hello resets it', async () => {
+  it('other failures (503, network): one-shot waits of 5, 15 and 60 s, then only a wake reconnects; a stream that stayed open resets it', async () => {
     expect(RECONNECT_BACKOFF_MS).toEqual([5_000, 15_000, 60_000]);
     probeAnswers(503);
     const { onReconnect } = start();
@@ -209,6 +256,7 @@ describe('connectLive', () => {
     expect(onReconnect).not.toHaveBeenCalled();
     last().emit('hello');
     expect(onReconnect).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(STABLE_MS);
     last().fail(true);
     await flush();
     await vi.advanceTimersByTimeAsync(5_000);
