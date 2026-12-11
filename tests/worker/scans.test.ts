@@ -1,4 +1,4 @@
-import { env, SELF } from 'cloudflare:test';
+import { call, env } from './env';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { testMailer } from '../../worker/lib/mailer';
 import { sanitizeWorkflow, workflowKey } from '../../src/lib/scanner/parse';
@@ -14,14 +14,14 @@ function post(path: string, body: unknown, cookie?: string, origin: string | nul
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (origin) headers.Origin = origin;
   if (cookie) headers.cookie = cookie;
-  return SELF.fetch(ORIGIN + path, { method: 'POST', headers, body: typeof body === 'string' ? body : JSON.stringify(body) });
+  return call(ORIGIN + path, { method: 'POST', headers, body: typeof body === 'string' ? body : JSON.stringify(body) });
 }
 
 async function signIn(email = fresh()) {
   const ip = `198.51.100.${(++n % 250) + 1}`;
-  await SELF.fetch(ORIGIN + '/api/auth/code', { method: 'POST', headers: { Origin: ORIGIN, 'content-type': 'application/json', 'CF-Connecting-IP': ip }, body: JSON.stringify({ email, purpose: 'sign-in' }) });
+  await call(ORIGIN + '/api/auth/code', { method: 'POST', headers: { Origin: ORIGIN, 'content-type': 'application/json', 'CF-Connecting-IP': ip }, body: JSON.stringify({ email, purpose: 'sign-in' }) });
   const m = /(\d{3}) (\d{3})/.exec(testMailer.sent.at(-1)!.text)!;
-  const res = await SELF.fetch(ORIGIN + '/api/auth/verify', { method: 'POST', headers: { Origin: ORIGIN, 'content-type': 'application/json', 'CF-Connecting-IP': ip }, body: JSON.stringify({ email, code: m[1]! + m[2]! }) });
+  const res = await call(ORIGIN + '/api/auth/verify', { method: 'POST', headers: { Origin: ORIGIN, 'content-type': 'application/json', 'CF-Connecting-IP': ip }, body: JSON.stringify({ email, code: m[1]! + m[2]! }) });
   testMailer.reset();
   return { email, cookie: res.headers.get('set-cookie')!.split(';')[0]! };
 }

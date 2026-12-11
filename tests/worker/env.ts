@@ -1,0 +1,69 @@
+// Test harness for the account API on Node: an in-process Postgres (PGlite) with the schema applied, a temp-dir file
+// store, and `call()`, which runs a request through the Hono app the way nginx would hand it over (Host set, a client IP
+// in CF-Connecting-IP). Each test file runs in its own worker, so each gets its own database and file directory.
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PGlite } from '@electric-sql/pglite';
+import { app } from '../../worker/index';
+import type { Env } from '../../worker/env';
+import { openFiles } from '../../worker/platform/files';
+import { migrate } from '../../worker/platform/migrate';
+import { openPg, type Db } from '../../worker/platform/pg';
+
+export const ORIGIN = 'https://datonum.com';
+
+/** The plain-text bindings every test env carries (the values the Workers test config used to set). */
+export const BINDINGS = {
+  SITE_URL: 'https://datonum.com',
+  MAIL_FROM: 'Datonum <hello@datonum.com>',
+  ADMIN_EMAILS: 'hello@datonum.com',
+  BREVO_API_KEY: 'test',
+  CODE_PEPPER: 'test-pepper',
+  GOOGLE_CLIENT_ID: 'google-client-id',
+  GOOGLE_CLIENT_SECRET: 'google-client-secret',
+  MICROSOFT_CLIENT_ID: 'ms-client-id',
+  MICROSOFT_CLIENT_SECRET: 'ms-client-secret',
+} as const;
+
+const dirs: string[] = [];
+process.on('exit', () => {
+  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+});
+
+/** A fresh temp directory, removed when the test process exits. */
+export function tempDir(prefix = 'datonum-test-'): string {
+  const d = mkdtempSync(join(tmpdir(), prefix));
+  dirs.push(d);
+  return d;
+}
+
+/** An Env over the given database (default: a new PGlite) with the schema applied, and files in a temp directory. */
+export async function createEnv(opts: { db?: Db; filesRoot?: string } = {}): Promise<Env> {
+  const db = opts.db ?? openPg(new PGlite());
+  await migrate(db);
+  return { ...BINDINGS, DB: db, FILES: openFiles(opts.filesRoot ?? tempDir()) };
+}
+
+/** RequestInit plus `cf`, the request properties the Workers runtime used to attach (city, country). */
+export type CallInit = RequestInit & { cf?: Record<string, string> };
+
+/**
+ * `call(path, init)` for one Env. A path starting with "/" goes to https://datonum.com. Host is set from the URL and
+ * CF-Connecting-IP defaults to 127.0.0.1, as behind the proxy; Origin is never added (each test decides it).
+ */
+export function callWith(target: Env) {
+  return (path: string, init: CallInit = {}): Promise<Response> => {
+    const url = path.startsWith('/') ? ORIGIN + path : path;
+    const { cf, ...rest } = init;
+    const headers = new Headers(rest.headers);
+    if (!headers.has('host')) headers.set('host', new URL(url).host);
+    if (!headers.has('cf-connecting-ip')) headers.set('cf-connecting-ip', '127.0.0.1');
+    const req = new Request(url, { ...rest, headers });
+    if (cf) Object.defineProperty(req, 'cf', { value: cf });
+    return Promise.resolve(app.request(req, undefined, target));
+  };
+}
+
+export const env: Env = await createEnv();
+export const call = callWith(env);

@@ -1,4 +1,4 @@
-import { SELF } from 'cloudflare:test';
+import { call } from './env';
 import { describe, expect, it } from 'vitest';
 
 const ORIGIN = 'https://datonum.com';
@@ -15,7 +15,7 @@ describe('every /api response is Cache-Control: no-store (Ruling AK)', () => {
   ];
   for (const [name, path, status, init] of cases) {
     it(`${name} (${status})`, async () => {
-      const res = await SELF.fetch(ORIGIN + path, init);
+      const res = await call(ORIGIN + path, init);
       expect(res.status).toBe(status);
       expect(res.headers.get('cache-control')).toBe('no-store');
     });

@@ -1,10 +1,12 @@
-import { env, createScheduledController, createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
+import { env } from './env';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../../worker/index';
 import {
   deleteDormantAccounts, pruneAnonScans, pruneCodes, pruneEmailCodes, pruneIdentities, pruneRateEvents, monthsBefore, pruneSessions, runRetention,
 } from '../../worker/cron';
 import type { Env } from '../../worker/env';
+import type { ListOptions } from '../../worker/platform/files';
+import type { Stmt } from '../../worker/platform/pg';
 
 const DAY = 86_400_000;
 const NOW = Date.UTC(2026, 11, 10, 3, 17); // 2026-12-10 03:17 UTC
@@ -126,7 +128,7 @@ describe('dormant accounts', () => {
     await seed('late-return', monthsAgo(14));
     await seed('still-dormant', monthsAgo(14));
     const realPrepare = env.DB.prepare.bind(env.DB);
-    const racing = { ...E, DB: { batch: (s: D1PreparedStatement[]) => env.DB.batch(s), prepare: (sql: string) => {
+    const racing = { ...E, DB: { batch: (s: Stmt[]) => env.DB.batch(s), prepare: (sql: string) => {
       const st = realPrepare(sql);
       if (!sql.includes('limit ?')) return st;
       return { bind: (...a: unknown[]) => { const b = st.bind(...a); return { all: async () => { const r = await b.all(); await env.DB.prepare("update users set last_seen_at = ? where id = 'late-return'").bind(NOW).run(); return r; } }; } };
@@ -140,7 +142,7 @@ describe('dormant accounts', () => {
     await seed('bad-account', monthsAgo(14));
     await seed('good-account', monthsAgo(15));
     const realList = env.FILES.list.bind(env.FILES);
-    const files = { list: (o: R2ListOptions) => { if (o.prefix?.includes('bad-account')) throw new Error('r2 down'); return realList(o); }, delete: (k: string | string[]) => env.FILES.delete(k) };
+    const files = { list: (o: ListOptions) => { if (o.prefix?.includes('bad-account')) throw new Error('r2 down'); return realList(o); }, delete: (k: string | string[]) => env.FILES.delete(k) };
     const logs: string[] = [];
     const spy = vi.spyOn(console, 'error').mockImplementation((...a) => { logs.push(a.map(String).join(' ')); });
     const n = await deleteDormantAccounts({ ...E, FILES: files } as unknown as Env, NOW);
@@ -178,7 +180,7 @@ describe('scheduled run', () => {
     await code('old', 'a@acme.io', 'sign-in', NOW - 2 * DAY, NOW - 2 * DAY);
     await user('dormant-secret@acme.io', monthsAgo(14));
     const realPrepare = env.DB.prepare.bind(env.DB);
-    const failing = { ...E, DB: { prepare: (sql: string) => { if (sql.includes('delete from sessions where expires_at')) throw new Error('boom dormant-secret@acme.io'); return realPrepare(sql); }, batch: (s: D1PreparedStatement[]) => env.DB.batch(s) } } as unknown as Env;
+    const failing = { ...E, DB: { prepare: (sql: string) => { if (sql.includes('delete from sessions where expires_at')) throw new Error('boom dormant-secret@acme.io'); return realPrepare(sql); }, batch: (s: Stmt[]) => env.DB.batch(s) } } as unknown as Env;
     const logs: string[] = [];
     const spy = vi.spyOn(console, 'error').mockImplementation((...a) => { logs.push(a.map(String).join(' ')); });
     const result = await runRetention(failing, NOW);
@@ -195,9 +197,10 @@ describe('scheduled run', () => {
     const t = Date.now();
     await user('old-user', monthsAgo(13, t));
     await code('old', 'a@acme.io', 'sign-in', t - 2 * DAY, t - 2 * DAY);
-    const ctx = createExecutionContext();
-    await worker.scheduled!(createScheduledController({ scheduledTime: t, cron: '17 3 * * *' }), E, ctx);
-    await waitOnExecutionContext(ctx);
+    const pending: Promise<unknown>[] = [];
+    const ctx = { waitUntil: (p: Promise<unknown>) => void pending.push(p) };
+    await worker.scheduled!({ scheduledTime: t }, E, ctx);
+    await Promise.all(pending);
     expect(await count('users')).toBe(0);
     expect(await count('email_codes')).toBe(0);
   });

@@ -10,7 +10,7 @@ export async function findOrCreateUser(env: Env, email: string): Promise<{ user:
   let created = false;
   if (!user) {
     const id = randomId();
-    await env.DB.prepare('insert or ignore into users (id, email, created_at, last_seen_at) values (?, ?, ?, ?)').bind(id, email, now, now).run();
+    await env.DB.prepare('insert into users (id, email, created_at, last_seen_at) values (?, ?, ?, ?) on conflict do nothing').bind(id, email, now, now).run();
     user = await select();
     created = user?.id === id;
   }

@@ -46,9 +46,10 @@ app.all('/api/*', (c) => fail(c, 404, 'not_found'));
 // Anything outside /api: static assets when bound (wrangler dev, preview), otherwise a JSON 404.
 app.all('*', (c) => (c.env.ASSETS ? c.env.ASSETS.fetch(c.req.raw) : fail(c, 404, 'not_found')));
 
+// The Workers entry (fetch + the retention cron). Plan 2b Task 3 replaces it with the Node server.
 export default {
   fetch: app.fetch,
-  scheduled: async (controller, env, ctx) => {
+  scheduled: async (controller: { scheduledTime: number }, env: import('./env').Env, ctx: { waitUntil(p: Promise<unknown>): void }) => {
     ctx.waitUntil(runRetention(env, controller.scheduledTime));
   },
-} satisfies ExportedHandler<import('./env').Env>;
+};

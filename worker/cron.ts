@@ -1,8 +1,9 @@
 import type { Env } from './env';
+import type { Stmt } from './platform/pg';
 import { deleteAccount } from './lib/accounts';
 
 const DAY = 86_400_000;
-/** Dormant accounts handled per run, so one run stays inside Worker limits; the daily schedule works through a backlog. */
+/** Dormant accounts handled per run, so one run stays short; the daily schedule works through a backlog. */
 const DORMANT_BATCH = 50;
 
 /** `now` minus whole calendar months (UTC), clamped to the last day of the target month (31 Mar - 1 month = 28/29 Feb). */
@@ -16,8 +17,8 @@ export function monthsBefore(now: number, months: number): number {
   return d.getTime();
 }
 
-async function deleted(stmt: D1PreparedStatement): Promise<number> {
-  return (await stmt.run()).meta.changes ?? 0;
+async function deleted(stmt: Stmt): Promise<number> {
+  return (await stmt.run()).meta.changes;
 }
 
 /** Sign-in and change-email codes (any purpose) that have expired or are over a day old. Returns rows removed. */

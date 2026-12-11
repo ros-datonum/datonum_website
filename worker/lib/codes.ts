@@ -1,4 +1,4 @@
-import type { Env } from '../env';
+import type { Db, Env } from '../env';
 import { randomId } from './ids';
 import { MailError, mailerFor } from './mailer';
 import { changeEmailCodeEmail, signInCodeEmail } from './emails';
@@ -77,14 +77,19 @@ export function networkId(ip: string): string {
   return `v6:${first4.join(':')}`;
 }
 
-/** One conditional insert: adds a rate event only when every limit for the key still has room. Atomic inside a D1 batch. */
-function reserve(env: Env, key: string, now: number, perHour: number, perDay: number | null) {
-  return env.DB.prepare(
-    `insert into rate_events (key, at) select ?1, ?2
-     where (select count(*) from rate_events where key = ?1 and at > ?3) < ?4
-       and (?6 is null or (select count(*) from rate_events where key = ?1 and at > ?5) < ?6)
-       and not exists (select 1 from rate_events where key = ?1 and at > ?7 and ?8 = 1)`,
-  ).bind(key, now, now - HOUR_MS, perHour, now - DAY_MS, perDay, now - RESEND_AFTER_S * 1000, perDay === null ? 0 : 1);
+/** Counts a key's events in its windows: is there room for one more? Call it only while holding the key's lock. */
+async function hasRoom(db: Db, key: string, now: number, perHour: number, perDay: number | null): Promise<boolean> {
+  const r = (await db
+    .prepare(
+      `select count(*) filter (where at > ?) as hour, count(*) as day, count(*) filter (where at > ?) as recent
+       from rate_events where key = ? and at > ?`,
+    )
+    .bind(now - HOUR_MS, now - RESEND_AFTER_S * 1000, key, now - DAY_MS)
+    .first<{ hour: number; day: number; recent: number }>())!;
+  if (r.hour >= perHour) return false;
+  // The daily cap and the 30 s resend wait apply to an address; a network has only the hourly limit.
+  if (perDay !== null && (r.day >= perDay || r.recent > 0)) return false;
+  return true;
 }
 
 async function retryAfterFor(env: Env, addrKey: string, netKey: string, now: number): Promise<number> {
@@ -108,24 +113,27 @@ async function retryAfterFor(env: Env, addrKey: string, netKey: string, now: num
 
 type Reservation = { ok: true } | { ok: false; reason: 'too_many'; retryAfter: number };
 
-/** Reserves one code request against the per-address and per-network limits (atomic, see `reserve`). */
+/**
+ * Reserves one code request against the per-address and per-network limits. Count and insert run in one transaction
+ * that first takes a transaction-scoped advisory lock per key (V4): under Postgres READ COMMITTED two parallel requests
+ * could otherwise both count the same free slot. The locks are taken in key order, so two requests never wait on each
+ * other crosswise. Nothing is inserted unless both limits have room, so a refused request never uses up (or gives back)
+ * a slot of the other limit.
+ */
 export async function reserveCodeSlots(env: Env, email: string, ip: string): Promise<Reservation> {
   const now = Date.now();
   const addrKey = await hmacHex(env.CODE_PEPPER, `email:${email}`);
   const netKey = await hmacHex(env.CODE_PEPPER, networkId(ip));
 
-  // Check-and-reserve in one batch (D1 runs a batch as one transaction), so parallel requests cannot all pass.
-  const [, addrRes, netRes] = await env.DB.batch([
-    env.DB.prepare('delete from rate_events where at <= ?').bind(now - DAY_MS),
-    reserve(env, addrKey, now, PER_ADDRESS_PER_HOUR, PER_ADDRESS_PER_DAY),
-    reserve(env, netKey, now, PER_NETWORK_PER_HOUR, null),
-  ]);
-  const addrOk = addrRes!.meta.changes === 1;
-  const netOk = netRes!.meta.changes === 1;
-  if (addrOk && netOk) return { ok: true };
-  // Give back the half that was reserved, then say how long to wait.
-  const refund = [addrOk ? addrRes! : null, netOk ? netRes! : null].filter((r) => r);
-  for (const r of refund) await env.DB.prepare('delete from rate_events where rowid = ?').bind(r!.meta.last_row_id).run();
+  const ok = await env.DB.tx(async (db) => {
+    for (const key of [addrKey, netKey].sort()) await db.prepare('select pg_advisory_xact_lock(hashtext(?))').bind(key).run();
+    await db.prepare('delete from rate_events where at <= ?').bind(now - DAY_MS).run();
+    if (!(await hasRoom(db, addrKey, now, PER_ADDRESS_PER_HOUR, PER_ADDRESS_PER_DAY))) return false;
+    if (!(await hasRoom(db, netKey, now, PER_NETWORK_PER_HOUR, null))) return false;
+    await db.prepare('insert into rate_events (key, at) values (?, ?), (?, ?)').bind(addrKey, now, netKey, now).run();
+    return true;
+  });
+  if (ok) return { ok: true };
   return { ok: false, reason: 'too_many', retryAfter: await retryAfterFor(env, addrKey, netKey, now) };
 }
 

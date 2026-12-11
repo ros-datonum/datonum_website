@@ -1,4 +1,4 @@
-import { env } from 'cloudflare:test';
+import { env } from './env';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { app } from '../../worker/index';
 import { testMailer } from '../../worker/lib/mailer';

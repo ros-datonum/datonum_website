@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import type { AppEnv } from '../env';
+import type { AppEnv, Db } from '../env';
 import { PRICES } from '../../src/config/pricing';
 import { keyHash, parseWorkflowFiles, sanitizeWorkflow, workflowKey } from '../../src/lib/scanner/parse';
 import { priceOf } from '../../src/lib/scanner/prices';
@@ -33,7 +33,8 @@ type DbRow = {
   id: string; key: string; name: string; source: string | null; fileName: string | null; nodes: number | null; aiNodes: number | null;
   size: string | null; hotspots: number | null; scannedAt: number | null; createdAt: number;
 };
-const COLUMNS = 'id, key, name, source, file_name as fileName, nodes, ai_nodes as aiNodes, size, hotspots, scanned_at as scannedAt, created_at as createdAt';
+// Postgres folds unquoted names to lower case: camelCase aliases are quoted.
+const COLUMNS = 'id, key, name, source, file_name as "fileName", nodes, ai_nodes as "aiNodes", size, hotspots, scanned_at as "scannedAt", created_at as "createdAt"';
 
 /** The size's price in every currency; custom size and no-AI workflows have none. */
 function pricesFor(size: string | null): Prices {
@@ -67,7 +68,7 @@ function toRow(r: DbRow, dup: Map<string, string>): WorkflowRow {
   };
 }
 
-async function accountRows(db: D1Database, userId: string): Promise<DbRow[]> {
+async function accountRows(db: Db, userId: string): Promise<DbRow[]> {
   const { results } = await db.prepare(`select ${COLUMNS} from workflows where user_id = ?`).bind(userId).all<DbRow>();
   return results;
 }
@@ -128,13 +129,14 @@ workflows.post('/', requireUser(), async (c) => {
   const saved: DbRow[] = [];
   const replaced: string[] = [];
   for (const w of clean) {
-    const existing = await c.env.DB.prepare('select id, created_at as createdAt, r2_key as r2Key from workflows where user_id = ? and key = ?')
+    const existing = await c.env.DB.prepare('select id, created_at as "createdAt", r2_key as "r2Key" from workflows where user_id = ? and key = ?')
       .bind(user.id, w.key)
       .first<{ id: string; createdAt: number; r2Key: string | null }>();
     const id = existing?.id ?? randomId();
-    // R2 first, under a new name; then the row. If the row fails (account deleted mid-save, the same key saved twice at once),
-    // the new object is removed again and the old row and object stay as they were. After the row points at the new object,
-    // the old one is removed.
+    // The file first, under a new name; then the row. If the row fails (account deleted mid-save, the same key saved twice at
+    // once), the new file is removed again and the old row and file stay as they were. After the row points at the new file,
+    // the old one is removed. A replacement only updates the row it read (same id, same file key): if the row vanished or
+    // another save moved it to another file in between, the new file is removed and the save answers 409 conflict (V13).
     const key = r2Key(user.id);
     await c.env.FILES.put(key, JSON.stringify(w.wf), { httpMetadata: { contentType: 'application/json' } });
     const row: DbRow = {
@@ -143,9 +145,13 @@ workflows.post('/', requireUser(), async (c) => {
     };
     try {
       if (existing) {
-        await c.env.DB.prepare('update workflows set name = ?, source = ?, file_name = ?, nodes = ?, ai_nodes = ?, size = ?, hotspots = ?, result_json = ?, r2_key = ?, scanned_at = ? where id = ? and user_id = ?')
-          .bind(row.name, row.source, row.fileName, row.nodes, row.aiNodes, row.size, row.hotspots, JSON.stringify(w.result), key, now, id, user.id)
+        const res = await c.env.DB.prepare('update workflows set name = ?, source = ?, file_name = ?, nodes = ?, ai_nodes = ?, size = ?, hotspots = ?, result_json = ?, r2_key = ?, scanned_at = ? where id = ? and user_id = ? and r2_key is not distinct from ?')
+          .bind(row.name, row.source, row.fileName, row.nodes, row.aiNodes, row.size, row.hotspots, JSON.stringify(w.result), key, now, id, user.id, existing.r2Key)
           .run();
+        if (res.meta.changes !== 1) {
+          await c.env.FILES.delete(key).catch(() => {});
+          return fail(c, 409, 'conflict');
+        }
       } else {
         await c.env.DB.prepare('insert into workflows (id, user_id, key, name, source, file_name, nodes, ai_nodes, size, hotspots, result_json, r2_key, scanned_at, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
           .bind(id, user.id, w.key, row.name, row.source, row.fileName, row.nodes, row.aiNodes, row.size, row.hotspots, JSON.stringify(w.result), key, now, now)
@@ -211,7 +217,7 @@ workflows.get('/', requireUser(), async (c) => {
 export const MAX_RUNS_PER_MONTH = 10_000_000;
 
 type Detail = { runsPerMonth: number | null; agentModel: string | null; resultJson: string | null; r2Key: string | null };
-const DETAIL = 'runs_per_month as runsPerMonth, agent_model as agentModel, result_json as resultJson, r2_key as r2Key';
+const DETAIL = 'runs_per_month as "runsPerMonth", agent_model as "agentModel", result_json as "resultJson", r2_key as "r2Key"';
 
 /** GET /api/workflows/:id: the row, its sanitized workflow, the stored scan and the saved dollar inputs. Owner only. */
 workflows.get('/:id', requireUser(), async (c) => {
@@ -262,7 +268,7 @@ workflows.patch('/:id', requireUser(), async (c) => {
 
 type Owned = { id: string; r2Key: string | null };
 const owned = (c: { env: AppEnv['Bindings'] }, userId: string, id: string) =>
-  c.env.DB.prepare('select id, r2_key as r2Key from workflows where id = ? and user_id = ?').bind(id, userId).first<Owned>();
+  c.env.DB.prepare('select id, r2_key as "r2Key" from workflows where id = ? and user_id = ?').bind(id, userId).first<Owned>();
 
 /** DELETE /api/workflows/:id: the row and its stored copy. Another account's id is a 404. */
 workflows.delete('/:id', requireUser(), async (c) => {

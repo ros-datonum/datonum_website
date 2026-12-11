@@ -1,4 +1,4 @@
-import { env, SELF } from 'cloudflare:test';
+import { call, env } from './env';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { testMailer } from '../../worker/lib/mailer';
 import { issueCode, networkId, normalizeEmail } from '../../worker/lib/codes';
@@ -14,7 +14,7 @@ function post(path: string, body: unknown, o: Opts = {}) {
   if (o.ip) headers['CF-Connecting-IP'] = o.ip;
   if (o.ua) headers['User-Agent'] = o.ua;
   if (o.cookie) headers.cookie = o.cookie;
-  return SELF.fetch(ORIGIN + path, {
+  return call(ORIGIN + path, {
     method: 'POST',
     headers,
     body: JSON.stringify(body),
@@ -23,7 +23,7 @@ function post(path: string, body: unknown, o: Opts = {}) {
 }
 
 function get(path: string, cookie?: string) {
-  return SELF.fetch(ORIGIN + path, { headers: cookie ? { cookie } : {} });
+  return call(ORIGIN + path, { headers: cookie ? { cookie } : {} });
 }
 
 const lastCode = () => {
@@ -113,7 +113,7 @@ describe('POST /api/auth/code', () => {
 
   it('400 for an unknown purpose or a non-JSON body', async () => {
     expect((await post('/api/auth/code', { email: fresh(), purpose: 'x' })).status).toBe(400);
-    const res = await SELF.fetch(ORIGIN + '/api/auth/code', { method: 'POST', headers: { Origin: ORIGIN }, body: 'nope' });
+    const res = await call(ORIGIN + '/api/auth/code', { method: 'POST', headers: { Origin: ORIGIN }, body: 'nope' });
     expect(res.status).toBe(400);
   });
 

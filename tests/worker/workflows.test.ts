@@ -1,4 +1,4 @@
-import { env } from 'cloudflare:test';
+import { env } from './env';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { testMailer } from '../../worker/lib/mailer';
 import { sanitizeWorkflow } from '../../src/lib/scanner/parse';
@@ -245,8 +245,10 @@ describe('GET /api/workflows/:id and PATCH /api/workflows/:id', () => {
 describe('R2 and D1 stay consistent when a save fails', () => {
   const rows = async () => (await env.DB.prepare('select id, file_name as f, r2_key as r2 from workflows').all<{ id: string; f: string; r2: string }>()).results;
   const objects = async () => (await env.FILES.list({ prefix: 'u/' })).objects.map((o) => o.key);
-  const failOn = (op: 'insert' | 'update') => env.DB.prepare(`create trigger fail_${op} before ${op} on workflows begin select raise(abort, 'boom'); end`).run();
-  const dropTrigger = (op: 'insert' | 'update') => env.DB.prepare(`drop trigger if exists fail_${op}`).run();
+  const failOn = (op: 'insert' | 'update') =>
+    env.DB.exec(`create or replace function fail_boom() returns trigger language plpgsql as $$ begin raise exception 'boom'; end $$;
+      create trigger fail_${op} before ${op} on workflows for each row execute function fail_boom()`);
+  const dropTrigger = (op: 'insert' | 'update') => env.DB.exec(`drop trigger if exists fail_${op} on workflows`);
 
   it('a new workflow whose row cannot be inserted (account deleted mid-save, same key saved twice) leaves no object in R2', async () => {
     const { cookie } = await signIn();

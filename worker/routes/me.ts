@@ -6,6 +6,7 @@ import { emailChangedEmail } from '../lib/emails';
 import { mailerFor } from '../lib/mailer';
 import { fail, json } from '../lib/http';
 import { isProvider } from '../lib/oauth';
+import { isUniqueViolation } from '../platform/pg';
 import { clearCookie, readToken, requireUser, sha256Hex } from '../lib/session';
 
 export const me = new Hono<AppEnv>();
@@ -32,7 +33,7 @@ function cleanText(v: string): string | null {
   return t || null;
 }
 
-type ProfileRow = { id: string; email: string; name: string | null; company: string | null; product_updates: number; measurement_emails: number };
+type ProfileRow = { id: string; email: string; name: string | null; company: string | null; product_updates: boolean; measurement_emails: boolean };
 
 async function profileOf(c: { env: AppEnv['Bindings'] }, userId: string) {
   const u = await c.env.DB.prepare('select id, email, name, company, product_updates, measurement_emails from users where id = ?').bind(userId).first<ProfileRow>();
@@ -40,7 +41,7 @@ async function profileOf(c: { env: AppEnv['Bindings'] }, userId: string) {
   const ids = (await c.env.DB.prepare('select provider, email from identities where user_id = ? order by provider').bind(userId).all<{ provider: string; email: string | null }>()).results;
   return {
     id: u.id, email: u.email, name: u.name, company: u.company,
-    productUpdates: u.product_updates === 1, measurementEmails: u.measurement_emails === 1,
+    productUpdates: u.product_updates, measurementEmails: u.measurement_emails,
     identities: ids.map((i) => ({ provider: i.provider, email: i.email })),
   };
 }
@@ -55,7 +56,7 @@ me.get('/', requireUser(), async (c) => {
 me.patch('/', requireUser(), async (c) => {
   const b = await body(c);
   const sets: string[] = [];
-  const vals: (string | number | null)[] = [];
+  const vals: (string | boolean | null)[] = [];
   for (const k of ['name', 'company'] as const) {
     if (!(k in b)) continue;
     if (typeof b[k] !== 'string' && b[k] !== null) return fail(c, 400, 'bad_request');
@@ -68,7 +69,7 @@ me.patch('/', requireUser(), async (c) => {
     if (!(k in b)) continue;
     if (typeof b[k] !== 'boolean') return fail(c, 400, 'bad_request');
     sets.push(`${col} = ?`);
-    vals.push(b[k] ? 1 : 0);
+    vals.push(b[k] as boolean);
   }
   const id = c.get('user')!.id;
   if (sets.length) await c.env.DB.prepare(`update users set ${sets.join(', ')} where id = ?`).bind(...vals, id).run();
@@ -114,8 +115,8 @@ me.post('/email/verify', requireUser(), async (c) => {
   try {
     await c.env.DB.prepare('update users set email = ? where id = ?').bind(next, user.id).run();
   } catch (err) {
-    // The unique index decided it: someone else owns the address. Anything else (an outage) is a real error.
-    if (err instanceof Error && /UNIQUE/i.test(`${err.message} ${(err.cause as Error | undefined)?.message ?? ''}`)) return fail(c, 409, 'email_in_use');
+    // The unique index decided it (SQLSTATE 23505): someone else owns the address. Anything else (an outage) is a real error.
+    if (isUniqueViolation(err)) return fail(c, 409, 'email_in_use');
     throw err;
   }
   // Tell the old address. A failed send never undoes the change.

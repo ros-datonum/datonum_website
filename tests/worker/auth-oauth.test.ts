@@ -1,4 +1,4 @@
-import { env, SELF } from 'cloudflare:test';
+import { call, env } from './env';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { testMailer } from '../../worker/lib/mailer';
 
@@ -46,7 +46,7 @@ const cookieNamed = (res: Response, name: string) => pairs(res).find((c) => c.st
 const setCookieLine = (res: Response, name: string) => res.headers.getSetCookie().find((c) => c.startsWith(`${name}=`));
 
 function get(path: string, cookie?: string) {
-  return SELF.fetch(ORIGIN + path, { redirect: 'manual', headers: cookie ? { cookie } : {} });
+  return call(ORIGIN + path, { redirect: 'manual', headers: cookie ? { cookie } : {} });
 }
 
 async function start(provider: string, query = '', cookie?: string) {
@@ -303,13 +303,13 @@ describe('microsoft', () => {
   });
 
   async function codeVerify(email: string, cookie?: string) {
-    await SELF.fetch(ORIGIN + '/api/auth/code', {
+    await call(ORIGIN + '/api/auth/code', {
       method: 'POST',
       headers: { Origin: ORIGIN, 'content-type': 'application/json', 'CF-Connecting-IP': `198.51.100.${Math.floor(Math.random() * 200) + 1}` },
       body: JSON.stringify({ email, purpose: 'sign-in' }),
     });
     const m = /(\d{3}) (\d{3})/.exec(testMailer.sent.at(-1)!.text)!;
-    return SELF.fetch(ORIGIN + '/api/auth/verify', {
+    return call(ORIGIN + '/api/auth/verify', {
       method: 'POST',
       headers: { Origin: ORIGIN, 'content-type': 'application/json', ...(cookie ? { cookie } : {}) },
       body: JSON.stringify({ email, code: m[1]! + m[2]! }),
@@ -460,7 +460,7 @@ describe('linking and unlinking', () => {
   });
 
   const del = (path: string, cookie?: string, origin: string | null = ORIGIN) =>
-    SELF.fetch(ORIGIN + path, { method: 'DELETE', headers: { ...(origin ? { Origin: origin } : {}), ...(cookie ? { cookie } : {}) } });
+    call(ORIGIN + path, { method: 'DELETE', headers: { ...(origin ? { Origin: origin } : {}), ...(cookie ? { cookie } : {}) } });
 
   it('DELETE /api/me/identities/:provider removes only that identity; email-code sign-in still works', async () => {
     const { uid, cookie } = await session('me@acme.io');

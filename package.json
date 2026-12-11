@@ -18,6 +18,7 @@
     "deploy:preview": "npm run build && wrangler deploy",
     "test:unit": "vitest run",
     "test:worker": "vitest run --config vitest.worker.config.ts",
+    "test:pg": "vitest run --config vitest.worker.config.ts --reporter=verbose tests/worker/pg-concurrency.test.ts",
     "db:migrate:remote": "wrangler d1 migrations apply DB --remote --env route",
     "deploy:api": "npm run build && wrangler deploy --env route",
     "test:e2e:portal": "playwright test --config playwright.portal.config.ts"
@@ -25,15 +26,15 @@
   "dependencies": {
     "@astrojs/sitemap": "^3.7.4",
     "astro": "^7.2.0",
-    "drizzle-orm": "^0.45.4",
     "hono": "^5.0.1",
+    "postgres": "^3.4.11",
     "vanilla-cookieconsent": "3.1.0"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.11.1",
     "@cloudflare/workers-types": "^5.20261208.1",
+    "@electric-sql/pglite": "^0.6.3",
     "@playwright/test": "^1.65.2",
-    "drizzle-kit": "^0.31.11",
     "vitest": "^5.1.2",
     "wrangler": "^4.172.1"
   }

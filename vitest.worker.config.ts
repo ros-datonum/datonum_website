@@ -1,25 +1,14 @@
-import { cloudflareTest, readD1Migrations } from '@cloudflare/vitest-plugin';
 import { defineConfig } from 'vitest/config';
 
-export default defineConfig(async () => {
-  const migrations = await readD1Migrations('./worker/db/migrations');
-  return {
-    plugins: [
-      cloudflareTest({
-        wrangler: { configPath: './wrangler.jsonc' },
-        miniflare: { bindings: { TEST_MIGRATIONS: migrations, BREVO_API_KEY: 'test',
-          CODE_PEPPER: 'test-pepper',
-          GOOGLE_CLIENT_ID: 'google-client-id',
-          GOOGLE_CLIENT_SECRET: 'google-client-secret',
-          MICROSOFT_CLIENT_ID: 'ms-client-id',
-          MICROSOFT_CLIENT_SECRET: 'ms-client-secret',
-        } },
-      }),
-    ],
-    test: {
-      globals: true,
-      include: ['tests/worker/**/*.test.ts'],
-      setupFiles: ['./tests/worker/setup.ts'],
-    },
-  };
+// The account API tests run in Node against an in-process Postgres (PGlite) and a temp-dir file store: see
+// tests/worker/env.ts. tests/worker/pg-concurrency.test.ts needs a real Postgres (TEST_DATABASE_URL, `npm run test:pg`)
+// and skips without one.
+export default defineConfig({
+  test: {
+    globals: true,
+    environment: 'node',
+    include: ['tests/worker/**/*.test.ts'],
+    testTimeout: 30_000,
+    hookTimeout: 60_000,
+  },
 });

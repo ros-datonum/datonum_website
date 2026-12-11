@@ -1,4 +1,4 @@
-import { env, SELF } from 'cloudflare:test';
+import { call as fetchApi, env } from './env';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { testMailer } from '../../worker/lib/mailer';
 import { sha256Hex } from '../../worker/lib/session';
@@ -73,7 +73,7 @@ describe('profile', () => {
 
   it('refuses a cross-origin write', async () => {
     const { cookie } = await signIn();
-    const res = await SELF.fetch(ORIGIN + '/api/me', { method: 'PATCH', headers: { Origin: 'https://evil.example', 'content-type': 'application/json', cookie }, body: '{"name":"x"}' });
+    const res = await fetchApi(ORIGIN + '/api/me', { method: 'PATCH', headers: { Origin: 'https://evil.example', 'content-type': 'application/json', cookie }, body: '{"name":"x"}' });
     expect(res.status).toBe(403);
   });
 });
@@ -156,7 +156,7 @@ describe('email change', () => {
     await call('POST', '/api/me/email', { newEmail: x }, a.cookie);
     const code = lastCode();
     expect((await call('POST', '/api/me/email/verify', { newEmail: fresh(), code }, a.cookie)).status).toBe(400);
-    const cross = await SELF.fetch(ORIGIN + '/api/me/email', { method: 'POST', headers: { Origin: 'https://evil.example', 'content-type': 'application/json', cookie: a.cookie }, body: JSON.stringify({ newEmail: fresh() }) });
+    const cross = await fetchApi(ORIGIN + '/api/me/email', { method: 'POST', headers: { Origin: 'https://evil.example', 'content-type': 'application/json', cookie: a.cookie }, body: JSON.stringify({ newEmail: fresh() }) });
     expect(cross.status).toBe(403);
   });
 
@@ -179,8 +179,8 @@ describe('sessions', () => {
   async function signInWith(email: string, ua: string, cf: Record<string, string>) {
     const ip = `198.51.100.${Math.floor(Math.random() * 200) + 1}`;
     const h = { Origin: ORIGIN, 'content-type': 'application/json', 'CF-Connecting-IP': ip, 'User-Agent': ua };
-    await SELF.fetch(ORIGIN + '/api/auth/code', { method: 'POST', headers: h, body: JSON.stringify({ email, purpose: 'sign-in' }) });
-    const res = await SELF.fetch(ORIGIN + '/api/auth/verify', { method: 'POST', headers: h, body: JSON.stringify({ email, code: lastCode() }), cf } as RequestInit);
+    await fetchApi(ORIGIN + '/api/auth/code', { method: 'POST', headers: h, body: JSON.stringify({ email, purpose: 'sign-in' }) });
+    const res = await fetchApi(ORIGIN + '/api/auth/verify', { method: 'POST', headers: h, body: JSON.stringify({ email, code: lastCode() }), cf } as RequestInit);
     return res.headers.get('set-cookie')!.split(';')[0]!;
   }
 
@@ -320,7 +320,7 @@ describe('delete account', () => {
   it('needs a session and the same origin', async () => {
     expect((await call('DELETE', '/api/me')).status).toBe(401);
     const a = await signIn();
-    const cross = await SELF.fetch(ORIGIN + '/api/me', { method: 'DELETE', headers: { Origin: 'https://evil.example', cookie: a.cookie } });
+    const cross = await fetchApi(ORIGIN + '/api/me', { method: 'DELETE', headers: { Origin: 'https://evil.example', cookie: a.cookie } });
     expect(cross.status).toBe(403);
     expect((await call('GET', '/api/me', undefined, a.cookie)).status).toBe(200);
   });
@@ -362,7 +362,7 @@ describe('review fixes (rulings AB, AC, AD)', () => {
     const b = await signIn();
     let last = 0;
     for (let i = 0; i < 25; i++) {
-      const res = await SELF.fetch(ORIGIN + '/api/me/email', { method: 'POST', headers: { Origin: ORIGIN, 'content-type': 'application/json', cookie: a.cookie, 'CF-Connecting-IP': '203.0.113.77' }, body: JSON.stringify({ newEmail: i === 0 ? b.email : fresh() }) });
+      const res = await fetchApi(ORIGIN + '/api/me/email', { method: 'POST', headers: { Origin: ORIGIN, 'content-type': 'application/json', cookie: a.cookie, 'CF-Connecting-IP': '203.0.113.77' }, body: JSON.stringify({ newEmail: i === 0 ? b.email : fresh() }) });
       last = res.status;
       if (last === 429) break;
     }
@@ -424,12 +424,13 @@ describe('review fixes (rulings AB, AC, AD)', () => {
     const x = fresh();
     await call('POST', '/api/me/email', { newEmail: x }, a.cookie);
     const code = lastCode();
-    await env.DB.prepare("create trigger boom before update of email on users begin select raise(abort, 'disk on fire'); end").run();
+    await env.DB.exec(`create or replace function boom() returns trigger language plpgsql as $$ begin raise exception 'disk on fire'; end $$;
+      create trigger boom before update of email on users for each row execute function boom()`);
     try {
       const res = await call('POST', '/api/me/email/verify', { newEmail: x, code }, a.cookie);
       expect(res.status).toBe(500);
     } finally {
-      await env.DB.prepare('drop trigger boom').run();
+      await env.DB.exec('drop trigger boom on users');
     }
     expect((await profile(a.cookie)).email).toBe(a.email);
   });
@@ -460,7 +461,7 @@ describe('review fixes (rulings AB, AC, AD)', () => {
     const a = await signIn();
     const x = fresh();
     // A sign-in code for x.
-    await SELF.fetch(ORIGIN + '/api/auth/code', { method: 'POST', headers: { Origin: ORIGIN, 'content-type': 'application/json', 'CF-Connecting-IP': '198.51.100.201' }, body: JSON.stringify({ email: x, purpose: 'sign-in' }) });
+    await fetchApi(ORIGIN + '/api/auth/code', { method: 'POST', headers: { Origin: ORIGIN, 'content-type': 'application/json', 'CF-Connecting-IP': '198.51.100.201' }, body: JSON.stringify({ email: x, purpose: 'sign-in' }) });
     const signInCode = lastCode();
     expect((await call('POST', '/api/me/email/verify', { newEmail: x, code: signInCode }, a.cookie)).status).toBe(400);
     expect((await profile(a.cookie)).email).toBe(a.email);

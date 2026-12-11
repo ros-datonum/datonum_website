@@ -1,6 +1,6 @@
 import type { Env } from '../env';
 
-/** Deletes every R2 object under a prefix, one listing page at a time. */
+/** Deletes every stored file under a prefix, one listing page at a time. */
 async function deletePrefix(env: Env, prefix: string): Promise<void> {
   let cursor: string | undefined;
   do {
@@ -11,9 +11,9 @@ async function deletePrefix(env: Env, prefix: string): Promise<void> {
 }
 
 /**
- * Removes an account and everything stored for it: the R2 prefix `u/{userId}/`, then in one D1 batch the sessions,
+ * Removes an account and everything stored for it: the file prefix `u/{userId}/`, then in one transaction the sessions,
  * identities, workflows, pending provider links and unused codes for its email, and the user row. Used by
- * DELETE /api/me and by the dormant-account job. If R2 fails the error propagates and D1 is left untouched,
+ * DELETE /api/me and by the dormant-account job. If the file store fails the error propagates and the database is left untouched,
  * so the call can simply be repeated. Hashed rate-limit events carry no personal data and expire on their own.
  */
 export async function deleteAccount(env: Env, userId: string): Promise<boolean> {

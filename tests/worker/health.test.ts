@@ -1,4 +1,4 @@
-import { env, SELF } from 'cloudflare:test';
+import { call, env } from './env';
 import { Hono } from 'hono';
 import { app } from '../../worker/index';
 import { jsonError } from '../../worker/lib/http';
@@ -6,19 +6,19 @@ import { describe, expect, it } from 'vitest';
 
 describe('worker foundation', () => {
   it('GET /api/health reports ok and a working D1', async () => {
-    const res = await SELF.fetch('https://datonum.com/api/health');
+    const res = await call('https://datonum.com/api/health');
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true, db: true });
   });
 
   it('GET /api/geo returns the visitor country', async () => {
-    const res = await SELF.fetch('https://datonum.com/api/geo', { cf: { country: 'GB' } });
+    const res = await call('https://datonum.com/api/geo', { cf: { country: 'GB' } });
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ country: 'GB' });
   });
 
   it('rejects a cross-origin POST with 403', async () => {
-    const res = await SELF.fetch('https://datonum.com/api/health', {
+    const res = await call('https://datonum.com/api/health', {
       method: 'POST',
       headers: { Origin: 'https://evil.example' },
     });
@@ -26,7 +26,7 @@ describe('worker foundation', () => {
   });
 
   it('answers unknown /api paths with JSON 404', async () => {
-    const res = await SELF.fetch('https://datonum.com/api/nope');
+    const res = await call('https://datonum.com/api/nope');
     expect(res.status).toBe(404);
     expect(await res.json()).toEqual({ error: 'not_found' });
   });
@@ -34,7 +34,7 @@ describe('worker foundation', () => {
 
 describe('same-origin guard', () => {
   it('lets a same-origin POST through (not 403)', async () => {
-    const res = await SELF.fetch('https://datonum.com/api/health', {
+    const res = await call('https://datonum.com/api/health', {
       method: 'POST',
       headers: { Origin: 'https://datonum.com' },
     });
@@ -42,7 +42,7 @@ describe('same-origin guard', () => {
   });
 
   it('also accepts the request own origin on another host (preview, wrangler dev)', async () => {
-    const res = await SELF.fetch('http://localhost:8787/api/health', {
+    const res = await call('http://localhost:8787/api/health', {
       method: 'POST',
       headers: { Origin: 'http://localhost:8787' },
     });
@@ -50,7 +50,7 @@ describe('same-origin guard', () => {
   });
 
   it('rejects a POST without Origin with forbidden_origin', async () => {
-    const res = await SELF.fetch('https://datonum.com/api/health', { method: 'POST' });
+    const res = await call('https://datonum.com/api/health', { method: 'POST' });
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual({ error: 'forbidden_origin' });
   });

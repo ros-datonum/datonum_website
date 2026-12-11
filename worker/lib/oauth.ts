@@ -235,7 +235,7 @@ export async function linkIdentity(env: Env, provider: Provider, subject: string
   if (owner) return owner.user_id === userId ? 'ok' : 'in_use';
   const mine = await env.DB.prepare('select 1 as x from identities where provider = ? and user_id = ?').bind(provider, userId).first();
   if (mine) return 'exists';
-  await env.DB.prepare('insert or ignore into identities (provider, subject, user_id, email) values (?, ?, ?, ?)').bind(provider, subject, userId, email).run();
+  await env.DB.prepare('insert into identities (provider, subject, user_id, email) values (?, ?, ?, ?) on conflict do nothing').bind(provider, subject, userId, email).run();
   const after = await env.DB.prepare('select user_id from identities where provider = ? and subject = ?').bind(provider, subject).first<{ user_id: string }>();
   return after?.user_id === userId ? 'ok' : 'in_use';
 }
@@ -255,7 +255,7 @@ export async function createPending(env: Env, provider: Provider, subject: strin
   const now = Date.now();
   await env.DB.batch([
     env.DB.prepare('delete from pending_identities where expires_at <= ?').bind(now),
-    env.DB.prepare('insert or replace into pending_identities (provider, subject, email, token_hash, expires_at) values (?, ?, ?, ?, ?)').bind(
+    env.DB.prepare('insert into pending_identities (provider, subject, email, token_hash, expires_at) values (?, ?, ?, ?, ?) on conflict (provider, subject, email) do update set token_hash = excluded.token_hash, expires_at = excluded.expires_at').bind(
       provider,
       subject,
       email,
