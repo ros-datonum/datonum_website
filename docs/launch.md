@@ -413,7 +413,6 @@ update users set analytics_objected = true where email = 'person@example.com';
 -- class B: remove the links and the two fingerprints; the rows stay as de-identified numbers
 update scan_facts    set user_id = null, workflow_id = null, content_hash = null, instance_hash = null where user_id = (select id from users where email = 'person@example.com');
 update funnel_events set user_id = null, workflow_id = null, order_id = null where user_id = (select id from users where email = 'person@example.com');
-update workflows set use_case = null where user_id = (select id from users where email = 'person@example.com');
 commit;
 ```
 

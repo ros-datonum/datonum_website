@@ -2,7 +2,7 @@
 // Loads GET /api/workflows/:id (the sanitized workflow and the stored scan), draws the map, the hotspot cards and the fix card, and
 // with runs per month saved it estimates dollars in the browser (estimateCosts) and shows the dollar view. Pure view logic is in
 // src/lib/portalView.ts; markup shared with the scan block is in src/lib/reportHtml.ts. Every name from the file goes through esc().
-import { ApiError, getWorkflow, requireSession, rescanWorkflow, saveEstimateInputs, saveUseCase, sendEvent, type WorkflowDetail } from '../lib/api';
+import { ApiError, getWorkflow, requireSession, rescanWorkflow, saveEstimateInputs, sendEvent, type WorkflowDetail } from '../lib/api';
 import { currentCurrency, initCurrency, onCurrencyChange } from '../lib/currencyChoice';
 import { iconSvg } from '../lib/icons';
 import { esc, hotspotCardsMarkup, mapMarkup, nodeListMarkup } from '../lib/reportHtml';
@@ -13,7 +13,6 @@ import type { N8nWorkflow, ScanResult } from '../lib/scanner/scan';
 import { DELIVERY_DAYS } from '../config/pricing';
 import { FEATURES } from '../config/features';
 import { formatPrice, guaranteeCovered, guaranteeIfLine } from '../lib/quoteView';
-import { applyUseCaseChoice, useCaseMarkup } from '../lib/useCase';
 import { ESTIMATE_CAVEAT, REPORT, dollarRows, longDate, parseRuns, paybackSentence, usd, withAgentModel } from '../lib/portalView';
 
 const LOAD_FAILED = 'We couldn’t load this report. Try again in a minute.';
@@ -35,7 +34,6 @@ class ReportView extends HTMLElement {
   private draft: Draft | null = null;
   private editing = false;
   private opened = false;
-  private ucStatus: { text: string; error: boolean } | null = null;
 
   private $<T extends HTMLElement>(sel: string): T | null {
     return document.querySelector<T>(sel);
@@ -49,10 +47,6 @@ class ReportView extends HTMLElement {
     this.addEventListener('submit', (e) => {
       e.preventDefault();
       void this.saveNumbers();
-    });
-    this.addEventListener('change', (e) => {
-      const t = e.target as HTMLSelectElement;
-      if (t.matches?.('[data-r-usecase]')) void this.saveUseCase(t);
     });
     this.addEventListener('input', (e) => {
       const t = e.target as HTMLInputElement;
@@ -73,7 +67,6 @@ class ReportView extends HTMLElement {
       this.detail = await getWorkflow(this.workflowId);
       this.state = 'ready';
       this.draft = null;
-      this.ucStatus = null;
       // One funnel event per page view, not per rescan or reload of the data.
       if (!this.opened) { this.opened = true; void sendEvent('report_opened', this.detail.id); }
     } catch (err) {
@@ -153,14 +146,8 @@ class ReportView extends HTMLElement {
     else if (dollars) main = this.inputsCard() + mapCard + dollars.main;
     else main += `<h2 class="cards-h">${esc(hotspotLabel(n))} in <span class="mono">${esc(d.fileName)}</span></h2><div class="cards">${hotspotCardsMarkup(e)}</div>`;
     const aside = n ? `${dollars ? dollars.totals : ''}${this.fixCard(n)}${dollars ? dollars.caveat : this.numbersCard()}` : '';
-    main += this.useCaseCard();
     host.innerHTML = `<div class="rpt-grid"><div class="rpt-main">${main}</div>${aside ? `<aside class="rpt-aside">${aside}</aside>` : ''}</div>`;
     this.drawMap(e, hot);
-  }
-
-  /** One optional choice, saved on change (shared markup in src/lib/useCase.ts). */
-  private useCaseCard(): string {
-    return useCaseMarkup(this.detail!.useCase, this.ucStatus);
   }
 
   private drawMap(e: Entry, hot: Set<string>): void {
@@ -280,14 +267,6 @@ class ReportView extends HTMLElement {
       this.busy = false;
       this.head();
     }
-  }
-
-  private async saveUseCase(select: HTMLSelectElement): Promise<void> {
-    const d = this.detail;
-    if (!d) return;
-    const r = await applyUseCaseChoice(select, d.useCase, (v) => saveUseCase(d.id, v));
-    d.useCase = r.useCase;
-    this.ucStatus = r.status;
   }
 
   private async saveNumbers(): Promise<void> {

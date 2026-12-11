@@ -34,7 +34,7 @@ function contrast(a: string, b: string): number {
 
 describe.each(['t-dark', 't-light'])('%s', (theme) => {
   const v = vars(theme);
-  // Error text (.f-err, .uc-status.err, .note.err) is set in --tx with a red dot; the dot is not text. Measured, not assumed.
+  // Error text (.f-err, .note.err) is set in --tx with a red dot; the dot is not text. Measured, not assumed.
   test('error messages in --tx read at AA (4.5:1) on every surface they sit on', () => {
     for (const bg of ['--bg', '--bg2', '--sf', '--sf2']) expect(contrast(v['--tx'], v[bg]), `--tx on ${bg}`).toBeGreaterThanOrEqual(4.5);
   });

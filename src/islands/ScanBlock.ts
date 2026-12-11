@@ -11,11 +11,10 @@ import { MAX_FILE_BYTES, parseWorkflowFiles, type ParsedFile } from '../lib/scan
 import { leadSummary, quote, type Currency } from '../lib/scanner/summary';
 import { submitScanLead } from '../lib/hubspot';
 import { attachFacts } from '../lib/factsClient';
-import { ApiError, type ApiErrorCode, me, requestCode, saveUseCase, saveWorkflows, sendAnonymousScan, verifyCode, type SessionUser } from '../lib/api';
+import { ApiError, type ApiErrorCode, me, requestCode, saveWorkflows, sendAnonymousScan, verifyCode, type SessionUser } from '../lib/api';
 import { clearCode, codeValue, wireCodeInput } from '../lib/codeInput';
 import { COPY as AUTH_COPY, noticeCopy, type Notice } from '../lib/authView';
 import { formatPrice } from '../lib/quoteView';
-import { applyUseCaseChoice, useCaseMarkup, type UseCaseStatus } from '../lib/useCase';
 import { currentCurrency, initCurrency, onCurrencyChange } from '../lib/currencyChoice';
 import { iconSvg } from '../lib/icons';
 import { esc, hotspotCardsMarkup, mapMarkup, nodeListMarkup } from '../lib/reportHtml';
@@ -57,8 +56,6 @@ class ScanBlock extends HTMLElement {
   private user: SessionUser | null | undefined;
   /** Keys of the rows already saved to the account. */
   private savedKeys = new Set<string>();
-  /** The use-case control of each saved row, by row key: the workflow id, the saved choice and the last status line. */
-  private saved = new Map<string, { id: string; useCase: UseCase | null; status: UseCaseStatus }>();
   private saving = false;
   private saveFailed = false;
   /** What the failed save said, for the message under the report button. */
@@ -123,10 +120,6 @@ class ScanBlock extends HTMLElement {
 
     this.addEventListener('click', (e) => this.onClick(e));
     this.addEventListener('submit', (e) => this.onSubmit(e));
-    this.addEventListener('change', (e) => {
-      const t = e.target as HTMLSelectElement;
-      if (t.matches?.('[data-r-usecase]')) void this.saveUseCaseChoice(t);
-    });
     window.addEventListener('resize', () => {
       clearTimeout(this.resizeTimer);
       this.resizeTimer = window.setTimeout(() => this.renderMap(), 150);
@@ -458,8 +451,7 @@ class ScanBlock extends HTMLElement {
         <p class="acc">${esc(ACCURACY_NOTE)}</p>
       </div>
       <div class="map-card" data-map-card></div>
-      <div class="cards" data-cards></div>
-      <div class="uc-slot" data-uc></div>`;
+      <div class="cards" data-cards></div>`;
   }
 
   /** The map card and, after the email, the hotspot cards for the selected workflow. */
@@ -483,25 +475,6 @@ class ScanBlock extends HTMLElement {
       </div>`;
     this.renderMap();
     this.renderCards();
-    this.renderUseCase();
-  }
-
-  /** "What does this workflow do?" for the selected row, once it is saved to the account (never for an unsaved result). */
-  private renderUseCase(): void {
-    const slot = this.querySelector<HTMLElement>('[data-uc]');
-    const e = this.entries[this.sel];
-    if (!slot || !e) return;
-    const s = this.saved.get(e.key);
-    slot.innerHTML = s ? useCaseMarkup(s.useCase, s.status, `uc-${this.sel}`, s.id) : '';
-  }
-
-  private async saveUseCaseChoice(select: HTMLSelectElement): Promise<void> {
-    const e = this.entries[this.sel];
-    const s = e && this.saved.get(e.key);
-    if (!s) return;
-    const r = await applyUseCaseChoice(select, s.useCase, (v) => saveUseCase(s.id, v));
-    s.useCase = r.useCase;
-    s.status = r.status;
   }
 
   private renderMap(): void {
@@ -577,7 +550,6 @@ class ScanBlock extends HTMLElement {
     this.lastFiles = [];
     this.unlockedUpTo = 0;
     this.savedKeys.clear();
-    this.saved.clear();
     this.mail = 'email';
     this.codeNotice = '';
     this.saveFailed = false;
@@ -706,8 +678,7 @@ class ScanBlock extends HTMLElement {
         }
         try {
           await this.factsReady;
-          const { saved } = await saveWorkflows(saveItems(todo), this.currency(), 'scan');
-          for (const r of saved) if (r.key && r.id) this.saved.set(r.key, { id: r.id, useCase: r.useCase ?? this.saved.get(r.key)?.useCase ?? null, status: null });
+          await saveWorkflows(saveItems(todo), this.currency(), 'scan');
         } catch (err) {
           this.saveFailed = true;
           this.saveError = err instanceof ApiError ? err.code : '';
@@ -722,7 +693,6 @@ class ScanBlock extends HTMLElement {
       this.saving = false;
     }
     if (this.state.phase !== 'result') return;
-    this.renderUseCase();
     const hasMail = this.entries.some((e) => e.result.hotspots.length > 0);
     if (!hasMail) return;
     this.renderResult();

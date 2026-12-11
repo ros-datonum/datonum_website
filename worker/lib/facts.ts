@@ -1,16 +1,10 @@
-// Data capture (docs/data-catalogue.md): class-A scan facts, funnel events and the use-case list. Nothing is stored that
+// Data capture (docs/data-catalogue.md): class-A scan facts and funnel events. Nothing is stored that
 // the catalogue does not list. A person who objected (`users.analytics_objected`, V9) gets no new facts or events.
 import type { Env } from '../env';
 import { classAFactsSchema, extractFeatures, type ClassAFacts } from '../../src/lib/scanner/features';
 import { PRICES_V } from '../../src/lib/scanner/prices';
 import { SCANNER_V, scanWorkflow, type N8nWorkflow, type ScanResult } from '../../src/lib/scanner/scan';
 import { pepperHash } from './pepper';
-
-export const USE_CASES = [
-  'support_inbox', 'lead_qualification', 'sales_outreach', 'content_generation', 'research_summaries',
-  'data_enrichment', 'internal_assistant', 'document_processing', 'monitoring_alerts', 'other',
-] as const;
-export type UseCase = (typeof USE_CASES)[number];
 
 /** Kinds the browser may report through POST /api/events. Every other kind is written by a server route. */
 export const CLIENT_EVENT_KINDS = ['report_opened', 'dollars_used'] as const;

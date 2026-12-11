@@ -106,8 +106,6 @@ create table workflows (
   scanned_at bigint,
   -- When the full report email for this row went out (once per row).
   report_emailed_at bigint,
-  -- "What does this workflow do?" (data catalogue D, class B): one optional choice from a closed list, set on the report page.
-  use_case text check (use_case in ('support_inbox', 'lead_qualification', 'sales_outreach', 'content_generation', 'research_summaries', 'data_enrichment', 'internal_assistant', 'document_processing', 'monitoring_alerts', 'other')),
   created_at bigint not null,
   unique (user_id, key)
 );

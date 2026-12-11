@@ -1,4 +1,4 @@
-// Task 4 (data capture): class-A facts from anonymous scans and saved workflows, funnel events, the use-case choice,
+// Task 4 (data capture): class-A facts from anonymous scans and saved workflows, and funnel events,
 // deletion and objection. docs/data-catalogue.md is the binding list of what may be stored.
 import { env, call as fetchApi } from './env';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -340,7 +340,7 @@ describe('funnel events', () => {
     const id = await saveOne(cookie);
     const before = await n('funnel_events');
     for (const body of [
-      { kind: 'scan_done' }, { kind: 'code_confirmed' }, { kind: 'paid' }, { kind: 'use_case_set' }, { kind: 'order_opened' },
+      { kind: 'scan_done' }, { kind: 'code_confirmed' }, { kind: 'paid' }, { kind: 'order_opened' },
       { kind: 'report_opened', props: { a: 1 } }, { kind: 'report_opened', workflowId: id, note: 'hi' }, { kind: 5 }, {}, [], 'x',
       { kind: 'report_opened', workflowId: 5 }, { kind: 'report_opened', workflowId: 'a'.repeat(100) },
     ]) expect((await call('POST', '/api/events', body, cookie)).status, JSON.stringify(body)).toBe(400);
@@ -364,72 +364,6 @@ describe('funnel events', () => {
   });
 });
 
-describe('use case: "What does this workflow do?"', () => {
-  it('the save response carries the use case already chosen (a re-upload keeps it), for the owner only', async () => {
-    const { cookie } = await signIn();
-    const first = await save(cookie, { fileName: 'a.json', workflow: sanitizeWorkflow(clone(demo1) as never) });
-    const one = ((await first.json()) as { saved: { id: string; useCase: string | null }[] }).saved[0]!;
-    expect(one.useCase).toBeNull();
-    expect((await call('PATCH', `/api/workflows/${one.id}`, { useCase: 'sales_outreach' }, cookie)).status).toBe(200);
-    const again = await save(cookie, { fileName: 'a.json', workflow: sanitizeWorkflow(clone(demo1) as never) });
-    const body = (await again.json()) as { saved: { id: string; useCase: string | null }[]; replaced: string[] };
-    expect(body.replaced).toEqual([one.id]);
-    expect(body.saved[0]).toMatchObject({ id: one.id, useCase: 'sales_outreach' });
-    // Another account's save never sees it.
-    const other = await signIn();
-    const theirs = (await (await save(other.cookie, { fileName: 'a.json', workflow: sanitizeWorkflow(clone(demo1) as never) })).json()) as { saved: { id: string; useCase: string | null }[] };
-    expect(theirs.saved[0]!.useCase).toBeNull();
-  });
-
-  const KEYS = ['support_inbox', 'lead_qualification', 'sales_outreach', 'content_generation', 'research_summaries', 'data_enrichment', 'internal_assistant', 'document_processing', 'monitoring_alerts', 'other'];
-
-  it('saves each key of the enum, writes a use_case_set event, returns it on GET, and null clears it', async () => {
-    const { email, cookie } = await signIn();
-    const id = await saveOne(cookie);
-    expect(((await (await call('GET', `/api/workflows/${id}`, undefined, cookie)).json()) as { useCase: string | null }).useCase).toBeNull();
-    for (const k of KEYS) {
-      const res = await call('PATCH', `/api/workflows/${id}`, { useCase: k }, cookie);
-      expect(res.status, k).toBe(200);
-      expect(await res.json()).toMatchObject({ id, useCase: k });
-    }
-    expect((await env.DB.prepare('select use_case as u from workflows where id = ?').bind(id).first<{ u: string }>())!.u).toBe('other');
-    const ev = await events("kind = 'use_case_set'");
-    expect(ev).toHaveLength(KEYS.length);
-    expect(ev[0]).toMatchObject({ user_id: await uid(email), workflow_id: id, props: { useCase: 'support_inbox' } });
-    const cleared = await call('PATCH', `/api/workflows/${id}`, { useCase: null }, cookie);
-    expect(await cleared.json()).toMatchObject({ useCase: null });
-    expect((await env.DB.prepare('select use_case as u from workflows where id = ?').bind(id).first<{ u: string | null }>())!.u).toBeNull();
-    expect(((await (await call('GET', `/api/workflows/${id}`, undefined, cookie)).json()) as { useCase: string | null }).useCase).toBeNull();
-  });
-
-  it('anything else is 400 and changes nothing; only the owner may set it', async () => {
-    const a = await signIn();
-    const b = await signIn();
-    const id = await saveOne(a.cookie);
-    await call('PATCH', `/api/workflows/${id}`, { useCase: 'support_inbox' }, a.cookie);
-    for (const bad of ['Support inbox', 'billing', '', ' support_inbox', 5, true, ['other'], {}, 'x'.repeat(5000)]) {
-      expect((await call('PATCH', `/api/workflows/${id}`, { useCase: bad }, a.cookie)).status, JSON.stringify(bad)?.slice(0, 30)).toBe(400);
-    }
-    expect((await env.DB.prepare('select use_case as u from workflows where id = ?').bind(id).first<{ u: string }>())!.u).toBe('support_inbox');
-    expect(await n("funnel_events where kind = 'use_case_set'")).toBe(1);
-    expect((await call('PATCH', `/api/workflows/${id}`, { useCase: 'other' }, b.cookie)).status).toBe(404);
-    expect((await call('PATCH', `/api/workflows/${id}`, { useCase: 'other' })).status).toBe(401);
-  });
-
-  it('combines with the dollar inputs in one PATCH', async () => {
-    const { cookie } = await signIn();
-    const id = await saveOne(cookie);
-    const res = await call('PATCH', `/api/workflows/${id}`, { runsPerMonth: 1000, useCase: 'lead_qualification' }, cookie);
-    expect(await res.json()).toMatchObject({ runsPerMonth: 1000, useCase: 'lead_qualification' });
-  });
-
-  it('the database refuses a value outside the list', async () => {
-    const { cookie } = await signIn();
-    const id = await saveOne(cookie);
-    await expect(env.DB.prepare("update workflows set use_case = 'something' where id = ?").bind(id).run()).rejects.toThrow();
-  });
-});
-
 describe('deleting the account unlinks the facts and events', () => {
   it('sets user_id and workflow_id to null on both tables, keeps the class-A rows, and the user goes', async () => {
     const a = await signIn();
@@ -437,7 +371,6 @@ describe('deleting the account unlinks the facts and events', () => {
     const idA = await saveOne(a.cookie, demo1);
     const idB = await saveOne(b.cookie, demo1After, 'b.json');
     await call('POST', '/api/events', { kind: 'report_opened', workflowId: idA }, a.cookie);
-    await call('PATCH', `/api/workflows/${idA}`, { useCase: 'other' }, a.cookie);
     const userA = await uid(a.email);
     const factsBefore = await n('scan_facts');
     const eventsBefore = await n('funnel_events');
@@ -496,7 +429,6 @@ describe('analytics_objected (V9)', () => {
     expect(((await detail.json()) as { result: { hotspots: unknown[] } }).result.hotspots).toHaveLength(3);
     expect((await call('POST', `/api/workflows/${id}/rescan`, undefined, a.cookie)).status).toBe(200);
     expect((await call('PATCH', `/api/workflows/${id}`, { runsPerMonth: 100 }, a.cookie)).status).toBe(200);
-    expect((await call('PATCH', `/api/workflows/${id}`, { useCase: 'other' }, a.cookie)).status).toBe(200);
     expect((await call('POST', '/api/events', { kind: 'report_opened', workflowId: id }, a.cookie)).status).toBe(204);
     expect((await anon({ facts: [anonFacts(demo1)] }, { cookie: a.cookie })).status).toBe(204);
     expect(await n('scan_facts')).toBe(before.f);

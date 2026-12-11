@@ -7,7 +7,7 @@ import type { ClassAFacts } from '../../src/lib/scanner/features';
 import { scanWorkflow, type ScanResult } from '../../src/lib/scanner/scan';
 import { formatPrice } from '../../src/lib/quoteView';
 import { fullReportEmail, fullReportsEmail } from '../lib/emails';
-import { USE_CASES, factStatement, isObjected, readBrowserFacts, recordEvent, savedFacts, type UseCase } from '../lib/facts';
+import { factStatement, isObjected, readBrowserFacts, recordEvent, savedFacts } from '../lib/facts';
 import { fail, json } from '../lib/http';
 import { pepperHash } from '../lib/pepper';
 import { clientHints } from '../platform/request';
@@ -227,10 +227,7 @@ workflows.post('/', requireUser(), async (c) => {
     }
   }
   const dup = duplicates(await accountRows(c.env.DB, user.id));
-  // Owner-scoped like `key`: the use case already chosen for a row (a re-upload replaces the row and keeps it).
-  const { results: ucs } = await c.env.DB.prepare('select id, use_case as "useCase" from workflows where user_id = ?').bind(user.id).all<{ id: string; useCase: UseCase | null }>();
-  const useCaseOf = new Map(ucs.map((u) => [u.id, u.useCase]));
-  return json(c, { saved: saved.map((r) => ({ ...toRow(r, dup), key: r.key, useCase: useCaseOf.get(r.id) ?? null })), replaced });
+  return json(c, { saved: saved.map((r) => ({ ...toRow(r, dup), key: r.key })), replaced });
 });
 
 /** GET /api/workflows: every workflow of the account, oldest first. */
@@ -243,8 +240,8 @@ workflows.get('/', requireUser(), async (c) => {
 
 export const MAX_RUNS_PER_MONTH = 10_000_000;
 
-type Detail = { runsPerMonth: number | null; agentModel: string | null; useCase: UseCase | null; resultJson: string | null; r2Key: string | null };
-const DETAIL = 'runs_per_month as "runsPerMonth", agent_model as "agentModel", use_case as "useCase", result_json as "resultJson", r2_key as "r2Key"';
+type Detail = { runsPerMonth: number | null; agentModel: string | null; resultJson: string | null; r2Key: string | null };
+const DETAIL = 'runs_per_month as "runsPerMonth", agent_model as "agentModel", result_json as "resultJson", r2_key as "r2Key"';
 
 /** GET /api/workflows/:id: the row, its sanitized workflow, the stored scan and the saved dollar inputs. Owner only. */
 workflows.get('/:id', requireUser(), async (c) => {
@@ -263,10 +260,10 @@ workflows.get('/:id', requireUser(), async (c) => {
   } catch {
     return fail(c, 404, 'not_found');
   }
-  return json(c, { ...toRow(mine, duplicates(rows)), runsPerMonth: d.runsPerMonth, agentModel: d.agentModel, useCase: d.useCase, workflow, result });
+  return json(c, { ...toRow(mine, duplicates(rows)), runsPerMonth: d.runsPerMonth, agentModel: d.agentModel, workflow, result });
 });
 
-/** PATCH /api/workflows/:id { runsPerMonth?: 1..10,000,000 | null, agentModel?: a model with a list price | null, useCase?: one of USE_CASES | null }. */
+/** PATCH /api/workflows/:id { runsPerMonth?: 1..10,000,000 | null, agentModel?: a model with a list price | null }. */
 workflows.patch('/:id', requireUser(), async (c) => {
   const user = c.get('user')!;
   const b = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
@@ -285,19 +282,12 @@ workflows.patch('/:id', requireUser(), async (c) => {
     sets.push('agent_model = ?');
     vals.push(v === null ? null : priceOf(v)!.key);
   }
-  if ('useCase' in b) {
-    const v = b.useCase;
-    if (v !== null && (typeof v !== 'string' || !(USE_CASES as readonly string[]).includes(v))) return fail(c, 400, 'bad_request');
-    sets.push('use_case = ?');
-    vals.push(v);
-  }
   if (!sets.length) return fail(c, 400, 'bad_request');
   const row = await owned(c, user.id, c.req.param('id'));
   if (!row) return fail(c, 404, 'not_found');
   await c.env.DB.prepare(`update workflows set ${sets.join(', ')} where id = ? and user_id = ?`).bind(...vals, row.id, user.id).run();
   const d = await c.env.DB.prepare(`select ${DETAIL} from workflows where id = ? and user_id = ?`).bind(row.id, user.id).first<Detail>();
-  if ('useCase' in b) await recordEvent(c.env, { kind: 'use_case_set', userId: user.id, workflowId: row.id, props: { useCase: d!.useCase } });
-  return json(c, { id: row.id, runsPerMonth: d!.runsPerMonth, agentModel: d!.agentModel, useCase: d!.useCase });
+  return json(c, { id: row.id, runsPerMonth: d!.runsPerMonth, agentModel: d!.agentModel });
 });
 
 type Owned = { id: string; r2Key: string | null };

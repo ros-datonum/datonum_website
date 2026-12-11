@@ -139,12 +139,3 @@
   .rpt .inputs .est-form .btn{width:100%}
   .rpt .head-acts .btn{flex:1}
 }
-
-/* use case: "What does this workflow do?" (a native select, no button; the change saves) */
-.rpt .usecase{padding:18px 22px}
-.rpt .usecase .field{max-width:360px}
-.rpt .usecase .uc-hint{font-size:13px;font-weight:400;color:var(--tx2);line-height:1.45;margin:0}
-.rpt .usecase select.inp{cursor:pointer}
-.rpt .usecase .uc-status{font-size:13px;font-weight:500;color:var(--tx2);margin:8px 0 0;min-height:1.45em}
-.rpt .usecase .uc-status.err{color:var(--tx)}
-.rpt .usecase .uc-status.err::before{content:'';display:inline-block;width:8px;height:8px;margin-right:8px;border-radius:50%;background:var(--err)}

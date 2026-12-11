@@ -58,12 +58,12 @@ Per AI node with a prompt or system message:
 ## D. Context the client tells us (class B)
 
 - Runs per month and agent model entered in the dollar view (already stored per workflow).
-- **"What does this workflow do?"** — one optional choice on the report page (support inbox, lead qualification, sales outreach, content generation, research/summarisation, data extraction/enrichment, internal assistant/chat, document processing, monitoring/alerts, other). This is the label that later trains the business-process classifier.
+- **What the workflow does** — classified by us from the workflow structure (node types, trigger, tools, prompt structure), never asked of the client; stored as a derived class-A enum once the classifier exists (plan 5). For signed-in scans the classifier may also use redacted prompt text (class C rules apply). Target labels: support inbox, lead qualification, sales outreach, content generation, research/summarisation, data extraction/enrichment, internal assistant/chat, document processing, monitoring/alerts, other.
 - Monthly model spend and provider from the guarantee proof (plan 3), company name and country from billing (plan 3) — kept in their own tables; class-A facts get only the spend band and the country.
 
 ## E. Funnel and commercial (class B; plan 2 records the first steps, plan 3 the rest)
 
-Event rows with time: scan done, code requested, code confirmed / provider sign-in, report opened, dollar view used, order dialog opened, checkout started, paid, inputs sent, delivered, live, done, refunded, claim filed, custom quote requested/accepted. Each event carries only ids, size, price, currency, discount and counts, and may also carry these enum or boolean props: sign-in `provider`, `created` (new account), code `purpose`, workflow `origin`, `replaced`, `useCase`. Marketing source (UTM) stays in HubSpot and is joined there.
+Event rows with time: scan done, code requested, code confirmed / provider sign-in, report opened, dollar view used, order dialog opened, checkout started, paid, inputs sent, delivered, live, done, refunded, claim filed, custom quote requested/accepted. Each event carries only ids, size, price, currency, discount and counts, and may also carry these enum or boolean props: sign-in `provider`, `created` (new account), code `purpose`, workflow `origin`, `replaced`. Marketing source (UTM) stays in HubSpot and is joined there.
 
 Note: an anonymous scan and a later signed-in save of the same workflow share `content_hash`, so analysis deduplicates by it.
 
