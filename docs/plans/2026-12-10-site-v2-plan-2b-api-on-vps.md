@@ -122,6 +122,8 @@ tests/worker/env.ts             PGlite + temp files + call() helper
 - Saved workflows (`POST /api/workflows`, rescan) write `scan_facts` with `source` `upload`/`n8n`, `user_id`, `workflow_id`, recomputed in the API from the stored sanitized workflow.
 - `funnel_events` kinds in plan 2: `scan_done`, `code_requested`, `code_confirmed`, `provider_signed_in`, `report_opened`, `dollars_used`, `use_case_set` — written by the existing routes or a small `POST /api/events { kind, workflowId? }` allowlisted to client-side kinds (`report_opened`, `dollars_used`).
 - `PATCH /api/workflows/:id { useCase }` with the catalogue's enum ("What does this workflow do?" on the report page).
+> **Superseded 11 Dec 2026:** the use-case question (`PATCH /api/workflows/:id { useCase }`, `use_case_set`, the report-page control) was removed in `edd61ac`; Datonum classifies workflows itself (data catalogue D, plan 5).
+
 - Deletion and objection: `deleteAccount` sets `user_id`/`workflow_id` to null on `scan_facts` and `funnel_events` before deleting the user; `users.analytics_objected` stops new class-B/C writes for that account (set by hand, see launch doc).
 
 - [ ] **Step 1:** Tests: **`class A rejects text`** (string in a numeric field, unknown model, node name, URL, extra key, oversize → 400, nothing stored); anonymous facts stored with country and without user; saved workflow facts match `extractFeatures` of the stored copy; the scan block sends facts once per result and no request body contains prompt text or node names (e2e captures bodies); use-case choice saved and appears as an event; deletion unlinks facts and events; objected account writes no new facts but the scan still works.
