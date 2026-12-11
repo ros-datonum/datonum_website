@@ -1,5 +1,7 @@
 import { serve, type ServerType } from '@hono/node-server';
 import { Cron } from 'croner';
+import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Env } from './env';
@@ -74,6 +76,14 @@ function buildEnv(source: Source, db: Db, dataDir: string): Env {
   };
 }
 
+/** Matches nginx `client_max_body_size 9m`; a chunked body without Content-Length is counted as it streams. */
+export const MAX_API_BODY = 9 * 1024 * 1024;
+
+/** The app behind a body-size guard (defence in depth if the proxy is bypassed): JSON 413 on overflow. */
+const guarded = new Hono<{ Bindings: Env }>();
+guarded.use('/api/*', bodyLimit({ maxSize: MAX_API_BODY, onError: (c) => c.json({ error: 'too_large' }, 413, { 'Cache-Control': 'no-store' }) }));
+guarded.all('*', (c) => app.fetch(c.req.raw, c.env));
+
 const errName = (e: unknown) => (e instanceof Error ? e.name : 'error');
 
 export async function startServer(opts: ServerOptions): Promise<ServerHandle> {
@@ -91,7 +101,7 @@ export async function startServer(opts: ServerOptions): Promise<ServerHandle> {
     const fetch = (req: Request) => {
       const request = publicRequest(req);
       const path = new URL(request.url).pathname;
-      return files && path !== '/api' && !path.startsWith('/api/') ? files(request) : app.fetch(request, env);
+      return files && path !== '/api' && !path.startsWith('/api/') ? files(request) : guarded.fetch(request, env);
     };
     server = await new Promise<ServerType>((resolve, reject) => {
       const s = serve({ fetch, port: opts.port, hostname: opts.port === 0 ? '127.0.0.1' : '0.0.0.0' }, () => resolve(s));

@@ -233,13 +233,14 @@ const matches = (re: RegExp, s: string) => (s.match(re) ?? []).length;
 export function promptFeatures(text: string): PromptFeatures {
   const t = text.startsWith('=') ? text.slice(1) : text; // n8n marks an expression field with a leading =
   const chars = Math.min(t.length, CAPS.promptChars);
-  const exprChars = (t.match(EXPR) ?? []).reduce((a, m) => a + m.length, 0);
+  // `chars` is capped, the expression text is not: clamp so a long prompt cannot give a negative share (the validator would reject it).
+  const exprChars = Math.max(0, Math.min(chars, (t.match(EXPR) ?? []).reduce((a, m) => a + m.length, 0)));
   const tags = new Set<string>();
   for (const m of t.matchAll(XML_OPEN)) if (new RegExp(`</${m[1]}>`, 'i').test(t)) tags.add(m[1].toLowerCase());
   return {
     chars,
     estTokens: Math.min(tok(t.length), CAPS.promptChars),
-    staticShare: chars === 0 ? 0 : round((chars - exprChars) / chars, 3),
+    staticShare: chars === 0 ? 0 : Math.max(0, round((chars - exprChars) / chars, 3)),
     variables: matches(EXPR, t),
     wholeItem: WHOLE_ITEM.test(t),
     sections: matches(HEADING, t) + matches(CAPS_LABEL, t) + tags.size,

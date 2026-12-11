@@ -53,7 +53,11 @@ export function nextState(s: BlockState, e: BlockEvent): BlockState {
 
 export interface Entry {
   file: string; name: string; key: string; wf: N8nWorkflow; result: ScanResult;
-  /** The export as read, kept only until its class-A facts are computed (src/lib/factsClient.ts); never saved or sent. */
+  /**
+   * The export as read (it may hold secrets), kept only until its class-A facts are computed or that fails
+   * (src/lib/factsClient.ts `attachFacts` always lets go of it); never saved or sent. Not set when `collect` is
+   * called with `keepRaw: false`, as on /custom, which never computes facts.
+   */
   raw?: N8nWorkflow;
   /** Class-A facts of this workflow (numbers and enums, no text). */
   facts?: ClassAFacts;
@@ -77,6 +81,7 @@ export function collect(
   parsed: ParsedFile[],
   seen: Set<string>,
   prior: readonly Entry[] = [],
+  opts: { keepRaw?: boolean } = {},
 ): { entries: Entry[]; replaced: Replacement[]; files: FileStatus[] } {
   const entries: Entry[] = [];
   const replaced: Replacement[] = [];
@@ -94,7 +99,7 @@ export function collect(
         if (seen.has(key) || entries.some((e) => e.key === key) || mine.some((e) => e.key === key)) return;
         const wf = sanitizeWorkflow(raw);
         const name = p.workflows.length === 1 ? p.name : (typeof wf.name === 'string' && wf.name.trim()) || `${p.name} · ${i + 1}`;
-        mine.push({ file: p.name, name, key, wf, result: scanWorkflow(wf), raw });
+        mine.push({ file: p.name, name, key, wf, result: scanWorkflow(wf), ...(opts.keepRaw === false ? {} : { raw }) });
       });
     } catch {
       files.push(failed(p.name, 'not-workflow'));

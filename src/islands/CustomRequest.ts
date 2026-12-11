@@ -73,7 +73,7 @@ class CustomRequest extends HTMLElement {
         const text = f.size > MAX_FILE_BYTES ? '' : await f.text().catch(() => '');
         parsed.push(parseWorkflowFiles([{ name: f.name, text, bytes: f.size }])[0]);
       }
-      const out = collect(parsed, this.seen, this.entries);
+      const out = collect(parsed, this.seen, this.entries, { keepRaw: false });
       // An edited re-export (same n8n id) replaces the earlier workflow: its earlier file line goes
       // when the new batch lists that file again or no workflow of it is left.
       const oldFiles = new Set(out.replaced.map((r) => this.entries[r.index].file));

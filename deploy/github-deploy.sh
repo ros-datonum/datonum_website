@@ -158,6 +158,11 @@ compose_config_help=$(docker compose config --help 2>&1 || true)
   echo 'This Docker Compose has no "config --no-env-resolution"; upgrade Docker Compose. Refusing to write a rollback snapshot that would contain secrets.' >&2
   exit 1
 }
+# A snapshot that Compose cannot read back is no rollback: stop before any container or the checkout changes. (The API snapshot
+# needs the target's compose file, so it is checked right after it is written, still before the database or any image is touched.)
+validate_snapshot() {
+  docker compose --project-name "$project" -f "$1" config -q || { rm -f "$1"; echo "The rollback snapshot $1 is not a valid Compose file; nothing was changed." >&2; exit 1; }
+}
 git fetch origin main
 if [[ $(git rev-parse origin/main) != "$target" ]]; then
   echo 'DEPLOY_RESULT=superseded'
@@ -190,10 +195,12 @@ if [[ -s "$state/previous-image" ]]; then
   fi
   previous=$(cat "$state/previous-image")
 else
+# The snapshot goes first and is checked before the baseline files exist: a failed check leaves nothing a retry would trust.
+docker compose --project-name "$project" config --no-env-resolution > "$state/compose.yaml"
+validate_snapshot "$state/compose.yaml"
 printf '%s\n' "$previous" > "$state/previous-image"
 printf '%s\n' "$project" > "$state/project"
 git rev-parse HEAD > "$state/previous-source-commit"
-docker compose --project-name "$project" config --no-env-resolution > "$state/compose.yaml"
 fi
 docker tag "$previous" "datonum-website:rollback-$target"
 # The API baseline is recorded the same way: the image that runs now, or a marker when there is none yet.
@@ -264,6 +271,7 @@ api_rollout_failed() {
 }
 
 docker compose --project-name "$project" config --no-env-resolution > "$state/compose.api.yaml"
+validate_snapshot "$state/compose.api.yaml"
 printf 'database\n' > "$state/status"
 # Never down, never -v, never recreate: this is the only way the database is started here.
 docker compose --project-name "$project" up -d --no-recreate "$db_service"

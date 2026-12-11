@@ -17,7 +17,7 @@ We ask you not to send personal data at all (see the Data terms). This agreement
 
 We process the data only to do the ordered work and as you instruct in writing, unless the law requires otherwise. If we think an instruction breaks data protection law, we tell you.
 
-We may create and use de-identified and aggregated data from the service. It is not linked to your account and does not name you or your company, and we make it only from data with names, emails, phone numbers, URLs and number strings that look like ids removed. We use it as set out in the Privacy Policy, for our own purposes, not on your behalf.
+We may create and use de-identified and aggregated data from the service. That data is numbers computed from your workflow and its prompts, with no text kept, and it does not name you or your company. Before we analyze stored prompt text in any other way, we remove names, emails, phone numbers, URLs and number strings that look like ids. Facts linked to your account are covered by the Privacy Policy and lose that link when you delete the account. We use it as set out in the Privacy Policy, for our own purposes, not on your behalf.
 
 ## 3. Confidentiality
 

@@ -8,6 +8,8 @@ async function deletePrefix(env: Env, prefix: string): Promise<void> {
     if (page.objects.length) await env.FILES.delete(page.objects.map((o) => o.key));
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor);
+  // Then the directory itself: a temp file left by a crashed save (`.tmp-*`, not listed) goes too.
+  await env.FILES.removePrefix(prefix);
 }
 
 /**

@@ -125,24 +125,46 @@ The API (`datonum-api`, Node 22) and the database (`datonum-db`, Postgres 17) ru
 Hetzner VPS, behind the shared Caddy and Cloudflare. nginx serves the static site and proxies `/api/*` to the API
 over `datonum_internal`; `/api/geo` stays in nginx. Files (sanitized workflows) are on the `datonum-api-data` volume.
 Retention (03:17 UTC, in the API): accounts unused for 12 months are deleted with their workflows and files; expired
-codes, sessions and rate events are pruned. A daily `pg_dump` goes to `/data/backups` (7 kept).
+codes, sessions and rate events are pruned. A daily `pg_dump` goes to `/data/backups` (the newest 7, none older than 7 days).
 No secret goes into Git.
 
 ### Launch blockers
 
-Tick every line before merging `site-v2` into `main`:
+Some of these can only be checked after the first deploy: until the merge, `main`'s compose file has no `datonum-api`,
+and step 2 says not to start the API by hand. Do the first list before merging and the second after the first deploy.
+
+**Before merge** (tick every line before merging `site-v2` into `main`):
 
 - [ ] Caddy accepts only Cloudflare's IP ranges for datonum.com (`ai_stack_infra` project, step 3).
 - [ ] The dumps leave the box: the server backup to Cloudflare R2 includes `datonum-api-data`
   (the `/data/backups` dumps and the files), and `datonum-db-data` only with `datonum-db` stopped (step 4).
-- [ ] The `datonum-api-data` volume is owned by the `node` user, uid 1000 (step 2).
+- [ ] The pre-deploy dump clean-up is installed for the deploy user: the daily cron line in step 4 (the privacy page
+  promises pre-deploy dumps are gone after 30 days, and the deploy script only prunes while a deploy runs).
 - [ ] Cloudflare "Add visitor location headers" is on (step 3).
-- [ ] `docker compose config --no-env-resolution` on the VPS shows absolute `env_file` paths; the rollback depends on it (step 5).
-- [ ] The first API image build fits the 20-minute job timeout in `.github/workflows/website.yml` (a cold cache is the slow case; it has not run here). If it does not fit, build once by hand
-  on the VPS (`docker compose build datonum-api`) before merging.
-- [ ] `.env.api` and `.env.db` exist on the VPS (step 1) and `curl https://datonum.com/api/health` returns
-  `{"ok":true,"db":true}` after the first deploy. Merge only when it does; nginx has no `/api/auth` without the API.
+- [ ] `.env.api` and `.env.db` exist on the VPS (step 1), and `.git/info/exclude` lists them (step 0).
+- [ ] The API image builds in time. Warm the build cache from a temporary clone of this branch, so the first deploy does not
+  hit the 20-minute job timeout in `.github/workflows/website.yml` on a cold cache (`docker build` does not touch the running site):
+
+  ```sh
+  git clone --branch site-v2-accounts --depth 1 "$(git -C /path/to/datonum-website remote get-url origin)" /tmp/datonum-api-warm
+  cd /tmp/datonum-api-warm && docker build -f Dockerfile.api -t datonum-api:warm . && cd / && rm -rf /tmp/datonum-api-warm
+  ```
+
+  BuildKit reuses the `npm ci` layer when the deploy builds the same lockfile. Remove the image afterwards if you
+  like (`docker image rm datonum-api:warm`).
 - [ ] `LEGAL_PUBLISHED` is set to the launch date (section 1) and `npm run prelaunch` passes.
+
+**After the first deploy** (the deploy itself is the safety net: if the API is not healthy, the deploy fails and the
+old site keeps serving; with no previous API image the API is stopped and `/api/*` answers a JSON 503):
+
+- [ ] `curl https://datonum.com/api/health` returns `{"ok":true,"db":true}`, and `docker compose ps` shows
+  `datonum-db` and `datonum-api` `healthy`.
+- [ ] `docker compose config --no-env-resolution` on the VPS shows absolute `env_file` paths; the rollback depends on it.
+  (The deploy script already refuses a Compose without that flag, and each snapshot is validated with `config -q` before
+  anything changes.)
+- [ ] The `datonum-api-data` volume is owned by the `node` user, uid 1000:
+  `docker run --rm -v datonum-api-data:/data alpine stat -c '%u' /data` prints `1000`.
+- [ ] After the first 03:47 UTC run, `/data/backups/last-success` holds that day's time (see "Checking the backups" below).
 
 ### One-time setup
 
@@ -216,6 +238,29 @@ Tick every line before merging `site-v2` into `main`:
    ```
 
    The dumps and files hold user data: keep the R2 bucket private and encrypted.
+
+   Pre-deploy dumps (`~/.local/state/datonum-website-deploy/<commit>/pre-deploy*.dump`) are only pruned while a deploy
+   runs, but the privacy page promises they are gone after 30 days. Install this daily clean-up in the deploy user's
+   crontab (`crontab -e` as that user); it is a launch blocker:
+
+   ```cron
+   23 4 * * * find "$HOME/.local/state/datonum-website-deploy" -mindepth 2 -maxdepth 2 -type f -name 'pre-deploy*.dump' -mtime +30 -delete
+   ```
+
+   Check it with `crontab -l | grep pre-deploy`. The server's off-box copy of the nightly dumps must also expire
+   within 7 days.
+
+   **Checking the backups.** The API keeps the newest 7 nightly dumps, none older than 7 days. After each good run it
+   writes an ISO timestamp to `/data/backups/last-success`:
+
+   ```sh
+   docker exec datonum-api cat /data/backups/last-success   # should be less than 26 hours old
+   docker exec datonum-api ls -l /data/backups
+   docker logs datonum-api 2>&1 | grep 'backup failed'      # exit code, signal and the first pg_dump error line
+   ```
+
+   A failed run keeps the earlier dumps and leaves `last-success` as it was, so a stale time means backups are failing.
+   Stale `*.partial` files from a crashed run are removed at the start of the next run.
 5. Deploy script. A push to `main` runs `deploy/github-deploy.sh`, which, in order: checks that `.env.api`
    and `.env.db` exist and are non-empty (create them in step 1 before merging); starts `datonum-db`
    with `up -d --no-recreate` and waits for it; takes a `pg_dump` into
@@ -280,9 +325,11 @@ request fails.
 3. Keep (or set) the consent-gated trackers: `PUBLIC_UMAMI_RECORDER_SRC`,
    `PUBLIC_LINKEDIN_PARTNER_ID`. Remove the v1 `PUBLIC_HUBSPOT_FORM_GUID`.
 
-Merge only when the launch guard passes, the VPS `.env` is updated, the launch blockers above are ticked, **and
-`/api/health` returns `{"ok":true,"db":true}`**. nginx has no `/api/auth`, so without the API the live scan's code
-step breaks. Until then keep `site-v2` unmerged.
+Merge only when the launch guard passes, the VPS `.env` is updated and the "Before merge" blockers above are ticked.
+Then watch the first deploy and tick the "After the first deploy" list. If the API does not become healthy the
+deploy fails and the old site keeps serving (nginx has no `/api/auth` without the API, so the live scan's code step
+fails until the API is fixed); fix the cause and re-run the workflow for the same commit. Until you merge, keep
+`site-v2` unmerged.
 
 ## Changes from the boards
 
@@ -343,7 +390,9 @@ drop their own databases there.
 ```
 
 `npm run test:e2e:portal` builds the site and the API bundle itself, so `npm run build:api` before it is a
-separate check that the bundle builds (drop it if you prefer). The portal specs use `channel: 'chrome'`, which
+separate check that the bundle builds (drop it if you prefer). The `check` job's 15-minute timeout may be tight once
+Postgres, `npm run test:pg`, `npm run test:e2e:portal` and the API image build are added; raise `timeout-minutes` on that job
+(for example to 25) if a run is cancelled. The portal specs use `channel: 'chrome'`, which
 the `ubuntu-latest` runner already has. The site e2e (`npm run test:e2e`) is not in the workflow today; add
 `- run: npm run test:e2e` if you want it there.
 

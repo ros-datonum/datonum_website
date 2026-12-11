@@ -43,7 +43,7 @@ Besides running your account, we use the numbers from scans, the facts linked to
 We never quote a client's prompt or describe a workflow so that it can be recognized without your written permission. A published figure rests on at least 30 workflows from at least 5 accounts, or on an example we rewrote and label "Example".
 
 By kind of data:
-- Numbers only, not linked to anyone (every scan, including anonymous ones): kept without limit. They are de-identified: not linked to your account, and they do not name you or your company.
+- Numbers only, not linked to anyone (anonymous scans, and facts after their link to an account is removed): kept without limit. They are de-identified: not linked to your account, and they do not name you or your company.
 - Facts linked to your account or order: kept while your account exists. When you delete it, the link is removed and what is left is numbers only.
 - Prompt text from signed-in scans: kept while your account exists, used only after redaction, and deleted with your account. Numbers derived from it stay.
 

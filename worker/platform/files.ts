@@ -16,6 +16,8 @@ export interface Files {
   get(key: string): Promise<FileBody | null>;
   delete(keys: string | string[]): Promise<void>;
   list(opts?: ListOptions): Promise<ListResult>;
+  /** Removes a whole directory prefix ("u/<id>/"), including leftover temp files that `list` does not show. */
+  removePrefix(prefix: string): Promise<void>;
 }
 
 /** Thrown for a key (or list prefix) that is not a plain relative path made of safe segments. */
@@ -121,6 +123,15 @@ class DirFiles implements Files {
       }
       await this.pruneDirs(dirname(p));
     }
+  }
+
+  async removePrefix(prefix: string): Promise<void> {
+    const parts = prefix.split('/');
+    if (parts.pop() !== '' || parts.length === 0) throw new FileKeyError(prefix);
+    const dir = this.path(parts.join('/'));
+    // A crash between writeFile and rename leaves `.tmp-*` (prompt text) here; walk() hides it, so remove the directory.
+    await rm(dir, { recursive: true, force: true });
+    await this.pruneDirs(dirname(dir));
   }
 
   /** Removes now-empty directories up to (not including) the root. */

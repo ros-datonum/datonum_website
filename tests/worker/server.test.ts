@@ -1,13 +1,13 @@
 // The Node server (worker/server.ts) and its platform helpers: header trust behind nginx, env check, jobs, backups,
 // graceful shutdown. The app itself is covered by the route tests; here it is started for real on an ephemeral port.
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { reserveCodeSlots } from '../../worker/lib/codes';
 import { createSession } from '../../worker/lib/session';
-import { runBackup, BACKUP_KEEP, type DumpFn } from '../../worker/platform/backup';
+import { runBackup, BACKUP_KEEP, LAST_SUCCESS, type DumpFn } from '../../worker/platform/backup';
 import { openPg, type Db } from '../../worker/platform/pg';
 import { clientHints, publicRequest } from '../../worker/platform/request';
 import { checkEnv, main, MissingEnvError, SCHEDULES, startServer, type ServerHandle } from '../../worker/server';
@@ -218,7 +218,39 @@ describe('jobs', () => {
     const { handle, dataDir } = await boot({ dumpFn });
     await handle.jobs.backup!.trigger();
     expect(dumpFn).toHaveBeenCalledOnce();
-    expect(readdirSync(join(dataDir, 'backups'))).toHaveLength(1);
+    expect(readdirSync(join(dataDir, 'backups')).sort()).toEqual([expect.stringMatching(/\.dump$/), 'last-success']);
+  });
+});
+
+describe('body limit (BA2)', () => {
+  const post = (port: number, headers: Record<string, string>, chunks: Buffer[]) =>
+    new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port, method: 'POST', path: '/api/scans/anonymous', headers: { host: 'datonum.com', 'x-forwarded-proto': 'https', origin: 'https://datonum.com', 'content-type': 'application/json', ...headers } }, (res) => {
+        let body = '';
+        res.on('data', (d) => (body += d));
+        res.on('end', () => resolve({ status: res.statusCode!, body }));
+      });
+      // The server may answer 413 and close while the client is still writing: EPIPE after the response is expected.
+      req.on('socket', (sock) => sock.on('error', () => {}));
+      req.on('error', () => {});
+      setTimeout(() => reject(new Error('no response')), 8000).unref();
+      for (const c of chunks) req.write(c);
+      req.end();
+    });
+  it('answers a JSON 413 above 9 MB, by Content-Length and by a chunked stream', async () => {
+    const { handle } = await boot();
+    const big = Buffer.alloc(9 * 1024 * 1024 + 10, 0x61);
+    const declared = await post(handle.port, { 'content-length': String(big.length) }, [big]);
+    expect(declared.status).toBe(413);
+    expect(JSON.parse(declared.body)).toEqual({ error: 'too_large' });
+    const chunked = await post(handle.port, { 'transfer-encoding': 'chunked' }, [big.subarray(0, 5_000_000), big.subarray(5_000_000)]);
+    expect(chunked.status).toBe(413);
+    expect(JSON.parse(chunked.body)).toEqual({ error: 'too_large' });
+  });
+  it('lets a normal body through to the route', async () => {
+    const { handle } = await boot();
+    const r = await post(handle.port, {}, [Buffer.from('{}')]);
+    expect(r.status).not.toBe(413);
   });
 });
 
@@ -238,7 +270,7 @@ describe('backups', () => {
     const dir = tempDir();
     writeFileSync(join(dir, 'notes.txt'), 'x');
     for (let i = 1; i <= 10; i++) await runBackup({ dataDir: dir, databaseUrl: ENV.DATABASE_URL, dumpFn: stub, now: day(i) });
-    const names = readdirSync(join(dir, 'backups')).sort();
+    const names = readdirSync(join(dir, 'backups')).filter((n) => n !== LAST_SUCCESS).sort();
     expect(names).toHaveLength(7);
     expect(names[0]).toBe('datonum-20261204T034700Z.dump');
     expect(names.at(-1)).toBe('datonum-20261210T034700Z.dump');
@@ -256,9 +288,56 @@ describe('backups', () => {
     const logged = err.mock.calls.flat().join(' ');
     err.mockRestore();
     expect(logged).not.toContain('secret-value');
-    const names = readdirSync(join(dir, 'backups')).sort();
+    const names = readdirSync(join(dir, 'backups')).filter((n) => n !== LAST_SUCCESS).sort();
     expect(names).toHaveLength(7);
     expect(names.every((n) => n.endsWith('.dump'))).toBe(true);
+  });
+  it('prunes by age as well as by count: a dump older than 7 days goes even when fewer than 7 are kept', async () => {
+    const dir = tempDir();
+    await runBackup({ dataDir: dir, databaseUrl: ENV.DATABASE_URL, dumpFn: stub, now: day(1) });
+    await runBackup({ dataDir: dir, databaseUrl: ENV.DATABASE_URL, dumpFn: stub, now: day(8) }); // exactly 7 days: kept
+    expect(readdirSync(join(dir, 'backups')).filter((n) => n.endsWith('.dump'))).toHaveLength(2);
+    await runBackup({ dataDir: dir, databaseUrl: ENV.DATABASE_URL, dumpFn: stub, now: new Date(Date.UTC(2026, 11, 8, 3, 47, 1)) });
+    const names = readdirSync(join(dir, 'backups')).filter((n) => n.endsWith('.dump')).sort();
+    expect(names).toEqual(['datonum-20261208T034700Z.dump', 'datonum-20261208T034701Z.dump']);
+  });
+  it('logs the exit code, the signal and the first stderr line, never the environment or the URL', async () => {
+    const dir = tempDir();
+    const failing: DumpFn = async () => {
+      throw Object.assign(new Error(`Command failed: pg_dump ${ENV.DATABASE_URL}`), {
+        code: 1, signal: 'SIGTERM', stderr: '\npg_dump: error: connection to server failed: FATAL: password authentication failed\nsecond line',
+        env: { PGPASSWORD: 'hunter2' },
+      });
+    };
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await expect(runBackup({ dataDir: dir, databaseUrl: ENV.DATABASE_URL, dumpFn: failing, now: day(1) })).rejects.toThrow('backup failed');
+    const logged = err.mock.calls.flat().join(' ');
+    err.mockRestore();
+    expect(logged).toContain('code 1');
+    expect(logged).toContain('signal SIGTERM');
+    expect(logged).toContain('password authentication failed');
+    expect(logged).not.toContain('second line');
+    expect(logged).not.toContain('hunter2');
+    expect(logged).not.toContain(ENV.DATABASE_URL);
+    expect(existsSync(join(dir, 'backups', LAST_SUCCESS))).toBe(false);
+  });
+  it('removes stale *.partial files at the start of a run', async () => {
+    const dir = tempDir();
+    mkdirSync(join(dir, 'backups'), { recursive: true });
+    writeFileSync(join(dir, 'backups', 'datonum-20261130T034700Z.dump.partial'), 'half');
+    await runBackup({ dataDir: dir, databaseUrl: ENV.DATABASE_URL, dumpFn: stub, now: day(1) });
+    expect(readdirSync(join(dir, 'backups')).filter((n) => n.endsWith('.partial'))).toEqual([]);
+  });
+  it('writes last-success with the ISO time after a good backup, and leaves it alone after a failed one', async () => {
+    const dir = tempDir();
+    await runBackup({ dataDir: dir, databaseUrl: ENV.DATABASE_URL, dumpFn: stub, now: day(1) });
+    const marker = join(dir, 'backups', LAST_SUCCESS);
+    expect(readFileSync(marker, 'utf8').trim()).toBe('2026-12-01T03:47:00.000Z');
+    expect(statSync(marker).mode & 0o077).toBe(0);
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await expect(runBackup({ dataDir: dir, databaseUrl: ENV.DATABASE_URL, dumpFn: async () => { throw new Error('x'); }, now: day(2) })).rejects.toThrow();
+    err.mockRestore();
+    expect(readFileSync(marker, 'utf8').trim()).toBe('2026-12-01T03:47:00.000Z');
   });
   it('passes the database URL to the dump function, not on a command line it builds itself', async () => {
     const seen: string[] = [];

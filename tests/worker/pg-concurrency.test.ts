@@ -192,7 +192,7 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
     try {
       let file = '';
       for (let i = 1; i <= 8; i++) file = await runBackup({ dataDir: dir, databaseUrl: url, now: new Date(Date.UTC(2026, 11, i, 3, 47)) });
-      expect(readdirSync(join(dir, 'backups'))).toHaveLength(7);
+      expect(readdirSync(join(dir, 'backups')).filter((n) => n.endsWith('.dump'))).toHaveLength(7);
       expect(statSync(file).size).toBeGreaterThan(1000);
       // Restore into the second database and read the row back.
       await admin.unsafe(`drop database if exists ${names[1]}_r with (force)`);

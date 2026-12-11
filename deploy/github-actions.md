@@ -118,8 +118,10 @@ target commit. The rollback refuses to overwrite a different/newer release.
 The previous images and Compose snapshots must remain available; do not prune rollback images
 without a retention policy. Backups are under the deploy user's state directory
 (`~/.local/state/datonum-website-deploy/<commit>/`), not Git. The script keeps the state of the last
-10 deploys (never the current target's or the running baselines') and the `pre-deploy.dump` of the
-last 3 deploys (all dumps of each). To restore the database from a dump, stop `datonum-api` and use `pg_restore` into
+10 deploys (never the current target's or the running baselines') and the `pre-deploy*.dump` files of the
+last 3 deploys (all dumps of each), and deletes any `pre-deploy*.dump` older than 30 days (the privacy page's promise). That
+prune runs only during a deploy, so the deploy user also needs the daily cron line from `docs/launch.md` step 4, which
+deletes `pre-deploy*.dump` older than 30 days on its own. To restore the database from a dump, stop `datonum-api` and use `pg_restore` into
 `datonum-db` by hand; no script does that automatically.
 
 Manual rollback runs on the VPS (`actions-ssh.sh` needs the Actions runner's key and cannot be used by hand):

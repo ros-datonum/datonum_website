@@ -49,8 +49,13 @@ services:
     volumes:
       - datonum-api-data:/data
     read_only: true
+    # The API needs no Linux capabilities and must not gain any.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     tmpfs:
-      - /tmp
+      - /tmp:size=64m
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
       interval: 15s

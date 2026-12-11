@@ -133,7 +133,7 @@ describe('dormant accounts', () => {
     await seed('bad-account', monthsAgo(14));
     await seed('good-account', monthsAgo(15));
     const realList = env.FILES.list.bind(env.FILES);
-    const files = { list: (o: ListOptions) => { if (o.prefix?.includes('bad-account')) throw new Error('r2 down'); return realList(o); }, delete: (k: string | string[]) => env.FILES.delete(k) };
+    const files = { list: (o: ListOptions) => { if (o.prefix?.includes('bad-account')) throw new Error('r2 down'); return realList(o); }, delete: (k: string | string[]) => env.FILES.delete(k), removePrefix: (p: string) => env.FILES.removePrefix(p) };
     const logs: string[] = [];
     const spy = vi.spyOn(console, 'error').mockImplementation((...a) => { logs.push(a.map(String).join(' ')); });
     const n = await deleteDormantAccounts({ ...E, FILES: files } as unknown as Env, NOW);

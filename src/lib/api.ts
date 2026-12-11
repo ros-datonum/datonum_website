@@ -176,10 +176,16 @@ export async function saveWorkflows(
   return { saved, replaced };
 }
 
-/** Class-A facts of an anonymous scan result (numbers and enums, no text), at most 50 per request. Best effort: a failure is ignored. */
+/**
+ * Class-A facts of an anonymous scan result (numbers and enums, no text), at most 50 per request. Each item is checked with
+ * `classAFactsSchema` first (the same check the API runs), so one bad item cannot make the API reject the whole request.
+ * Best effort: a failure is ignored.
+ */
 export async function sendAnonymousScan(facts: readonly unknown[]): Promise<void> {
   try {
-    for (let i = 0; i < facts.length; i += 50) await post('/api/scans/anonymous', { facts: facts.slice(i, i + 50) });
+    const { classAFactsSchema } = await import('./scanner/features'); // a lazy chunk: the scan page has it already
+    const valid = facts.filter((f) => classAFactsSchema.safeParse(f).success);
+    for (let i = 0; i < valid.length; i += 50) await post('/api/scans/anonymous', { facts: valid.slice(i, i + 50) });
   } catch {
     /* nobody waits for it */
   }

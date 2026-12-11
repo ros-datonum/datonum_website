@@ -4,7 +4,7 @@
 //   web / api: {image, rev, running} or null     db: {health}     schema: does the database have its schema
 //   tags: image tag -> image id                  revOf: image id -> revision label
 //   buildFails: service -> true                  health: image id -> false marks an image whose API never turns healthy
-//   dumpFails, composeFlag: false hides --no-env-resolution from `compose config --help`, webProbe: false fails the website probe
+//   dumpFails, invalidSnapshot: a snapshot file name (e.g. compose.api.yaml) that `compose -f <it> config -q` rejects, composeFlag: false hides --no-env-resolution from `compose config --help`, webProbe: false fails the website probe
 // Anything it does not model exits 99 and is logged as FORBIDDEN, so a stray `down`, `volume rm` or `rm` fails the test.
 'use strict';
 const fs = require('node:fs');
@@ -54,6 +54,11 @@ if (sub === 'compose') {
   if (composeFile) fs.appendFileSync(process.env.FAKE_DOCKER_LOG, `# compose file ${composeFile}\n`);
   if (verb === 'config') {
     if (rest.includes('--help')) { out(st.composeFlag === false ? '      --format string' : '      --no-env-resolution       Do not resolve service env files'); process.exit(0); }
+    if (rest.includes('-q')) {
+      if (!composeFile || !fs.existsSync(composeFile)) { process.stderr.write('fixture: snapshot missing\n'); process.exit(1); }
+      if (st.invalidSnapshot && composeFile.endsWith('/' + st.invalidSnapshot)) { process.stderr.write('fixture: invalid compose snapshot\n'); process.exit(1); }
+      process.exit(0);
+    }
     out('services: {}');
     if (!rest.includes('--no-env-resolution')) out('# environment: BREVO_API_KEY=resolved-secret');
     process.exit(0);

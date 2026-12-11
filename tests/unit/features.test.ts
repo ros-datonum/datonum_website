@@ -18,6 +18,16 @@ const facts = (name: string, ctx: Partial<FeatureContext> = {}): ClassAFacts => 
 const FIXTURES = ['demo-1-before', 'demo-1-after', 'demo-2-before', 'demo-2-after', 'demo-3-before', 'demo-3-after', 'ai-with-secrets',
   'with-secrets', 'gemini-classifier', 'three-agents-l', 'sub-workflow', 'calm-with-note', 'rag-docs-agent', 'community-node'];
 
+describe('promptFeatures clamps (BA2)', () => {
+  test('a prompt longer than the cap that is all expression gives staticShare 0, not a negative', () => {
+    const text = `={{ ${'x'.repeat(CAPS.promptChars * 2)} }}`;
+    const p = promptFeatures(text);
+    expect(p.chars).toBe(CAPS.promptChars);
+    expect(p.staticShare).toBeGreaterThanOrEqual(0);
+    expect(p.staticShare).toBeLessThanOrEqual(1);
+  });
+});
+
 describe('hashing helpers', () => {
   test('known SHA-256 vectors', () => {
     expect(sha256Hex('')).toBe('e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855');

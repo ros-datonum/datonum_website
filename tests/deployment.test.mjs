@@ -131,7 +131,8 @@ test('compose: API container is non-root-capable, read-only, depends on a health
   assert.match(apiSvc,/\.env\.api/);
   assert.match(apiSvc,/datonum-db:\s*\n\s*condition: service_healthy/);
   assert.match(apiSvc,/datonum-api-data:\/data/);
-  assert.match(apiSvc,/read_only: true/);assert.match(apiSvc,/tmpfs:\s*\n\s*- \/tmp/);
+  assert.match(apiSvc,/read_only: true/);assert.match(apiSvc,/tmpfs:\s*\n\s*- \/tmp:size=64m\s*$/m);
+  assert.match(apiSvc,/cap_drop:\s*\n\s*- ALL\b/);assert.match(apiSvc,/security_opt:\s*\n\s*- no-new-privileges:true/);
   assert.match(apiSvc,/restart: unless-stopped/);
   assert.match(apiSvc,/max-size: "1m"/);assert.match(apiSvc,/max-file: "2"/);
   assert.match(apiSvc,/healthcheck:[\s\S]*\/api\/health/);
@@ -187,6 +188,13 @@ test('nginx: /api/geo stays first; /api/ proxies through a variable upstream wit
   const fb=nginx.slice(nginx.indexOf('location @api_unavailable'));
   assert.match(fb,/default_type application\/json;/);assert.match(fb,/add_header Cache-Control "no-store" always;/);
   assert.match(fb,/return 503 '\{"error":"unavailable"\}';/);
+});
+test('nginx: the trailing-slash and .html 301 never applies under /api/ (a 301 turns a POST into a GET)',()=>{
+  const rule=nginx.split('\n').find(l=>/if \(\$request_uri ~ \^\(\?!\/api\/\)/.test(l));
+  assert(rule,'the slash/.html rule excludes /api/');
+  const re=new RegExp(rule.match(/~ (\S+)\) \{/)[1].replace(/\\\./g,'\\.'));
+  for(const u of ['/api/scans/anonymous/','/api/x.html','/api/','/api/me/index.html'])assert(!re.test(u),u);
+  for(const u of ['/about/','/about.html','/custom/index.html','/apiary/','/pricing.html?a=1'])assert(re.test(u),u);
 });
 test('nginx: v1 redirects and static serving are kept',()=>{
   assert.match(nginx,/map \$uri \$v1_redirect/);assert.match(nginx,/return 301 \/;/);
@@ -250,9 +258,37 @@ test('deploy: db is started without recreate, dumped before the API starts, API 
 test('deploy: the rollback snapshots are written with --no-env-resolution and hold no resolved secrets',async()=>{
   const f=await bingFixture();try{
     const r=f.run('deploy',f.target);assert.equal(r.status,0,r.stderr);
-    const c=await f.calls();const configs=c.filter(l=>/ config( |$)/.test(l)&&!l.includes('--help'));
+    const c=await f.calls();const configs=c.filter(l=>/ config( |$)/.test(l)&&!l.includes('--help')&&!/ -q$/.test(l));
     assert(configs.length>=2&&configs.every(l=>l.includes('--no-env-resolution')),configs.join('\n'));
     for(const file of ['compose.yaml','compose.api.yaml'])assert(!(await fs.readFile(`${f.stateDir}/${file}`,'utf8')).includes('resolved-secret'),file);
+  }finally{await f.clean();}
+});
+test('deploy: each compose snapshot is validated with config -q right after it is written',async()=>{
+  const f=await bingFixture();try{
+    const r=f.run('deploy',f.target);assert.equal(r.status,0,r.stderr);
+    const c=await f.calls();
+    for(const file of ['compose.yaml','compose.api.yaml']){
+      const written=index(c,new RegExp(`^compose --project-name datonum_website config --no-env-resolution$`),file==='compose.yaml'?0:index(c,/^compose .*config -q$/)+1);
+      const checked=index(c,new RegExp(`^compose --project-name datonum_website -f ${f.stateDir.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')}/${file.replace('.','\\.')} config -q$`));
+      assert(written>=0&&checked>written,`${file}: written ${written}, checked ${checked}\n${c.join('\n')}`);
+    }
+  }finally{await f.clean();}
+});
+test('deploy: an invalid compose.yaml snapshot stops before anything changes, and a retry does not trust it',async()=>{
+  const f=await bingFixture({world:{invalidSnapshot:'compose.yaml'}});try{
+    const r=f.run('deploy',f.target);assert.notEqual(r.status,0);assert.match(r.stderr,/not a valid Compose file/);
+    const c=await f.calls();
+    assert.equal(c.filter(l=>/ (up|build|stop|rm) |^(tag|exec) /.test(l)).length,0,c.join('\n'));
+    assert.equal(f.git('rev-parse','HEAD'),f.base,'the checkout was not merged');
+    await assert.rejects(fs.access(`${f.stateDir}/compose.yaml`));await assert.rejects(fs.access(`${f.stateDir}/previous-image`));
+  }finally{await f.clean();}
+});
+test('deploy: an invalid compose.api.yaml snapshot stops before the database or any image is touched',async()=>{
+  const f=await bingFixture({world:{invalidSnapshot:'compose.api.yaml'}});try{
+    const r=f.run('deploy',f.target);assert.notEqual(r.status,0);assert.match(r.stderr,/not a valid Compose file/);
+    const c=await f.calls();
+    assert.equal(c.filter(l=>/ (up|build|stop|rm) |^exec /.test(l)).length,0,c.join('\n'));
+    await assert.rejects(fs.access(`${f.stateDir}/compose.api.yaml`));
   }finally{await f.clean();}
 });
 test('deploy: a fresh database (no schema yet) is not dumped; a first deploy records no previous API image',async()=>{

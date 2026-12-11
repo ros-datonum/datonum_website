@@ -106,6 +106,12 @@ describe('collect', () => {
     const { entries } = collect(parse('cli-export-array.json'), new Set());
     expect(entries.map((e) => e.name)).toEqual(['Flow A', 'Flow B', 'Flow C']);
   });
+  test('keepRaw: false leaves the raw export out (the /custom page never computes facts)', () => {
+    expect(collect(parse('with-secrets.json'), new Set()).entries[0].raw).toBeDefined();
+    const { entries } = collect(parse('with-secrets.json'), new Set(), [], { keepRaw: false });
+    expect(entries).toHaveLength(1);
+    expect('raw' in entries[0]).toBe(false);
+  });
   test('keeps only sanitized workflows', () => {
     const { entries } = collect(parse('with-secrets.json'), new Set());
     expect(JSON.stringify(entries[0].wf)).not.toMatch(/sk-test-123|Bearer abc|hook-path-xyz/);

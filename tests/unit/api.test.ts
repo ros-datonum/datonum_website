@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, saveWorkflows } from '../../src/lib/api';
+import { readFileSync } from 'node:fs';
+import { ApiError, saveWorkflows, sendAnonymousScan } from '../../src/lib/api';
+import { extractFeatures } from '../../src/lib/scanner/features';
+import { PRICES_V } from '../../src/lib/scanner/prices';
+import { SCANNER_V, scanWorkflow } from '../../src/lib/scanner/scan';
 
 const item = (i: number, pad = 0) => ({ fileName: `w${i}.json`, workflow: { nodes: [], pad: 'x'.repeat(pad) } });
 const MB = 1024 * 1024;
@@ -74,5 +78,25 @@ describe('saveWorkflows chunks the request', () => {
     stubFetch({ at: 1, status: 413, error: 'too_large' });
     const err = await saveWorkflows([item(0)], 'USD', 'scan').catch((e) => e);
     expect(err.code).toBe('too_large');
+  });
+});
+
+describe('sendAnonymousScan (BA2)', () => {
+  const good = () => {
+    const wf = JSON.parse(readFileSync('tests/fixtures/demo-1-before.json', 'utf8'));
+    return extractFeatures(wf, scanWorkflow(wf), { pricesV: PRICES_V, scannerV: SCANNER_V, source: 'anonymous', page: 'home', currency: 'USD' });
+  };
+  it('drops an item that fails the schema and sends the rest in one request', async () => {
+    const sent: { facts: unknown[] }[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_u: string, init: RequestInit) => (sent.push(JSON.parse(init.body as string)), new Response('{}', { status: 200 }))));
+    await sendAnonymousScan([good(), { nodes: 'not facts' }, null, good()]);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.facts).toHaveLength(2);
+  });
+  it('sends nothing when no item is valid', async () => {
+    const f = vi.fn();
+    vi.stubGlobal('fetch', f);
+    await sendAnonymousScan([{ bad: true }]);
+    expect(f).not.toHaveBeenCalled();
   });
 });

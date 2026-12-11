@@ -5,7 +5,7 @@ import type { Entry } from './scanView';
 
 type Ctx = { source: 'anonymous' | 'upload'; page: 'home' | 'portal'; currency: 'USD' | 'EUR' | 'GBP' };
 
-/** Computes `entry.facts` for every entry that still holds its raw export, then lets go of the raw export. Never throws. */
+/** Computes `entry.facts` for every entry that still holds its raw export, then lets go of the raw export, also when the chunk fails to load. Never throws. */
 export async function attachFacts(entries: readonly Entry[], ctx: Ctx): Promise<void> {
   const todo = entries.filter((e) => e.raw && !e.facts);
   if (!todo.length) return;
@@ -19,5 +19,8 @@ export async function attachFacts(entries: readonly Entry[], ctx: Ctx): Promise<
       } catch { /* no facts for this one: the scan and the save do not depend on them */ }
       delete e.raw;
     }
-  } catch { /* the chunk did not load (offline): same */ }
+  } catch {
+    /* the chunk did not load (offline): same, and the raw exports still go */
+    for (const e of todo) delete e.raw;
+  }
 }

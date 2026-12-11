@@ -1,3 +1,5 @@
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { call as fetchApi, env } from './env';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { testMailer } from '../../worker/lib/mailer';
@@ -333,6 +335,20 @@ describe('delete account', () => {
     expect((await env.FILES.list({ prefix: `u/${id}/` })).objects).toHaveLength(0);
     expect(await rows('users', 'id', id)).toBe(0);
   }, 60_000);
+});
+
+describe('BA2: temp files', () => {
+  it('a leftover .tmp-* under the user prefix is gone after deleteAccount', async () => {
+    const a = await signIn();
+    const id = await userId(a.email);
+    await env.FILES.put(`u/${id}/w1/workflow.json`, '{}');
+    const root = (env.FILES as unknown as { root: string }).root;
+    mkdirSync(join(root, 'u', id, 'w1'), { recursive: true });
+    writeFileSync(join(root, 'u', id, 'w1', '.tmp-deadbeef'), 'prompt text');
+    writeFileSync(join(root, 'u', id, '.tmp-cafe'), 'prompt text');
+    await deleteAccount(env as unknown as Env, id);
+    expect(existsSync(join(root, 'u', id))).toBe(false);
+  });
 });
 
 describe('review fixes (rulings AB, AC, AD)', () => {
