@@ -42,6 +42,7 @@ the browser and only the counts are sent (`/custom`). Also decided that day:
   day, paid plans later). `privacy.md` and `dpa.md` §5 name it.
 
 **Data use (V8, V9, `docs/data-catalogue.md`)**
+- Open in `privacy.md` and `dpa.md` §5: `[R2 region]` (where the off-site backups sit) and `[n]` (days off-site backups are kept). Set them with the R2 bucket and its lifecycle rule, then replace the placeholders.
 - `privacy.md`, `terms.md` §12, `dpa.md` §2, the FAQ, Safety, `llms.txt` and the scan note all say: before
   the visitor confirms an email or signs in, only numbers leave the browser; after, a sanitized copy is saved to
   the account. Hosting is stated as Hetzner Online GmbH (Germany, EU servers) with Cloudflare in front.
@@ -132,8 +133,8 @@ No secret goes into Git.
 Tick every line before merging `site-v2` into `main`:
 
 - [ ] Caddy accepts only Cloudflare's IP ranges for datonum.com (`ai_stack_infra` project, step 3).
-- [ ] The `/data/backups` dumps leave the box: the server backup to Cloudflare R2 includes `datonum-api-data`
-  (dumps and files) and `datonum-db-data` (step 4).
+- [ ] The dumps leave the box: the server backup to Cloudflare R2 includes `datonum-api-data`
+  (the `/data/backups` dumps and the files), and `datonum-db-data` only with `datonum-db` stopped (step 4).
 - [ ] The `datonum-api-data` volume is owned by the `node` user, uid 1000 (step 2).
 - [ ] Cloudflare "Add visitor location headers" is on (step 3).
 - [ ] `docker compose config --no-env-resolution` on the VPS shows absolute `env_file` paths; the rollback depends on it (step 5).
@@ -218,7 +219,7 @@ Tick every line before merging `site-v2` into `main`:
 5. Deploy script. A push to `main` runs `deploy/github-deploy.sh`, which, in order: checks that `.env.api`
    and `.env.db` exist and are non-empty (create them in step 1 before merging); starts `datonum-db`
    with `up -d --no-recreate` and waits for it; takes a `pg_dump` into
-   `~/.local/state/datonum-website-deploy/<commit>/pre-deploy.dump` when the schema already exists (last 3 kept);
+   `~/.local/state/datonum-website-deploy/<commit>/pre-deploy.dump` when the schema already exists (last 3 kept, and none older than 30 days: the privacy page says so);
    builds and starts `datonum-api` and waits for `/api/health` to be `{"ok":true,"db":true}`; then rolls out the
    website as before. If the API is not healthy, the previous API image is restarted (or, on the first deploy, the
    API is stopped), the deploy fails and the website is untouched. `rollback` restores the previous website and API
@@ -311,7 +312,7 @@ forever. It now plays three times (about 31 s) and rests with every step lit (WC
 
 ## CI steps for Ros (`.github/workflows/website.yml`)
 
-I did not edit `.github/`. The `check` job now needs a Postgres service and four more steps. Add the
+I did not edit `.github/`. The `check` job now needs a Postgres service and five more steps. Add the
 `services` block under `check:` (next to `runs-on`) and the steps after `npm run build`. `TEST_DATABASE_URL`
 points at a server where the user may create databases: `npm run test:pg` and the portal e2e each create and
 drop their own databases there.
@@ -359,8 +360,8 @@ For the account with that email, in `psql` on `datonum-db` (`docker exec -it dat
 ```sql
 begin;
 update users set analytics_objected = true where email = 'person@example.com';
--- class B: remove the links; the rows stay as de-identified numbers
-update scan_facts    set user_id = null, workflow_id = null where user_id = (select id from users where email = 'person@example.com');
+-- class B: remove the links and the two fingerprints; the rows stay as de-identified numbers
+update scan_facts    set user_id = null, workflow_id = null, content_hash = null, instance_hash = null where user_id = (select id from users where email = 'person@example.com');
 update funnel_events set user_id = null, workflow_id = null, order_id = null where user_id = (select id from users where email = 'person@example.com');
 update workflows set use_case = null where user_id = (select id from users where email = 'person@example.com');
 commit;

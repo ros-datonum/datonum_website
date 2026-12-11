@@ -65,9 +65,9 @@ The fixed workflow and report belong to you once the order is paid. We keep our 
 
 ## 12. Confidentiality and data
 
-We keep your workflows, inputs and business information confidential and use them only to do the work you ordered. Personal data we process for you is covered by the Data Processing Agreement, which is part of these terms.
+We keep your workflows, inputs and business information confidential and use them only to do the work you ordered and as described below. Personal data we process for you is covered by the Data Processing Agreement, which is part of these terms.
 
-We may create and use de-identified and aggregated data from the service, such as numbers about workflow and prompt structure and about results, to improve it, build benchmarks and publish aggregated findings. This data identifies no person or client. We never publish your prompts or describe a workflow so that it can be recognized without your written permission.
+We may create and use de-identified and aggregated data from the service, such as numbers about workflow and prompt structure and about results, to improve it, build benchmarks and publish aggregated findings. This data is not linked to your account and does not name you or your company. We never publish your prompts or describe a workflow so that it can be recognized without your written permission.
 
 ## 13. Liability
 

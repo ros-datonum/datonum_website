@@ -92,7 +92,7 @@ const r2Key = (userId: string) => `u/${userId}/workflows/${randomId()}.json`;
 
 /**
  * POST /api/workflows { items: [{ fileName, workflow }], source: 'upload', currency?, origin?: 'scan' | 'portal' }.
- * The Worker sanitizes and scans again. Only a save from the scan block (`origin: 'scan'`) sends the report email; a portal
+ * The API sanitizes and scans again. Only a save from the scan block (`origin: 'scan'`) sends the report email; a portal
  * upload, or a request that names no origin, sends none (Ruling AI).
  */
 workflows.post('/', requireUser(), async (c) => {

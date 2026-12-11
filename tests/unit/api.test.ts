@@ -6,7 +6,7 @@ const MB = 1024 * 1024;
 
 type Sent = { items: { fileName: string }[]; source: string; currency: string; origin: string };
 
-/** A fetch that records each request body and answers like the Worker would. */
+/** A fetch that records each request body and answers like the API would. */
 function stubFetch(fail?: { at: number; status: number; error: string }) {
   const calls: Sent[] = [];
   vi.stubGlobal(

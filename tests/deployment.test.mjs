@@ -367,6 +367,15 @@ test('deploy: state is pruned to 10 deploys and 3 dumps, keeping the target and 
     assert.deepEqual(withDump.sort(),[f.target,shas[13],shas[12]].sort(),'dumps of the 3 newest deploys only');
   }finally{await f.clean();}
 });
+test('deploy: a pre-deploy dump older than 30 days is deleted even among the 3 newest deploys',async()=>{
+  const f=await bingFixture();try{
+    const old='aa'.repeat(20),fresh='bb'.repeat(20);
+    for(const [sha,days] of [[old,31],[fresh,5]]){const d=`${f.dir}/state/${sha}`;await fs.mkdir(d);await fs.writeFile(`${d}/pre-deploy.dump`,'x');await fs.writeFile(`${d}/status`,'origin_verified\n');const t=new Date(Date.now()-days*86400e3);await fs.utimes(`${d}/pre-deploy.dump`,t,t);}
+    assert.equal(f.run('deploy',f.target).status,0);
+    await assert.rejects(fs.access(`${f.dir}/state/${old}/pre-deploy.dump`),'31-day-old dump removed');
+    await fs.access(`${f.dir}/state/${fresh}/pre-deploy.dump`);
+  }finally{await f.clean();}
+});
 test('all deploy scripts pass bash -n',()=>{
   for(const name of ['github-deploy.sh','actions-ssh.sh','umami-retention.sh']){const r=spawnSync('bash',['-n',fileURLToPath(new URL(`../deploy/${name}`,import.meta.url))],{encoding:'utf8'});assert.equal(r.status,0,`${name}: ${r.stderr}`);}
 });

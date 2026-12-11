@@ -3,7 +3,7 @@ import { expect, type Page } from '@playwright/test';
 const USER = { id: 'u1', email: 'ros@example.com', name: null, company: null };
 
 export type Calls = { anon: any[]; code: any[]; verify: any[]; save: any[]; all: string[] };
-/** astro preview has no Worker: stub the /api calls the scan makes. `signedIn` answers /api/auth/me with a session. */
+/** astro preview has no API: stub the /api calls the scan makes. `signedIn` answers /api/auth/me with a session. */
 export async function stubApi(page: Page, o: { signedIn?: boolean; saveError?: { status: number; error: string } } = {}): Promise<Calls> {
   const calls: Calls = { anon: [], code: [], verify: [], save: [], all: [] };
   await page.route('**/api/**', (r) => {

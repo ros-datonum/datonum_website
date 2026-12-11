@@ -95,7 +95,7 @@ test('the same workflow uploaded again replaces the saved one', async ({ page })
   const code = await lastCode(page, email);
   for (let i = 0; i < 6; i++) await digit(page, i + 1).fill(code[i]!);
   await expect(page.getByTestId('hotspot-card')).toHaveCount(3);
-  // Scan the same file again after "Scan other files": the session is live, so it saves at once and the Worker replaces the row.
+  // Scan the same file again after "Scan other files": the session is live, so it saves at once and the API replaces the row.
   await page.getByRole('button', { name: 'Scan other files' }).click();
   const saved = page.waitForResponse((r) => r.url().endsWith('/api/workflows') && r.request().method() === 'POST');
   await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');

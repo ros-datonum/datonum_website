@@ -234,7 +234,7 @@ deploy_state_by_recency() {
     printf '%s %s\n' "$(stat -c %Y "$state_root/$name/status" 2>/dev/null || stat -c %Y "$state_root/$name")" "$name"
   done | sort -rn
 }
-# Keeps the dumps of the last 3 deploys and the state of the last 10, never the target's or those holding the running
+# Keeps the dumps of the last 3 deploys (and none older than 30 days, as the privacy page says) and the state of the last 10, never the target's or those holding the running
 # baselines (the website and API revisions running before this deploy).
 prune_state() {
   local n=0 name keep
@@ -248,6 +248,7 @@ prune_state() {
       if [[ "$keep" = false ]]; then rm -rf "${state_root:?}/$name"; fi
     fi
   done < <(deploy_state_by_recency)
+  find "$state_root" -mindepth 2 -maxdepth 2 -type f -name 'pre-deploy*.dump' -mtime +30 -delete
 }
 # An API that cannot become healthy ends the deploy; the website keeps its previous image.
 api_rollout_failed() {

@@ -171,7 +171,7 @@ class ScanBlock extends HTMLElement {
   private async scanFiles(files: File[]): Promise<void> {
     if (!files.length || this.state.phase === 'scanning') return;
     // Know whether the visitor is signed in before the result: the notes during and after the scan say where the file goes.
-    // Asked on the first file pick, not on page load, so a visit that never scans makes no session request.
+    // Asked on the first file pick, not on page load, so a visit that never scans makes no extra session request.
     void this.loadUser();
     this.dispatch({ type: 'start' });
     let entries: Entry[] = [];

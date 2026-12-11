@@ -108,7 +108,7 @@ test('an address that already has an account is refused, and Escape closes the c
   const taken = await onProfile(other);
   await other.close();
   await onProfile(page);
-  // The lookup shares the code rate limits (the other account signed in seconds ago), so answer 409 here; the Worker tests cover the real route.
+  // The lookup shares the code rate limits (the other account signed in seconds ago), so answer 409 here; the API tests cover the real route.
   await page.route('**/api/me/email', (route) => route.fulfill({ status: 409, json: { error: 'email_in_use' } }));
   await page.getByRole('button', { name: 'Change' }).click();
   await page.getByLabel('New email').fill(taken.email);
