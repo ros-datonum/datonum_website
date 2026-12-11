@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 
-// The scan block against the real Worker (wrangler dev): code step, saving, the report email, a live session, the OAuth return.
-// HubSpot is stubbed; the Worker, D1, R2 and the in-memory mailer are real.
+// The scan block against the real server (the Node API bundle): code step, saving, the report email, a live session, the OAuth return.
+// HubSpot is stubbed; the server, Postgres, the file store and the in-memory mailer are real.
 const HS = /^https:\/\/api(-eu1)?\.hsforms\.com\//;
 let counter = 0;
 const unique = () => {
@@ -57,6 +57,7 @@ test('with a live session the scan block skips the email step', async ({ page })
   await page.goto('/sign-in');
   await page.getByLabel('Work email').fill(email);
   await page.getByRole('button', { name: 'Email me a code' }).click();
+  await expect(page.getByRole('heading', { name: 'Check your email' })).toBeVisible();
   const code = await lastCode(page, email);
   for (let i = 0; i < 6; i++) await digit(page, i + 1).fill(code[i]!);
   await expect(page).toHaveURL(/\/account$/);
@@ -73,6 +74,7 @@ test('two workflows scanned together come in one email that opens the account pa
   await page.goto('/sign-in');
   await page.getByLabel('Work email').fill(email);
   await page.getByRole('button', { name: 'Email me a code' }).click();
+  await expect(page.getByRole('heading', { name: 'Check your email' })).toBeVisible();
   const code = await lastCode(page, email);
   for (let i = 0; i < 6; i++) await digit(page, i + 1).fill(code[i]!);
   await expect(page).toHaveURL(/\/account$/);

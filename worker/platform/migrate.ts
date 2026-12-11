@@ -1,10 +1,15 @@
+import { existsSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Db } from './pg';
 
-/** The schema files, applied in name order: `worker/db/pg/NNNN_name.sql`. */
-export const MIGRATIONS_DIR = fileURLToPath(new URL('../db/pg/', import.meta.url));
+/**
+ * The schema files, applied in name order: `worker/db/pg/NNNN_name.sql` when run from source. The esbuild bundle
+ * (`npm run build:api`) sits at `dist-api/server.mjs` with the files copied beside it in `dist-api/migrations/`, which
+ * wins when present.
+ */
+export const MIGRATIONS_DIR = fileURLToPath(existsSync(new URL('./migrations/', import.meta.url)) ? new URL('./migrations/', import.meta.url) : new URL('../db/pg/', import.meta.url));
 
 // Any constant works; it only has to be the same for every process that migrates this database.
 const MIGRATION_LOCK = 4_720_261_210;

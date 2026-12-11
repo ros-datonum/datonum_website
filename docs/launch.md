@@ -250,3 +250,39 @@ forever. It now plays three times (about 31 s) and rests with every step lit (WC
   check the note below."
 - A failed send (HubSpot down, network, missing config) says "We couldn’t send it just now. Try
   again in a minute." "Check the address and try again." stays for an address HubSpot refuses.
+
+## CI steps for Ros (`.github/workflows/website.yml`)
+
+I did not edit `.github/`. The `check` job now needs a Postgres service and four more steps. Add the
+`services` block under `check:` (next to `runs-on`) and the steps after `npm run build`. `TEST_DATABASE_URL`
+points at a server where the user may create databases: `npm run test:pg` and the portal e2e each create and
+drop their own databases there.
+
+```yaml
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://postgres:ci@127.0.0.1:5432/postgres
+```
+
+```yaml
+      - run: npm test
+      - run: npm run test:pg
+      - run: npm run build:api
+      - run: npm run test:e2e:portal
+```
+
+`npm run test:e2e:portal` builds the site and the API bundle itself, so `npm run build:api` before it is a
+separate check that the bundle builds (drop it if you prefer). The portal specs use `channel: 'chrome'`, which
+the `ubuntu-latest` runner already has. The site e2e (`npm run test:e2e`) is not in the workflow today; add
+`- run: npm run test:e2e` if you want it there.

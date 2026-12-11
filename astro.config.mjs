@@ -9,8 +9,8 @@ const INSIGHTS_DIRECTORY = './src/content/insights';
 const INSIGHTS_INDEX_PATH = '/insights';
 const hasInsights = readdirSync(INSIGHTS_DIRECTORY).some((file) => file.endsWith('.md'));
 
-// Static site for datonum.com, no adapter. The built output is served by a Cloudflare Worker
-// with static assets (wrangler.jsonc), and by the nginx container until the cutover.
+// Static site for datonum.com, no adapter. The built output is served by the nginx container;
+// the API runs separately (worker/server.ts).
 // URLs carry no trailing slash: pages build to /custom.html and are served at /custom,
 // so canonicals, internal links and the sitemap all agree on one form.
 // https://astro.build/config

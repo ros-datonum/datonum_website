@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 
-// Runs against wrangler dev (playwright.portal.config.ts): the real Worker, a local D1 and the in-memory mailer.
+// Runs against the Node API bundle (playwright.portal.config.ts): the real server, local Postgres and the in-memory mailer.
 
 let counter = 0;
 const unique = () => {

@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 
-// The full report page and the dollar estimate against wrangler dev (playwright.portal.config.ts).
+// The full report page and the dollar estimate against the Node API bundle (playwright.portal.config.ts).
 let counter = 0;
 const unique = () => {
   counter += 1;

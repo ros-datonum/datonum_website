@@ -10,18 +10,21 @@ copy or UI.
 - Astro 7, static output, no adapter. `build.format: 'file'` and `trailingSlash: 'never'`:
   pages build to `/custom.html` and are served at `/custom`. Use `toRoutePath()` from
   `src/lib/routes.ts` rather than raw `Astro.url.pathname`.
-- Cloudflare Worker with static assets (`wrangler.jsonc`, `worker/index.ts`, Hono). It answers
-  `/api/*` (geo, sign-in, scans, workflows, the account); everything else is a static asset, and
-  unknown paths get `404.html`. `npm run deploy:preview` builds and deploys to `*.workers.dev`.
-  In production the Worker is deployed as `env.route` (`npm run deploy:api`): a Cloudflare route
-  `datonum.com/api/*` in front of nginx, with D1 (`DB`), R2 EU (`FILES`) and the retention cron
-  (cron only in `env.route`, so a preview never deletes production data). Secrets are
-  `wrangler secret put` only; steps in `docs/launch.md` "Accounts".
+- The API is a Hono app (`worker/index.ts`) run by a Node 22 server (`worker/server.ts`) on Postgres 17
+  (`postgres` driver, schema in `worker/db/pg/`, applied at start). It answers `/api/*` (geo, sign-in,
+  scans, workflows, the account); files live on the `/data` volume and the retention and `pg_dump` jobs
+  run in-process with croner. In production it runs in its own container behind nginx, which serves
+  the static site and proxies `/api/*`; nothing else is deployed to Cloudflare. `npm run build:api`
+  bundles it with esbuild into `dist-api/server.mjs` (+ `dist-api/migrations/`). Secrets are env vars
+  in `.env.api` on the VPS only; steps in `docs/launch.md` "Accounts". `STATIC_DIR` (local and e2e
+  only) makes the server also serve the built site.
 - Portal pages are static Astro pages under `/account` and `/sign-in` (layout
   `src/layouts/Portal.astro`, islands in `src/islands/`), all `noindex` and out of the sitemap.
-- Tests: `npm test` (unit plus Worker), `npm run test:worker`, `npm run test:e2e` (site, against
-  the static build), `npm run test:e2e:portal` (portal, against `wrangler dev` with local D1 and
-  `TEST_HOOKS`), `npm run prelaunch` (launch guard).
+- Tests: `npm test` (unit plus API on in-process Postgres/PGlite), `npm run test:worker`,
+  `npm run test:pg` (concurrency tests on a real Postgres: set `TEST_DATABASE_URL` to a server where
+  the user can create databases), `npm run test:e2e` (site, against the static build),
+  `npm run test:e2e:portal` (portal, against the `build:api` bundle with `STATIC_DIR=dist`, a fresh
+  Postgres database per run via `TEST_DATABASE_URL`, `TEST_HOOKS`), `npm run prelaunch` (launch guard).
 - The primary deploy is the nginx container on the VPS (`Dockerfile`, `nginx.conf`,
   `docker-compose.yml`, `.github/`, `deploy/`), behind the shared Caddy and Cloudflare: pushing
   `main` deploys it. It must have every feature: `nginx.conf` answers `/api/geo` from the
@@ -67,13 +70,13 @@ copy or UI.
 - Since the accounts work, the scan's email step is a 6-digit code step (`src/lib/codeInput.ts` is
   shared with the sign-in page). Before the code is confirmed (or with no session) only numbers leave
   the page: `POST /api/scans/anonymous` (workflows, hotspots, sizes, aiNodes). After it the browser
-  sends the sanitized workflows to `POST /api/workflows`; the Worker sanitizes and scans them again,
-  stores them in R2 and emails the full report. Provider sign-in from the scan block keeps the
+  sends the sanitized workflows to `POST /api/workflows`; the API sanitizes and scans them again,
+  stores them on the API's file volume and emails the full report. Provider sign-in from the scan block keeps the
   sanitized workflows in `sessionStorage` (`datonum:pending-scan`) until the page is back at `/?scan=report`.
 - Privacy promise: the workflow file stays in the browser during the free scan. Only counts
   leave it (`POST /api/scans/anonymous`). After the visitor confirms an email (code) or signs in,
   a sanitized copy (keys, webhook URLs and pinned data removed, by `sanitizeWorkflow()` in the
-  browser and again in the Worker) is saved to their account. HubSpot gets only
+  browser and again in the API) is saved to their account. HubSpot gets only
   `leadSummary()` (workflow count, AI node count, sizes, matched rule ids) plus the form fields,
   through the Forms API (`src/lib/hubspot.ts`, env `PUBLIC_HUBSPOT_PORTAL_ID`,
   `PUBLIC_HUBSPOT_SCAN_FORM`, `PUBLIC_HUBSPOT_CUSTOM_FORM`). `/custom` still sends only counts,

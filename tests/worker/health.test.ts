@@ -41,7 +41,7 @@ describe('same-origin guard', () => {
     expect(res.status).not.toBe(403);
   });
 
-  it('also accepts the request own origin on another host (preview, wrangler dev)', async () => {
+  it('also accepts the request own origin on another host (another host, such as localhost in e2e)', async () => {
     const res = await call('http://localhost:8787/api/health', {
       method: 'POST',
       headers: { Origin: 'http://localhost:8787' },

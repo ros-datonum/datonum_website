@@ -30,3 +30,4 @@ pnpm-debug.log*
 .wrangler/
 test-results/
 playwright-report/
+dist-api/

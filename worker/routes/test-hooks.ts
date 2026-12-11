@@ -5,7 +5,7 @@ import { fail, json } from '../lib/http';
 import { testMailer } from '../lib/mailer';
 
 // Test-only: lets the e2e suite read the sign-in code the in-memory mailer "sent". Answers only when
-// TEST_HOOKS is exactly '1' (set by playwright.portal.config.ts for wrangler dev); everywhere else it is a plain 404.
+// TEST_HOOKS is exactly '1' (set only by scripts/e2e-api.mjs for the portal e2e); everywhere else it is a plain 404.
 export const testHooks = new Hono<AppEnv>();
 
 testHooks.use('*', async (c, next) => {

@@ -8,7 +8,7 @@ export function fail(c: Context, status: number, code: string, message?: string)
   return c.json((message ? { error: code, message } : { error: code }) as never, status as never);
 }
 
-/** Rejects state-changing requests whose Origin header differs from the request's own origin (works on the route, workers.dev and wrangler dev). */
+/** Rejects state-changing requests whose Origin header differs from the request's own origin (works on any host: the public one behind nginx, localhost in e2e). */
 export function sameOrigin(): MiddlewareHandler {
   return async (c, next) => {
     if (['POST', 'PATCH', 'PUT', 'DELETE'].includes(c.req.method)) {

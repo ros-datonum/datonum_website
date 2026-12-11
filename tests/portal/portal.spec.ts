@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 
-// The portal shell and the Workflows page against wrangler dev (playwright.portal.config.ts): real Worker, local D1 and R2.
+// The portal shell and the Workflows page against the Node API bundle (playwright.portal.config.ts): real server, local Postgres and a temp file store.
 let counter = 0;
 const unique = () => {
   counter += 1;

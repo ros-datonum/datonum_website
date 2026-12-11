@@ -9,6 +9,7 @@ import { openFiles } from './platform/files';
 import { MIGRATIONS_DIR, migrate } from './platform/migrate';
 import { openPg, type Db } from './platform/pg';
 import { publicRequest } from './platform/request';
+import { staticHandler } from './platform/static';
 
 /** Ruling AK2: the jobs run unless this is a test/dev server (TEST_HOOKS set) or JOBS=off. */
 export function jobsEnabled(source: Source): boolean {
@@ -85,8 +86,15 @@ export async function startServer(opts: ServerOptions): Promise<ServerHandle> {
   let server: ServerType | undefined;
   try {
     await migrate(db, opts.migrationsDir ?? MIGRATIONS_DIR);
+    // Local and e2e only: STATIC_DIR serves the built site on the same origin. Production static files come from nginx.
+    const files = opts.env.STATIC_DIR?.trim() ? await staticHandler(opts.env.STATIC_DIR.trim()) : undefined;
+    const fetch = (req: Request) => {
+      const request = publicRequest(req);
+      const path = new URL(request.url).pathname;
+      return files && path !== '/api' && !path.startsWith('/api/') ? files(request) : app.fetch(request, env);
+    };
     server = await new Promise<ServerType>((resolve, reject) => {
-      const s = serve({ fetch: (req) => app.fetch(publicRequest(req), env), port: opts.port, hostname: opts.port === 0 ? '127.0.0.1' : '0.0.0.0' }, () => resolve(s));
+      const s = serve({ fetch, port: opts.port, hostname: opts.port === 0 ? '127.0.0.1' : '0.0.0.0' }, () => resolve(s));
       s.once('error', reject);
     });
   } catch (err) {
