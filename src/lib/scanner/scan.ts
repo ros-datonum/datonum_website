@@ -37,7 +37,10 @@ export interface ScanResult {
   aiRootNodes: number; sizePoints: number; size: Size | null; roots: RootInfo[]; hotspots: Hotspot[]; notes: Note[];
 }
 
-export const SCANNER_V = '0.3';
+// Known rules versions, oldest first: append on every change of the rules; the last one is current.
+// The class-A validator accepts only these.
+export const SCANNER_VERSIONS = ['0.3'] as const;
+export const SCANNER_V: string = SCANNER_VERSIONS[SCANNER_VERSIONS.length - 1];
 export const LC = '@n8n/n8n-nodes-langchain.';
 // Root AI nodes: each one sends model calls per item.
 const AI_ROOT = ['agent', 'agentTool', 'chainLlm', 'chainSummarization', 'chainRetrievalQa', 'informationExtractor',

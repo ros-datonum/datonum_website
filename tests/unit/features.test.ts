@@ -1,11 +1,12 @@
 import { createHmac, createHash } from 'node:crypto';
-import { scanWorkflow, SCANNER_V } from '../../src/lib/scanner/scan';
+import { scanWorkflow, SCANNER_V, SCANNER_VERSIONS, FILTERS } from '../../src/lib/scanner/scan';
 import { sanitizeWorkflow } from '../../src/lib/scanner/parse';
-import { PRICES_V } from '../../src/lib/scanner/prices';
+import { PRICES_V, PRICES_VERSIONS } from '../../src/lib/scanner/prices';
+import { N8N_NODE_TYPES } from '../../src/lib/scanner/n8n-node-types';
 import { sha256Hex, hmacSha256Hex } from '../../src/lib/scanner/sha256';
 import { pepperHash } from '../../worker/lib/pepper';
 import {
-  FEATURES_V, LIMITS, classAFactsSchema, extractFeatures, guessLanguage, promptFeatures, type ClassAFacts, type FeatureContext,
+  CAPS, FEATURES_V, LIMITS, NODE_TYPE_SET, classAFactsSchema, intOrNull, extractFeatures, guessLanguage, promptFeatures, type ClassAFacts, type FeatureContext,
 } from '../../src/lib/scanner/features';
 import { load } from './helpers';
 
@@ -332,8 +333,10 @@ describe('classAFactsSchema', () => {
       const strings = leaves(f).filter((l) => typeof l.value === 'string');
       expect(strings.length).toBeGreaterThan(10);
       for (const l of strings) {
-        const r = classAFactsSchema.safeParse(mutated(f, l.path, 'Acme Corp, jane@acme.io https://acme.io'));
-        expect(r.success, `string at ${l.path.join('.')} accepted free text`).toBe(false);
+        for (const text of ['Acme Corp, jane@acme.io https://acme.io', 'AcmeCorp', 'JaneDoe5551234567', 'n8n-nodes-base.JaneDoeAcmeCorpPhone5551234567']) {
+          const r = classAFactsSchema.safeParse(mutated(f, l.path, text));
+          expect(r.success, `string at ${l.path.join('.')} accepted ${text}`).toBe(false);
+        }
       }
     }
   });
@@ -418,5 +421,152 @@ describe('classAFactsSchema', () => {
       const words = [wf.name, ...wf.nodes.map((n) => n.name)].filter((w): w is string => typeof w === 'string' && w.length > 6);
       for (const w of words) expect(out, `${name}: ${w}`).not.toContain(w);
     }
+  });
+});
+
+describe('closed lists (Ruling AH2)', () => {
+  const withType = (type: string) => ({ nodes: [{ name: 'X', type, parameters: {} }], connections: {} } as any);
+  const types = (type: string) => extractFeatures(withType(type), scanWorkflow(withType(type)), CTX).workflow.nodeTypes;
+  test('the generated list holds the first-party types the scanner and the fixtures rely on', () => {
+    expect(N8N_NODE_TYPES.length).toBeGreaterThan(400);
+    const used = [...FILTERS, 'n8n-nodes-base.scheduleTrigger', 'n8n-nodes-base.webhook', 'n8n-nodes-base.httpRequest', 'n8n-nodes-base.code',
+      'n8n-nodes-base.formTrigger', 'n8n-nodes-base.manualTrigger', 'n8n-nodes-base.executeWorkflow', 'n8n-nodes-base.splitInBatches',
+      'n8n-nodes-base.aggregate', 'n8n-nodes-base.merge', 'n8n-nodes-base.slack', 'n8n-nodes-base.gmailTrigger', 'n8n-nodes-base.rssFeedReadTrigger',
+      ...['agent', 'agentTool', 'chainLlm', 'chainSummarization', 'chainRetrievalQa', 'informationExtractor', 'textClassifier', 'sentimentAnalysis',
+        'lmChatOpenAi', 'lmChatAnthropic', 'lmChatGoogleGemini', 'embeddingsOpenAi', 'vectorStoreQdrant', 'toolCode', 'toolVectorStore',
+        'memoryBufferWindow', 'chatTrigger', 'documentDefaultDataLoader', 'textSplitterRecursiveCharacterTextSplitter'].map((n) => `@n8n/n8n-nodes-langchain.${n}`)];
+    for (const t of used) expect(NODE_TYPE_SET.has(t), t).toBe(true);
+  });
+  test('legacy nodes that old exports still contain stay in the list', () => {
+    for (const t of ['n8n-nodes-base.function', 'n8n-nodes-base.functionItem', 'n8n-nodes-base.start', 'n8n-nodes-base.cron', 'n8n-nodes-base.interval'])
+      expect(NODE_TYPE_SET.has(t), t).toBe(true);
+  });
+  test('first-party types are kept by name; others fall into three buckets, never by their own name', () => {
+    expect(types('n8n-nodes-base.slack')).toEqual({ 'n8n-nodes-base.slack': 1 });
+    expect(types('n8n-nodes-base.JaneDoeAcmeCorpPhone5551234567')).toEqual({ base_other: 1 });
+    expect(types('@n8n/n8n-nodes-langchain.AcmeSecretNode')).toEqual({ langchain_other: 1 });
+    expect(types('@n8n/some-other-package.thing')).toEqual({ langchain_other: 1 });
+    expect(types('n8n-nodes-acme.ledger')).toEqual({ community: 1 });
+    expect(types('JaneDoe5551234567')).toEqual({ community: 1 });
+    const f = extractFeatures(withType('n8n-nodes-base.JaneDoeAcmeCorpPhone5551234567'), scanWorkflow(withType('x')), CTX);
+    expect(JSON.stringify(f)).not.toContain('JaneDoe');
+  });
+  test('the validator takes list members and the three buckets only, as nodeTypes keys', () => {
+    const f = JSON.parse(JSON.stringify(facts('demo-1-before')));
+    for (const key of ['n8n-nodes-base.JaneDoeAcmeCorpPhone5551234567', 'AcmeCorp', 'n8n-nodes-base.', '@n8n/n8n-nodes-langchain.agentX']) {
+      const g = JSON.parse(JSON.stringify(f)); g.workflow.nodeTypes[key] = 1;
+      expect(classAFactsSchema.safeParse(g).success, key).toBe(false);
+    }
+    for (const key of ['base_other', 'langchain_other', 'community', 'n8n-nodes-base.slack']) {
+      const g = JSON.parse(JSON.stringify(f)); g.workflow.nodeTypes[key] = 1;
+      expect(classAFactsSchema.safeParse(g).success, key).toBe(true);
+    }
+  });
+  test('scannerV and pricesV must be known versions', () => {
+    const f = facts('demo-1-before');
+    expect(SCANNER_VERSIONS).toContain(SCANNER_V);
+    expect(PRICES_VERSIONS).toContain(PRICES_V);
+    for (const bad of ['AcmeCorp', 'JaneDoe5551234567', '9.9', '']) {
+      expect(classAFactsSchema.safeParse(mutated(f, ['scannerV'], bad)).success, bad).toBe(false);
+      expect(classAFactsSchema.safeParse(mutated(f, ['pricesV'], bad)).success, bad).toBe(false);
+    }
+  });
+});
+
+describe('caps and integers (Ruling AH2)', () => {
+  const wfWith = (over: { ai?: any; mem?: any; rag?: any; node?: any }) => ({
+    nodes: [
+      { name: 'Hook', type: 'n8n-nodes-base.scheduleTrigger', parameters: { rule: { interval: [{ field: 'minutes', minutesInterval: 5 }] } } },
+      { name: 'Agent', type: '@n8n/n8n-nodes-langchain.agent', parameters: { text: 'You are a helper. Answer the question.', options: { maxIterations: 1e9, ...over.ai } }, ...over.node },
+      { name: 'Model', type: '@n8n/n8n-nodes-langchain.lmChatOpenAi', parameters: { model: 'gpt-4o', options: { temperature: 9, maxTokens: 1e12 } } },
+      { name: 'Mem', type: '@n8n/n8n-nodes-langchain.memoryBufferWindow', parameters: { contextWindowLength: 99999, ...over.mem } },
+      { name: 'VS', type: '@n8n/n8n-nodes-langchain.vectorStoreQdrant', parameters: { topK: 1e9, ...over.rag } },
+    ],
+    connections: {
+      Hook: { main: [[{ node: 'Agent', type: 'main', index: 0 }]] },
+      Model: { ai_languageModel: [[{ node: 'Agent', type: 'ai_languageModel', index: 0 }]] },
+      Mem: { ai_memory: [[{ node: 'Agent', type: 'ai_memory', index: 0 }]] },
+    },
+  } as any);
+  const run = (wf: any, ctx: Partial<FeatureContext> = {}) => extractFeatures(wf, scanWorkflow(wf), { ...CTX, ...ctx });
+  test('values above a cap clamp to the cap, and the result is valid', () => {
+    const f = run(wfWith({ node: { retryOnFail: true, maxTries: 1e9, waitBetweenTries: 1e9 } }), { runsPerMonth: 1e15 });
+    expect(f.aiNodes.find((a) => a.kind === 'llm')).toMatchObject({ temperature: CAPS.temperature, maxTokens: CAPS.maxTokens });
+    expect(f.aiNodes.find((a) => a.kind === 'agent')).toMatchObject({ maxTries: CAPS.maxTries, waitBetweenTries: CAPS.waitBetweenTries });
+    expect(f.agents[0]).toMatchObject({ memoryWindow: CAPS.memoryWindow, maxIterations: CAPS.maxIterations });
+    expect(f.rag[0].topK).toBe(CAPS.topK);
+    expect(f.outcome.runsPerMonth).toBe(CAPS.runsPerMonth);
+    expect(classAFactsSchema.safeParse(f).success).toBe(true);
+  });
+  test('the validator rejects a value one above each cap', () => {
+    const f = run(wfWith({ node: { retryOnFail: true, maxTries: 3, waitBetweenTries: 1000 } }), { runsPerMonth: 100, currency: 'USD' });
+    const cases: Array<[(string | number)[], number]> = [
+      [['aiNodes', 1, 'temperature'], CAPS.temperature + 0.01], [['aiNodes', 1, 'maxTokens'], CAPS.maxTokens + 1],
+      [['aiNodes', 0, 'maxTries'], CAPS.maxTries + 1], [['aiNodes', 0, 'waitBetweenTries'], CAPS.waitBetweenTries + 1],
+      [['agents', 0, 'memoryWindow'], CAPS.memoryWindow + 1], [['agents', 0, 'maxIterations'], CAPS.maxIterations + 1],
+      [['rag', 0, 'topK'], CAPS.topK + 1], [['prompts', 0, 'chars'], CAPS.promptChars + 1], [['prompts', 0, 'estTokens'], CAPS.promptChars + 1],
+      [['outcome', 'runsPerMonth'], CAPS.runsPerMonth + 1], [['workflow', 'trigger', 'intervalMinutes'], CAPS.intervalMinutes + 1],
+      [['workflow', 'trigger', 'pollMinutes'], CAPS.intervalMinutes + 1],
+    ];
+    for (const [path, v] of cases) {
+      const base = mutated(f, path, 1); // the path exists and is valid at a sane value
+      expect(classAFactsSchema.safeParse(base).success, `${path.join('.')} sane`).toBe(true);
+      expect(classAFactsSchema.safeParse(mutated(f, path, v)).success, `${path.join('.')} above cap`).toBe(false);
+    }
+  });
+  test('prompt rows point at their AI node, and the index must exist', () => {
+    const f = facts('rag-docs-agent');
+    expect(f.prompts[0].aiNodeIndex).toBe(f.aiNodes.findIndex((a) => a.kind === 'agent'));
+    expect(f.aiNodes[f.prompts[0].aiNodeIndex].kind).toBe(f.prompts[0].nodeKind);
+    expect(classAFactsSchema.safeParse(mutated(f, ['prompts', 0, 'aiNodeIndex'], f.aiNodes.length)).success).toBe(false);
+    expect(classAFactsSchema.safeParse(mutated(f, ['prompts', 0, 'aiNodeIndex'], -1)).success).toBe(false);
+    expect(classAFactsSchema.safeParse(mutated(f, ['prompts', 0, 'aiNodeIndex'], 0.5)).success).toBe(false);
+    for (const name of FIXTURES) for (const p of facts(name).prompts) expect(p.aiNodeIndex).toBeGreaterThanOrEqual(0);
+  });
+  test('intOrNull: numbers and numeric strings round and clamp; everything else is null', () => {
+    expect([intOrNull('12', 100), intOrNull(' 7 ', 100), intOrNull(2.5, 100), intOrNull(1e300, 50), intOrNull(0, 5), intOrNull('2.4', 9)]).toEqual([12, 7, 3, 50, 0, 2]);
+    for (const bad of ['={{ 20 }}', -3, '-3', 'abc', NaN, Infinity, null, undefined, {}, [], true, '1e9', '']) expect(intOrNull(bad, 100), String(bad)).toBeNull();
+  });
+  test('a string, expression or decimal window and token limit give valid integers or null', () => {
+    for (const [w, want] of [['12', 12], ['={{ 20 }}', null], [2.5, 3], [-3, null]] as const) {
+      const f = run(wfWith({ mem: { contextWindowLength: w } }));
+      expect(f.agents[0].memoryWindow, String(w)).toBe(want);
+      expect(classAFactsSchema.safeParse(f).success).toBe(true);
+    }
+  });
+});
+
+// A seeded random walk over numeric parameters: whatever a real export holds, the facts must validate,
+// or an anonymous scan's row would be lost.
+describe('property: any numeric junk in a workflow still gives valid facts', () => {
+  const seed = (a: number) => () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const JUNK: unknown[] = ['12', '={{ 20 }}', 2.5, -3, 1e300, 'abc', NaN, Infinity, -Infinity, null, {}, [], true, '-5', '1e9', ' 7 ', 0, '0', 1e9, 99999999999, '2.5', -0.0001, 0.4];
+  const KEYS = ['temperature', 'maxTokens', 'maxTokensToSample', 'contextWindowLength', 'topK', 'chunkSize', 'chunkOverlap', 'maxIterations', 'minutesInterval', 'hoursInterval', 'interval'];
+  const scramble = (v: unknown, rnd: () => number): unknown => {
+    if (Array.isArray(v)) return v.map((x) => scramble(x, rnd));
+    if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, scramble(x, rnd)]));
+    return typeof v === 'number' && rnd() < 0.6 ? JUNK[Math.floor(rnd() * JUNK.length)] : v;
+  };
+  test.each(FIXTURES)('%s', (name) => {
+    const rnd = seed(name.length * 7919);
+    let checked = 0;
+    for (let i = 0; i < 40; i++) {
+      const wf: any = scramble(load(name), rnd);
+      for (const n of wf.nodes) {
+        n.parameters ??= {};
+        const o = (n.parameters.options ??= {});
+        for (const k of KEYS) if (rnd() < 0.4) (rnd() < 0.5 ? n.parameters : o)[k] = JUNK[Math.floor(rnd() * JUNK.length)];
+        if (rnd() < 0.3) { n.retryOnFail = true; n.maxTries = JUNK[Math.floor(rnd() * JUNK.length)]; n.waitBetweenTries = JUNK[Math.floor(rnd() * JUNK.length)]; }
+        if (rnd() < 0.2) n.typeVersion = JUNK[Math.floor(rnd() * JUNK.length)];
+      }
+      let scan;
+      try { scan = scanWorkflow(wf); } catch { continue; } // the scanner itself failing is not this test's subject
+      const runs = rnd() < 0.5 ? (JUNK[Math.floor(rnd() * JUNK.length)] as number) : undefined;
+      const f = extractFeatures(wf, scan, { ...CTX, runsPerMonth: runs });
+      const r = classAFactsSchema.safeParse(JSON.parse(JSON.stringify(f)));
+      expect(r.success, r.success ? '' : `${name} #${i}: ${r.error}`).toBe(true);
+      checked++;
+    }
+    expect(checked).toBeGreaterThan(20);
   });
 });

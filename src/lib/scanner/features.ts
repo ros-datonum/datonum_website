@@ -4,14 +4,16 @@
 //
 // Privacy: the output holds numbers, booleans, allowlisted enums and two unpeppered hashes. No
 // node name, workflow name, prompt text, URL, credential name or id is copied into it; every
-// string is either a member of an enum below or matches a fixed pattern. `classAFactsSchema`
+// string is either a member of a closed list below (enums, known versions, the generated node-type list)
+// or matches a fixed pattern (country code, hash). `classAFactsSchema`
 // enforces that, so a bug here fails closed.
 import { PRICES as SITE_PRICES } from '../../config/pricing';
 import { estimateCosts } from './estimate';
 import { canonical, sanitizeWorkflow } from './parse';
-import { PRICES, priceOf } from './prices';
+import { N8N_NODE_TYPES } from './n8n-node-types';
+import { PRICES, PRICES_VERSIONS, priceOf } from './prices';
 import {
-  FILTERS, LC, LLM_HOST, graph, isHttpLlm, isRoot, modelName, runsPerMonth, short,
+  FILTERS, LC, LLM_HOST, SCANNER_VERSIONS, graph, isHttpLlm, isRoot, modelName, runsPerMonth, short,
   type N8nNode, type N8nWorkflow, type NoteRuleId, type RuleId, type ScanResult,
 } from './scan';
 import { sha256Hex } from './sha256';
@@ -43,12 +45,19 @@ export const CURRENCIES = ['USD', 'EUR', 'GBP'] as const;
 export const PAGES = ['home', 'portal'] as const;
 export const SOURCES = ['anonymous', 'upload', 'n8n'] as const;
 
-/** n8n node types we keep by name: the two first-party packages. Anything else is counted as `community`. */
-export const NODE_TYPE_PATTERN = /^(?:n8n-nodes-base|@n8n\/n8n-nodes-langchain)\.[A-Za-z][A-Za-z0-9]{0,63}$/;
+/** The closed list of first-party node types (generated, see scripts/refresh-node-types.mjs). */
+export const NODE_TYPE_SET: ReadonlySet<string> = new Set(N8N_NODE_TYPES);
 export const COMMUNITY = 'community';
-const VERSION_PATTERN = /^[A-Za-z0-9._-]{1,32}$/;
+/** Where a first-party-looking type that is not in the list, or any other type, is counted. */
+export const NODE_TYPE_BUCKETS = ['base_other', 'langchain_other', COMMUNITY] as const;
 const HEX64 = /^[0-9a-f]{64}$/;
 const COUNTRY = /^[A-Z]{2}$/;
+
+/** Per-field caps (Ruling AH2): extraction clamps to them, the validator rejects anything above. */
+export const CAPS = {
+  temperature: 2, maxTokens: 1e7, topK: 1e4, memoryWindow: 1e4, maxIterations: 1e4, maxTries: 1e4, waitBetweenTries: 600_000,
+  chunk: 1e7, promptChars: 1e7, runsPerMonth: 1e9, intervalMinutes: 525_600, count: 1e9, money: 1e10, typeVersion: 1e4,
+} as const;
 
 export const LIMITS = { aiNodes: 200, agents: 200, rag: 200, prompts: 200, hotspots: 200, nodeTypes: 2000 } as const;
 
@@ -73,6 +82,8 @@ export interface PromptFeatures {
 }
 export interface PromptNodeFacts extends PromptFeatures {
   nodeKind: AiKind;
+  /** Position of this prompt's node in `aiNodes`. */
+  aiNodeIndex: number;
   /** System part as a share of all prompt characters, 0 to 1. */
   systemShare: number;
   /** How many other AI nodes of this workflow carry the same prompt. */
@@ -147,12 +158,24 @@ const round = (x: number, d = 2) => { const f = 10 ** d; return Math.round(x * f
 const tok = (n: number) => Math.round(n / 4); // same estimator as scan.ts / estimate.ts
 const isObj = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v);
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
-/** A non-negative finite number from a number or a plain numeric string; expressions and junk give null. */
-function num(v: unknown): number | null {
+/** A finite number from a number or a plain numeric string; expressions, negatives, NaN and junk give null. */
+function numeric(v: unknown): number | null {
   if (typeof v === 'number') return Number.isFinite(v) && v >= 0 ? v : null;
   if (typeof v === 'string' && /^\d{1,12}(\.\d{1,6})?$/.test(v.trim())) return Number(v);
   return null;
 }
+/** Non-negative integer: rounded, clamped to `cap`; null for anything that is not a plain number. */
+export function intOrNull(v: unknown, cap: number): number | null {
+  const n = numeric(v);
+  return n === null ? null : Math.min(Math.round(n), cap);
+}
+/** Non-negative real, clamped to `cap`; null for anything that is not a plain number. */
+function realOrNull(v: unknown, cap: number): number | null {
+  const n = numeric(v);
+  return n === null ? null : Math.min(n, cap);
+}
+/** A money amount: finite and non-negative, clamped. */
+const money = (v: number): number | null => (Number.isFinite(v) ? Math.min(Math.max(0, v), CAPS.money) : null);
 const count = <K extends string>(o: Partial<Record<K, number>>, k: K) => { o[k] = (o[k] ?? 0) + 1; };
 
 // ---------------------------------------------------------------------------------------------
@@ -209,13 +232,13 @@ const matches = (re: RegExp, s: string) => (s.match(re) ?? []).length;
 /** Structure of one prompt: counts, shares and flags, never the text itself. */
 export function promptFeatures(text: string): PromptFeatures {
   const t = text.startsWith('=') ? text.slice(1) : text; // n8n marks an expression field with a leading =
-  const chars = t.length;
+  const chars = Math.min(t.length, CAPS.promptChars);
   const exprChars = (t.match(EXPR) ?? []).reduce((a, m) => a + m.length, 0);
   const tags = new Set<string>();
   for (const m of t.matchAll(XML_OPEN)) if (new RegExp(`</${m[1]}>`, 'i').test(t)) tags.add(m[1].toLowerCase());
   return {
     chars,
-    estTokens: tok(chars),
+    estTokens: Math.min(tok(t.length), CAPS.promptChars),
     staticShare: chars === 0 ? 0 : round((chars - exprChars) / chars, 3),
     variables: matches(EXPR, t),
     wholeItem: WHOLE_ITEM.test(t),
@@ -238,7 +261,10 @@ export function promptFeatures(text: string): PromptFeatures {
 const EMBEDDING_ALLOW = new Set<string>(EMBEDDING_MODELS);
 
 function nodeTypeKey(type: string): string {
-  return NODE_TYPE_PATTERN.test(type) ? type : COMMUNITY;
+  if (NODE_TYPE_SET.has(type)) return type;
+  if (type.startsWith('n8n-nodes-base.')) return 'base_other';
+  if (type.startsWith('@n8n/')) return 'langchain_other';
+  return COMMUNITY;
 }
 
 function triggerKind(n: N8nNode): TriggerKind | null {
@@ -264,9 +290,9 @@ function pollMinutes(n: N8nNode): number | null {
     case 'everyWeek': return 10080;
     case 'everyMonth': return 43200;
     case 'everyX': {
-      const v = num(it.value);
+      const v = numeric(it.value);
       const unit = ({ minutes: 1, hours: 60 } as Record<string, number>)[str(it.unit)];
-      return v && unit ? Math.round(v * unit) : null;
+      return v && unit ? intOrNull(v * unit, CAPS.intervalMinutes) : null;
     }
     default: return null;
   }
@@ -384,6 +410,12 @@ function longestPath(names: string[], main: Record<string, string[]>, hasParent:
   return depth;
 }
 
+/** Memory window: n8n's default of 5 when unset, else the number if it is one (an expression gives null). */
+function windowOf(mem: N8nNode): number | null {
+  const w = mem.parameters?.contextWindowLength;
+  return w === undefined ? 5 : intOrNull(w, CAPS.memoryWindow);
+}
+
 function promptParts(n: N8nNode): { sys: string; user: string } {
   const p = n.parameters ?? {};
   const strip = (s: string) => (s.startsWith('=') ? s.slice(1) : s);
@@ -418,13 +450,9 @@ export function extractFeatures(wf: N8nWorkflow, scan: ScanResult, ctx: FeatureC
   // Node mix and version spread
   const mix: Record<string, number> = {};
   for (const n of nodes) { const k = nodeTypeKey(n.type); mix[k] = (mix[k] ?? 0) + 1; }
-  let keys = Object.keys(mix).sort();
-  if (keys.length > LIMITS.nodeTypes) {
-    for (const k of keys.slice(LIMITS.nodeTypes - 1)) if (k !== COMMUNITY) { mix[COMMUNITY] = (mix[COMMUNITY] ?? 0) + mix[k]; delete mix[k]; }
-    keys = Object.keys(mix).sort();
-  }
-  const nodeTypes = Object.fromEntries(keys.map((k) => [k, mix[k]]));
-  const versions = nodes.map((n) => n.typeVersion).filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0);
+  const nodeTypes = Object.fromEntries(Object.keys(mix).sort().map((k) => [k, mix[k]])); // closed list: at most ~600 keys
+  const versions = nodes.map((n) => n.typeVersion).filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0)
+    .map((v) => Math.min(v, CAPS.typeVersion));
 
   // Graph
   const hasParent = new Set(Object.keys(g.parents));
@@ -458,6 +486,7 @@ export function extractFeatures(wf: N8nWorkflow, scan: ScanResult, ctx: FeatureC
   // AI nodes, agents, rag, direct calls
   const rootByName = new Map(scan.roots.map((r) => [r.name, r]));
   const aiNodes: AiNodeFacts[] = [];
+  const aiIndex = new Map<string, number>(); // node name -> position in aiNodes (names stay inside this function)
   nodes.forEach((n) => {
     if (n.disabled || !isAiNode(n)) return;
     const o = n.parameters?.options ?? {};
@@ -466,15 +495,16 @@ export function extractFeatures(wf: N8nWorkflow, scan: ScanResult, ctx: FeatureC
       '') || (MODEL_PAIR.exec(str(n.parameters?.jsonBody))?.[1] ?? '');
     const m = modelEnum(rawModel);
     const provider = m.provider ?? providerOfType(n) ?? (m.model === 'none' ? 'none' : 'other');
+    aiIndex.set(n.name, aiNodes.length);
     aiNodes.push({
       kind, provider, model: m.model,
-      temperature: num(o.temperature ?? n.parameters?.temperature),
-      maxTokens: num(o.maxTokens ?? o.maxTokensToSample ?? o.maxOutputTokens ?? o.max_tokens),
+      temperature: realOrNull(o.temperature ?? n.parameters?.temperature, CAPS.temperature),
+      maxTokens: intOrNull(o.maxTokens ?? o.maxTokensToSample ?? o.maxOutputTokens ?? o.max_tokens, CAPS.maxTokens),
       responseFormat: jsonFormat(n) ? 'json' : 'text',
       outputParser: n.parameters?.hasOutputParser === true || sub(n, 'ai_outputParser').length > 0,
       retryOnFail: n.retryOnFail === true,
-      maxTries: n.retryOnFail === true ? num(n.maxTries) : null,
-      waitBetweenTries: n.retryOnFail === true ? num(n.waitBetweenTries) : null,
+      maxTries: n.retryOnFail === true ? intOrNull(n.maxTries, CAPS.maxTries) : null,
+      waitBetweenTries: n.retryOnFail === true ? intOrNull(n.waitBetweenTries, CAPS.waitBetweenTries) : null,
     });
   });
 
@@ -491,16 +521,18 @@ export function extractFeatures(wf: N8nWorkflow, scan: ScanResult, ctx: FeatureC
         toolCount: tools.length, toolKinds: kinds,
         toolDescriptionChars: lens.reduce((a, b) => a + b, 0), toolDescriptionMax: Math.max(0, ...lens),
         memoryKind: mems.length ? memoryKind(mems[0]) : 'none',
-        memoryWindow: mems.length ? (rootByName.get(r.name)?.window ?? num(mems[0].parameters?.contextWindowLength) ?? 5) : null,
-        maxIterations: num(r.parameters?.options?.maxIterations),
+        memoryWindow: mems.length ? windowOf(mems[0]) : null,
+        maxIterations: intOrNull(r.parameters?.options?.maxIterations, CAPS.maxIterations),
       });
     }
     if (isHttpLlm(r)) continue; // its body is dropped by the sanitizer: no prompt to look at
     const { sys, user } = promptParts(r);
     if (!sys && !user) continue;
     const combined = [sys, user].filter(Boolean).join('\n');
+    const aiNodeIndex = aiIndex.get(r.name);
+    if (aiNodeIndex === undefined || aiNodeIndex >= LIMITS.aiNodes) continue;
     prompts.push({
-      ...promptFeatures(combined), nodeKind: kind,
+      ...promptFeatures(combined), nodeKind: kind, aiNodeIndex,
       systemShare: round(sys.length / Math.max(1, sys.length + user.length), 3),
       duplicates: 0, _h: sha256Hex(combined),
     });
@@ -515,9 +547,9 @@ export function extractFeatures(wf: N8nWorkflow, scan: ScanResult, ctx: FeatureC
     const splitter = loader ? sub(loader, 'ai_textSplitter')[0] : undefined;
     rag.push({
       kind: vectorKind(vs), mode: vectorMode(vs), embeddingsModel: embeddingModel(sub(vs, 'ai_embedding')[0]),
-      topK: num(vs.parameters?.topK ?? vs.parameters?.options?.topK),
-      chunkSize: splitter ? num(splitter.parameters?.chunkSize) : null,
-      chunkOverlap: splitter ? num(splitter.parameters?.chunkOverlap) : null,
+      topK: intOrNull(vs.parameters?.topK ?? vs.parameters?.options?.topK, CAPS.topK),
+      chunkSize: splitter ? intOrNull(splitter.parameters?.chunkSize, CAPS.chunk) : null,
+      chunkOverlap: splitter ? intOrNull(splitter.parameters?.chunkOverlap, CAPS.chunk) : null,
     });
   }
 
@@ -529,9 +561,9 @@ export function extractFeatures(wf: N8nWorkflow, scan: ScanResult, ctx: FeatureC
     const root = scan.roots.find((r) => r.name === h.node);
     const target = scan.roots.find((r) => r.name === h.target);
     let value: number | null = null;
-    if (h.rule === 'many-tools') value = root?.tools ?? null;
-    else if (h.rule === 'long-memory') value = num(g.byName[h.node]?.parameters?.contextWindowLength) ?? 5;
-    else if (h.rule === 'fast-schedule') value = g.byName[h.node] ? runsPerMonth(g.byName[h.node]) : null;
+    if (h.rule === 'many-tools') value = root ? intOrNull(root.tools, CAPS.count) : null;
+    else if (h.rule === 'long-memory') value = g.byName[h.node] ? windowOf(g.byName[h.node]) : null;
+    else if (h.rule === 'fast-schedule') value = g.byName[h.node] ? intOrNull(runsPerMonth(g.byName[h.node]), CAPS.runsPerMonth) : null;
     return { rule: h.rule, effect: h.effect, value, model: h.rule === 'large-model' ? modelEnum(target?.model ?? '').model : 'none' };
   });
   const notes: ClassAFacts['outcome']['notes'] = {};
@@ -541,8 +573,11 @@ export function extractFeatures(wf: N8nWorkflow, scan: ScanResult, ctx: FeatureC
   const savings: ClassAFacts['outcome']['savings'] = [];
   try {
     const est = estimateCosts(clean, scan, ctx.runsPerMonth !== undefined ? { runsPerMonth: ctx.runsPerMonth } : {});
-    if (est.nodes.some((x) => x.nowPerMonth !== undefined)) { nowPerMonth = est.nowPerMonth; afterPerMonth = est.afterPerMonth; }
-    for (const x of est.nodes) for (const h of x.hotspots ?? []) savings.push({ rule: h.rule, savePerMonth: h.savePerMonth });
+    if (est.nodes.some((x) => x.nowPerMonth !== undefined)) { nowPerMonth = money(est.nowPerMonth); afterPerMonth = money(est.afterPerMonth); }
+    for (const x of est.nodes) for (const h of x.hotspots ?? []) {
+      const save = money(h.savePerMonth);
+      if (save !== null) savings.push({ rule: h.rule, savePerMonth: save });
+    }
   } catch { /* an estimate that cannot be computed is simply absent */ }
   const size: Size = scan.size ?? 'none';
   const saved = nowPerMonth !== null && afterPerMonth !== null ? nowPerMonth - afterPerMonth : 0;
@@ -550,8 +585,8 @@ export function extractFeatures(wf: N8nWorkflow, scan: ScanResult, ctx: FeatureC
   // Same cut-off as the report (Ruling Z): no payback figure beyond 24 months.
   const weeksRaw = price && saved > 0 ? ((price / saved) * 52) / 12 : null;
   const weeks = weeksRaw !== null && weeksRaw <= 104 ? round(weeksRaw, 1) : null;
-  const runsEntered = ctx.runsPerMonth !== undefined && Number.isFinite(ctx.runsPerMonth) && ctx.runsPerMonth >= 0 ? ctx.runsPerMonth : null;
-  const scheduleRuns = scan.roots.find((r) => r.runsPerMonth)?.runsPerMonth ?? null;
+  const runsEntered = intOrNull(ctx.runsPerMonth, CAPS.runsPerMonth);
+  const scheduleRuns = scan.roots.map((r) => intOrNull(r.runsPerMonth, CAPS.runsPerMonth)).find((v) => v !== null && v > 0) ?? null;
 
   // Hashes (unpeppered; the API peppers them). Names and ids of the workflow itself are left out.
   const structure = canonical({ nodes: clean.nodes, connections: clean.connections ?? {} });
@@ -571,7 +606,7 @@ export function extractFeatures(wf: N8nWorkflow, scan: ScanResult, ctx: FeatureC
       typeVersions: { min: versions.length ? Math.min(...versions) : 0, max: versions.length ? Math.max(...versions) : 0, distinct: new Set(versions).size },
       trigger: {
         kind: chosen?.k ?? 'none', count: triggers.length,
-        intervalMinutes: runs > 0 ? Math.max(1, Math.round(43200 / runs)) : null,
+        intervalMinutes: runs > 0 ? intOrNull(Math.max(1, 43200 / runs), CAPS.intervalMinutes) : null,
         pollMinutes: chosen?.k === 'poll' ? pollMinutes(chosen.n) : null,
       },
       nodeTypes, levers,
@@ -634,50 +669,51 @@ const obj = (shape: Record<string, Check>): Check => (v, p) => {
 };
 
 const share = (): Check => (v, p) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1 ? null : fail(p, 'expected a number from 0 to 1'));
-const nodeTypeKeyCheck: Check = (v, p) => (typeof v === 'string' && (v === COMMUNITY || NODE_TYPE_PATTERN.test(v)) ? null : fail(p, 'key not allowed'));
+const nodeTypeKeyCheck: Check = (v, p) =>
+  typeof v === 'string' && (NODE_TYPE_SET.has(v) || (NODE_TYPE_BUCKETS as readonly string[]).includes(v)) ? null : fail(p, 'key not allowed');
 const enumKey = (allowed: readonly string[]): Check => oneOf(allowed);
+const nullIntCap = (cap: number) => nullable(int(cap));
 
 const promptShape = {
-  chars: int(), estTokens: int(), staticShare: share(), variables: int(), wholeItem: isBool, sections: int(), bullets: int(),
+  chars: int(CAPS.promptChars), estTokens: int(CAPS.promptChars), staticShare: share(), variables: int(), wholeItem: isBool, sections: int(), bullets: int(),
   hasRole: isBool, hasTask: isBool, constraints: int(), examples: int(), hasOutputFormat: isBool, hasJsonSchema: isBool,
   hasReasoning: isBool, language: oneOf(LANGUAGES),
 };
-const nullInt = nullable(int());
 
 const classAShape: Record<string, Check> = {
-  featuresV: int(1000), scannerV: pattern(VERSION_PATTERN), pricesV: pattern(VERSION_PATTERN),
+  featuresV: int(1000), scannerV: oneOf(SCANNER_VERSIONS), pricesV: oneOf(PRICES_VERSIONS),
   workflow: obj({
-    nodeCount: int(), aiNodeCount: int(), aiRootCount: int(), size: oneOf(SIZES),
-    depth: int(), branchCount: int(), mergeCount: int(), loopCount: int(), subWorkflowCalls: int(),
-    errorWorkflowSet: isBool, disabledCount: int(),
-    typeVersions: obj({ min: real(1e4), max: real(1e4), distinct: int(1e4) }),
-    trigger: obj({ kind: oneOf(TRIGGER_KINDS), count: int(), intervalMinutes: nullInt, pollMinutes: nullInt }),
-    nodeTypes: rec(nodeTypeKeyCheck, int(), LIMITS.nodeTypes),
-    levers: obj({ cache: isBool, batching: isBool, dedupe: isBool, routing: isBool, filterBeforeAi: isBool, codeNodes: int() }),
+    nodeCount: int(CAPS.count), aiNodeCount: int(CAPS.count), aiRootCount: int(CAPS.count), size: oneOf(SIZES),
+    depth: int(CAPS.count), branchCount: int(CAPS.count), mergeCount: int(CAPS.count), loopCount: int(CAPS.count), subWorkflowCalls: int(CAPS.count),
+    errorWorkflowSet: isBool, disabledCount: int(CAPS.count),
+    typeVersions: obj({ min: real(CAPS.typeVersion), max: real(CAPS.typeVersion), distinct: int(CAPS.typeVersion) }),
+    trigger: obj({ kind: oneOf(TRIGGER_KINDS), count: int(CAPS.count), intervalMinutes: nullIntCap(CAPS.intervalMinutes), pollMinutes: nullIntCap(CAPS.intervalMinutes) }),
+    nodeTypes: rec(nodeTypeKeyCheck, int(CAPS.count), LIMITS.nodeTypes),
+    levers: obj({ cache: isBool, batching: isBool, dedupe: isBool, routing: isBool, filterBeforeAi: isBool, codeNodes: int(CAPS.count) }),
   }),
   aiNodes: arr(obj({
     kind: oneOf(AI_KINDS), provider: oneOf(PROVIDERS), model: oneOf(MODELS),
-    temperature: nullable(real(100)), maxTokens: nullInt, responseFormat: oneOf(RESPONSE_FORMATS), outputParser: isBool,
-    retryOnFail: isBool, maxTries: nullInt, waitBetweenTries: nullInt,
+    temperature: nullable(real(CAPS.temperature)), maxTokens: nullIntCap(CAPS.maxTokens), responseFormat: oneOf(RESPONSE_FORMATS), outputParser: isBool,
+    retryOnFail: isBool, maxTries: nullIntCap(CAPS.maxTries), waitBetweenTries: nullIntCap(CAPS.waitBetweenTries),
   }), LIMITS.aiNodes),
   agents: arr(obj({
-    toolCount: int(), toolKinds: rec(enumKey(TOOL_KINDS), int(), TOOL_KINDS.length),
-    toolDescriptionChars: int(), toolDescriptionMax: int(),
-    memoryKind: oneOf(MEMORY_KINDS), memoryWindow: nullInt, maxIterations: nullInt,
+    toolCount: int(CAPS.count), toolKinds: rec(enumKey(TOOL_KINDS), int(CAPS.count), TOOL_KINDS.length),
+    toolDescriptionChars: int(CAPS.promptChars), toolDescriptionMax: int(CAPS.promptChars),
+    memoryKind: oneOf(MEMORY_KINDS), memoryWindow: nullIntCap(CAPS.memoryWindow), maxIterations: nullIntCap(CAPS.maxIterations),
   }), LIMITS.agents),
   rag: arr(obj({
     kind: oneOf(VECTOR_KINDS), mode: oneOf(VECTOR_MODES), embeddingsModel: oneOf(EMBEDDING_MODELS),
-    topK: nullInt, chunkSize: nullInt, chunkOverlap: nullInt,
+    topK: nullIntCap(CAPS.topK), chunkSize: nullIntCap(CAPS.chunk), chunkOverlap: nullIntCap(CAPS.chunk),
   }), LIMITS.rag),
-  directLlm: rec(enumKey(HOST_CATEGORIES), int(), HOST_CATEGORIES.length),
-  prompts: arr(obj({ ...promptShape, nodeKind: oneOf(AI_KINDS), systemShare: share(), duplicates: int() }), LIMITS.prompts),
+  directLlm: rec(enumKey(HOST_CATEGORIES), int(CAPS.count), HOST_CATEGORIES.length),
+  prompts: arr(obj({ ...promptShape, nodeKind: oneOf(AI_KINDS), aiNodeIndex: int(LIMITS.aiNodes), systemShare: share(), duplicates: int(CAPS.count) }), LIMITS.prompts),
   outcome: obj({
-    hotspots: arr(obj({ rule: oneOf(RULES), effect: oneOf(EFFECTS), value: nullInt, model: oneOf(MODELS) }), LIMITS.hotspots),
-    notes: rec(enumKey(NOTE_RULES), int(), NOTE_RULES.length),
-    runsPerMonth: nullInt, runsSource: oneOf(RUNS_SOURCES),
-    nowPerMonth: nullable(real(1e10)), afterPerMonth: nullable(real(1e10)),
-    savings: arr(obj({ rule: oneOf(RULES), savePerMonth: real(1e10) }), LIMITS.hotspots),
-    paybackWeeks: nullable(real(1e6)),
+    hotspots: arr(obj({ rule: oneOf(RULES), effect: oneOf(EFFECTS), value: nullIntCap(CAPS.runsPerMonth), model: oneOf(MODELS) }), LIMITS.hotspots),
+    notes: rec(enumKey(NOTE_RULES), int(CAPS.count), NOTE_RULES.length),
+    runsPerMonth: nullIntCap(CAPS.runsPerMonth), runsSource: oneOf(RUNS_SOURCES),
+    nowPerMonth: nullable(real(CAPS.money)), afterPerMonth: nullable(real(CAPS.money)),
+    savings: arr(obj({ rule: oneOf(RULES), savePerMonth: real(CAPS.money) }), LIMITS.hotspots),
+    paybackWeeks: nullable(real(104)),
     currency: nullable(oneOf(CURRENCIES)), page: nullable(oneOf(PAGES)), source: oneOf(SOURCES), country: nullable(pattern(COUNTRY)),
   }),
   hashes: obj({ content: nullable(pattern(HEX64)), instance: nullable(pattern(HEX64)) }),
@@ -688,7 +724,13 @@ export type SchemaResult = { success: true; data: ClassAFacts } | { success: fal
 export const classAFactsSchema = {
   /** Checks the exact shape of `extractFeatures`' output; `error` names the path, never the value. */
   safeParse(input: unknown): SchemaResult {
-    const error = validateFacts(input, 'facts');
+    let error = validateFacts(input, 'facts');
+    if (!error) {
+      // A prompt row points at its AI node: the index must exist.
+      const f = input as ClassAFacts;
+      const bad = f.prompts.findIndex((p) => p.aiNodeIndex >= f.aiNodes.length);
+      if (bad >= 0) error = fail(`facts.prompts[${bad}].aiNodeIndex`, 'no such AI node');
+    }
     return error ? { success: false, error } : { success: true, data: input as ClassAFacts };
   },
   /** Throws on invalid input; returns the same object typed. */
