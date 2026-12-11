@@ -442,6 +442,16 @@ test('deploy: a pre-deploy dump older than 28 days is deleted even among the 3 n
 test('all deploy scripts pass bash -n',()=>{
   for(const name of ['github-deploy.sh','actions-ssh.sh','umami-retention.sh']){const r=spawnSync('bash',['-n',fileURLToPath(new URL(`../deploy/${name}`,import.meta.url))],{encoding:'utf8'});assert.equal(r.status,0,`${name}: ${r.stderr}`);}
 });
+test('the postgres driver patch (Ruling QA9) is applied by npm ci, also in the API image build',async()=>{
+  const pkg=JSON.parse(await read('package.json'));
+  assert.equal(pkg.scripts.postinstall,'patch-package');assert(pkg.devDependencies['patch-package']);
+  const patch=await read('patches/postgres+3.4.11.patch');
+  assert.match(patch,/node_modules\/postgres\/src\/connection\.js/);assert.match(patch,/if \(socket === null\)/);
+  assert.equal(pkg.dependencies.postgres.replace(/^\^/,''),'3.4.11','the patch file name pins the driver version');
+  const build=dockerfileApi.split(/^FROM /m)[1];
+  assert(build.indexOf('COPY patches ./patches')>=0&&build.indexOf('COPY patches ./patches')<build.indexOf('RUN npm ci'),'patches/ is in the image before npm ci');
+  assert.doesNotMatch(build,/npm ci[^\n]*(--omit=dev|--production|--ignore-scripts)/);
+});
 test('Dockerfile.api labels the image with DEPLOY_SHA; nginx bounds the resolver wait on /api/',()=>{
   assert.match(dockerfileApi,/^ARG DEPLOY_SHA=local$/m);assert.match(dockerfileApi,/^LABEL org\.opencontainers\.image\.revision=\$DEPLOY_SHA$/m);
   assert(dockerfileApi.indexOf('ARG DEPLOY_SHA')>dockerfileApi.lastIndexOf('apt-get'),'after the slow layers');

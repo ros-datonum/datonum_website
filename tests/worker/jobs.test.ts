@@ -399,6 +399,117 @@ describe('failures, backoff and the lease', () => {
     expect(await job(id)).toMatchObject({ attempts: 2, run_at: T0 + LEASE_MS + 1 + LEASE_MS });
   });
 
+  it('the backoff counts from the failure time, not from when the run started (one clock read per outcome)', async () => {
+    registerJob('email', () => new Promise<void>((_, reject) => setTimeout(() => reject(new RangeError('late')), 70_000)));
+    await insertJob(T0);
+    const id = await lastId();
+    const run = runDueJobs(env, () => Date.now());
+    await settle(() => timers() === 1);
+    await vi.advanceTimersByTimeAsync(70_000);
+    await run;
+    expect(await job(id)).toMatchObject({ status: 'queued', run_at: T0 + 70_000 + MIN, last_error: 'RangeError', locked_until: null });
+  });
+
+  it('each claim reads the clock: a later batch gets a cutoff and a lease from its own claim time', async () => {
+    const leases: Record<number, number> = {};
+    registerJob('email', async (_e, p) => {
+      const n = (p as { n: number }).n;
+      if (n < 20) return new Promise<void>((r) => setTimeout(r, 100_000)); // 100 s each, inside JOB_TIMEOUT_MS
+      leases[n] = (await env.DB.prepare("select locked_until as l from jobs where payload->>'n' = ?").bind(String(n)).first<number>('l'))!;
+    });
+    // 20 jobs fill the first batch (claimed at T0); jobs 20 and 21 fall due at +90 s, after that claim.
+    for (let n = 0; n < 20; n++) await insertJob(T0 - 1000 + n, { n });
+    await insertJob(T0 + 90_000, { n: 20 });
+    await insertJob(T0 + 90_000, { n: 21 });
+    const run = runDueJobs(env, () => Date.now());
+    await settle(() => timers() === 20);
+    await vi.advanceTimersByTimeAsync(100_000);
+    expect(await run).toEqual({ done: 22, failed: 0 });
+    // Claimed at T0 + 100 s: due by then (a stale T0 cutoff would have left them), leased until claim time + LEASE_MS.
+    expect(leases).toEqual({ 20: T0 + 100_000 + LEASE_MS, 21: T0 + 100_000 + LEASE_MS });
+  });
+
+  it('a batch settles every job before a failed outcome update is passed on', async () => {
+    let releaseB!: () => void;
+    registerJob('email', async (_e, p) => {
+      if ((p as { n: number }).n === 2) await new Promise<void>((r) => (releaseB = r));
+    });
+    await insertJob(T0 - 2, { n: 1 });
+    await insertJob(T0 - 1, { n: 2 });
+    let failOnce = true;
+    const flaky: Db = new Proxy(env.DB, {
+      get(t, k) {
+        if (k === 'prepare') {
+          return (sql: string) => {
+            if (failOnce && sql.includes("status = 'done'")) {
+              failOnce = false;
+              throw new Error('db hiccup');
+            }
+            return t.prepare(sql);
+          };
+        }
+        const v = Reflect.get(t, k);
+        return typeof v === 'function' ? v.bind(t) : v;
+      },
+    });
+    let settled = false;
+    const run = runDueJobs({ ...env, DB: flaky }, T0).finally(() => (settled = true));
+    run.catch(() => undefined);
+    await settle(() => releaseB !== undefined);
+    await settle();
+    expect(settled).toBe(false);
+    releaseB();
+    await expect(run).rejects.toThrow('db hiccup');
+    expect((await jobs()).map((j) => [j.payload.n, j.status])).toEqual([[1, 'queued'], [2, 'done']]);
+  });
+
+  it('after a failed run and a failed 60 s retry, the runner arms the next due time it already knew, then nothing more', async () => {
+    let down = false;
+    const spy = spyDb(env.DB, { fakeListen: true });
+    const flaky: Db = new Proxy(spy.db, {
+      get(t, k) {
+        if (k === 'tryLock') return (key: number, fn: () => Promise<unknown>) => (down ? (spy.locks++, Promise.reject(new Error('ECONNREFUSED'))) : t.tryLock(key, fn));
+        const v = Reflect.get(t, k);
+        return typeof v === 'function' ? v.bind(t) : v;
+      },
+    });
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const r = start({ ...env, DB: flaky });
+      await settle(() => spy.locks === 1);
+      await insertJob(T0 + 10 * MIN);
+      r.wake();
+      await settle(() => timers() === 1);
+      await settle();
+      down = true;
+      r.wake();
+      await settle(() => spy.locks === 3);
+      await settle();
+      expect(timers()).toBe(1);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await settle(() => spy.locks === 4);
+      await settle();
+      // The known due time (T0 + 10 min) is armed again, not forgotten and not a loop.
+      expect(timers()).toBe(1);
+      await vi.advanceTimersByTimeAsync(10 * MIN - 60_000 - 1);
+      expect(spy.locks).toBe(4);
+      down = false;
+      await vi.advanceTimersByTimeAsync(1);
+      await settle(() => calls.length === 1);
+      expect(calls).toHaveLength(1);
+      // A further failure with nothing known ahead arms nothing.
+      down = true;
+      r.wake();
+      await settle(() => spy.locks === 6);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await settle(() => spy.locks === 7);
+      await settle();
+      expect(timers()).toBe(0);
+    } finally {
+      err.mockRestore();
+    }
+  });
+
   it('a job with no registered handler fails like a throwing one (retried, error class only)', async () => {
     await env.DB.prepare("insert into jobs (kind, payload, run_at, created_at) values ('refund', '{}', ?, ?)").bind(T0, T0).run();
     expect(await runDueJobs(env, T0)).toEqual({ done: 0, failed: 0 });
@@ -441,6 +552,17 @@ describe('failures, backoff and the lease', () => {
     release();
     await run;
     expect((await jobs())[0]!.status).toBe('cancelled');
+  });
+});
+
+describe('enqueue result', () => {
+  it('enqueue returns the new job id, and null when the dedupe key is already queued', async () => {
+    const a = await enqueue(env.DB, 'email', {}, { dedupeKey: 'k:r' });
+    expect(a).toEqual({ id: await lastId() });
+    expect(await enqueue(env.DB, 'email', {}, { dedupeKey: 'k:r' })).toBeNull();
+    // A leased (running) job is still queued, so it still holds its key.
+    await env.DB.prepare('update jobs set locked_until = ? where id = ?').bind(T0 + LEASE_MS, a!.id).run();
+    expect(await enqueue(env.DB, 'email', {}, { dedupeKey: 'k:r' })).toBeNull();
   });
 });
 

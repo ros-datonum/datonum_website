@@ -1,0 +1,42 @@
+diff --git a/node_modules/postgres/cjs/src/connection.js b/node_modules/postgres/cjs/src/connection.js
+index ed8e9a8..622bf20 100644
+--- a/node_modules/postgres/cjs/src/connection.js
++++ b/node_modules/postgres/cjs/src/connection.js
+@@ -255,6 +255,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+   }
+ 
+   function nextWrite(fn) {
++    // Patched (Datonum, patches/postgres+3.4.11.patch): a statement sent after the socket closed (inside sql.begin,
++    // whose connection stays reserved) scheduled this write with no socket; socket.write then threw outside any promise
++    // (an uncaughtException that ends the process) and the statement never settled. Drop the bytes and fail the
++    // statements waiting on this connection instead.
++    if (socket === null) {
++      nextWriteTimer !== null && clearImmediate(nextWriteTimer)
++      chunk = nextWriteTimer = null
++      error(Errors.connection('CONNECTION_CLOSED', options))
++      return false
++    }
+     const x = socket.write(chunk, fn)
+     nextWriteTimer !== null && clearImmediate(nextWriteTimer)
+     chunk = nextWriteTimer = null
+diff --git a/node_modules/postgres/src/connection.js b/node_modules/postgres/src/connection.js
+index bceefe8..4582cab 100644
+--- a/node_modules/postgres/src/connection.js
++++ b/node_modules/postgres/src/connection.js
+@@ -255,6 +255,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+   }
+ 
+   function nextWrite(fn) {
++    // Patched (Datonum, patches/postgres+3.4.11.patch): a statement sent after the socket closed (inside sql.begin,
++    // whose connection stays reserved) scheduled this write with no socket; socket.write then threw outside any promise
++    // (an uncaughtException that ends the process) and the statement never settled. Drop the bytes and fail the
++    // statements waiting on this connection instead.
++    if (socket === null) {
++      nextWriteTimer !== null && clearImmediate(nextWriteTimer)
++      chunk = nextWriteTimer = null
++      error(Errors.connection('CONNECTION_CLOSED', options))
++      return false
++    }
+     const x = socket.write(chunk, fn)
+     nextWriteTimer !== null && clearImmediate(nextWriteTimer)
+     chunk = nextWriteTimer = null

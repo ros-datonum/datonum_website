@@ -6,7 +6,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import postgres from 'postgres';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../../worker/env';
 import { hmacHex } from '../../worker/lib/codes';
 import { testMailer } from '../../worker/lib/mailer';
@@ -14,6 +14,7 @@ import { MIGRATIONS_DIR, migrate } from '../../worker/platform/migrate';
 import { copyFileSync } from 'node:fs';
 import { JOBS_LOCK, openPg, type Db } from '../../worker/platform/pg';
 import { enqueue, registerJob, startJobRunner } from '../../worker/lib/jobs';
+import { recordEvent } from '../../worker/lib/facts';
 import { runBackup } from '../../worker/platform/backup';
 import { extractFeatures } from '../../src/lib/scanner/features';
 import { sanitizeWorkflow } from '../../src/lib/scanner/parse';
@@ -354,11 +355,11 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
 
   /** A Db that counts the notifications its listener gets and the outcome of every tryLock. */
   const watched = (db: Db) => {
-    const w = { notes: 0, locks: [] as boolean[], db };
+    const w = { notes: 0, tries: 0, locks: [] as boolean[], db };
     w.db = new Proxy(db, {
       get(t, k) {
         if (k === 'listen') return (ch: string, n: (p: string) => void, l: () => void) => t.listen(ch, (p) => { w.notes++; n(p); }, l);
-        if (k === 'tryLock') return async (key: number, fn: () => Promise<unknown>) => { const r = await t.tryLock(key, fn); w.locks.push(r.ran); return r; };
+        if (k === 'tryLock') return async (key: number, fn: () => Promise<unknown>) => { w.tries++; const r = await t.tryLock(key, fn); w.locks.push(r.ran); return r; };
         const v = Reflect.get(t, k);
         return typeof v === 'function' ? v.bind(t) : v;
       },
@@ -394,6 +395,82 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
     } finally {
       await ra.stop();
       await rb.stop();
+    }
+  });
+
+  it('a due job whose row another transaction holds: the claim waits (no repeated runs) and the job runs right after the holder commits (QA11)', async () => {
+    await target.DB.exec('delete from jobs');
+    const handled: unknown[] = [];
+    registerJob('email', async (_e, p) => void handled.push(p));
+    const w = watched(open(names[0]!));
+    const r = startJobRunner({ ...target, DB: w.db });
+    try {
+      await until(() => w.locks.length === 1, 'startup run');
+      const id = (await target.DB.prepare("insert into jobs (kind, payload, run_at, created_at) values ('email', '{\"held\":1}', ?, ?) returning id").bind(Date.now(), Date.now()).first<number>('id'))!;
+      let release!: () => void;
+      const holder = open(names[0]!).tx(async (t) => {
+        await t.prepare('select id from jobs where id = ? for update').bind(id).run();
+        await new Promise<void>((res) => (release = res));
+      });
+      await until(() => release !== undefined, 'row held');
+      r.wake();
+      await new Promise((res) => setTimeout(res, 1500));
+      expect(handled).toEqual([]);
+      expect(w.tries).toBe(2);
+      const t0 = Date.now();
+      release();
+      await holder;
+      await until(() => handled.length === 1, 'job run after the holder commits');
+      expect(Date.now() - t0).toBeLessThan(1000);
+      await new Promise((res) => setTimeout(res, 300));
+      expect(w.tries).toBe(2);
+      expect(await target.DB.prepare('select status from jobs where id = ?').bind(id).first('status')).toBe('done');
+    } finally {
+      await r.stop();
+    }
+  });
+
+  it('a holder that outlasts lock_timeout: exactly one failed run and one 60 s retry, no polling (QA11)', async () => {
+    await target.DB.exec('delete from jobs');
+    const handled: unknown[] = [];
+    registerJob('email', async (_e, p) => void handled.push(p));
+    const short = openPg(urlFor(names[0]!), { max: 5, lockTimeoutMs: 300 });
+    opened.push(short);
+    const w = watched(short);
+    const retries: number[] = [];
+    const st = globalThis.setTimeout;
+    globalThis.setTimeout = ((fn: () => void, ms?: number, ...a: unknown[]) => {
+      if (new Error().stack?.includes('worker/lib/jobs.ts')) retries.push(ms ?? 0);
+      return st(fn, ms, ...a);
+    }) as typeof setTimeout;
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const r = startJobRunner({ ...target, DB: w.db });
+    try {
+      await until(() => w.locks.length === 1, 'startup run');
+      const id = (await target.DB.prepare("insert into jobs (kind, payload, run_at, created_at) values ('email', '{}', ?, ?) returning id").bind(Date.now(), Date.now()).first<number>('id'))!;
+      let release!: () => void;
+      const holder = open(names[0]!).tx(async (t) => {
+        await t.prepare('select id from jobs where id = ? for update').bind(id).run();
+        await new Promise<void>((res) => (release = res));
+      });
+      await until(() => release !== undefined, 'row held');
+      retries.length = 0;
+      r.wake();
+      await new Promise((res) => setTimeout(res, 1500));
+      expect(w.tries).toBe(2);
+      expect(handled).toEqual([]);
+      expect(err.mock.calls.flat().join(' ')).toContain('jobs run failed');
+      expect(retries).toEqual([60_000]);
+      release();
+      await holder;
+      await new Promise((res) => setTimeout(res, 500));
+      // Nothing runs until the retry (or another wake): no polling while the job waited.
+      expect(w.tries).toBe(2);
+      expect(handled).toEqual([]);
+    } finally {
+      await r.stop();
+      globalThis.setTimeout = st;
+      err.mockRestore();
     }
   });
 
@@ -436,11 +513,10 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
     }
   });
 
-  // KNOWN DRIVER BUG (postgres 3.4.11, Task 2 report): a statement sent inside `sql.begin` after its backend died can
-  // schedule a write on a connection whose socket is already gone; the driver's setImmediate(nextWrite) then throws
-  // "Cannot read properties of null (reading 'write')" outside any promise (an uncaughtException). It shows when this
-  // runs after the other tests (timing), not alone. Skipped until a ruling on a driver fix; un-skip to reproduce.
-  it.skip('a transaction whose backend dies rejects without crashing the process, and the pool answers afterwards', async () => {
+  // postgres 3.4.11 bug, patched (patches/postgres+3.4.11.patch, Ruling QA9): a statement sent inside `sql.begin` after its
+  // backend died scheduled a write on a connection whose socket was gone; setImmediate(nextWrite) then threw "Cannot read
+  // properties of null (reading 'write')" outside any promise (an uncaughtException). Unpatched it showed in most full runs.
+  it('a transaction whose backend dies rejects without crashing the process, and the pool answers afterwards', async () => {
     const db = open(names[0]!);
     const caught: unknown[] = [];
     const onUncaught = (e: unknown) => caught.push(e);
@@ -456,6 +532,36 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
       expect(await db.prepare('select 1 as ok').first('ok')).toBe(1);
       expect(caught).toEqual([]);
     } finally {
+      process.off('uncaughtException', onUncaught);
+      process.off('unhandledRejection', onUncaught);
+    }
+  });
+
+  it('a swallowed error (recordEvent in the transaction) after the backend died, then another statement: rejects, no crash, no hang', async () => {
+    const db = open(names[0]!);
+    const caught: unknown[] = [];
+    const onUncaught = (e: unknown) => caught.push(e);
+    process.on('uncaughtException', onUncaught);
+    process.on('unhandledRejection', onUncaught);
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      for (let round = 0; round < 3; round++) {
+        let after = false;
+        await expect(db.tx(async (t) => {
+          const pid = await t.prepare('select pg_backend_pid() as p').first<number>('p');
+          await admin.unsafe('select pg_terminate_backend($1)', [pid]);
+          // recordEvent never throws: its statements fail on the dead connection and are swallowed.
+          await recordEvent({ ...target, DB: db }, { kind: 'order_paid', userId: null }, t);
+          after = true;
+          await t.prepare('select 1').run();
+        })).rejects.toBeDefined();
+        expect(after).toBe(true);
+      }
+      await new Promise((r) => setTimeout(r, 100));
+      expect(await db.prepare('select 1 as ok').first('ok')).toBe(1);
+      expect(caught).toEqual([]);
+    } finally {
+      err.mockRestore();
       process.off('uncaughtException', onUncaught);
       process.off('unhandledRejection', onUncaught);
     }
