@@ -137,7 +137,8 @@ test('compose: the site joins both networks, no service publishes ports, interna
   assert.match(webSvc,/ai_stack_public_proxy/);assert.match(webSvc,/datonum_internal/);
   assert.doesNotMatch(compose,/^\s+ports:/m);
   assert.match(compose,/^  datonum_internal:/m);assert.doesNotMatch(compose,/internal:\s*true/);
-  assert.match(compose,/^  datonum-db-data:/m);assert.match(compose,/^  datonum-api-data:/m);
+  assert.match(compose,/^  datonum-db-data:\n    name: datonum-db-data$/m);assert.match(compose,/^  datonum-api-data:\n    name: datonum-api-data$/m);
+  assert.match(compose,/^  datonum_internal:\n    name: datonum_internal$/m);
   assert.match(compose,/ai_stack_public_proxy:\s*\n\s+external: true/);
 });
 test('Dockerfile.api: Node 22, Postgres 17 client, multi-stage, non-root, read-only-friendly',()=>{

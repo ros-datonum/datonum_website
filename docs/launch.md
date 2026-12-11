@@ -318,6 +318,9 @@ Task 7 adds the deploy script and rollback; these are the one-time steps and the
    printf '/.env.api\n/.env.db\n' >> .git/info/exclude
    git status --porcelain --untracked-files=all   # must print nothing about .env.api or .env.db
    ```
+The volume names `datonum-db-data` and `datonum-api-data` and the network `datonum_internal` are pinned with `name:` in
+`docker-compose.yml`, so the commands below hit the real volumes whatever the Compose project name is.
+
 1. Create the secret files next to `docker-compose.yml` on the VPS (never in Git; both are ignored by Git and
    by Docker builds). Generate the values on the server:
 

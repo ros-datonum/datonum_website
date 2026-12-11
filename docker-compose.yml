@@ -96,6 +96,10 @@ networks:
   datonum_internal:
     name: datonum_internal
 
+# Names are pinned so every project name and every `docker run -v ...` command in docs/launch.md
+# resolves to the same volumes instead of `<project>_datonum-*`.
 volumes:
   datonum-db-data:
+    name: datonum-db-data
   datonum-api-data:
+    name: datonum-api-data
