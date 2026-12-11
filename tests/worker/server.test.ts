@@ -185,24 +185,37 @@ describe('environment check', () => {
 });
 
 describe('jobs', () => {
-  it('schedules retention at 17 3 * * * and the backup at 47 3 * * * (UTC) in production only', async () => {
+  it('schedules retention at 17 3 * * * and the backup at 47 3 * * * (UTC) by default, with neither TEST_HOOKS nor JOBS set', async () => {
     expect(SCHEDULES).toEqual({ retention: '17 3 * * *', backup: '47 3 * * *' });
-    const dev = await boot();
-    expect(dev.handle.jobs).toEqual({});
-    const prod = await boot({ production: true, dumpFn: vi.fn() as unknown as DumpFn });
+    const prod = await boot({ dumpFn: vi.fn() as unknown as DumpFn });
     expect(prod.handle.jobs.retention!.getPattern()).toBe('17 3 * * *');
     expect(prod.handle.jobs.backup!.getPattern()).toBe('47 3 * * *');
     expect((prod.handle.jobs.backup as unknown as { options: { timezone: string } }).options.timezone).toBe('UTC');
   });
+  it('jobs are off with TEST_HOOKS set, or with JOBS=off, and on for any other JOBS value', async () => {
+    expect((await boot({ env: { ...ENV, TEST_HOOKS: '1' } })).handle.jobs).toEqual({});
+    expect((await boot({ env: { ...ENV, JOBS: 'off' } })).handle.jobs).toEqual({});
+    expect((await boot({ env: { ...ENV, JOBS: 'OFF' } })).handle.jobs).toEqual({});
+    expect(Object.keys((await boot({ env: { ...ENV, JOBS: 'on' } })).handle.jobs).sort()).toEqual(['backup', 'retention']);
+  });
+  it('the startup line says whether the jobs are on', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await boot();
+    await boot({ env: { ...ENV, JOBS: 'off' } });
+    const lines = log.mock.calls.flat().join('\n');
+    log.mockRestore();
+    expect(lines).toContain('(jobs on)');
+    expect(lines).toContain('(jobs off)');
+  });
   it('the retention job runs the retention jobs', async () => {
-    const { handle, db } = await boot({ production: true, dumpFn: vi.fn() as unknown as DumpFn });
+    const { handle, db } = await boot({ dumpFn: vi.fn() as unknown as DumpFn });
     await db.prepare('insert into rate_events (key, at) values (?, ?)').bind('old', Date.now() - 3 * 86_400_000).run();
     await handle.jobs.retention!.trigger();
     expect(await db.prepare('select count(*) as n from rate_events').first<number>('n')).toBe(0);
   });
   it('the backup job runs pg_dump into <dataDir>/backups', async () => {
     const dumpFn = vi.fn(async (_url: string, file: string) => writeFileSync(file, 'dump'));
-    const { handle, dataDir } = await boot({ production: true, dumpFn });
+    const { handle, dataDir } = await boot({ dumpFn });
     await handle.jobs.backup!.trigger();
     expect(dumpFn).toHaveBeenCalledOnce();
     expect(readdirSync(join(dataDir, 'backups'))).toHaveLength(1);
@@ -259,7 +272,7 @@ describe('shutdown', () => {
     const db = openPg(new PGlite());
     const close = vi.spyOn(db, 'close');
     const exit = vi.fn();
-    const handle = await startServer({ port: 0, dataDir: tempDir(), env: ENV, db, production: true, dumpFn: vi.fn() as unknown as DumpFn, exit: exit as never });
+    const handle = await startServer({ port: 0, dataDir: tempDir(), env: ENV, db, dumpFn: vi.fn() as unknown as DumpFn, exit: exit as never });
     const port = handle.port;
     process.emit('SIGTERM');
     await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0));

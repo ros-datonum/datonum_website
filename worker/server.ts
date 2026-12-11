@@ -10,6 +10,11 @@ import { MIGRATIONS_DIR, migrate } from './platform/migrate';
 import { openPg, type Db } from './platform/pg';
 import { publicRequest } from './platform/request';
 
+/** Ruling AK2: the jobs run unless this is a test/dev server (TEST_HOOKS set) or JOBS=off. */
+export function jobsEnabled(source: Source): boolean {
+  return !source.TEST_HOOKS && source.JOBS?.trim().toLowerCase() !== 'off';
+}
+
 /** Variables the server cannot run without. Everything else has a safe default (mail and OAuth features then answer errors). */
 export const REQUIRED_ENV = ['DATABASE_URL', 'CODE_PEPPER', 'SITE_URL', 'MAIL_FROM'] as const;
 
@@ -37,8 +42,6 @@ export type ServerOptions = {
   env: Source;
   /** Tests: a database to use instead of opening DATABASE_URL (the URL is still required). */
   db?: Db;
-  /** Run the cron jobs. Default: only when NODE_ENV is production. */
-  production?: boolean;
   /** Tests: replaces pg_dump. */
   dumpFn?: DumpFn;
   migrationsDir?: string;
@@ -76,7 +79,7 @@ export async function startServer(opts: ServerOptions): Promise<ServerHandle> {
   checkEnv(opts.env);
   const db = opts.db ?? openPg(opts.env.DATABASE_URL!);
   const exit = opts.exit ?? ((code: number) => process.exit(code));
-  const production = opts.production ?? opts.env.NODE_ENV === 'production';
+  const withJobs = jobsEnabled(opts.env);
   const env = buildEnv(opts.env, db, opts.dataDir);
 
   let server: ServerType | undefined;
@@ -94,7 +97,7 @@ export async function startServer(opts: ServerOptions): Promise<ServerHandle> {
   const port = typeof address === 'object' && address ? address.port : opts.port;
 
   const crons: ServerHandle['jobs'] = {};
-  if (production) {
+  if (withJobs) {
     const options = (name: string) => ({
       timezone: 'UTC',
       protect: true,
@@ -131,7 +134,7 @@ export async function startServer(opts: ServerOptions): Promise<ServerHandle> {
   process.on('SIGTERM', onSignal);
   process.on('SIGINT', onSignal);
 
-  console.log(`api listening on ${port}${production ? ' (jobs on)' : ''}`);
+  console.log(`api listening on ${port}${withJobs ? ' (jobs on)' : ' (jobs off)'}`);
   return { port, jobs: crons, close };
 }
 
