@@ -20,8 +20,20 @@ export function sameOrigin(): MiddlewareHandler {
   };
 }
 
-/** app.onError handler: JSON 500 with no stack or details. */
+/** An error that answers with its own status and code (QuoteError, TransitionError) when it reaches app.onError. */
+export class HttpError extends Error {
+  constructor(
+    readonly status: 400 | 404 | 409 | 503,
+    readonly code: string,
+  ) {
+    super(code);
+    this.name = 'HttpError';
+  }
+}
+
+/** app.onError handler: an HttpError answers its status and code; anything else is a JSON 500 with no stack or details. */
 export const jsonError: ErrorHandler = (err, c) => {
+  if (err instanceof HttpError) return fail(c, err.status, err.code);
   console.error('unhandled error', err instanceof Error ? err.message : 'unknown');
   return fail(c, 500, 'server_error');
 };

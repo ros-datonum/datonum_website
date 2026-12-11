@@ -5,10 +5,12 @@
 import { ApiError, getWorkflow, rescanWorkflow, saveEstimateInputs, sendEvent, type WorkflowDetail } from '../lib/api';
 import { currentCurrency, initCurrency, onCurrencyChange } from '../lib/currencyChoice';
 import { onLive } from '../lib/live';
+import { openOrderDialog } from './OrderDialog';
 import { iconSvg } from '../lib/icons';
 import { esc, hotspotCardsMarkup, mapMarkup, nodeListMarkup } from '../lib/reportHtml';
 import { hotspotCards, hotspotLabel, layoutMap, type Entry } from '../lib/scanView';
 import { estimateCosts } from '../lib/scanner/estimate';
+import { estimatedMonthlySpend } from '../lib/spend';
 import { PRICES, priceOf } from '../lib/scanner/prices';
 import type { N8nWorkflow, ScanResult } from '../lib/scanner/scan';
 import { DELIVERY_DAYS } from '../config/pricing';
@@ -118,13 +120,9 @@ class ReportView extends HTMLElement {
   }
 
   /** The estimate's "before" monthly figure in USD (a lower bound of model spend); null without a dollar estimate. */
-  private monthlySpendUsd(): number | null {
+  private monthlySpend(): number | null {
     const d = this.detail!;
-    const e = this.entry();
-    if (d.runsPerMonth === null || e.result.hotspots.length === 0) return null;
-    const est = estimateCosts(e.wf, withAgentModel(e.result, d.agentModel), { runsPerMonth: d.runsPerMonth });
-    const dr = dollarRows(e, est);
-    return dr.priced > 0 ? dr.totalNow : null;
+    return estimatedMonthlySpend(d.workflow as N8nWorkflow, d.result as ScanResult, d.runsPerMonth, d.agentModel);
   }
 
   /* ---------- rendering ---------- */
@@ -195,7 +193,7 @@ class ReportView extends HTMLElement {
         <a href="/custom" class="btn btnq">Send request ${iconSvg('arrow', 18)}</a></section>`;
     }
     // The guarantee is a covered item only when the estimate shows spend at or above the size's threshold; otherwise the condition.
-    const covered = guaranteeCovered(size, this.monthlySpendUsd());
+    const covered = guaranteeCovered(size, this.monthlySpend());
     const items = [...REPORT.includes(n), ...(covered ? [REPORT.guarantee] : [])];
     const condition = covered ? null : guaranteeIfLine(size, currentCurrency());
     const order = reportOrderLink(p.text);
@@ -204,7 +202,7 @@ class ReportView extends HTMLElement {
       <div class="fix-row"><span class="fix-size">Size <b>${esc(size)}</b> · ${esc(size === 'S' ? '0–2 AI nodes' : size === 'M' ? '3–6 AI nodes' : '7–15 AI nodes')}</span><span class="mono fix-price" data-testid="fix-price">${esc(p.text)}</span></div>
       <ul class="fix-list">${items.map((t) => `<li>${iconSvg('check', 16, 1.8)}${esc(t)}</li>`).join('')}</ul>
       ${condition ? `<p class="fix-cond" data-testid="fix-guarantee-condition">${esc(condition)}</p>` : ''}
-      ${order ? `<a href="${esc(order.href)}" class="btn bp fix-order">${esc(order.label)}</a>` : ''}
+      ${order ? `<button type="button" class="btn bp fix-order" data-r-order data-focus-key="order">${esc(order.label)}</button>` : ''}
       <p class="fix-terms">${esc(REPORT.terms(DELIVERY_DAYS[size]))}</p></section>`;
   }
 
@@ -265,9 +263,12 @@ class ReportView extends HTMLElement {
   /* ---------- events ---------- */
 
   private onClick(e: Event): void {
-    const t = (e.target as HTMLElement).closest<HTMLElement>('[data-r-rescan],[data-r-print],[data-r-retry]');
+    const t = (e.target as HTMLElement).closest<HTMLElement>('[data-r-rescan],[data-r-print],[data-r-retry],[data-r-order]');
     if (!t) return;
-    if (t.hasAttribute('data-r-print')) window.print();
+    if (t.hasAttribute('data-r-order')) {
+      const d = this.detail;
+      if (d) openOrderDialog([{ id: d.id, name: d.fileName, nodes: d.nodes, hotspots: d.hotspots }], t);
+    } else if (t.hasAttribute('data-r-print')) window.print();
     else if (t.hasAttribute('data-r-retry')) {
       this.state = 'loading';
       void this.load();

@@ -57,3 +57,12 @@ export async function checkVies(env: Pick<Env, 'OUTBOUND'>, vatId: string): Prom
     return { valid: null, checkedAt };
   }
 }
+
+/**
+ * Tax per line (P7): Stripe applies an exclusive tax rate to each line item and rounds there, and Holded gets the same per-line
+ * tax (Task 7), so the order's tax is the sum of the rounded lines, never the rate applied to the net total.
+ */
+export function taxForLines(amounts: readonly number[], ratePct: number): { perLine: number[]; total: number } {
+  const perLine = amounts.map((a) => Math.round((a * ratePct) / 100));
+  return { perLine, total: perLine.reduce((s, t) => s + t, 0) };
+}

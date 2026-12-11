@@ -21,6 +21,21 @@ export function formatPrice(amount: number, currency: Currency): string {
   return new Intl.NumberFormat('en-US', { style: 'currency', currency, maximumFractionDigits: 0, minimumFractionDigits: 0 }).format(amount);
 }
 
+/**
+ * An order, invoice or email amount in minor units (cents/pence): whole amounts as formatPrice ("$690"), otherwise two
+ * decimals ("$179.10"). Every order amount goes through this; formatPrice stays for list prices (P23).
+ */
+export function formatMinor(minor: number, currency: Currency): string {
+  if (minor % 100 === 0) return formatPrice(minor / 100, currency);
+  return new Intl.NumberFormat('en-US', { style: 'currency', currency, minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(minor / 100);
+}
+
+/** A major-unit amount (a list price, a monthly spend) in minor units, as an integer. */
+export const toMinor = (major: number): number => Math.round(major * 100);
+
+/** One order line after the volume discount, in minor units. */
+export const lineAmount = (unitMinor: number, discountPct: number): number => Math.round((unitMinor * (100 - discountPct)) / 100);
+
 /** Copy from board Concept-6-Combined (renderVals: fits, scope), plus the delivery time. */
 export const SIZE_COPY: Record<Size, { range: string; fits: string; scope: string; delivery: string }> = {
   S: { range: '0–2 AI nodes', fits: 'S fits one AI step that costs more than it should.', scope: '0–2 AI nodes · 1 workflow', delivery: `${DELIVERY_DAYS.S} working days` },
@@ -66,10 +81,15 @@ export function guaranteeFromLabel(size: string | null | undefined, currency: Cu
 }
 
 const spend = (s: Size) => `${formatPrice(GUARANTEE_MIN_SPEND[s] ?? 0, 'USD')}+`;
+const REFUND = 'If the fix doesn’t save its price in 90 days, we refund it.';
 /** The guarantee in one wording for the price card, the scan result and the other short mentions. */
 export const GUARANTEE = {
   title: '90-day payback guarantee on S and M.',
-  body: `If the fix doesn’t save its price in 90 days, we refund it. It applies when you spend ${spend('S')} a month on models for S, or ${spend('M')} for M (or the same in EUR or GBP). L has no payback guarantee.`,
+  /** The covered item on the report's fix card and on an order line that carries the guarantee. */
+  label: '90-day payback guarantee',
+  /** The promise itself, the first sentence of `body` (the order dialog shows it under the lines). */
+  refund: REFUND,
+  body: `${REFUND} It applies when you spend ${spend('S')} a month on models for S, or ${spend('M')} for M (or the same in EUR or GBP). L has no payback guarantee.`,
   /** The scan result footnote: the same conditions, without the L sentence. */
   condition: `It applies when you spend ${spend('S')} a month on models for S, or ${spend('M')} for M (or the same in EUR or GBP).`,
   none: 'No payback guarantee on L.',

@@ -1,9 +1,10 @@
 // Browser client for the API's /api/auth routes. Same origin: the API serves /api on datonum.com.
 import { safeReturnPath } from './authView';
+import type { ServerQuote } from './orderView';
 
 export type SessionUser = { id: string; email: string; name: string | null; company: string | null };
 
-export type ApiErrorCode = 'bad_email' | 'too_many' | 'mail_failed' | 'wrong_code' | 'expired' | 'signed_out' | 'too_many_workflows' | 'too_large' | 'not_found' | 'bad_request' | 'email_in_use' | 'same_email' | 'not_linked' | 'company_required' | 'bad_country' | 'bad_vat_id' | 'network' | 'server_error';
+export type ApiErrorCode = 'bad_email' | 'too_many' | 'mail_failed' | 'wrong_code' | 'expired' | 'signed_out' | 'too_many_workflows' | 'too_large' | 'not_found' | 'bad_request' | 'email_in_use' | 'same_email' | 'not_linked' | 'company_required' | 'bad_country' | 'bad_vat_id' | 'billing_required' | 'not_orderable' | 'terms_required' | 'bad_currency' | 'network' | 'server_error';
 
 /** A failed API call. `network` covers an unreachable API (offline, or the static nginx-only preview that has no /api). */
 export class ApiError extends Error {
@@ -38,7 +39,7 @@ function post<T>(path: string, data?: unknown) {
   });
 }
 
-const KNOWN: ApiErrorCode[] = ['bad_email', 'too_many', 'mail_failed', 'wrong_code', 'expired', 'signed_out', 'too_many_workflows', 'too_large', 'not_found', 'bad_request', 'email_in_use', 'same_email', 'not_linked', 'company_required', 'bad_country', 'bad_vat_id'];
+const KNOWN: ApiErrorCode[] = ['bad_email', 'too_many', 'mail_failed', 'wrong_code', 'expired', 'signed_out', 'too_many_workflows', 'too_large', 'not_found', 'bad_request', 'email_in_use', 'same_email', 'not_linked', 'company_required', 'bad_country', 'bad_vat_id', 'billing_required', 'not_orderable', 'terms_required', 'bad_currency'];
 
 function fail(status: number, body: { error?: string; retryAfter?: number }): never {
   const code = KNOWN.find((k) => k === body.error) ?? 'server_error';
@@ -192,9 +193,9 @@ export async function sendAnonymousScan(facts: readonly unknown[]): Promise<void
 }
 
 /** Funnel events only the page can see. Best effort: a failure is ignored. */
-export async function sendEvent(kind: 'report_opened' | 'dollars_used', workflowId: string): Promise<void> {
+export async function sendEvent(kind: 'report_opened' | 'dollars_used' | 'order_dialog_opened', workflowId?: string): Promise<void> {
   try {
-    await post('/api/events', { kind, workflowId });
+    await post('/api/events', workflowId === undefined ? { kind } : { kind, workflowId });
   } catch {
     /* nobody waits for it */
   }
@@ -284,5 +285,19 @@ export async function saveBilling(input: BillingInput): Promise<Billing> {
     body: JSON.stringify(input),
   });
   if (status === 200 && body.companyName) return body;
+  return fail(status, body);
+}
+
+/** POST /api/orders/quote: the server's prices for these workflows (src/lib/orderView.ts ServerQuote). Sends no price. */
+export async function quoteOrder(input: { workflowIds: string[]; currency: 'USD' | 'EUR' | 'GBP'; statedMonthlySpend?: number }): Promise<ServerQuote> {
+  const { status, body } = await post<ServerQuote & { error?: string }>('/api/orders/quote', input);
+  if (status === 200 && Array.isArray(body.lines)) return body;
+  return fail(status, body);
+}
+
+/** POST /api/orders: freezes the server's quote as an order awaiting payment. */
+export async function createOrder(input: { workflowIds: string[]; currency: 'USD' | 'EUR' | 'GBP'; statedMonthlySpend?: number }): Promise<{ orderId: string }> {
+  const { status, body } = await post<{ orderId?: string; error?: string }>('/api/orders', { ...input, acceptTerms: true });
+  if (status === 201 && body.orderId) return { orderId: body.orderId };
   return fail(status, body);
 }

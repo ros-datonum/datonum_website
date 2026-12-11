@@ -9,6 +9,7 @@ import { runRetention } from './cron';
 import { events } from './routes/events';
 import { geo } from './routes/geo';
 import { me } from './routes/me';
+import { orders } from './routes/orders';
 import { scans } from './routes/scans';
 import { stream } from './routes/stream';
 import { workflows } from './routes/workflows';
@@ -46,6 +47,9 @@ app.route('/api/events', events);
 app.route('/api/workflows', workflows);
 app.use('/api/billing', requireFeature('billing'));
 app.route('/api/billing', billing);
+app.use('/api/orders', requireFeature('orders'));
+app.use('/api/orders/*', requireFeature('orders'));
+app.route('/api/orders', orders);
 app.route('/api/stream', stream);
 app.route('/api/test', testHooks);
 

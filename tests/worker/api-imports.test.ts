@@ -11,6 +11,8 @@ describe('api import graph', () => {
     const inputs = Object.keys(r.metafile.inputs);
     expect(inputs).toContain('worker/lib/jobs.ts');
     expect(inputs).toContain('src/lib/featureList.ts');
+    // Task 5: the order routes and the pure modules they share with the browser are in the bundle.
+    for (const f of ['worker/routes/orders.ts', 'worker/lib/orders.ts', 'worker/lib/pricing.ts', 'src/lib/spend.ts', 'src/lib/dollars.ts', 'src/lib/quoteView.ts']) expect(inputs).toContain(f);
     expect(inputs).not.toContain('src/lib/portalView.ts');
     expect(inputs).not.toContain('src/config/features.ts');
     // Nothing the bundle reads looks at import.meta.env.

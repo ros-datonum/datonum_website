@@ -1,0 +1,189 @@
+// Orders (plan 3, Task 5): creation from the server quote, the status map, transitions and the owner-only read.
+// Later tasks build on these: payment (6), invoices (7), uploads (8), the admin (9), measurement (10), claims and refunds
+// (11), timers and deletion (12), custom quotes (13), n8n (15).
+//
+// Every status change goes through transition(): it checks ALLOWED, writes order_events, sets the status's *_at column and
+// calls onTransition, the one place where status-driven timers are enqueued (P22). Actor checks (who may move an order where)
+// stay in the callers. Callers publish `{ type: 'order', orderId, status, change: 'status' }` after their transaction commits.
+import type { Db, Env } from '../env';
+import { EU_27 } from '../../src/lib/currency';
+import { publish } from './bus';
+import { HttpError } from './http';
+import { randomId } from './ids';
+import { enqueue } from './jobs';
+import type { OrderStatus } from './orderStatus';
+import { loadBilling, quoteWith, QuoteError, type QuoteInput } from './pricing';
+import { checkVies, taxTreatment, type TaxTreatment } from './tax';
+
+export type { OrderStatus };
+export type Actor = 'client' | 'admin' | 'system' | 'stripe';
+
+/**
+ * Allowed status changes (P42). `delivered → done` is the admin's, 14+ days after delivery (Task 9, PF2); the other actor
+ * rules live with the callers. `refunded` and `cancelled` are final.
+ */
+export const ALLOWED: Readonly<Record<OrderStatus, readonly OrderStatus[]>> = {
+  pending_payment: ['paid'],
+  paid: ['data_requested', 'cancelled', 'refunded'],
+  data_requested: ['in_progress', 'cancelled', 'refunded'],
+  in_progress: ['delivered', 'refunded'],
+  delivered: ['measuring', 'done', 'refunded'],
+  measuring: ['done', 'refunded'],
+  done: ['refunded'],
+  refunded: [],
+  cancelled: [],
+};
+
+/** The timestamp column each status sets when an order enters it (kept if already set). */
+const AT_COLUMN: Record<Exclude<OrderStatus, 'pending_payment'>, string> = {
+  paid: 'paid_at',
+  data_requested: 'inputs_requested_at',
+  in_progress: 'inputs_received_at',
+  delivered: 'delivered_at',
+  measuring: 'live_at',
+  done: 'done_at',
+  refunded: 'refunded_at',
+  cancelled: 'cancelled_at',
+};
+
+/** A status change ALLOWED does not list (or an order that does not exist): 409 `invalid_transition`. */
+export class TransitionError extends HttpError {
+  override name = 'TransitionError';
+  constructor(
+    readonly from: OrderStatus | null,
+    readonly to: OrderStatus,
+  ) {
+    super(409, 'invalid_transition');
+  }
+}
+
+/** One order row (service data). Amounts in minor units of `currency`; times epoch ms; `dueDate` a Madrid date. */
+export type Order = {
+  id: string; number: number; userId: string | null; status: OrderStatus; currency: 'USD' | 'EUR' | 'GBP';
+  subtotalMinor: number; discountPct: number; netMinor: number; taxKind: TaxTreatment['kind']; taxRatePct: number; taxMinor: number; totalMinor: number;
+  billingSnapshot: BillingSnapshot; quoteId: string | null; usesN8n: boolean;
+  stripeSessionId: string | null; checkoutAttempts: number; stripePaymentIntent: string | null;
+  holdedContactId: string | null; holdedInvoiceId: string | null; holdedInvoiceNumber: string | null; holdedInvoiceStartedAt: number | null;
+  acceptedTermsAt: number | null; createdAt: number; paidAt: number | null; inputsRequestedAt: number | null; inputsReceivedAt: number | null;
+  dueDate: string | null; deliveredAt: number | null; liveAt: number | null; measureUntil: number | null; doneAt: number | null;
+  refundedAt: number | null; cancelledAt: number | null; guaranteeVoid: string | null; spendProofChecked: boolean | null;
+  spendProofMonthlyMinor: number | null; spendProvider: string | null; testedOn: number | null; equalOn: number | null; adminNote: string | null;
+};
+
+/** The billing details frozen on the order at creation, with the tax treatment they gave. */
+export type BillingSnapshot = {
+  companyName: string; vatId: string | null; viesValid: boolean | null; viesCheckedAt: number | null; billingEmail: string; country: string;
+  addressLine1: string | null; addressLine2: string | null; city: string | null; postcode: string | null; region: string | null;
+  tax: TaxTreatment;
+};
+
+/** One frozen order line. */
+export type OrderLine = {
+  id: number; orderId: string; workflowId: string | null; kind: 'fix' | 'custom'; name: string; size: 'S' | 'M' | 'L' | 'custom';
+  unitMinor: number; discountPct: number; amountMinor: number; taxMinor: number;
+  guaranteeMinMinor: number | null; guaranteeOffered: boolean; spendBasis: 'estimate' | 'n8n' | 'stated' | null; spendMonthlyMinor: number | null;
+};
+
+// Postgres folds unquoted names to lower case: camelCase aliases are quoted.
+const camel = (c: string) => c.replace(/_([a-z0-9])/g, (_, x: string) => x.toUpperCase());
+const ORDER_FIELDS = [
+  'id', 'number', 'user_id', 'status', 'currency', 'subtotal_minor', 'discount_pct', 'net_minor', 'tax_kind', 'tax_rate_pct', 'tax_minor', 'total_minor',
+  'billing_snapshot', 'quote_id', 'uses_n8n', 'stripe_session_id', 'checkout_attempts', 'stripe_payment_intent', 'holded_contact_id', 'holded_invoice_id',
+  'holded_invoice_number', 'holded_invoice_started_at', 'accepted_terms_at', 'created_at', 'paid_at', 'inputs_requested_at', 'inputs_received_at',
+  'due_date', 'delivered_at', 'live_at', 'measure_until', 'done_at', 'refunded_at', 'cancelled_at', 'guarantee_void', 'spend_proof_checked',
+  'spend_proof_monthly_minor', 'spend_provider', 'tested_on', 'equal_on', 'admin_note',
+];
+export const ORDER_COLUMNS = ORDER_FIELDS.map((c) => (c === camel(c) ? c : `${c} as "${camel(c)}"`)).join(', ');
+const LINE_COLUMNS = [
+  'id', 'order_id', 'workflow_id', 'kind', 'name', 'size', 'unit_minor', 'discount_pct', 'amount_minor', 'tax_minor', 'guarantee_min_minor',
+  'guarantee_offered', 'spend_basis', 'spend_monthly_minor',
+].map((c) => (c === camel(c) ? c : `${c} as "${camel(c)}"`)).join(', ');
+
+/** The order if it belongs to `userId`, else null (the routes answer 404). */
+export async function loadOwnOrder(env: Env, userId: string, orderId: string): Promise<Order | null> {
+  return env.DB.prepare(`select ${ORDER_COLUMNS} from orders where id = ? and user_id = ?`).bind(orderId, userId).first<Order>();
+}
+
+/** The order's lines in order. */
+export async function orderLines(db: Db, orderId: string): Promise<OrderLine[]> {
+  return (await db.prepare(`select ${LINE_COLUMNS} from order_lines where order_id = ? order by id`).bind(orderId).all<OrderLine>()).results;
+}
+
+/**
+ * Moves an order to `to`: locks the row, checks ALLOWED (TransitionError, 409, otherwise), sets the status and its *_at
+ * column, writes order_events and calls onTransition, all in one transaction (it joins the caller's when `db` is one).
+ * The caller publishes the change after its transaction commits.
+ */
+export async function transition(db: Db, orderId: string, to: OrderStatus, actor: Actor, note?: string): Promise<Order> {
+  return db.tx(async (tx) => {
+    const current = await tx.prepare(`select ${ORDER_COLUMNS} from orders where id = ? for update`).bind(orderId).first<Order>();
+    if (!current) throw new TransitionError(null, to);
+    const from = current.status;
+    if (!ALLOWED[from].includes(to)) throw new TransitionError(from, to);
+    const now = Date.now();
+    const col = AT_COLUMN[to as Exclude<OrderStatus, 'pending_payment'>];
+    await tx.prepare(`update orders set status = ?, ${col} = coalesce(${col}, ?) where id = ? and status = ?`).bind(to, now, orderId, from).run();
+    await tx.prepare('insert into order_events (order_id, at, actor, from_status, to_status, note) values (?, ?, ?, ?, ?, ?)')
+      .bind(orderId, now, actor, from, to, note ?? null).run();
+    const order = (await tx.prepare(`select ${ORDER_COLUMNS} from orders where id = ?`).bind(orderId).first<Order>())!;
+    await onTransition(tx, order, from, to);
+    return order;
+  });
+}
+
+/**
+ * The one place where timers that start or end with a status are enqueued (P22), inside the transition's transaction.
+ * Empty in Task 5: Task 6 adds the payment timers, Task 12 the end-of-order and delivery timers, Task 15 the n8n key cleanup.
+ */
+export async function onTransition(_db: Db, _order: Order, _from: OrderStatus, _to: OrderStatus): Promise<void> {
+  // Nothing yet.
+}
+
+/** An unpaid order is removed after this long (handler in Task 12). */
+export const UNPAID_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+/**
+ * POST /api/orders: freezes the server quote as a `pending_payment` order with its lines, per-line tax, totals, tax treatment
+ * and billing snapshot, and enqueues the unpaid-order timer. An EU (not Spanish) account with a VAT number VIES has not
+ * answered for (vies_valid null) is checked once here, before the quote, and the answer is stored on the billing row
+ * (P43). Throws QuoteError (400/404/409). Publishes the new order's id and status after commit.
+ */
+export async function createOrder(env: Env, userId: string, input: QuoteInput): Promise<{ orderId: string }> {
+  let billing = await loadBilling(env.DB, userId);
+  if (!billing) throw new QuoteError(409, 'billing_required');
+  if (billing.vatId && billing.viesValid === null && EU_27.has(billing.country) && billing.country !== 'ES') {
+    const r = await checkVies(env, billing.vatId);
+    const checkedAt = r.valid === null ? null : r.checkedAt;
+    // Only if the number is still the one checked: a save in between keeps its own answer.
+    const res = await env.DB.prepare('update billing set vies_valid = ?, vies_checked_at = ? where user_id = ? and vat_id = ? and vies_valid is null')
+      .bind(r.valid, checkedAt, userId, billing.vatId).run();
+    // The billing page shows the VAT line: tell it the row changed (no field, no value).
+    if (r.valid !== null && res.meta.changes === 1) publish(userId, { type: 'billing', change: 'saved' });
+    billing = await loadBilling(env.DB, userId);
+    if (!billing) throw new QuoteError(409, 'billing_required');
+  }
+  const q = await quoteWith(env, userId, input, billing);
+  const snapshot: BillingSnapshot = { ...billing, tax: q.tax };
+  const orderId = randomId();
+  await env.DB.tx(async (db) => {
+    const now = Date.now();
+    await db.prepare(
+      `insert into orders (id, user_id, status, currency, subtotal_minor, discount_pct, net_minor, tax_kind, tax_rate_pct, tax_minor, total_minor,
+         billing_snapshot, accepted_terms_at, created_at)
+       values (?, ?, 'pending_payment', ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?)`,
+    ).bind(orderId, userId, input.currency, q.subtotalMinor, q.discountPct, q.netMinor, q.tax.kind, q.tax.ratePct, q.taxMinor, q.totalMinor,
+      JSON.stringify(snapshot), now, now).run();
+    for (const l of q.lines) {
+      await db.prepare(
+        `insert into order_lines (order_id, workflow_id, kind, name, size, unit_minor, discount_pct, amount_minor, tax_minor, guarantee_min_minor,
+           guarantee_offered, spend_basis, spend_monthly_minor)
+         values (?, ?, 'fix', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(orderId, l.workflowId, l.name, l.size, l.unitMinor, l.discountPct, l.amountMinor, l.taxMinor, l.guarantee.minMinor, l.guarantee.offered,
+        l.guarantee.basis, l.guarantee.monthlyMinor).run();
+    }
+    await db.prepare("insert into order_events (order_id, at, actor, from_status, to_status) values (?, ?, 'client', null, 'pending_payment')").bind(orderId, now).run();
+    await enqueue(db, 'order-timer', { action: 'remove-unpaid', orderId }, { runAt: now + UNPAID_TTL_MS, dedupeKey: `unpaid:${orderId}` });
+  });
+  publish(userId, { type: 'order', orderId, status: 'pending_payment', change: 'status' });
+  return { orderId };
+}

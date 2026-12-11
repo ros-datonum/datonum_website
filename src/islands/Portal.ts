@@ -4,7 +4,7 @@
 // again by the API). Pure view logic lives in src/lib/portalView.ts.
 // It opens the page's one live stream (src/lib/live.ts) once the session is known and re-dispatches every event on `window`
 // (`datonum:live`) for the page's own island. The workflow list loads on the first `hello`, then again on a `workflows` event
-// and once per reconnect.
+// and once per reconnect. The selection bar's order button opens the order dialog (src/islands/OrderDialog.ts).
 import { ApiError, deleteWorkflow, listWorkflows, requireSession, saveWorkflows, signOut, type SessionUser, type WorkflowRow } from '../lib/api';
 import { MAX_FILE_BYTES, parseWorkflowFiles, type ParsedFile } from '../lib/scanner/parse';
 import { attachFacts } from '../lib/factsClient';
@@ -12,6 +12,7 @@ import { collect, saveItems, skippedLine } from '../lib/scanView';
 import { currentCurrency, initCurrency, onCurrencyChange } from '../lib/currencyChoice';
 import { iconSvg } from '../lib/icons';
 import { connectLive, dispatchLive, expectSignOut } from '../lib/live';
+import { openOrderDialog } from './OrderDialog';
 import { EMPTY, canSelect, emptyText, n8nEmptyLink, orderBarLink, quoteFor, rowsFor, selectionLine, toggleLabel, type RowView } from '../lib/portalView';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -176,7 +177,7 @@ class PortalApp extends HTMLElement {
       const q = quoteFor(picked, currency);
       const order = orderBarLink(picked.length, q, currency);
       html += `<div class="bar"><span data-selection>${selectionLineHtml(selectionLine(picked.length, q, currency))}</span>${
-        order ? `<a class="btn bp" href="${esc(order.href)}">${esc(order.label)}</a>` : ''
+        order ? `<button type="button" class="btn bp" data-order data-focus-key="order">${esc(order.label)}</button>` : ''
       }</div>`;
     }
     html += '</div>';
@@ -203,9 +204,13 @@ class PortalApp extends HTMLElement {
   /* ---------- events ---------- */
 
   private onClick(e: Event): void {
-    const t = (e.target as HTMLElement).closest<HTMLElement>('[data-upload],[data-toggle-noai],[data-remove],[data-retry]');
+    const t = (e.target as HTMLElement).closest<HTMLElement>('[data-upload],[data-toggle-noai],[data-remove],[data-retry],[data-order]');
     if (!t) return;
-    if (t.hasAttribute('data-upload')) this.$<HTMLInputElement>('[data-file]')?.click();
+    if (t.hasAttribute('data-order')) {
+      // The order dialog prices the selection on the server (src/islands/OrderDialog.ts).
+      const picked = this.rows.filter((r) => this.selected.has(r.id));
+      openOrderDialog(picked.map((r) => ({ id: r.id, name: r.fileName || r.name, nodes: r.nodes, hotspots: r.hotspots })), t);
+    } else if (t.hasAttribute('data-upload')) this.$<HTMLInputElement>('[data-file]')?.click();
     else if (t.hasAttribute('data-toggle-noai')) {
       this.noAiOpen = !this.noAiOpen;
       this.renderList();
