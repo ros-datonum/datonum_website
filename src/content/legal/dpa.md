@@ -41,7 +41,7 @@ We help you answer requests from people exercising their rights, and with securi
 
 ## 7. Deletion
 
-We delete past inputs, including those picked from n8n executions, 30 days after the order is done, refunded or cancelled. We delete the API key when you disconnect, or when the last order that uses it ends if that is later. You can ask us to delete them earlier. The fixed workflow and its report stay in your account until you delete the account, at most 6 years after the order. Invoices are kept as the law requires; they hold no data from your workflows.
+We delete past inputs, including those picked from n8n executions, 30 days after the order is done, refunded or canceled. We delete the API key when you disconnect, or when the last order that uses it ends if that is later. You can ask us to delete them earlier. The fixed workflow and its report stay in your account until you delete the account, at most 6 years after payment, or after the last refund if that is later. Invoices are kept as the law requires; they hold no data from your workflows.
 
 ## 8. Transfers
 

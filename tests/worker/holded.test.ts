@@ -507,6 +507,7 @@ describe('money checks before numbering and payment (Task 8 carry-overs from the
     expect(mails[0]!.text).toContain(`The Holded draft for order #${row.number} has a different total from the order. We didn’t number it.`);
     expect(mails[0]!.text).toContain(`Order total: ${formatMinor(row.total_minor + 100, 'EUR')}. Holded total: ${formatMinor(row.total_minor, 'EUR')}.`);
     expect(mails[0]!.text).toContain('queue the job again');
+    expect(mails[0]!.text).toContain('docs/launch.md, section 6, step 3');
     expect(mails[0]!.text).not.toContain('ap@acme');
     // Nothing runs it again by itself.
     await runDueJobs(env, Date.now() + 24 * 60 * MIN);

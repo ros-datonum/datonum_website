@@ -10,6 +10,7 @@ import { admin, count, deliver, paidOrder, postMultipart, stripe, holded, stripe
 import { openBus, subscribe, type LiveEvent } from '../../worker/lib/bus';
 import { runDueJobs } from '../../worker/lib/jobs';
 import { testMailer } from '../../worker/lib/mailer';
+import { requeueSql } from '../../worker/lib/emails';
 import { markPaid } from '../../worker/lib/orders';
 import { REFUND_DAYS } from '../../src/config/pricing';
 
@@ -663,6 +664,8 @@ describe('fix round 1: the minors', () => {
     expect(notices()).toHaveLength(1);
     expect(notices()[0]!.text).toContain('went through Stripe, so the money is back with the client');
     expect(notices()[0]!.text).toContain(`dedupe_key = 'refund:${refundId}'`);
+    // The re-queue it gives wakes the runner (no polling): the same query as docs/launch.md, section 6, step 3.
+    expect(notices()[0]!.text).toContain("select pg_notify('jobs', id::text) from j;");
     expect(testMailer.sent.some((m) => /job/i.test(m.subject) && m.to === 'hello@datonum.com' && m !== notices()[0])).toBe(false);
     expect(stripe.refunds.size).toBe(1);
     // A person re-queues it while the invoice is still missing: it stops again, and says so again (one email per stop).
@@ -670,6 +673,22 @@ describe('fix round 1: the minors', () => {
     await env.DB.prepare("update jobs set status = 'queued', run_at = ?, attempts = 5, locked_until = null where dedupe_key = ? and status = 'failed'").bind(Date.now(), `refund:${refundId}`).run();
     await runJobs(172);
     expect(notices()).toHaveLength(2);
+  });
+
+  it('the re-queue SQL in the attention emails (and docs/launch.md) puts the newest failed job back as queued, once', async () => {
+    const key = `refund:requeue-${Date.now()}`;
+    for (let i = 0; i < 2; i++) {
+      await env.DB.prepare("insert into jobs (kind, payload, dedupe_key, status, run_at, attempts, last_error, created_at) values ('refund', '{}', ?, 'failed', 0, 5, 'RefundNeedsAttention', 0)").bind(key).run();
+    }
+    await env.DB.exec(requeueSql(key));
+    expect(await env.DB.prepare('select status, attempts, last_error from jobs where dedupe_key = ? order by id').bind(key).all().then((r) => r.results)).toEqual([
+      { status: 'failed', attempts: 5, last_error: 'RefundNeedsAttention' },
+      { status: 'queued', attempts: 0, last_error: null },
+    ]);
+    // Run again while one is queued: nothing more is queued (no second live job under the key).
+    await env.DB.exec(requeueSql(key));
+    expect(await env.DB.prepare("select count(*) as n from jobs where dedupe_key = ? and status = 'queued'").bind(key).first<{ n: number }>()).toEqual({ n: 1 });
+    await env.DB.prepare('delete from jobs where dedupe_key = ?').bind(key).run();
   });
 
   it('a dashboard refund while a refund of ours has no Stripe id yet: logged with ids only', async () => {

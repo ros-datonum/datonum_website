@@ -57,7 +57,7 @@ How we measure the saving: cost per run in the 7 days before go-live, minus cost
 
 If you delete your account during the 120 days after go-live, or while a claim is open, you can no longer claim the refund.
 
-## 10. Cancelling
+## 10. Canceling
 
 You can cancel an order until you send your inputs and get a full refund. After that, refunds are only given under section 8 or the guarantee in section 9.
 

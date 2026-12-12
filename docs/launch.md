@@ -154,9 +154,10 @@ and step 2 says not to start the API by hand. Do the first list before merging a
 
   BuildKit reuses the `npm ci` layer when the deploy builds the same lockfile. Remove the image afterwards if you
   like (`docker image rm datonum-api:warm`).
-- [ ] Section 6, steps 1 to 6 are done (Stripe, the Cloudflare webhook rule, Holded, the n8n secret, `.env.api`, the
-  features on in both places), and the Holded tax keys and credit-note series are confirmed with the gestor (step 3).
-  The site copy promises orders, inputs and the n8n connection, so they must be on when v2 goes live.
+- [ ] Section 6, steps 1 to 6 are done (Stripe, the Cloudflare webhook rule, Holded, the n8n secret, the values in
+  `.env.api`, and `PUBLIC_FEATURES` in `.env` and `FEATURES` in `.env.api` set to `orders,billing,n8n`; nothing is
+  restarted before the merge), and the Holded tax keys and credit-note series are confirmed with the gestor (step 3).
+  The site copy promises orders, inputs and the n8n connection, so the first deploy must turn them on.
 - [ ] `LEGAL_PUBLISHED` is set to the launch date (section 1), Ros has approved the legal pages (the Task 16 proposal
   in the commit `docs: orders launch steps, processors and copy guard`), and `npm run prelaunch` passes.
 
@@ -177,6 +178,8 @@ stopped, and the current site keeps serving unchanged):
   API sends a comment line every 25 s, under Cloudflare's 100 s idle limit). Save your billing details in a second tab:
   the first tab's page updates without a reload. Or from a shell with a session cookie:
   `curl -sN -H 'Cookie: <your session cookie>' https://datonum.com/api/stream` prints `: hb` every 25 s.
+- [ ] The features are on (section 6, step 6): `/api/orders` answers 401 signed out (not 404), and the Orders page shows
+  when signed in.
 - [ ] Section 6, step 7: a full test order in Stripe test mode, then one small live order, refunded.
 
 ### One-time setup
@@ -354,7 +357,8 @@ deploy fails before the website is rolled out, the API is stopped and the curren
 ## 6. Orders and the n8n connection
 
 Plan 3 (orders, billing, the n8n connection) ships off: every route behind a flag answers 404 and the portal hides it
-until step 6. Steps 1 to 6 are launch blockers ("Before merge" in section 4); step 7 follows the first deploy. Do them
+until step 6. Steps 1 to 6 set values before the merge and are launch blockers ("Before merge" in section 4); the first
+deploy of the merged branch applies them, and step 7 follows it. Do them
 in this order. Every value goes into `.env.api` on the VPS (names only in `.env.api.example`), never into Git.
 
 1. **Stripe, in test mode first.**
@@ -419,49 +423,82 @@ in this order. Every value goes into `.env.api` on the VPS (names only in `.env.
      update jobs set status = 'queued', attempts = 0, locked_until = null, last_error = null,
        run_at = (extract(epoch from clock_timestamp()) * 1000)::bigint
      where id = (select max(id) from jobs where dedupe_key = 'invoice:<order id>' and status = 'failed')
+       and not exists (select 1 from jobs where dedupe_key = 'invoice:<order id>' and status = 'queued')
      returning id)
    select pg_notify('jobs', id::text) from j;
    ```
 
-   The query prints one row when it queued the job. A "Refund needs attention" email works the same way with the dedupe
-   key `refund:<refund id>`; its "invoice-wait" text gives the `update` without `pg_notify`, so use the query above
-   instead.
+   The query prints one row when it queued the job, and none when a job for that key is already queued. A "Refund needs attention" email works the same way with the dedupe
+   key `refund:<refund id>` (its "invoice-wait" text carries the query with the refund's key).
 4. **The n8n connection.** `N8N_KEY_SECRET` seals the stored n8n API keys (`openssl rand -base64 32`). Keep a copy in
    your password manager: the nightly dumps hold only sealed keys, so a restore needs it, and changing it makes every
    stored key unreadable (every client then reconnects). `N8N_DENY_IPS` is the VPS's own public IPv4 and IPv6,
    comma-separated (`curl -4s ifconfig.co`, `curl -6s ifconfig.co`): the fetch guard never connects to them.
-5. **Add the names to `.env.api`** on the VPS. Secrets are typed at a hidden prompt, so they stay out of the shell
-   history; `set_env` replaces a name that is already there (an empty one from `.env.api.example`) instead of adding
-   a second line:
+5. **Add the names to `.env.api`** on the VPS, before the merge. Only the files change here: until the merged branch is
+   deployed, `main`'s compose has no `datonum-api`, so nothing is restarted now. Secrets are typed at a hidden prompt,
+   so they stay out of the shell history. `set_env FILE NAME VALUE` replaces a name that is already there (an empty one
+   from `.env.api.example`) instead of adding a second line. An existing `N8N_KEY_SECRET` is never replaced: a new one
+   would make every stored n8n key unreadable.
 
    ```sh
    cd /path/to/datonum-website
    umask 077
-   set_env() { { grep -v "^$1=" .env.api || true; printf '%s=%s\n' "$1" "$2"; } > .env.api.new && mv .env.api.new .env.api; }
-   read -rsp 'STRIPE_SECRET_KEY: ' v; echo; set_env STRIPE_SECRET_KEY "$v"
-   read -rsp 'STRIPE_WEBHOOK_SECRET: ' v; echo; set_env STRIPE_WEBHOOK_SECRET "$v"
-   read -rp 'STRIPE_TAX_RATE_ES (txr_...): ' v; set_env STRIPE_TAX_RATE_ES "$v"
-   read -rsp 'HOLDED_API_KEY: ' v; echo; set_env HOLDED_API_KEY "$v"
-   read -rp 'HOLDED_SERIES_ID: ' v; set_env HOLDED_SERIES_ID "$v"
-   read -rp 'HOLDED_CREDIT_SERIES_ID (Enter for none): ' v; set_env HOLDED_CREDIT_SERIES_ID "$v"
-   read -rp 'HOLDED_TREASURY_ID: ' v; set_env HOLDED_TREASURY_ID "$v"
-   set_env N8N_KEY_SECRET "$(openssl rand -base64 32 | tr -d '\n')"
-   set_env N8N_DENY_IPS "$(curl -4s ifconfig.co),$(curl -6s ifconfig.co)"
+   set_env() { { grep -v "^$2=" "$1" || true; printf '%s=%s\n' "$2" "$3"; } > "$1.new" && mv "$1.new" "$1"; }
+   read -rsp 'STRIPE_SECRET_KEY: ' v; echo; set_env .env.api STRIPE_SECRET_KEY "$v"
+   read -rsp 'STRIPE_WEBHOOK_SECRET: ' v; echo; set_env .env.api STRIPE_WEBHOOK_SECRET "$v"
+   read -rp 'STRIPE_TAX_RATE_ES (txr_...): ' v; set_env .env.api STRIPE_TAX_RATE_ES "$v"
+   read -rsp 'HOLDED_API_KEY: ' v; echo; set_env .env.api HOLDED_API_KEY "$v"
+   read -rp 'HOLDED_SERIES_ID: ' v; set_env .env.api HOLDED_SERIES_ID "$v"
+   read -rp 'HOLDED_CREDIT_SERIES_ID (Enter for none): ' v; set_env .env.api HOLDED_CREDIT_SERIES_ID "$v"
+   read -rp 'HOLDED_TREASURY_ID: ' v; set_env .env.api HOLDED_TREASURY_ID "$v"
+   grep -q '^N8N_KEY_SECRET=.' .env.api || set_env .env.api N8N_KEY_SECRET "$(openssl rand -base64 32 | tr -d '\n')"
+   set_env .env.api N8N_DENY_IPS "$(curl -4s ifconfig.co),$(curl -6s ifconfig.co)"
    unset v
-   stat -c '%a' .env.api                      # 600
-   grep -c '^[A-Z_]*=' .env.api               # one line per name
-   grep '^N8N_DENY_IPS=' .env.api             # both addresses; drop the trailing comma if the VPS has no IPv6
-   docker compose up -d --force-recreate --no-deps datonum-api
-   curl -s https://datonum.com/api/health     # {"ok":true,"db":true}
+   stat -c '%a' .env.api                                      # 600
+   grep -c '^[A-Z0-9_]*=' .env.api                            # one line per name
+   grep -o '^[A-Z0-9_]*=' .env.api | sort | uniq -d           # prints nothing (no name twice)
+   grep '^N8N_DENY_IPS=' .env.api                             # both addresses; drop the trailing comma if the VPS has no IPv6
    ```
 
    Then copy `N8N_KEY_SECRET` (and the new `.env.api`) into the password manager. Missing values never stop the API:
    the routes that need them answer 503 `{"error":"unavailable"}`.
-6. **Turn the features on, together.** `PUBLIC_FEATURES=orders,billing,n8n` in the VPS `.env` (read when the site
-   is built, so it takes a deploy) and `set_env FEATURES orders,billing,n8n` in `.env.api` (read when the API
-   starts). Turn the API on first (`docker compose up -d --force-recreate --no-deps datonum-api`), then deploy the site
-   (re-run the deploy workflow for the current `main` commit). To turn one off, remove it from both: the site first,
-   then the API. A flag that is off answers 404 on its routes and the portal hides what uses it.
+6. **Turn the features on, together, with the first deploy.** Before the merge, set both lists; the first deploy of the
+   merged branch then builds the site with `PUBLIC_FEATURES` (the Dockerfile copies `.env` into the build) and starts
+   the API with `FEATURES` from `.env.api`:
+
+   ```sh
+   cd /path/to/datonum-website
+   umask 077
+   set_env() { { grep -v "^$2=" "$1" || true; printf '%s=%s\n' "$2" "$3"; } > "$1.new" && mv "$1.new" "$1"; }
+   set_env .env PUBLIC_FEATURES orders,billing,n8n
+   set_env .env.api FEATURES orders,billing,n8n
+   grep '^PUBLIC_FEATURES=' .env; grep '^FEATURES=' .env.api
+   ```
+
+   After that first deploy (section 4, "After the first deploy"): `curl -s https://datonum.com/api/health` returns
+   `{"ok":true,"db":true}`, `curl -s -o /dev/null -w '%{http_code}\n' https://datonum.com/api/orders` prints 401 (on;
+   404 means `FEATURES` did not reach the API), and `/account/orders` shows the Orders page when signed in.
+
+   **Changing a flag later.** A flag that is off answers 404 on its routes and the portal hides what uses it. The API
+   reads `FEATURES` when it starts; the site has `PUBLIC_FEATURES` baked in at build. A re-run of the deploy workflow
+   does not rebuild anything when the site and the API are already at the current commit, so rebuild the site by hand
+   (or let the next commit's deploy pick the new `.env` up). Edit both lists with `set_env` as above, then:
+
+   ```sh
+   cd /path/to/datonum-website
+   git status --porcelain            # must print nothing: the site image is built from this working tree
+   project=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' datonum-website)
+   # Site: rebuild with the commit's id (the deploy script compares it), then replace the container.
+   docker compose --project-name "$project" build --build-arg "DEPLOY_SHA=$(git rev-parse HEAD)" datonum-website
+   docker compose --project-name "$project" up -d --no-deps --no-build datonum-website
+   docker exec datonum-website wget -qO- http://127.0.0.1/deployment.json   # the same commit as `git rev-parse HEAD`
+   # API: restart with the new .env.api.
+   docker compose --project-name "$project" up -d --force-recreate --no-deps datonum-api
+   curl -s https://datonum.com/api/health                                   # {"ok":true,"db":true}
+   ```
+
+   Turning a feature on: the API commands first, then the site (the portal never shows a part whose routes are off).
+   Turning one off: the site commands first, then the API. Undo a mistake the same way, with the list put back.
 7. **A full test order in Stripe test mode** (card `4242 4242 4242 4242`, any future date, any CVC). While Stripe is
    in test mode, point `HOLDED_SERIES_ID` (and `HOLDED_CREDIT_SERIES_ID`) at a test series in Holded and agree with the
    gestor what happens to those test documents. Run at least one order with two or more lines for a Spanish business

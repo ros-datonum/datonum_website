@@ -158,7 +158,7 @@ test('no copy promises features the site does not have', () => {
   ).toEqual([]);
 });
 
-// Portal copy (the account pages, their islands, the shared view modules) and the API's emails are board copy whose
+// Portal copy (the account and sign-in pages, the components, the islands, the shared view modules) and the API's emails are board copy whose
 // placeholders are filled from code: "[n] working days" from DELIVERY_DAYS (or the quote's days), "[5]" from REFUND_DAYS,
 // "[$ amount]" from formatMinor and "[Exact terms to confirm]" from the guarantee copy (src/lib/quoteView.ts). None may ship.
 const PORTAL_PLACEHOLDER = /\[(?:n|5|\$ amount|Exact terms to confirm)\]/g;
@@ -166,6 +166,8 @@ const PORTAL_PLACEHOLDER = /\[(?:n|5|\$ amount|Exact terms to confirm)\]/g;
 test('no portal copy or email ships a board placeholder', () => {
   const sources = [
     ...files('src/pages/account'),
+    join(ROOT, 'src/pages/sign-in.astro'),
+    ...files('src/components'),
     ...files('src/islands'),
     ...files('src/lib'),
     join(ROOT, 'src/layouts/Portal.astro'),

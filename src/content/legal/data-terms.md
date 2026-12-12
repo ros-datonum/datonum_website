@@ -25,6 +25,6 @@ By ticking the box, you confirm that the inputs contain no personal or sensitive
 
 - We flag uploads that look like they contain email addresses or phone numbers, so you can fix them before sending. This check can miss things and does not replace your review.
 - If we find personal data anyway, we stop using that input, delete it and tell you.
-- We delete all inputs 30 days after the order is done, refunded or cancelled.
+- We delete all inputs 30 days after the order is done, refunded or canceled.
 
 Any personal data that still reaches us is handled under the Data Processing Agreement.

@@ -284,6 +284,16 @@ export function otherPaidSessionEmail(o: { orderId: string | null; number: numbe
  * Holded draft's total differs from the order's, so it was not approved (no number). `total`: an invoice already numbered
  * has a different total. In both total cases no payment was recorded and the client's order email waits. Internal copy.
  */
+/** Where the SQL for setting ids and re-queuing a stopped job is (it notifies the runner, which never polls). */
+const REQUEUE_HOWTO = 'The SQL for this, including the re-queue that wakes the job runner, is in docs/launch.md, section 6, step 3.';
+
+/**
+ * A stopped job queued again from psql: back to `queued` and a `jobs` notification, so the runner wakes now (it never polls;
+ * an update without the notification waits for the next unrelated wake-up). Same query as docs/launch.md, section 6, step 3.
+ */
+export const requeueSql = (dedupeKey: string): string =>
+  `with j as (update jobs set status = 'queued', attempts = 0, locked_until = null, last_error = null, run_at = (extract(epoch from clock_timestamp()) * 1000)::bigint where id = (select max(id) from jobs where dedupe_key = '${dedupeKey}' and status = 'failed') and not exists (select 1 from jobs where dedupe_key = '${dedupeKey}' and status = 'queued') returning id) select pg_notify('jobs', id::text) from j;`;
+
 export function invoiceAttentionEmail(o: {
   orderId: string; number: number; reason: 'unknown' | 'draft-total' | 'total'; invoiceNumber?: string | null; orderTotal?: string; holdedTotal?: string | null;
 }): Email {
@@ -309,6 +319,7 @@ export function invoiceAttentionEmail(o: {
             ...(totals ? [totals] : []),
             'Correct the invoice in Holded (a corrective invoice if it was already sent), then queue the job again. No payment is recorded and the client gets no order email until then.',
           ];
+  lines.push(REQUEUE_HOWTO);
   const html = layout(preheader, [p(esc(lines[0]!)), p(`Order: <span style="${MONO}">${esc(o.orderId)}</span>`), ...lines.slice(2).map((l) => p(esc(l)))]);
   return { subject: `Invoice needs attention: order #${o.number}`, preheader, html, text: `Datonum\n\n${lines.join('\n\n')}\n` };
 }
@@ -516,9 +527,9 @@ export function refundAttentionEmail(o: {
         : `Order #${o.number} has no Stripe payment to refund ${o.amount} from. Nothing was refunded.`;
   const next =
     o.reason === 'invoice-wait'
-      ? `Once the invoice exists (see the invoice job’s own notice for that order), queue the refund again: update jobs set status = 'queued', run_at = <now in ms>, attempts = 0, locked_until = null where dedupe_key = 'refund:${o.refundId}' and status = 'failed'. It continues with the credit note and the client’s refund email.`
+      ? `Once the invoice exists (see the invoice job’s own notice for that order), queue the refund again in psql: ${requeueSql(`refund:${o.refundId}`)} It continues with the credit note and the client’s refund email.`
       : o.reason === 'credit-note'
-      ? 'Search Holded for the order number. If the credit note is there, set holded_credit_note_id on the refund and queue the job again. If it isn’t, remove creditStartedAt from the refund’s steps and queue the job again. The client gets the refund email when it finishes.'
+      ? `Search Holded for the order number. If the credit note is there, set holded_credit_note_id on the refund and queue the job again. If it isn’t, remove creditStartedAt from the refund’s steps and queue the job again. The client gets the refund email when it finishes. ${REQUEUE_HOWTO}`
       : 'Check the payment in the Stripe dashboard, then refund again from the admin API if it is still due.';
   const lines = [first, `Order: ${o.orderId}`, `Refund: ${o.refundId}`, next];
   const html = layout('A refund needs a person.', [p(esc(first)), p(`Order: <span style="${MONO}">${esc(o.orderId)}</span>`), p(`Refund: <span style="${MONO}">${esc(o.refundId)}</span>`), p(esc(next))]);
