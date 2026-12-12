@@ -163,6 +163,32 @@ test('Delete account asks first, says what goes, and deletes after confirming', 
   await expect(page).toHaveURL(/\/sign-in\?return=%2Faccount$/);
 });
 
+test('Delete account: an order in progress says so; a claim window shows the warning and the next click confirms it (R17)', async ({ page }) => {
+  await onProfile(page);
+  const bodies: (string | null)[] = [];
+  let answer: 'active_order' | 'claim_window_open' | 'pass' = 'active_order';
+  await page.route('**/api/me', async (route) => {
+    if (route.request().method() !== 'DELETE') return route.continue();
+    bodies.push(route.request().postData());
+    if (answer === 'pass') return route.continue();
+    return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: answer }) });
+  });
+  await page.getByRole('button', { name: 'Delete account' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Delete your account?' });
+  await dialog.getByRole('button', { name: 'Delete account' }).click();
+  await expect(dialog.getByRole('alert')).toHaveText('You have an order in progress, so we can’t delete your account yet. You can delete it once the order is done.');
+  await expect(dialog.getByText('You can still claim the payback guarantee')).toBeHidden();
+
+  answer = 'claim_window_open';
+  await dialog.getByRole('button', { name: 'Delete account' }).click();
+  await expect(dialog.getByText('You can still claim the payback guarantee on an order. If you delete your account now, you give up that right.')).toBeVisible();
+  await expect(page).toHaveURL(/\/account\/profile/);
+  answer = 'pass';
+  await dialog.getByRole('button', { name: 'Delete account' }).click();
+  await expect(page).toHaveURL(/\/$/);
+  expect(bodies).toEqual([null, null, JSON.stringify({ forfeitClaim: true })]);
+});
+
 const variants = [
   { name: 'light desktop', theme: 'light', viewport: { width: 1280, height: 900 } },
   { name: 'dark desktop', theme: 'dark', viewport: { width: 1280, height: 900 } },

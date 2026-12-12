@@ -1,0 +1,243 @@
+// Plan 3, Task 12: deleting an account that has orders (R17, P2, P34) and the analytics objection with orders (launch.md).
+// Order rows and their billing snapshot stay 6 years with user_id null (tax records); files go with the user prefix and
+// their rows are marked removed; section F rows lose the order link; the order's queued timers stop.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { call as raw, env } from './env';
+import { call } from './helpers';
+import { admin, paidOrder, useFakes, withOrder, type Body } from './orderSetup';
+import { openBus } from '../../worker/lib/bus';
+import { claimWindowOpen, deleteAccount, hasOpenOrder } from '../../worker/lib/accounts';
+import { enqueue, runDueJobs } from '../../worker/lib/jobs';
+import { markPaid, transition, type OrderStatus } from '../../worker/lib/orders';
+import { replaceFixes, upsertOutcome } from '../../worker/lib/outcomes';
+import type { Stmt } from '../../worker/platform/pg';
+
+const DAY = 86_400_000;
+
+beforeEach(() => {
+  useFakes();
+  openBus();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+const sql = <T = Body>(q: string, ...a: unknown[]) => env.DB.prepare(q).bind(...a).all<T>().then((r) => r.results);
+const one = <T = Body>(q: string, ...a: unknown[]) => env.DB.prepare(q).bind(...a).first<T>();
+const n = async (q: string, ...a: unknown[]) => Number((await one<{ n: number }>(`select count(*) as n from ${q}`, ...a))!.n);
+
+async function requested() {
+  const o = await paidOrder();
+  expect(await markPaid(env, { orderId: o.orderId, sessionId: o.sid, paymentIntent: 'pi_1', via: 'webhook' })).toBe('paid');
+  await runDueJobs(env);
+  return o;
+}
+const move = (id: string, to: OrderStatus) => env.DB.tx((db) => transition(db, id, to, 'system'));
+
+/** A done order that went live `liveDaysAgo` days ago, through every status (so every timer and event is there). */
+async function doneOrder(liveDaysAgo: number) {
+  const o = await requested();
+  await move(o.orderId, 'in_progress');
+  await move(o.orderId, 'delivered');
+  await move(o.orderId, 'measuring');
+  await move(o.orderId, 'done');
+  const live = Date.now() - liveDaysAgo * DAY;
+  await env.DB.prepare('update orders set delivered_at = ?, live_at = ?, done_at = ? where id = ?').bind(live - DAY, live, live + 7 * DAY, o.orderId).run();
+  return o;
+}
+
+let seq = 0;
+async function seedFile(o: { userId: string; orderId: string }, kind: 'input' | 'fixed' | 'report' | 'spend_proof') {
+  const id = `df${++seq}x${Math.random().toString(36).slice(2, 8)}`;
+  const dir = kind === 'input' ? 'inputs' : kind === 'spend_proof' ? 'spend-proof' : 'delivery';
+  const key = `u/${o.userId}/orders/${o.orderId}/${dir}/${id}.${kind === 'input' || kind === 'fixed' ? 'json' : 'pdf'}`;
+  await env.FILES.put(key, 'x');
+  await env.DB.prepare('insert into order_files (id, order_id, kind, name, file_key, size, created_at) values (?, ?, ?, ?, ?, 1, ?)').bind(id, o.orderId, kind, `${kind}.x`, key, Date.now()).run();
+  return { id, key };
+}
+
+const del = (cookie: string, body?: unknown) =>
+  raw('/api/me', { method: 'DELETE', headers: { Origin: 'https://datonum.com', cookie, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
+
+describe('deletion keeps tax records', () => {
+  it('a done order 120+ days after live: the order stays with user_id null and its snapshot; files and their rows go; F rows lose the order (row by row); its timers stop', async () => {
+    const o = await doneOrder(121);
+    const files = [await seedFile(o, 'input'), await seedFile(o, 'fixed'), await seedFile(o, 'report'), await seedFile(o, 'spend_proof')];
+    await upsertOutcome(env, o.orderId, { hoursSpent: 3 });
+    await replaceFixes(env, o.orderId, [{ ruleId: 'reprocess', fixCode: 'dedupe', applied: true }, { ruleId: 'long-memory', fixCode: 'memory-window', applied: false }]);
+    await env.DB.prepare("insert into funnel_events (kind, at, user_id, order_id, props) values ('done', ?, ?, ?, '{}')").bind(Date.now(), o.userId, o.orderId).run();
+    const before = (await one('select * from orders where id = ?', o.orderId))!;
+    const funnel = (await sql<{ id: number }>('select id from funnel_events where order_id = ? order by id', o.orderId)).map((r) => r.id);
+    const outcome = (await sql<{ id: number }>('select id from order_outcomes where order_id = ?', o.orderId)).map((r) => r.id);
+    const fixes = (await sql<{ id: number }>('select id from fix_outcomes where order_id = ? order by id', o.orderId)).map((r) => r.id);
+    expect(funnel.length).toBeGreaterThanOrEqual(2);
+    expect(outcome).toHaveLength(1);
+    expect(fixes).toHaveLength(2);
+    const queued = await sql<{ id: number }>("select id from jobs where kind = 'order-timer' and status = 'queued' and payload->>'orderId' = ?", o.orderId);
+    expect(queued.length).toBeGreaterThanOrEqual(2);
+    await env.DB.prepare("insert into refunds (id, order_id, amount_minor, reason, holded_credit_note_id, created_at, finished_at) values (?, ?, 100, 'partial', 'cn_1', ?, ?)")
+      .bind(`ref-${o.orderId}`, o.orderId, Date.now(), Date.now()).run();
+    await env.DB.prepare("insert into claims (id, order_id, at, status) values (?, ?, ?, 'rejected')").bind(`cl-${o.orderId}`, o.orderId, Date.now()).run();
+
+    expect((await del(o.cookie)).status).toBe(204);
+
+    expect(await n('users where id = ?', o.userId)).toBe(0);
+    const after = (await one('select * from orders where id = ?', o.orderId))!;
+    expect(after.user_id).toBeNull();
+    expect(after.billing_snapshot).toEqual(before.billing_snapshot);
+    expect({ ...after, user_id: before.user_id }).toEqual(before);
+    expect(await n('order_lines where order_id = ?', o.orderId)).toBe(1);
+    expect(await n('order_events where order_id = ?', o.orderId)).toBeGreaterThan(0);
+    expect(await n('refunds where order_id = ?', o.orderId)).toBe(1);
+    expect(await n('claims where order_id = ?', o.orderId)).toBe(1);
+    for (const f of files) {
+      expect(await env.FILES.get(f.key)).toBeNull();
+      expect((await one('select deleted_at from order_files where id = ?', f.id))!.deleted_at).toEqual(expect.any(Number));
+    }
+    expect((await env.FILES.list({ prefix: `u/${o.userId}/` })).objects).toHaveLength(0);
+    for (const id of funnel) expect(await one('select user_id, order_id from funnel_events where id = ?', id)).toEqual({ user_id: null, order_id: null });
+    for (const id of outcome) expect(await one('select order_id, hours_spent from order_outcomes where id = ?', id)).toEqual({ order_id: null, hours_spent: 3 });
+    for (const id of fixes) expect((await one('select order_id from fix_outcomes where id = ?', id))!.order_id).toBeNull();
+    for (const { id } of queued) expect((await one('select status from jobs where id = ?', id))!.status).toBe('cancelled');
+    expect(await n('billing where user_id = ?', o.userId)).toBe(0);
+  });
+
+  it('runs the batch in the P2 order: everything that finds the user\'s orders before orders lose user_id, users last', async () => {
+    const o = await doneOrder(130);
+    const batch = vi.spyOn(env.DB, 'batch');
+    expect(await deleteAccount(env, o.userId)).toBe(true);
+    const texts = (batch.mock.calls[0]![0] as (Stmt & { text: string })[]).map((s) => s.text.replace(/\s+/g, ' '));
+    const at = (re: RegExp) => {
+      const i = texts.findIndex((t) => re.test(t));
+      expect(i, String(re)).toBeGreaterThanOrEqual(0);
+      return i;
+    };
+    const order = [
+      at(/^update order_outcomes set order_id = null where order_id in \(select id from orders where user_id = \$1\)/),
+      at(/^update fix_outcomes set order_id = null where order_id in \(select id from orders where user_id = \$1\)/),
+      at(/^update jobs set status = 'cancelled' where status = 'queued' and kind = 'order-timer' and payload->>'orderId' in \(select id from orders where user_id = \$1\)/),
+      at(/^update order_files set deleted_at = \$1 where order_id in \(select id from orders where user_id = \$2\) and deleted_at is null/),
+      at(/^update orders set user_id = null where user_id = \$1/),
+      at(/^delete from n8n_connections/),
+      at(/^delete from billing/),
+      at(/^delete from quotes where .*accepted_order_id is null/),
+      at(/^update scan_facts/),
+      at(/^update funnel_events/),
+      at(/^delete from sessions/),
+      at(/^delete from users/),
+    ];
+    expect(order).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, texts.length - 1]);
+    // Only the statements before `update orders` may look the orders up by user.
+    for (const t of texts.slice(5)) expect(t).not.toMatch(/from orders where user_id/);
+  });
+
+  it('a pending_payment order does not block deletion; its unpaid timer keeps running so the unpaid order still goes at day 30', async () => {
+    const o = await withOrder();
+    expect((await del(o.cookie)).status).toBe(204);
+    expect((await one('select user_id, status from orders where id = ?', o.orderId))).toEqual({ user_id: null, status: 'pending_payment' });
+    expect((await one('select status from jobs where dedupe_key = ?', `unpaid:${o.orderId}`))!.status).toBe('queued');
+  });
+});
+
+describe('R17: deletion refused while an order is active; the claim window needs forfeitClaim', () => {
+  it('an account with an active order → 409 active_order and nothing deleted', async () => {
+    const o = await requested();
+    const file = await seedFile(o, 'input');
+    for (const st of ['data_requested', 'in_progress', 'delivered', 'measuring', 'paid'] as const) {
+      await env.DB.prepare('update orders set status = ? where id = ?').bind(st, o.orderId).run();
+      expect(await hasOpenOrder(env, o.userId)).toBe(true);
+      const res = await del(o.cookie, { forfeitClaim: true });
+      expect(res.status, st).toBe(409);
+      expect(((await res.json()) as Body).error).toBe('active_order');
+    }
+    expect(await n('users where id = ?', o.userId)).toBe(1);
+    expect((await one('select user_id from orders where id = ?', o.orderId))!.user_id).toBe(o.userId);
+    expect(await env.FILES.get(file.key)).not.toBeNull();
+    expect((await call('GET', '/api/me', undefined, o.cookie)).status).toBe(200);
+  });
+
+  it('a done order inside the claim window → 409 claim_window_open without forfeitClaim; deleted with it', async () => {
+    const o = await doneOrder(100);
+    expect(await hasOpenOrder(env, o.userId)).toBe(false);
+    expect(await claimWindowOpen(env, o.userId, Date.now())).toBe(true);
+    for (const body of [undefined, {}, { forfeitClaim: false }, { forfeitClaim: 'yes' }]) {
+      const res = await del(o.cookie, body);
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as Body).error).toBe('claim_window_open');
+    }
+    expect(await n('users where id = ?', o.userId)).toBe(1);
+    expect((await del(o.cookie, { forfeitClaim: true })).status).toBe(204);
+    expect(await n('users where id = ?', o.userId)).toBe(0);
+    expect((await one('select user_id from orders where id = ?', o.orderId))!.user_id).toBeNull();
+  });
+
+  it('the claim window is 120 days after going live; refunded, cancelled and unpaid orders never block', async () => {
+    const o = await doneOrder(119);
+    expect(await claimWindowOpen(env, o.userId, Date.now())).toBe(true);
+    expect(await claimWindowOpen(env, o.userId, Date.now() + 2 * DAY)).toBe(false);
+    await move(o.orderId, 'refunded');
+    expect(await hasOpenOrder(env, o.userId)).toBe(false);
+    expect(await claimWindowOpen(env, o.userId, Date.now())).toBe(false);
+    const c = await requested();
+    await move(c.orderId, 'cancelled');
+    expect(await hasOpenOrder(env, c.userId)).toBe(false);
+    const p = await withOrder();
+    expect(await hasOpenOrder(env, p.userId)).toBe(false);
+    expect(await claimWindowOpen(env, p.userId, Date.now())).toBe(false);
+  });
+});
+
+describe('objection unlinks outcomes (docs/launch.md "Analytics objection")', () => {
+  const launch = readFileSync(join(__dirname, '..', '..', 'docs', 'launch.md'), 'utf8');
+  const section = launch.slice(launch.indexOf('## Analytics objection'));
+  const block = /```sql\n([\s\S]*?)```/.exec(section.slice(0, section.indexOf('\n## ', 5)))![1]!;
+
+  it('the SQL names no use_case', () => {
+    expect(block).not.toMatch(/use_case/i);
+    expect(block).toMatch(/order_outcomes/);
+    expect(block).toMatch(/fix_outcomes/);
+  });
+
+  it('run on a test database it nulls order_id on funnel_events, order_outcomes and fix_outcomes for that account\'s orders only; later admin entries write no outcome row', async () => {
+    const o = await requested();
+    const other = await requested();
+    for (const x of [o, other]) {
+      await upsertOutcome(env, x.orderId, { hoursSpent: 2 });
+      await replaceFixes(env, x.orderId, [{ ruleId: 'reprocess', fixCode: 'dedupe', applied: true }]);
+    }
+    // An event linked to the order only (no user on it) goes too.
+    await env.DB.prepare("insert into funnel_events (kind, at, order_id, props) values ('done', ?, ?, '{}')").bind(Date.now(), o.orderId).run();
+    expect(await n('funnel_events where order_id = ?', o.orderId)).toBeGreaterThanOrEqual(2);
+
+    await env.DB.exec(block.replaceAll('person@example.com', o.email));
+
+    expect(await n('funnel_events where order_id = ?', o.orderId)).toBe(0);
+    expect(await n('order_outcomes where order_id = ?', o.orderId)).toBe(0);
+    expect(await n('fix_outcomes where order_id = ?', o.orderId)).toBe(0);
+    expect(await n('order_outcomes where order_id is null and hours_spent = 2')).toBeGreaterThanOrEqual(1);
+    expect(await n('funnel_events where order_id = ?', other.orderId)).toBeGreaterThan(0);
+    expect(await n('order_outcomes where order_id = ?', other.orderId)).toBe(1);
+    expect(await n('fix_outcomes where order_id = ?', other.orderId)).toBe(1);
+    expect((await one('select analytics_objected from users where id = ?', o.userId))!.analytics_objected).toBe(true);
+    // Service data is untouched.
+    expect((await one('select user_id, status from orders where id = ?', o.orderId))).toEqual({ user_id: o.userId, status: 'data_requested' });
+
+    const a = await admin();
+    expect((await call('POST', `/api/admin/orders/${o.orderId}/hours`, { hours: 5 }, a.cookie)).status).toBe(200);
+    expect((await call('POST', `/api/admin/orders/${o.orderId}/fixes`, { fixes: [{ ruleId: 'reprocess', fixCode: 'dedupe', applied: true }] }, a.cookie)).status).toBe(200);
+    expect(await n('order_outcomes where order_id = ?', o.orderId)).toBe(0);
+    expect(await n('fix_outcomes where order_id = ?', o.orderId)).toBe(0);
+  });
+});
+
+describe('cancelled timers do not come back', () => {
+  it('a timer enqueued for a deleted account\'s order is cancelled with the account and never runs', async () => {
+    const o = await doneOrder(200);
+    await env.DB.tx((db) => enqueue(db, 'order-timer', { action: 'delete-inputs', orderId: o.orderId }, { runAt: Date.now() + DAY, dedupeKey: `test:${o.orderId}` }));
+    expect((await del(o.cookie)).status).toBe(204);
+    expect((await one('select status from jobs where dedupe_key = ?', `test:${o.orderId}`))!.status).toBe('cancelled');
+  });
+});

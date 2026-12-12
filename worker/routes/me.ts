@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import type { AppEnv } from '../env';
-import { deleteAccount } from '../lib/accounts';
+import { claimWindowOpen, deleteAccount, hasOpenOrder } from '../lib/accounts';
 import { endSessions } from '../lib/bus';
 import { hmacHex, issueCode, normalizeEmail, reserveCodeSlots, verifyCode } from '../lib/codes';
 import { emailChangedEmail } from '../lib/emails';
@@ -166,8 +166,13 @@ me.delete('/sessions', requireUser(), async (c) => {
 
 // ---- Delete account ---------------------------------------------------------------------------------------------
 
+// R17: refused while an order is active (409 `active_order`). While a done order's claim window is open the request must
+// carry `{ forfeitClaim: true }` (409 `claim_window_open` otherwise): deleting the account ends the right to claim.
 me.delete('/', requireUser(), async (c) => {
-  await deleteAccount(c.env, c.get('user')!.id);
+  const id = c.get('user')!.id;
+  if (await hasOpenOrder(c.env, id)) return fail(c, 409, 'active_order');
+  if (await claimWindowOpen(c.env, id, Date.now()) && (await body(c)).forfeitClaim !== true) return fail(c, 409, 'claim_window_open');
+  await deleteAccount(c.env, id);
   c.header('Set-Cookie', clearCookie());
   return c.body(null, 204);
 });

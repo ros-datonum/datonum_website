@@ -17,11 +17,12 @@ import { stream } from './routes/stream';
 import { stripeRoutes } from './routes/stripe';
 import { workflows } from './routes/workflows';
 import { testHooks } from './routes/test-hooks';
-// Registers the `email` and `holded-invoice` job handlers and the order email templates (the runner in server.ts runs them).
+// Registers the `email`, `holded-invoice`, `refund` and `order-timer` job handlers and the order email templates (the runner in server.ts runs them).
 import './lib/emailJob';
 import './lib/invoiceJob';
 import './lib/orderEmails';
 import './lib/refund';
+import './lib/orderTimers';
 
 export type { AppEnv };
 

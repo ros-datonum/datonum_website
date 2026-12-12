@@ -1,8 +1,11 @@
 import { env } from './env';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { jobs } from '../../worker/index';
+import { utimesSync } from 'node:fs';
+import { join } from 'node:path';
 import {
-  deleteDormantAccounts, pruneCodes, pruneEmailCodes, pruneIdentities, pruneRateEvents, monthsBefore, pruneSessions, runRetention,
+  deleteDormantAccounts, pruneCodes, pruneEmailCodes, pruneIdentities, pruneJobs, pruneOrderRecords, prunePaidSessions, pruneRateEvents, pruneStripeEvents,
+  monthsBefore, pruneSessions, runRetention, sweepOrderFiles,
 } from '../../worker/cron';
 import type { Env } from '../../worker/env';
 import type { ListOptions } from '../../worker/platform/files';
@@ -28,7 +31,7 @@ beforeEach(async () => {
     if (objs.objects.length) await env.FILES.delete(objs.objects.map((o) => o.key));
     cursor = objs.truncated ? objs.cursor : undefined;
   } while (cursor);
-  for (const t of ['workflows', 'sessions', 'email_codes', 'rate_events', 'identities', 'pending_identities', 'scan_facts', 'funnel_events', 'users']) await env.DB.prepare(`delete from ${t}`).run();
+  for (const t of ['jobs', 'stripe_events', 'paid_sessions', 'quotes', 'n8n_connections', 'billing', 'order_outcomes', 'fix_outcomes', 'orders', 'workflows', 'sessions', 'email_codes', 'rate_events', 'identities', 'pending_identities', 'scan_facts', 'funnel_events', 'users']) await env.DB.prepare(`delete from ${t}`).run();
 });
 
 describe('month arithmetic', () => {
@@ -191,5 +194,144 @@ describe('scheduled run', () => {
     await jobs.runRetention(E, t);
     expect(await count('users')).toBe(0);
     expect(await count('email_codes')).toBe(0);
+  });
+});
+
+/* ---------- plan 3, Task 12: orders in the 03:17 run ---------- */
+
+let orderSeq = 0;
+/** A bare order row (the columns the schema requires), with any *_at columns given. */
+async function order(userId: string | null, status: string, at: Record<string, number | null> = {}): Promise<string> {
+  const id = `ord${++orderSeq}`;
+  await env.DB.prepare(
+    `insert into orders (id, user_id, status, currency, subtotal_minor, discount_pct, net_minor, tax_kind, tax_rate_pct, tax_minor, total_minor, billing_snapshot, created_at)
+     values (?, ?, ?, 'USD', 100, 0, 100, 'not-subject', 0, 0, 100, '{"companyName":"Acme"}'::jsonb, ?)`,
+  ).bind(id, userId, status, at.created_at ?? NOW).run();
+  for (const [col, v] of Object.entries(at)) if (col !== 'created_at') await env.DB.prepare(`update orders set ${col} = ? where id = ?`).bind(v, id).run();
+  return id;
+}
+
+describe('dormant accounts with orders (P33)', () => {
+  it('50 dormant accounts holding active orders do not fill the batch: the one without is deleted', async () => {
+    for (let i = 0; i < 50; i++) {
+      await user(`busy${i}`, monthsAgo(20));
+      await order(`busy${i}`, ['paid', 'data_requested', 'in_progress', 'delivered', 'measuring'][i % 5]!, { paid_at: monthsAgo(20), live_at: monthsAgo(19) });
+    }
+    await user('quiet', monthsAgo(14));
+    expect(await deleteDormantAccounts(E, NOW)).toBe(1);
+    expect(await count("users where id = 'quiet'")).toBe(0);
+    expect(await count("users where id like 'busy%'")).toBe(50);
+  });
+
+  it('a done order inside the 120-day claim window spares the account; one past it does not, and the order stays with user_id null', async () => {
+    await user('in-window', monthsAgo(13));
+    const kept = await order('in-window', 'done', { paid_at: monthsAgo(14), live_at: NOW - 100 * DAY });
+    await user('past-window', monthsAgo(13));
+    const old = await order('past-window', 'done', { paid_at: monthsAgo(14), live_at: NOW - 121 * DAY });
+    await user('unpaid-only', monthsAgo(13));
+    const unpaid = await order('unpaid-only', 'pending_payment');
+    expect(await deleteDormantAccounts(E, NOW)).toBe(2);
+    expect(await count("users where id = 'in-window'")).toBe(1);
+    expect((await env.DB.prepare('select user_id from orders where id = ?').bind(kept).first<{ user_id: string }>())!.user_id).toBe('in-window');
+    for (const id of [old, unpaid]) expect((await env.DB.prepare('select user_id from orders where id = ?').bind(id).first<{ user_id: string | null }>())!.user_id).toBeNull();
+  });
+});
+
+describe('pruneOrderRecords (6 years)', () => {
+  const SIX = monthsBefore(NOW, 72);
+
+  it('removes orders paid more than 6 years ago with every row that hangs on them; F rows stay, unlinked; younger and unpaid orders stay', async () => {
+    await user('client', NOW);
+    const old = await order('client', 'done', { paid_at: SIX - 1, created_at: SIX - DAY });
+    const young = await order('client', 'done', { paid_at: SIX + DAY });
+    const unpaid = await order(null, 'pending_payment', { created_at: SIX - 400 * DAY });
+    const lateRefund = await order('client', 'refunded', { paid_at: SIX - 10 * DAY, refunded_at: NOW - 700 * DAY });
+    await env.DB.prepare("insert into refunds (id, order_id, amount_minor, reason, created_at, finished_at) values ('rf-late', ?, 100, 'other', ?, ?)").bind(lateRefund, NOW - 700 * DAY, NOW - 700 * DAY).run();
+
+    const key = `u/client/orders/${old}/delivery/fixed-f1.json`;
+    await env.FILES.put(key, '{}');
+    await env.DB.prepare("insert into order_lines (order_id, kind, name, size, unit_minor, discount_pct, amount_minor, tax_minor, guarantee_offered) values (?, 'fix', 'f', 'M', 100, 0, 100, 0, false)").bind(old).run();
+    await env.DB.prepare("insert into order_events (order_id, at, actor, to_status) values (?, ?, 'system', 'done')").bind(old, SIX - 1).run();
+    await env.DB.prepare("insert into order_files (id, order_id, kind, name, file_key, size, created_at) values ('f1', ?, 'fixed', 'f', ?, 2, ?)").bind(old, key, SIX).run();
+    await env.DB.prepare("insert into measurements (order_id, weeks) values (?, '[]'::jsonb)").bind(old).run();
+    await env.DB.prepare("insert into claims (id, order_id, at, status) values ('cl1', ?, ?, 'rejected')").bind(old, SIX).run();
+    await env.DB.prepare("insert into refunds (id, order_id, amount_minor, reason, created_at) values ('rf1', ?, 10, 'partial', ?)").bind(old, SIX - 1).run();
+    await env.DB.prepare("insert into funnel_events (kind, at, order_id, props) values ('paid', ?, ?, '{}')").bind(SIX - 1, old).run();
+    await env.DB.prepare('insert into order_outcomes (order_id, at) values (?, ?)').bind(old, SIX).run();
+    await env.DB.prepare("insert into fix_outcomes (order_id, at, fix_code, applied) values (?, ?, 'dedupe', true)").bind(old, SIX).run();
+    await env.DB.prepare("insert into quotes (id, user_id, title, amount_minor, currency, valid_until, created_at, accepted_order_id) values ('q1', 'client', 't', 100, 'USD', '2020-01-01', ?, ?)").bind(SIX - 9 * DAY, old).run();
+    await env.DB.prepare("insert into stripe_events (id, type, received_at, order_id) values ('evt_old', 'checkout.session.completed', ?, ?)").bind(NOW - DAY, old).run();
+    await env.DB.prepare("insert into jobs (kind, payload, dedupe_key, run_at, created_at) values ('order-timer', ?::jsonb, 'old-timer', ?, ?)").bind(JSON.stringify({ action: 'delete-inputs', orderId: old }), NOW + DAY, NOW).run();
+
+    const result = await runRetention(E, NOW);
+    expect(result.pruneOrderRecords).toBe(1);
+    expect(await count(`orders where id = '${old}'`)).toBe(0);
+    for (const t of ['order_lines', 'order_events', 'order_files', 'measurements', 'claims', 'refunds']) expect(await count(`${t} where order_id = '${old}'`)).toBe(0);
+    expect(await env.FILES.get(key)).toBeNull();
+    expect(await count("funnel_events where kind = 'paid' and order_id is null")).toBe(1);
+    expect(await count('order_outcomes where order_id is null')).toBe(1);
+    expect(await count('fix_outcomes where order_id is null')).toBe(1);
+    expect(await count("quotes where id = 'q1' and accepted_order_id is null")).toBe(1);
+    expect(await count("stripe_events where id = 'evt_old'")).toBe(0);
+    expect(await count("jobs where dedupe_key = 'old-timer' and status = 'cancelled'")).toBe(1);
+    // Younger than 6 years, a credit note younger than 6 years, or never paid: kept.
+    for (const id of [young, unpaid, lateRefund]) expect(await count(`orders where id = '${id}'`)).toBe(1);
+    expect(await count("refunds where id = 'rf-late'")).toBe(1);
+    expect(await pruneOrderRecords(E, NOW)).toBe(0);
+  });
+});
+
+describe('id tables and jobs', () => {
+  it('stripe events and paid sessions go after 90 days; done and cancelled jobs after 30; queued and failed jobs stay', async () => {
+    const ins = (id: string, at: number) => env.DB.prepare("insert into stripe_events (id, type, received_at) values (?, 't', ?)").bind(id, at).run();
+    await ins('old', NOW - 90 * DAY - 1);
+    await ins('new', NOW - 89 * DAY);
+    const ps = (id: string, at: number) => env.DB.prepare("insert into paid_sessions (session_id, order_id, via, at) values (?, 'o', 'webhook', ?)").bind(id, at).run();
+    await ps('cs_old', NOW - 91 * DAY);
+    await ps('cs_new', NOW - DAY);
+    expect(await pruneStripeEvents(E, NOW)).toBe(1);
+    expect(await prunePaidSessions(E, NOW)).toBe(1);
+    expect(await count("stripe_events where id = 'new'")).toBe(1);
+    expect(await count("paid_sessions where session_id = 'cs_new'")).toBe(1);
+
+    const job = (key: string, status: string, created: number, done: number | null) =>
+      env.DB.prepare("insert into jobs (kind, payload, dedupe_key, status, run_at, created_at, done_at) values ('email', '{}'::jsonb, ?, ?, ?, ?, ?)").bind(key, status, created, created, done).run();
+    await job('done-old', 'done', NOW - 40 * DAY, NOW - 31 * DAY);
+    await job('done-new', 'done', NOW - 40 * DAY, NOW - 29 * DAY);
+    await job('cancelled-old', 'cancelled', NOW - 31 * DAY, null);
+    await job('failed-old', 'failed', NOW - 90 * DAY, null);
+    await job('queued-old', 'queued', NOW - 90 * DAY, null);
+    expect(await pruneJobs(E, NOW)).toBe(2);
+    expect((await env.DB.prepare('select dedupe_key from jobs order by dedupe_key').all<{ dedupe_key: string }>()).results.map((r) => r.dedupe_key)).toEqual(['done-new', 'failed-old', 'queued-old']);
+  });
+});
+
+describe('sweepOrderFiles (carry-over from Task 8: files written before a transaction that never committed)', () => {
+  it('deletes input and spend-proof files over a day old with no live order_files row; keeps the rest', async () => {
+    const root = (env.FILES as unknown as { root: string }).root;
+    const age = (key: string, t: number) => utimesSync(join(root, ...key.split('/')), new Date(t), new Date(t));
+    const orphan = 'u/a/orders/o1/inputs/orphan.json';
+    const orphanProof = 'u/a/orders/o1/spend-proof/orphan.pdf';
+    const removedRow = 'u/a/orders/o1/inputs/removed.json';
+    const kept = 'u/a/orders/o1/inputs/kept.json';
+    const fresh = 'u/a/orders/o1/inputs/fresh.json';
+    const delivery = 'u/a/orders/o1/delivery/fixed-x.json';
+    const workflow = 'u/a/workflows/w.json';
+    for (const k of [orphan, orphanProof, removedRow, kept, fresh, delivery, workflow]) {
+      await env.FILES.put(k, 'x');
+      age(k, k === fresh ? NOW - DAY + 60_000 : NOW - 2 * DAY);
+    }
+    await user('a', NOW);
+    const o = await order('a', 'data_requested');
+    await env.DB.prepare("insert into order_files (id, order_id, kind, name, file_key, size, created_at) values ('k1', ?, 'input', 'k', ?, 1, ?)").bind(o, kept, NOW).run();
+    await env.DB.prepare("insert into order_files (id, order_id, kind, name, file_key, size, created_at, deleted_at) values ('k2', ?, 'input', 'r', ?, 1, ?, ?)").bind(o, removedRow, NOW, NOW).run();
+    expect(await sweepOrderFiles(E, NOW)).toBe(3);
+    const left = (await env.FILES.list({ prefix: 'u/a/' })).objects.map((x) => x.key).sort();
+    expect(left).toEqual([delivery, fresh, kept, workflow].sort());
+  });
+
+  it('runs in the 03:17 run with the other new jobs', async () => {
+    const result = await runRetention(E, NOW);
+    for (const k of ['pruneOrderRecords', 'pruneStripeEvents', 'prunePaidSessions', 'pruneJobs', 'sweepOrderFiles']) expect(result).toHaveProperty(k, 0);
   });
 });

@@ -981,14 +981,12 @@ describe('POST /api/orders/:id/live', () => {
     expect(await timers(p.orderId)).toHaveLength(1);
   });
 
-  it('the runner meets the timer without crashing even though its handler arrives in Task 12', async () => {
+  it('the runner runs the timer with its handler (Task 12): done at live_at + 150 days, no error', async () => {
     const o = await delivered();
     await live(o.cookie, o.orderId);
-    const due = Number((await row(o.orderId))!.live_at) + 151 * DAY;
+    const due = Number((await row(o.orderId))!.live_at) + 150 * DAY;
     await expect(runDueJobs(env, due)).resolves.toBeDefined();
-    const [t] = await timers(o.orderId);
-    expect(t).toMatchObject({ status: 'queued' });
-    expect((await one("select last_error from jobs where kind = 'order-timer' and dedupe_key = ?", `proof:${o.orderId}:live`))!.last_error).toBe('NoHandlerError');
+    expect((await one("select status, last_error from jobs where kind = 'order-timer' and dedupe_key = ?", `proof:${o.orderId}:live`))).toEqual({ status: 'done', last_error: null });
   });
 
   it('email 6: queued once in the transaction; subject, preheader and body from the board, the date 7 days on in Europe/Madrid', async () => {

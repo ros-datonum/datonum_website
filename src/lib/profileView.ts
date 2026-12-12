@@ -51,6 +51,9 @@ export const COPY = {
   dialogText: 'We delete your scans, reports and saved workflows, and sign you out on every device. This can’t be undone. Invoices stay on file, as tax law requires.',
   dialogTextN8n: 'We delete your scans, reports, saved workflows and n8n connection, and sign you out on every device. This can’t be undone. Invoices stay on file, as tax law requires.',
   deleteFailed: 'We couldn’t delete your account just now. Try again in a minute.',
+  // Not on the board (plan 3, Task 12, R17).
+  deleteActiveOrder: 'You have an order in progress, so we can’t delete your account yet. You can delete it once the order is done.',
+  deleteClaimWarning: 'You can still claim the payback guarantee on an order. If you delete your account now, you give up that right.',
 } as const;
 
 export const PROVIDERS = [

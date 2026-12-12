@@ -534,3 +534,20 @@ export function outsideRefundEmail(o: { orderId: string | null; number: number |
   const html = layout('A refund made in Stripe.', [p(esc(first)), ...(o.orderId ? [p(`Order: <span style="${MONO}">${esc(o.orderId)}</span>`)] : []), p(esc(next))]);
   return { subject: `Refund made in Stripe: ${what}`, preheader: 'A refund made in Stripe.', html, text: `Datonum\n\n${lines.join('\n\n')}\n` };
 }
+
+/* ---------- plan 3, Task 12: the day-60 notice ---------- */
+
+/**
+ * Admin notice (terms §7): an order still has no past inputs 60 days after payment. The site refunds nothing by itself;
+ * Ros closes the order with a full refund from the admin API. Internal copy.
+ */
+export function inputs60DayEmail(o: { orderId: string; number: number }): Email {
+  const lines = [
+    `Order #${o.number} was paid 60 days ago and we still have no past inputs. The terms say we close the order and refund it in full (terms §7).`,
+    `Order: ${o.orderId}`,
+    'Nothing was refunded automatically. To close it, refund with reason "no_inputs" (POST /api/admin/orders/:id/refund): without amountMinor that refunds the whole order. If the client has asked for more time, leave it open.',
+  ];
+  const preheader = 'Close it and refund in full.';
+  const html = layout(preheader, [p(esc(lines[0]!)), p(`Order: <span style="${MONO}">${esc(o.orderId)}</span>`), p(esc(lines[2]!))]);
+  return { subject: `No inputs after 60 days: order #${o.number}`, preheader, html, text: `Datonum\n\n${lines.join('\n\n')}\n` };
+}

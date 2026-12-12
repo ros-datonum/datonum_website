@@ -408,9 +408,9 @@ the `ubuntu-latest` runner already has. The site e2e (`npm run test:e2e`) is not
 ## Analytics objection (V9, by hand)
 
 The privacy page says: write to legal@datonum.com to object. An objection does three things (ruling AQ2): it removes the
-links from the person's class-B facts and events, it stops new collection for the account, and it keeps the account's
-stored workflows out of any analysis. It does not delete the sanitized copies: they stay as service data (report,
-orders) until the person deletes the workflow or the account. Reply by email once done; we answer within one month.
+links from the person's class-B facts, events and delivery outcomes (data catalogue section F: `order_outcomes`,
+`fix_outcomes`), it stops new collection for the account, and it keeps the account's stored workflows out of any
+analysis. It does not delete the sanitized copies: they stay as service data (report, orders) until the person deletes the workflow or the account. Reply by email once done; we answer within one month.
 
 For the account with that email, in `psql` on `datonum-db` (`docker exec -it datonum-db psql -U datonum datonum`):
 
@@ -419,10 +419,15 @@ begin;
 update users set analytics_objected = true where email = 'person@example.com';
 -- class B: remove the links and the two fingerprints; the rows stay as de-identified numbers
 update scan_facts    set user_id = null, workflow_id = null, content_hash = null, instance_hash = null where user_id = (select id from users where email = 'person@example.com');
-update funnel_events set user_id = null, workflow_id = null, order_id = null where user_id = (select id from users where email = 'person@example.com');
+update funnel_events set user_id = null, workflow_id = null, order_id = null where user_id = (select id from users where email = 'person@example.com')
+  or order_id in (select id from orders where user_id = (select id from users where email = 'person@example.com'));
+-- section F: the delivery outcomes lose the link to the person's orders; the rows stay as de-identified numbers
+update order_outcomes set order_id = null where order_id in (select id from orders where user_id = (select id from users where email = 'person@example.com'));
+update fix_outcomes   set order_id = null where order_id in (select id from orders where user_id = (select id from users where email = 'person@example.com'));
 commit;
 ```
 
-From then on the API writes no `scan_facts` or `funnel_events` for that account. Every analysis query over stored
+From then on the API writes no `scan_facts`, `funnel_events`, `order_outcomes` or `fix_outcomes` for that account. Orders,
+their files, measurements, claims and refunds are service data and stay as they are. Every analysis query over stored
 workflows (class C, prompt text) must join `users` and filter `not analytics_objected`. The saved workflows, the report
 and rescans keep working. The text goes only when the person deletes the account or the workflow.

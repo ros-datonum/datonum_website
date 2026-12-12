@@ -1,0 +1,188 @@
+// Timed order actions (plan 3, Task 12): the `order-timer` job, one handler per `payload.action`. The timers are enqueued in
+// onTransition (worker/lib/orders.ts, P22) and, for `remove-unpaid`, at order creation; the runner wakes for each at its due
+// time (one-shot timers, no sweep). Delivery is at least once, so every handler re-checks its condition when it runs and does
+// nothing once it no longer holds. A file that is already gone is not an error (P34); a removed file's row keeps its place
+// with `deleted_at` set.
+//   inputs-reminder     paid_at + 3 days: email 4 if the order still waits for inputs (sent once per order)
+//   inputs-60-day       paid_at + 60 days: one admin email (terms §7: close and refund in full) and an `inputs_60_day`
+//                       admin event; nothing is refunded here
+//   delete-inputs       done / refunded / cancelled + 30 days: the order's input files
+//   delete-spend-proof  basis `live` (live_at + 150 days), `delivered` (delivered_at + 44 days, skipped when the order went
+//                       live within 14 days of delivery), `ended` (refunded / cancelled + 30 days): the spend-proof files
+//   n8n-key-cleanup     { userId }: the n8n connection, once a disconnect was asked for and no active order uses n8n
+//   remove-unpaid       created_at + 30 days: the order, if still pending_payment and its Checkout Session is not open (P4)
+import type { Env } from '../env';
+import { publish, publishAdmin } from './bus';
+import { adminAddresses, registerEmailTemplate } from './emailJob';
+import { inputs60DayEmail } from './emails';
+import { enqueue, registerJob } from './jobs';
+import type { MailMessage } from './mailer';
+import { ACTIVE_STATUSES, type OrderStatus } from './orderStatus';
+import { retrieveSession } from './stripe';
+
+const DAY = 86_400_000;
+/** PF2: an order that goes live within this long after delivery keeps its proof until live_at + 150 days. */
+export const GO_LIVE_WINDOW_MS = 14 * DAY;
+/** An open Checkout Session is looked at again this long after Stripe says it expires. */
+const AFTER_EXPIRY_MS = 60_000;
+
+const ENDED: readonly OrderStatus[] = ['done', 'refunded', 'cancelled'];
+const ACTIVE_SQL = ACTIVE_STATUSES.map((s) => `'${s}'`).join(', ');
+
+export class UnknownTimerError extends Error {
+  override name = 'UnknownTimerError';
+}
+
+type Row = {
+  status: OrderStatus; userId: string | null; number: number; deliveredAt: number | null; liveAt: number | null;
+  inputsReceivedAt: number | null; stripeSessionId: string | null;
+};
+
+const loadRow = (env: Env, orderId: string) =>
+  env.DB.prepare(
+    `select status, user_id as "userId", number, delivered_at as "deliveredAt", live_at as "liveAt", inputs_received_at as "inputsReceivedAt",
+       stripe_session_id as "stripeSessionId" from orders where id = ?`,
+  ).bind(orderId).first<Row>();
+
+/** Still waiting for inputs: `data_requested`, none received and no live input file. */
+async function waitingForInputs(env: Env, orderId: string, o: Row | null): Promise<boolean> {
+  if (!o || o.status !== 'data_requested' || o.inputsReceivedAt !== null) return false;
+  const f = await env.DB.prepare("select 1 as x from order_files where order_id = ? and kind = 'input' and deleted_at is null limit 1").bind(orderId).first();
+  return !f;
+}
+
+/**
+ * Queues one email with `dedupeKey` unless a job with that key exists in any status (queued, sent, failed): a timer that runs
+ * again never sends the email twice. Returns whether it queued one.
+ */
+function queueOnce(env: Env, payload: Record<string, unknown>, dedupeKey: string): Promise<boolean> {
+  return env.DB.tx(async (db) => {
+    if (await db.prepare('select 1 as x from jobs where dedupe_key = ? limit 1').bind(dedupeKey).first()) return false;
+    return (await enqueue(db, 'email', payload, { dedupeKey })) !== null;
+  });
+}
+
+/** Removes the order's live files of `kind` from the volume, then marks their rows (P34). */
+async function removeFiles(env: Env, orderId: string, kind: 'input' | 'spend_proof', o: Row): Promise<void> {
+  const rows = (await env.DB.prepare('select id, file_key as "fileKey" from order_files where order_id = ? and kind = ? and deleted_at is null')
+    .bind(orderId, kind).all<{ id: string; fileKey: string }>()).results;
+  if (!rows.length) return;
+  // Files first: if the volume fails, the rows still list them and the retry removes them; a missing file is no error.
+  await env.FILES.delete(rows.map((r) => r.fileKey));
+  const marks = rows.map(() => '?').join(', ');
+  await env.DB.prepare(`update order_files set deleted_at = ? where id in (${marks}) and deleted_at is null`).bind(Date.now(), ...rows.map((r) => r.id)).run();
+  if (o.userId) publish(o.userId, { type: 'order', orderId, status: o.status, change: 'files' });
+}
+
+async function inputsReminder(env: Env, orderId: string): Promise<void> {
+  const o = await loadRow(env, orderId);
+  if (!o?.userId || !(await waitingForInputs(env, orderId, o))) return;
+  await queueOnce(env, { template: 'inputs-reminder', orderId }, `email:inputs-reminder:${orderId}`);
+}
+
+async function inputs60Day(env: Env, orderId: string): Promise<void> {
+  const o = await loadRow(env, orderId);
+  if (!(await waitingForInputs(env, orderId, o))) return;
+  if (await queueOnce(env, { template: 'inputs-60-day', orderId }, `email:inputs-60-day:${orderId}`)) {
+    publishAdmin({ type: 'admin', change: 'inputs_60_day', orderId });
+  }
+}
+
+async function deleteInputs(env: Env, orderId: string): Promise<void> {
+  const o = await loadRow(env, orderId);
+  if (!o || !ENDED.includes(o.status)) return;
+  await removeFiles(env, orderId, 'input', o);
+}
+
+async function deleteSpendProof(env: Env, orderId: string, basis: string): Promise<void> {
+  const o = await loadRow(env, orderId);
+  if (!o) return;
+  if (basis === 'live') {
+    if (o.liveAt === null) return;
+  } else if (basis === 'delivered') {
+    if (o.deliveredAt === null) return;
+    // Live in time: the live timer (live_at + 150 days) covers it.
+    if (o.liveAt !== null && o.liveAt <= o.deliveredAt + GO_LIVE_WINDOW_MS) return;
+  } else if (basis === 'ended') {
+    if (o.status !== 'refunded' && o.status !== 'cancelled') return;
+  } else {
+    throw new UnknownTimerError(`delete-spend-proof basis ${basis.slice(0, 20)}`);
+  }
+  await removeFiles(env, orderId, 'spend_proof', o);
+}
+
+async function n8nKeyCleanup(env: Env, userId: string): Promise<void> {
+  await env.DB.prepare(
+    `delete from n8n_connections c where c.user_id = ? and c.disconnect_requested_at is not null
+       and not exists (select 1 from orders o where o.user_id = c.user_id and o.uses_n8n and o.status in (${ACTIVE_SQL}))`,
+  ).bind(userId).run();
+}
+
+/**
+ * P4: an unpaid order goes at day 30 unless Stripe still has its session open (then the timer comes back just after the
+ * session expires) or completed (the payment is the webhook's to record; logged by id). It never goes while a refund or a
+ * claim is on record. The order's rows go with it (lines, events, files by cascade; F rows to null by FK), then its files.
+ */
+async function removeUnpaid(env: Env, orderId: string): Promise<void> {
+  const o = await loadRow(env, orderId);
+  if (!o || o.status !== 'pending_payment') return;
+  if (o.stripeSessionId) {
+    const s = await retrieveSession(env, o.stripeSessionId);
+    if (s?.status === 'open') {
+      const runAt = Math.max(s.expires_at * 1000, Date.now()) + AFTER_EXPIRY_MS;
+      // The key starts with `unpaid:{id}`, so payment (onTransition) cancels this one too.
+      await env.DB.tx((db) => enqueue(db, 'order-timer', { action: 'remove-unpaid', orderId }, { runAt, dedupeKey: `unpaid:${orderId}:at:${runAt}` }));
+      return;
+    }
+    if (s?.status === 'complete') {
+      console.error(`remove-unpaid: order ${orderId} has a completed checkout session and is still unpaid; left in place`);
+      return;
+    }
+  }
+  const keys = await env.DB.tx(async (db) => {
+    const cur = await db.prepare('select status, stripe_session_id as "sid" from orders where id = ? for update').bind(orderId).first<{ status: OrderStatus; sid: string | null }>();
+    // A payment or a new checkout in the meantime: leave it (a new session has its own expiry; payment cancels the timer).
+    if (!cur || cur.status !== 'pending_payment' || cur.sid !== o.stripeSessionId) return null;
+    const records = await db.prepare('select (select count(*) from refunds where order_id = ?) + (select count(*) from claims where order_id = ?) as n').bind(orderId, orderId).first<{ n: number }>();
+    if (Number(records?.n ?? 0) > 0) return null;
+    const files = (await db.prepare('select file_key as "fileKey" from order_files where order_id = ?').bind(orderId).all<{ fileKey: string }>()).results.map((f) => f.fileKey);
+    await db.prepare('update quotes set accepted_order_id = null where accepted_order_id = ?').bind(orderId).run();
+    await db.prepare("delete from orders where id = ? and status = 'pending_payment'").bind(orderId).run();
+    return files;
+  });
+  // After commit; a file left behind by a failure here is removed by the daily sweep (sweepOrderFiles).
+  if (keys?.length) await env.FILES.delete(keys);
+}
+
+/** The `order-timer` job. */
+export async function runOrderTimer(env: Env, payload: Record<string, unknown>): Promise<void> {
+  const orderId = String(payload.orderId ?? '');
+  switch (payload.action) {
+    case 'inputs-reminder':
+      return inputsReminder(env, orderId);
+    case 'inputs-60-day':
+      return inputs60Day(env, orderId);
+    case 'delete-inputs':
+      return deleteInputs(env, orderId);
+    case 'delete-spend-proof':
+      return deleteSpendProof(env, orderId, typeof payload.basis === 'string' ? payload.basis : 'live');
+    case 'n8n-key-cleanup':
+      return n8nKeyCleanup(env, String(payload.userId ?? ''));
+    case 'remove-unpaid':
+      return removeUnpaid(env, orderId);
+    default:
+      throw new UnknownTimerError(String(payload.action).slice(0, 40));
+  }
+}
+
+registerJob('order-timer', runOrderTimer);
+
+// To the admins: an order still has no inputs 60 days after payment (terms §7). Nothing once the inputs are in or the
+// order moved on.
+registerEmailTemplate('inputs-60-day', async (env, p): Promise<MailMessage[]> => {
+  const orderId = String(p.orderId ?? '');
+  const o = await loadRow(env, orderId);
+  if (!(await waitingForInputs(env, orderId, o))) return [];
+  const mail = inputs60DayEmail({ orderId, number: o!.number });
+  return adminAddresses(env).map((to) => ({ to, subject: mail.subject, html: mail.html, text: mail.text, tags: ['admin', 'inputs-60-day'] }));
+});

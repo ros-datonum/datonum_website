@@ -21,6 +21,8 @@ class ProfileView extends HTMLElement {
   private change: Change = { step: 'closed' };
   private dialog: HTMLDialogElement | null = null;
   private busy = new Set<string>();
+  /** Set once the API said a claim window is open and the warning shows: the next "Delete account" confirms it (R17). */
+  private forfeitClaim = false;
 
   private $<T extends HTMLElement>(sel: string): T | null {
     return this.querySelector<T>(sel);
@@ -391,7 +393,8 @@ class ProfileView extends HTMLElement {
       d.innerHTML = `<form method="dialog" class="dlg-box">
         <h2 id="dlg-h">${COPY.dialogTitle}</h2>
         <p id="dlg-t">${esc(dialogText())}</p>
-        <p class="err" role="alert" data-dlg-err hidden>${COPY.deleteFailed}</p>
+        <p class="err" role="alert" data-dlg-warn hidden>${esc(COPY.deleteClaimWarning)}</p>
+        <p class="err" role="alert" data-dlg-err hidden></p>
         <div class="acts"><button type="submit" value="cancel" class="btn btnq" autofocus data-dlg-cancel>${COPY.cancel}</button>
           <button type="button" class="btn danger" data-dlg-confirm>${COPY.delete}</button></div></form>`;
       d.querySelector('[data-dlg-confirm]')!.addEventListener('click', () => void this.confirmDelete());
@@ -399,6 +402,8 @@ class ProfileView extends HTMLElement {
       this.dialog = d;
     }
     this.dialog.querySelector<HTMLElement>('[data-dlg-err]')!.hidden = true;
+    this.dialog.querySelector<HTMLElement>('[data-dlg-warn]')!.hidden = true;
+    this.forfeitClaim = false;
     this.dialog.showModal();
   }
 
@@ -407,13 +412,24 @@ class ProfileView extends HTMLElement {
     const btn = d.querySelector<HTMLButtonElement>('[data-dlg-confirm]')!;
     btn.disabled = true;
     const failed = expectSignOut();
+    const err = d.querySelector<HTMLElement>('[data-dlg-err]')!;
+    err.hidden = true;
     try {
-      await deleteAccount();
+      await deleteAccount({ forfeitClaim: this.forfeitClaim });
       location.assign('/');
-    } catch {
+    } catch (e) {
       failed();
       btn.disabled = false;
-      d.querySelector<HTMLElement>('[data-dlg-err]')!.hidden = false;
+      const code = e instanceof ApiError ? e.code : null;
+      if (code === 'claim_window_open') {
+        // The warning stays up; deleting now means giving up the claim, so the next click confirms that.
+        this.forfeitClaim = true;
+        d.querySelector<HTMLElement>('[data-dlg-warn]')!.hidden = false;
+        btn.focus();
+        return;
+      }
+      err.textContent = code === 'active_order' ? COPY.deleteActiveOrder : COPY.deleteFailed;
+      err.hidden = false;
     }
   }
 }

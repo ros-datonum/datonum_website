@@ -140,30 +140,57 @@ export async function transition(db: Db, orderId: string, to: OrderStatus, actor
   });
 }
 
-/** After payment: the inputs reminder (email 4) and the day-60 notice to the admin (terms §7); handlers in Task 12. */
+/** After payment: the inputs reminder (email 4) and the day-60 notice to the admin (terms §7); handlers in worker/lib/orderTimers.ts. */
 export const INPUTS_REMINDER_MS = 3 * 24 * 60 * 60 * 1000;
 export const INPUTS_60_DAY_MS = 60 * 24 * 60 * 60 * 1000;
 /** A spend proof is kept this long after the order went live: the 90-day claim window plus 30 days (R18, PF2). */
 export const SPEND_PROOF_KEEP_MS = 150 * 24 * 60 * 60 * 1000;
+/** PF2: a delivered order not live within 14 days loses its spend proof 30 days after that: delivered_at + 44 days. */
+export const SPEND_PROOF_UNLIVE_MS = 44 * 24 * 60 * 60 * 1000;
+/** Past inputs, and the spend proof of a refunded or cancelled order, are deleted this long after the order ends. */
+export const AFTER_END_MS = 30 * 24 * 60 * 60 * 1000;
+
+const ENDED: readonly OrderStatus[] = ['done', 'refunded', 'cancelled'];
 
 /**
  * The one place where timers that start or end with a status are enqueued (P22), inside the transition's transaction.
- * Task 6: entering `data_requested` (right after payment) starts the inputs reminder at paid_at + 3 days and the day-60
- * notice at paid_at + 60 days. Task 10: entering `measuring` ("It’s live") starts the spend-proof deletion at live_at + 150 days
- * (the claim window closes at 90 days; PF2: 30 days after that). Its handler is Task 12's. Task 11: entering `cancelled` or
- * `refunded` stops the inputs reminder and the day-60 notice (nothing is waited for any more). Task 12 adds the end-of-order
- * timers, Task 15 the n8n key cleanup.
+ * - Leaving `pending_payment` (payment) cancels the unpaid-order timer (`unpaid:{id}`, and any it re-armed).
+ * - Entering `data_requested` (right after payment) starts the inputs reminder at paid_at + 3 days and the day-60 notice at
+ *   paid_at + 60 days (Task 6).
+ * - Entering `cancelled` or `refunded` stops those two (Task 11).
+ * - Entering `delivered` starts the spend-proof deletion at delivered_at + 44 days; its handler skips an order that went live
+ *   within 14 days of delivery (PF2).
+ * - Entering `measuring` ("It’s live") starts the spend-proof deletion at live_at + 150 days (the claim window closes at
+ *   120 days; R18: 30 days after that) (Task 10).
+ * - Ending the order (`done`, `refunded`, `cancelled`) starts the input deletion at + 30 days; only the first end does, so a
+ *   done order refunded later keeps its first timer (the handler re-checks and finds nothing left either way).
+ * - Entering `refunded` or `cancelled` also starts the spend-proof deletion at + 30 days.
+ * Task 15 adds the n8n key cleanup. Every handler is in worker/lib/orderTimers.ts.
  */
-export async function onTransition(db: Db, order: Order, _from: OrderStatus, to: OrderStatus): Promise<void> {
+export async function onTransition(db: Db, order: Order, from: OrderStatus, to: OrderStatus): Promise<void> {
+  const id = order.id;
+  if (from === 'pending_payment') await cancelJobs(db, `unpaid:${id}`);
   if (to === 'data_requested') {
     const paidAt = order.paidAt ?? Date.now();
-    await enqueue(db, 'order-timer', { action: 'inputs-reminder', orderId: order.id }, { runAt: paidAt + INPUTS_REMINDER_MS, dedupeKey: `inputs:${order.id}:reminder` });
-    await enqueue(db, 'order-timer', { action: 'inputs-60-day', orderId: order.id }, { runAt: paidAt + INPUTS_60_DAY_MS, dedupeKey: `inputs:${order.id}:60` });
+    await enqueue(db, 'order-timer', { action: 'inputs-reminder', orderId: id }, { runAt: paidAt + INPUTS_REMINDER_MS, dedupeKey: `inputs:${id}:reminder` });
+    await enqueue(db, 'order-timer', { action: 'inputs-60-day', orderId: id }, { runAt: paidAt + INPUTS_60_DAY_MS, dedupeKey: `inputs:${id}:60` });
   }
-  if (to === 'cancelled' || to === 'refunded') await cancelJobs(db, `inputs:${order.id}:`);
+  if (to === 'cancelled' || to === 'refunded') await cancelJobs(db, `inputs:${id}:`);
+  if (to === 'delivered') {
+    const deliveredAt = order.deliveredAt ?? Date.now();
+    await enqueue(db, 'order-timer', { action: 'delete-spend-proof', orderId: id, basis: 'delivered' }, { runAt: deliveredAt + SPEND_PROOF_UNLIVE_MS, dedupeKey: `proof:${id}:delivered` });
+  }
   if (to === 'measuring') {
     const liveAt = order.liveAt ?? Date.now();
-    await enqueue(db, 'order-timer', { action: 'delete-spend-proof', orderId: order.id }, { runAt: liveAt + SPEND_PROOF_KEEP_MS, dedupeKey: `proof:${order.id}:live` });
+    await enqueue(db, 'order-timer', { action: 'delete-spend-proof', orderId: id, basis: 'live' }, { runAt: liveAt + SPEND_PROOF_KEEP_MS, dedupeKey: `proof:${id}:live` });
+  }
+  if (ENDED.includes(to) && !ENDED.includes(from)) {
+    const endedAt = (to === 'done' ? order.doneAt : to === 'refunded' ? order.refundedAt : order.cancelledAt) ?? Date.now();
+    await enqueue(db, 'order-timer', { action: 'delete-inputs', orderId: id }, { runAt: endedAt + AFTER_END_MS, dedupeKey: `inputs-del:${id}` });
+  }
+  if (to === 'refunded' || to === 'cancelled') {
+    const endedAt = (to === 'refunded' ? order.refundedAt : order.cancelledAt) ?? Date.now();
+    await enqueue(db, 'order-timer', { action: 'delete-spend-proof', orderId: id, basis: 'ended' }, { runAt: endedAt + AFTER_END_MS, dedupeKey: `proof:${id}:ended` });
   }
 }
 
@@ -243,7 +270,7 @@ export async function markPaid(env: Env, p: MarkPaidInput): Promise<MarkPaidResu
   return r.result;
 }
 
-/** An unpaid order is removed after this long (handler in Task 12). */
+/** An unpaid order is removed after this long (handler `remove-unpaid` in worker/lib/orderTimers.ts). */
 export const UNPAID_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 /**
