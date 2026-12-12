@@ -52,7 +52,7 @@ describe('0002 on top of 0001', () => {
     const db = openPg(new PGlite());
     expect(await migrate(db)).toEqual(['0001_init.sql', '0002_orders.sql']);
     const tables = (await db.prepare("select table_name as t from information_schema.tables where table_schema = 'public' order by 1").all<{ t: string }>()).results.map((r) => r.t);
-    for (const t of ['billing', 'orders', 'order_lines', 'order_events', 'order_files', 'measurements', 'claims', 'refunds', 'quotes', 'jobs', 'stripe_events', 'paid_sessions', 'n8n_connections', 'order_outcomes', 'fix_outcomes']) {
+    for (const t of ['billing', 'orders', 'order_lines', 'order_events', 'order_files', 'measurements', 'claims', 'refunds', 'quotes', 'jobs', 'stripe_events', 'paid_sessions', 'n8n_connections', 'order_outcomes', 'fix_outcomes', 'housekeeping_cursors']) {
       expect(tables, t).toContain(t);
     }
   });

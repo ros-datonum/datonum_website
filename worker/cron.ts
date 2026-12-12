@@ -138,44 +138,65 @@ const UPLOAD_KEY = /^u\/[^/]+\/orders\/[^/]+\/(?:inputs|spend-proof)\/[^/]+$/;
 export const SWEEP_MAX_PAGES = 2_000;
 /** Accounts read per query while sweeping. */
 const SWEEP_USERS = 500;
+/** The sweep's row in housekeeping_cursors. */
+const SWEEP_CURSOR = 'sweepOrderFiles';
+
+/** Accounts with an order (order files exist only under an order), by id, after `after` and up to `upTo` (inclusive). */
+const SWEEP_ACCOUNTS = `select id from users u where id > ? and (? = '' or id <= ?)
+  and exists (select 1 from orders o where o.user_id = u.id) order by id limit ?`;
 
 /**
  * Carry-over from Task 8: an upload is written to the volume before its row commits, so a failure in between can leave a
- * file no row lists. For each account (by id, in pages) lists `u/{id}/orders/` and deletes client uploads (inputs and spend
- * proofs) over a day old that have no live order_files row (none, or one already marked removed). Deliverables and workflows
- * are not touched; a deleted account's prefix is the `account-files` job's. At most SWEEP_MAX_PAGES listing pages per run
- * (a run that stops there logs counts only). Returns files deleted.
+ * file no row lists. For each account with an order (by id, in pages) lists `u/{id}/orders/` and deletes client uploads
+ * (inputs and spend proofs) over a day old that have no live order_files row (none, or one already marked removed).
+ * Deliverables and workflows are not touched; a deleted account's prefix is the `account-files` job's. At most `maxPages`
+ * listing pages per run (SWEEP_MAX_PAGES). The walk is a ring: it starts after the account where the last run stopped
+ * (housekeeping_cursors), wraps around to the first, and a run cut short keeps its place, so every account is reached in
+ * turn and none is starved. Returns files deleted.
  */
-export async function sweepOrderFiles(env: Env, now: number): Promise<number> {
+export async function sweepOrderFiles(env: Env, now: number, maxPages = SWEEP_MAX_PAGES): Promise<number> {
+  const start = (await env.DB.prepare('select after_id as "afterId" from housekeeping_cursors where job = ?').bind(SWEEP_CURSOR).first<{ afterId: string }>())?.afterId ?? '';
+  const save = (afterId: string) => env.DB.prepare(
+    'insert into housekeeping_cursors (job, after_id, updated_at) values (?, ?, ?) on conflict (job) do update set after_id = excluded.after_id, updated_at = excluded.updated_at',
+  ).bind(SWEEP_CURSOR, afterId, now).run();
   let removed = 0;
   let pages = 0;
-  let after = '';
-  for (;;) {
-    const { results: users } = await env.DB.prepare('select id from users where id > ? order by id limit ?').bind(after, SWEEP_USERS).all<{ id: string }>();
-    for (const { id } of users) {
-      let cursor: string | undefined;
-      do {
-        if (pages >= SWEEP_MAX_PAGES) {
-          console.error(`sweepOrderFiles stopped at ${SWEEP_MAX_PAGES} pages (removed=${removed}); the next run starts over`);
-          return removed;
-        }
-        pages++;
-        const page = await env.FILES.list({ prefix: `u/${id}/orders/`, cursor });
-        const old = page.objects.filter((o) => UPLOAD_KEY.test(o.key) && o.uploaded.getTime() < now - DAY).map((o) => o.key);
-        if (old.length) {
-          const marks = old.map(() => '?').join(', ');
-          const live = new Set((await env.DB.prepare(`select file_key as "fileKey" from order_files where deleted_at is null and file_key in (${marks})`)
-            .bind(...old).all<{ fileKey: string }>()).results.map((r) => r.fileKey));
-          const stray = old.filter((k) => !live.has(k));
-          if (stray.length) await env.FILES.delete(stray);
-          removed += stray.length;
-        }
-        cursor = page.truncated ? page.cursor : undefined;
-      } while (cursor);
+  let done: string | null = null;
+  // The accounts after `start`, then (wrapped) the first ones up to and including `start`.
+  for (const [from, upTo] of start ? [[start, ''], ['', start]] : [['', '']]) {
+    let after = from!;
+    for (;;) {
+      const { results: users } = await env.DB.prepare(SWEEP_ACCOUNTS).bind(after, upTo, upTo, SWEEP_USERS).all<{ id: string }>();
+      for (const { id } of users) {
+        let cursor: string | undefined;
+        do {
+          if (pages >= maxPages) {
+            // Next run: after the last account finished here; past this one if it alone filled the run (never stuck on it).
+            await save(done ?? id);
+            console.error(`sweepOrderFiles stopped at ${maxPages} pages (removed=${removed}); the next run goes on from there`);
+            return removed;
+          }
+          pages++;
+          const page = await env.FILES.list({ prefix: `u/${id}/orders/`, cursor });
+          const old = page.objects.filter((o) => UPLOAD_KEY.test(o.key) && o.uploaded.getTime() < now - DAY).map((o) => o.key);
+          if (old.length) {
+            const marks = old.map(() => '?').join(', ');
+            const live = new Set((await env.DB.prepare(`select file_key as "fileKey" from order_files where deleted_at is null and file_key in (${marks})`)
+              .bind(...old).all<{ fileKey: string }>()).results.map((r) => r.fileKey));
+            const stray = old.filter((k) => !live.has(k));
+            if (stray.length) await env.FILES.delete(stray);
+            removed += stray.length;
+          }
+          cursor = page.truncated ? page.cursor : undefined;
+        } while (cursor);
+        done = id;
+      }
+      if (users.length < SWEEP_USERS) break;
+      after = users.at(-1)!.id;
     }
-    if (users.length < SWEEP_USERS) break;
-    after = users.at(-1)!.id;
   }
+  // The whole ring in one run: the next one starts from the first account.
+  await save('');
   return removed;
 }
 

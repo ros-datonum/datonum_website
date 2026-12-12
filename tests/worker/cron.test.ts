@@ -32,7 +32,7 @@ beforeEach(async () => {
     if (objs.objects.length) await env.FILES.delete(objs.objects.map((o) => o.key));
     cursor = objs.truncated ? objs.cursor : undefined;
   } while (cursor);
-  for (const t of ['jobs', 'stripe_events', 'paid_sessions', 'quotes', 'n8n_connections', 'billing', 'order_outcomes', 'fix_outcomes', 'orders', 'workflows', 'sessions', 'email_codes', 'rate_events', 'identities', 'pending_identities', 'scan_facts', 'funnel_events', 'users']) await env.DB.prepare(`delete from ${t}`).run();
+  for (const t of ['housekeeping_cursors', 'jobs', 'stripe_events', 'paid_sessions', 'quotes', 'n8n_connections', 'billing', 'order_outcomes', 'fix_outcomes', 'orders', 'workflows', 'sessions', 'email_codes', 'rate_events', 'identities', 'pending_identities', 'scan_facts', 'funnel_events', 'users']) await env.DB.prepare(`delete from ${t}`).run();
 });
 
 describe('month arithmetic', () => {
@@ -369,6 +369,39 @@ describe('sweepOrderFiles (carry-over from Task 8: files written before a transa
     const left = (await env.FILES.list({ prefix: 'u/a/' })).objects.map((x) => x.key).sort();
     expect(left).toEqual([delivery, fresh, kept, workflow].sort());
     expect(await env.FILES.get(noAccount)).not.toBeNull();
+  });
+
+  it('final fix 9 (Task 12): lists only accounts with orders, and a run cut short resumes at the next account (a cursor kept between runs)', async () => {
+    const root = (env.FILES as unknown as { root: string }).root;
+    for (const id of ['a', 'b', 'c', 'n']) {
+      await user(id, NOW);
+      const key = `u/${id}/orders/o-${id}/inputs/stray.json`;
+      await env.FILES.put(key, 'x');
+      utimesSync(join(root, ...key.split('/')), new Date(NOW - 2 * DAY), new Date(NOW - 2 * DAY));
+    }
+    // `n` has no order: never listed (its files, if any, are not order files this sweep owns).
+    for (const id of ['a', 'b', 'c']) await order(id, 'data_requested');
+    const list = vi.spyOn(env.FILES, 'list');
+    const run = async () => {
+      list.mockClear();
+      const n = await sweepOrderFiles(E, NOW, 1);
+      return { n, prefixes: list.mock.calls.map((c) => c[0]!.prefix) };
+    };
+    // One listing page per run: each run takes the next account, then the walk wraps around.
+    expect(await run()).toEqual({ n: 1, prefixes: ['u/a/orders/'] });
+    expect(await run()).toEqual({ n: 1, prefixes: ['u/b/orders/'] });
+    expect(await run()).toEqual({ n: 1, prefixes: ['u/c/orders/'] });
+    expect(await run()).toEqual({ n: 0, prefixes: ['u/a/orders/'] });
+    // A whole pass in one run starts again from the first account next time.
+    expect((await run()).prefixes).toEqual(['u/b/orders/']);
+    list.mockClear();
+    await sweepOrderFiles(E, NOW);
+    expect(list.mock.calls.map((c) => c[0]!.prefix)).toEqual(['u/c/orders/', 'u/a/orders/', 'u/b/orders/']);
+    list.mockClear();
+    await sweepOrderFiles(E, NOW);
+    expect(list.mock.calls.map((c) => c[0]!.prefix)).toEqual(['u/a/orders/', 'u/b/orders/', 'u/c/orders/']);
+    list.mockRestore();
+    expect(await env.FILES.get('u/n/orders/o-n/inputs/stray.json')).not.toBeNull();
   });
 
   it('runs in the 03:17 run with the other new jobs', async () => {

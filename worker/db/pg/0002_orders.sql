@@ -201,6 +201,14 @@ create index jobs_due_idx on jobs (status, run_at);
 -- One queued job per dedupe key; a done, failed or cancelled job does not hold its key (P1).
 create unique index jobs_dedupe_live on jobs (dedupe_key) where status = 'queued';
 
+-- Where a daily housekeeping walk stopped (worker/cron.ts), so the next run goes on from there: `after_id` is the last
+-- account the walk finished ('' to start from the first). One row per walk; overwritten every run.
+create table housekeeping_cursors (
+  job text primary key,
+  after_id text not null,
+  updated_at bigint not null
+);
+
 -- Stripe webhook events already handled (by event id).
 create table stripe_events (
   id text primary key,
