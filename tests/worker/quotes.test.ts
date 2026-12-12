@@ -142,7 +142,7 @@ describe('email 9', () => {
       expect(part).toContain('€4,500.50');
       expect(part).toContain('15 working days');
       expect(part).toContain('20 Jan 2099');
-      expect(part).toContain('It includes the same as a standard size: tested on your past inputs, cost checked on your invoice, 90-day payback guarantee.');
+      expect(part).not.toMatch(/guarantee/i); // QA39: a custom line carries none
       expect(part).toContain('Accept and pay');
       expect(part).not.toMatch(/\[\$ amount\]|\[n\]|\[date\]/);
     }
