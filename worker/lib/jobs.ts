@@ -48,6 +48,15 @@ class NoHandlerError extends Error {
   override name = 'NoHandlerError';
 }
 
+/**
+ * Thrown by a handler that must not run again by itself (a retry could do harm, P8): the job is `failed` at once, with no
+ * backoff. The handler has already queued its own, more specific notice, so the generic job-failed email is not sent; the
+ * admin `job_failed` stream event still is. Subclass it per case (InvoiceNeedsAttention).
+ */
+export class FailJobNow extends Error {
+  override name = 'FailJobNow';
+}
+
 const handlers = new Map<JobKind, JobHandler>();
 
 /** Sets the handler of `kind` (a later call replaces it). Handlers get the job's JSON payload. */
@@ -149,6 +158,13 @@ async function runOne(env: Env, job: JobRow, clock: () => number): Promise<Outco
   }
   // Only the error class is stored: messages may carry client data.
   const name = errName(error).slice(0, 100);
+  if (error instanceof FailJobNow) {
+    const r = await env.DB.prepare("update jobs set status = 'failed', locked_until = null, last_error = ? where id = ? and status = 'queued'")
+      .bind(name, job.id).run();
+    console.error(`job ${job.id} (${job.kind}) failed at once (${name})`);
+    if (r.meta.changes) publishAdmin({ type: 'admin', change: 'job_failed', jobId: job.id });
+    return 'failed';
+  }
   if (job.attempts > BACKOFF_MIN.length) {
     const r = await env.DB.prepare("update jobs set status = 'failed', locked_until = null, last_error = ? where id = ? and status = 'queued'")
       .bind(name, job.id).run();

@@ -463,10 +463,10 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
       await until(() => release !== undefined, 'row held');
       retries.length = 0;
       r.wake();
-      await new Promise((res) => setTimeout(res, 1500));
+      // Wait for the woken run to fail on the lock timeout and arm its one retry (bounded by until()), not a fixed sleep.
+      await until(() => retries.length >= 1 && err.mock.calls.flat().join(' ').includes('jobs run failed'), 'the failed run armed its retry');
       expect(w.tries).toBe(2);
       expect(handled).toEqual([]);
-      expect(err.mock.calls.flat().join(' ')).toContain('jobs run failed');
       expect(retries).toEqual([60_000]);
       release();
       await holder;

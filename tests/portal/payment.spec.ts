@@ -5,9 +5,11 @@ import { readFile } from 'node:fs/promises';
 // the order dialog → POST /api/orders/:id/checkout → the stub's checkout page → back to /account/orders. The return page
 // makes one confirm-payment call and one order read, never polls, and waits for the stream when Stripe has not confirmed.
 let counter = 0;
+let lastEmail = '';
 async function signedIn(page: Page): Promise<string> {
   counter += 1;
   const email = `pay${counter}-${Date.now()}@acme.io`;
+  lastEmail = email;
   const ip = `198.21.${counter % 250}.${(counter * 7) % 250 + 1}`;
   await page.route('**/api/auth/code', (route) => route.continue({ headers: { ...route.request().headers(), 'cf-connecting-ip': ip } }));
   await page.goto('/sign-in');
@@ -185,4 +187,34 @@ test('pending, then the order is cancelled (not paid): the stream never turns it
   await page.evaluate((id) => window.dispatchEvent(new CustomEvent('datonum:live', { detail: { type: 'order', orderId: id, status: 'cancelled', change: 'status' } })), orderId);
   await expect(banner(page).getByRole('heading', { name: 'The payment didn’t go through' })).toBeVisible();
   await expect(banner(page).getByRole('heading', { name: 'Payment received' })).toHaveCount(0);
+});
+
+test('the webhook confirms a pending return; "See the invoice" appears on the invoice event with no request; email 3 carries the PDF', async ({ page, playwright }) => {
+  const ids = await setup(page, 1);
+  const email = lastEmail;
+  const { orderId, sessionId, stub } = await orderWithSession(page, ids);
+  const seen = apiLog(page);
+  await page.goto(`/account/orders?paid=${orderId}&session_id=${sessionId}`);
+  await expect(banner(page).getByRole('heading', { name: 'We’re confirming your payment' })).toBeVisible();
+
+  // The customer pays; Stripe calls the webhook (the test hook signs the event as Stripe does and hands it over).
+  const outside = await playwright.request.newContext();
+  expect((await outside.get(`${stub}/__pay/${sessionId}`, { maxRedirects: 0 })).status()).toBe(303);
+  await outside.dispose();
+  const hook = await page.request.post('/api/test/stripe-event', { headers: { Origin: origin(page) }, data: { type: 'checkout.session.completed', sessionId } });
+  expect(hook.status()).toBe(200);
+  expect(await hook.json()).toMatchObject({ received: true });
+
+  await expect(banner(page).getByRole('heading', { name: 'Payment received' })).toBeVisible();
+  // The invoice job runs from the commit, Holded (the stub) issues the invoice, and its event adds the link.
+  await expect(banner(page).getByRole('link', { name: 'See the invoice' })).toHaveAttribute('href', '/account/billing');
+  const number = (await (await page.request.get(`/api/orders/${orderId}`)).json()).number as number;
+  await expect.poll(async () => (await page.request.get(`/api/test/last-mail?email=${encodeURIComponent(email)}`)).json())
+    .toMatchObject({ subject: `Order #${number} confirmed`, attachments: [expect.stringMatching(/^invoice-F26\d{4}\.pdf$/)] });
+
+  // One confirm and one order read from the page; the invoice link needed no request.
+  const orders = seen.filter((s) => s.path.startsWith('/api/orders'));
+  expect(orders.filter((s) => s.path.endsWith('/confirm-payment'))).toHaveLength(1);
+  expect(orders.filter((s) => s.method === 'GET' && s.path === `/api/orders/${orderId}`)).toHaveLength(1);
+  expect(orders).toHaveLength(2);
 });

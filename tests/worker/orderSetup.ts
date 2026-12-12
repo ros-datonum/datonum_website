@@ -1,0 +1,110 @@
+// Shared setup for the payment-after tests (plan 3, Task 7: webhook.test.ts, holded.test.ts): an account with billing
+// details, a pending_payment order, its Checkout Session on the Stripe fake, the Holded fake, and Stripe webhook delivery
+// with a real signature. Both fakes come from tests/portal/stubs.mjs, the same ones the portal e2e runs against.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { expect } from 'vitest';
+import { call as raw, env, NO_NETWORK } from './env';
+import { call, signIn } from './helpers';
+import { currencyFor } from '../../src/lib/currency';
+import { createHoldedFake, createStripeFake, signStripePayload } from '../portal/stubs.mjs';
+
+export type Body = Record<string, any>;
+
+export const stripe = createStripeFake({ taxRates: { txr_test_es: 21 } });
+export const holded = createHoldedFake();
+export const WEBHOOK_SECRET = 'whsec_test_webhook';
+
+/** Every outbound call goes to one of the two fakes; anything else fails the test. Call in beforeEach. */
+export function useFakes(): void {
+  stripe.reset();
+  holded.reset();
+  env.FEATURES = { orders: true, billing: true, n8n: true };
+  env.STRIPE_SECRET_KEY = 'sk_test_webhook';
+  env.STRIPE_WEBHOOK_SECRET = WEBHOOK_SECRET;
+  env.STRIPE_TAX_RATE_ES = 'txr_test_es';
+  env.HOLDED_API_KEY = 'holded_test_key';
+  env.HOLDED_SERIES_ID = 'series_test';
+  env.HOLDED_TREASURY_ID = 'treasury_test';
+  env.OUTBOUND = {
+    ...NO_NETWORK,
+    fetch: async (input, init) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url.startsWith('https://api.stripe.com/')) return stripe.fetch(input, init);
+      if (url.startsWith('https://api.holded.com/')) return holded.fetch(input, init);
+      throw new Error(`unexpected outbound call: ${url}`);
+    },
+  };
+}
+
+const fixture = (name: string) => JSON.parse(readFileSync(join(__dirname, '..', 'fixtures', `${name}.json`), 'utf8'));
+
+export const userIdOf = async (email: string) => (await env.DB.prepare('select id from users where email = ?').bind(email).first<{ id: string }>())!.id;
+
+/** A signed-in account with billing details. `vat` makes an EU business with a VIES-valid number (reverse charge). */
+export async function account(country = 'US', o: { currency?: string; vat?: string } = {}) {
+  const s = await signIn();
+  const userId = await userIdOf(s.email);
+  const currency = (o.currency ?? currencyFor(country)) as 'USD' | 'EUR' | 'GBP';
+  await env.DB.prepare(
+    `insert into billing (user_id, company_name, vat_id, vies_valid, billing_email, country, address_line1, city, postcode, currency, updated_at)
+     values (?, 'Acme Ltd', ?, ?, 'ap@acme.example', ?, '1 Street', 'Town', '1000', ?, 1)`,
+  ).bind(userId, o.vat ?? null, o.vat ? true : null, country, currency).run();
+  return { ...s, userId, currency };
+}
+
+/** An account with a pending_payment order of `n` workflows (demo-1: size M) named flow-0.json, flow-1.json… */
+export async function withOrder(country = 'US', n = 1, o: { currency?: string; vat?: string } = {}) {
+  const a = await account(country, o);
+  const ids: string[] = [];
+  for (let i = 0; i < n; i++) {
+    const workflow = fixture('demo-1-before');
+    workflow.id = `wf-${Math.random().toString(36).slice(2)}`;
+    const res = await call('POST', '/api/workflows', { items: [{ fileName: `flow-${i}.json`, workflow }], source: 'upload' }, a.cookie);
+    expect(res.status).toBe(200);
+    ids.push(((await res.json()) as { saved: { id: string }[] }).saved[0]!.id);
+  }
+  const res = await call('POST', '/api/orders', { workflowIds: ids, currency: a.currency, acceptTerms: true }, a.cookie);
+  expect(res.status).toBe(201);
+  const { orderId } = (await res.json()) as { orderId: string };
+  return { ...a, orderId };
+}
+
+/** Starts Stripe Checkout for the order through the API and returns the new session's id. */
+export async function startCheckout(cookie: string, orderId: string): Promise<string> {
+  const res = await call('POST', `/api/orders/${orderId}/checkout`, {}, cookie);
+  expect(res.status).toBe(200);
+  return ((await res.json()) as { url: string }).url.split('/').at(-1)!;
+}
+
+/** An order whose current Checkout Session the customer has paid (no webhook, no confirm yet). */
+export async function paidOrder(country = 'US', n = 1, o: { currency?: string; vat?: string } = {}) {
+  const order = await withOrder(country, n, o);
+  const sid = await startCheckout(order.cookie, order.orderId);
+  stripe.pay(sid);
+  return { ...order, sid };
+}
+
+let seq = 0;
+/** A Stripe event as the webhook receives it; `object` is the event's data.object. */
+export function stripeEvent(type: string, object: unknown, id = `evt_test_${++seq}`): Body {
+  return { id, object: 'event', api_version: '2026-11-18', created: Math.floor(Date.now() / 1000), livemode: false, type, data: { object } };
+}
+
+/** checkout.session.completed for a session on the Stripe fake (as Stripe has it now). */
+export const completed = (sid: string, id?: string) => stripeEvent('checkout.session.completed', stripe.sessions.get(sid), id);
+
+/**
+ * POST /api/stripe/webhook as Stripe sends it: the exact body, signed with the endpoint secret, no Origin header. `body`
+ * replaces the bytes sent (the signature still covers the event's compact JSON); `signature: null` sends none.
+ */
+export function deliver(ev: Body, o: { body?: string; signature?: string | null; secret?: string; headers?: Record<string, string> } = {}) {
+  const payload = JSON.stringify(ev);
+  const headers: Record<string, string> = { 'content-type': 'application/json', ...o.headers };
+  const signature = o.signature === undefined ? signStripePayload(payload, o.secret ?? WEBHOOK_SECRET) : o.signature;
+  if (signature !== null) headers['stripe-signature'] = signature;
+  return raw('/api/stripe/webhook', { method: 'POST', headers, body: o.body ?? payload });
+}
+
+export const orderRow = (id: string) => env.DB.prepare('select * from orders where id = ?').bind(id).first<Body>();
+export const count = (sql: string, ...args: unknown[]) => env.DB.prepare(`select count(*) as n from ${sql}`).bind(...args).first<number>('n');

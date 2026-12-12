@@ -4,6 +4,8 @@
 //                                       confirming your payment" until the stream's `order` event for this order says it moved;
 //                                       not_paid → the declined state.
 //   ?cancelled={orderId}             -> one GET /api/orders/:id → "Payment cancelled".
+// When the order's `invoice` event arrives (the Holded invoice exists, Task 7), a paid banner adds "See the invoice"; no
+// request is made for it.
 // No polling (R25): the board's "checks again after a few seconds" is the stream. The first load waits for the portal shell's
 // first live signal, so an event between the load and the subscription is not lost; after a reconnect, while still waiting,
 // the order is read once more. The query string is removed with history.replaceState once it has been read.
@@ -22,6 +24,7 @@ class PaymentReturn extends HTMLElement {
   private started = false;
   private paying = false;
   private status = '';
+  private invoiced = false;
 
   connectedCallback(): void {
     this.ret = readPaymentReturn(location.search);
@@ -31,6 +34,11 @@ class PaymentReturn extends HTMLElement {
     });
     onLive((sig) => {
       const ret = this.ret!;
+      if (sig.type === 'order' && sig.orderId === ret.orderId && sig.change === 'invoice') {
+        this.invoiced = true;
+        if (this.state === 'paid') this.draw();
+        return;
+      }
       if (sig.type === 'order' && sig.orderId === ret.orderId) {
         // The order moved: paid (the webhook, or another tab's confirm) shows "Payment received"; cancelled or refunded never
         // does (the declined state instead). The order line is already known.
@@ -111,7 +119,7 @@ class PaymentReturn extends HTMLElement {
 
   private draw(): void {
     if (!this.state) return;
-    const v = paymentView(this.state, this.order);
+    const v = paymentView(this.state, this.order, this.invoiced);
     const icon = v.tone === 'ok' ? iconSvg('check', 24, 1.5) : v.tone === 'warn' ? iconSvg('alert', 22, 1.5) : iconSvg('doc', 22, 1.5);
     const actions = v.actions.map((a, i) => {
       const cls = i === 0 ? 'btn bp' : 'btn btnq';
@@ -128,6 +136,7 @@ class PaymentReturn extends HTMLElement {
       ${actions ? `<div class="acts">${actions}</div>` : ''}
       ${v.foot ? `<p class="pay-foot">${esc(v.foot)}</p>` : ''}
       ${v.link ? `<a class="lnk" href="${esc(v.link.href)}">${esc(v.link.label)}</a>` : ''}
+      ${v.invoice ? `<a class="lnk" href="${esc(v.invoice.href)}" data-invoice>${esc(v.invoice.label)}</a>` : ''}
       <p class="note err" role="alert"${this.status ? '' : ' hidden'}>${esc(this.status)}</p>
     </section>`;
   }

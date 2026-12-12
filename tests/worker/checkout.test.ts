@@ -9,7 +9,7 @@ import { call, signIn } from './helpers';
 import { subscribe, type LiveEvent } from '../../worker/lib/bus';
 import { reserveKeySlot, reserveNetworkSlot } from '../../worker/lib/codes';
 import { loadOwnOrder, markPaid } from '../../worker/lib/orders';
-import { sessionMatches, sessionTotalMatches, STRIPE_TIMEOUT_MS } from '../../worker/lib/stripe';
+import { CHECKOUT_IDLE_MS, sessionMatches, sessionTotalMatches, startCheckout as startCheckoutLib, STRIPE_TIMEOUT_MS } from '../../worker/lib/stripe';
 import { currencyFor } from '../../src/lib/currency';
 import { createStripeFake } from '../portal/stubs.mjs';
 
@@ -272,6 +272,53 @@ describe("Stripe's total must equal the frozen total before the client is sent t
       expect((await orderRow(o.orderId))!).toMatchObject({ stripe_session_id: sid, checkout_attempts: 2 });
     });
   }
+
+  it('mismatch and the expiry fails: 502 with no URL, the attempt is committed, the session stays open on Stripe, one log line by ids', async () => {
+    const o = await withOrder('ES', 1);
+    const errors = quietErrors();
+    let res!: Response;
+    await withRate(20, async () => {
+      fake.failNext('expire');
+      res = await checkout(o.cookie, o.orderId);
+    });
+    expect(res.status).toBe(502);
+    const body = await res.json();
+    expect(body).toEqual({ error: 'stripe_mismatch' });
+    const badId = [...fake.sessions.keys()].at(-1)!;
+    expect(JSON.stringify(body)).not.toContain(badId);
+    expect(fake.sessions.get(badId)!.status).toBe('open');
+    expect((await orderRow(o.orderId))!).toMatchObject({ stripe_session_id: badId, checkout_attempts: 1, status: 'pending_payment' });
+    // The expiry ran after the commit: create, then expire (no retrieve or expire before the create under the lock).
+    expect(fake.requests.map((r: Body) => r.kind)).toEqual(['create', 'expire']);
+    expect(errors.mock.calls.map((c) => c.join(' '))).toEqual([
+      `stripe checkout total mismatch order ${o.orderId} session ${badId}`,
+      `stripe expire of mismatched session failed StripeAPIError session ${badId}`,
+    ]);
+    // The next try (rate fixed) expires the still-open refused session under the lock and makes a fresh one.
+    const sid = await startCheckout(o.cookie, o.orderId);
+    expect(fake.sessions.get(badId)!.status).toBe('expired');
+    expect(creates().at(-1)!.idempotencyKey).toBe(`checkout:${o.orderId}:2`);
+    expect(fake.sessions.get(sid)!.amount_total).toBe((await orderRow(o.orderId))!.total_minor);
+  });
+
+  it('the checkout transaction raises its own idle-in-transaction limit (set local) for up to four Stripe calls', async () => {
+    expect(CHECKOUT_IDLE_MS).toBeGreaterThanOrEqual(4 * STRIPE_TIMEOUT_MS + 5_000);
+    const statements: string[] = [];
+    const wrap = (d: any): any => new Proxy(d, {
+      get(t, k) {
+        if (k === 'prepare') return (sql: string) => (statements.push(sql), t.prepare(sql));
+        if (k === 'tx') return (fn: (db: unknown) => unknown) => t.tx((inner: unknown) => fn(wrap(inner)));
+        const v = Reflect.get(t, k);
+        return typeof v === 'function' ? v.bind(t) : v;
+      },
+    });
+    const o = await withOrder();
+    expect(await startCheckoutLib({ ...env, DB: wrap(env.DB) }, o.userId, o.orderId)).toEqual({ url: expect.stringContaining('/pay/cs_test_') });
+    expect(statements[0]).toBe(`set local idle_in_transaction_session_timeout = ${CHECKOUT_IDLE_MS}`);
+    // Local to that transaction: the connection's own limit is back afterwards.
+    const after = await env.DB.prepare('show idle_in_transaction_session_timeout').first<Record<string, string>>();
+    expect(Object.values(after!)[0]).not.toBe(`${CHECKOUT_IDLE_MS / 1000}s`);
+  });
 
   it('sessionTotalMatches compares the amount and the currency', () => {
     const order = { totalMinor: 83490, currency: 'EUR' as const };

@@ -202,3 +202,101 @@ Check the server log and the jobs table, fix the cause, then queue the work agai
 `;
   return { subject: `Job failed: ${kind} #${jobId}`, preheader, html, text };
 }
+
+/* ---------- plan 3, Task 7: email 3 and two admin notices ---------- */
+
+const row = (label: string, amount: string): string =>
+  `<tr><td style="padding:8px 0;border-top:1px solid #E2E8EE;font-size:14px;color:#4A6075;">${esc(label)}</td><td style="padding:8px 0;border-top:1px solid #E2E8EE;font-size:14px;text-align:right;color:${NAVY};${MONO}">${esc(amount)}</td></tr>`;
+
+/** "flow-0.json" → "flow-0": the board shows the workflow without its file extension. */
+const workflowName = (name: string) => name.replace(/\.json$/i, '');
+
+/**
+ * Email 3, "Order confirmed" (board Emails #3), after payment once the Holded invoice exists; the invoice PDF goes with it
+ * as an attachment (the email job adds it). Amounts are already formatted with formatMinor; `total` is the net (ex. VAT).
+ * The guarantee sentence shows only when a line carries the payback guarantee.
+ */
+export function orderConfirmedEmail(o: {
+  number: number;
+  lines: { name: string; size: string; kind: 'fix' | 'custom'; amount: string }[];
+  total: string;
+  inputsUrl: string;
+  termsUrl: string;
+  invoiceNumber: string;
+  guarantee: boolean;
+}): Email {
+  const preheader = 'Next: send 10–20 past inputs for each workflow.';
+  const label = (l: (typeof o.lines)[number]) => (l.kind === 'custom' ? workflowName(l.name) : `${workflowName(l.name)} · Size ${l.size}`);
+  const need = '10–20 past inputs for each workflow, so we can test the fixed copies. Pick them from n8n or upload files in your account.';
+  const invoice = `Your invoice ${o.invoiceNumber} is attached.`;
+  const html = layout(preheader, [
+    p('Thanks for the order. Here’s what you bought:'),
+    {
+      html: `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse;margin:0 0 16px;">${o.lines
+        .map((l) => row(label(l), l.amount))
+        .join('')}${row('Total, ex. VAT', o.total)}</table>`,
+    },
+    p(`<b>One thing we need from you:</b> ${esc(need)}`),
+    button('Send past inputs', o.inputsUrl),
+    small(`${esc(invoice)}${o.guarantee ? ` 90-day payback guarantee: see the <a href="${esc(o.termsUrl)}" style="color:${TEAL};">Terms</a>.` : ''}`),
+  ]);
+  const text = `Datonum
+
+Thanks for the order. Here’s what you bought:
+
+${o.lines.map((l) => `${label(l)}  ${l.amount}`).join('\n')}
+Total, ex. VAT  ${o.total}
+
+One thing we need from you: ${need}
+
+Send past inputs: ${o.inputsUrl}
+
+${invoice}${o.guarantee ? ` 90-day payback guarantee: see the Terms (${o.termsUrl}).` : ''}
+`;
+  return { subject: `Order #${o.number} confirmed`, preheader, html, text };
+}
+
+/**
+ * Admin notice (P4): Stripe reported a paid Checkout Session that is not the order's current payment, or that paid an order
+ * no longer waiting for one. Nothing changed on the order; Ros checks Stripe and refunds by hand. Ids only, no client data.
+ */
+export function otherPaidSessionEmail(o: { orderId: string | null; number: number | null; status: string | null; sessionId: string }): Email {
+  const order = o.number !== null ? `order #${o.number}` : 'an order we can’t find';
+  const preheader = 'Check it in Stripe. The client may have paid twice.';
+  const lines = [
+    `Stripe says a checkout session for ${order} was paid, but it isn’t the payment that order is waiting for. We didn’t change the order.`,
+    `Session: ${o.sessionId}`,
+    ...(o.orderId ? [`Order: ${o.orderId}${o.status ? ` (${o.status})` : ''}`] : []),
+    'Check the payment in Stripe. If the client paid twice, refund this session there.',
+  ];
+  const html = layout(preheader, [
+    p(esc(lines[0]!)),
+    p(`Session: <span style="${MONO}">${esc(o.sessionId)}</span>`),
+    ...(o.orderId ? [p(`Order: <span style="${MONO}">${esc(o.orderId)}</span>${o.status ? ` (${esc(o.status)})` : ''}`)] : []),
+    p(esc(lines.at(-1)!)),
+  ]);
+  return { subject: o.number !== null ? `Extra payment on order #${o.number}` : 'Extra payment for an unknown order', preheader, html, text: `Datonum\n\n${lines.join('\n\n')}\n` };
+}
+
+/**
+ * Admin notice (P8/PF3): the Holded invoice for an order needs a person. `unknown`: a run started creating it but never
+ * saved its id, so it may exist in Holded (the job stopped, it never creates a second one). `total`: Holded's total differs
+ * from the order's (tax key or line set-up). Ids only.
+ */
+export function invoiceAttentionEmail(o: { orderId: string; number: number; reason: 'unknown' | 'total'; invoiceNumber?: string | null }): Email {
+  const preheader = o.reason === 'unknown' ? 'It may or may not be in Holded.' : 'Holded’s total differs from the order.';
+  const lines =
+    o.reason === 'unknown'
+      ? [
+          `We started creating the Holded invoice for order #${o.number}, but the job stopped before it saved the invoice. It may or may not be in Holded, so the job won’t try again by itself.`,
+          `Order: ${o.orderId}`,
+          `Search Holded for “Order #${o.number}”. If the invoice is there, set holded_invoice_id on the order and queue the job again. If it isn’t, clear holded_invoice_started_at and queue the job again.`,
+        ]
+      : [
+          `The Holded invoice${o.invoiceNumber ? ` ${o.invoiceNumber}` : ''} for order #${o.number} has a different total from the order.`,
+          `Order: ${o.orderId}`,
+          'Check the lines and tax keys in Holded and correct the invoice there. The client still gets the order email.',
+        ];
+  const html = layout(preheader, [p(esc(lines[0]!)), p(`Order: <span style="${MONO}">${esc(o.orderId)}</span>`), p(esc(lines[2]!))]);
+  return { subject: `Invoice needs attention: order #${o.number}`, preheader, html, text: `Datonum\n\n${lines.join('\n\n')}\n` };
+}

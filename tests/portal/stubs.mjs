@@ -7,8 +7,11 @@
 //   /stripe/pay/:id          A stand-in for the Stripe-hosted checkout page: "Pay" marks the session paid and redirects to
 //                              its success_url (the session id filled in), "Cancel" goes to its cancel_url.
 //   /stripe/__expire/:id     Test control: expires an open session without paying (the declined/expired return).
-//   /holded/...              added by Task 7; until then it answers 404 like any other path.
-// The worker tests use createStripeFake() directly as the OUTBOUND fetch, so both suites run against the same fake.
+//   /holded/api/v2/...       Holded API v2, the calls worker/lib/holded.ts makes (createHoldedFake below, Task 7): contacts,
+//                              invoices (create as a draft, approve, get, payments, pdf) and credit notes.
+// The worker tests use createStripeFake() and createHoldedFake() directly as the OUTBOUND fetch, so both suites run against
+// the same fakes. signStripePayload() signs a webhook body as Stripe does (the `Stripe-Signature` header).
+import { createHmac } from 'node:crypto';
 import http from 'node:http';
 import { pathToFileURL } from 'node:url';
 
@@ -212,6 +215,186 @@ export function createStripeFake({ publicBase = 'https://checkout.stripe.test', 
   };
 }
 
+/* ---------------- Stripe webhook signature ---------------- */
+
+/**
+ * The `Stripe-Signature` header for `payload` (the exact body bytes) signed with the endpoint secret, as Stripe sends it and
+ * as `stripe.webhooks.generateTestHeaderString` builds it: `t={unix seconds},v1={HMAC-SHA256(secret, "{t}.{payload}")}`.
+ */
+export function signStripePayload(payload, secret, timestamp = Math.floor(Date.now() / 1000)) {
+  const v1 = createHmac('sha256', secret).update(`${timestamp}.${payload}`, 'utf8').digest('hex');
+  return `t=${timestamp},v1=${v1}`;
+}
+
+/* ---------------- Holded ---------------- */
+
+const holdedJson = (status, data) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
+const holdedError = (status, title) => holdedJson(status, { type: 'about:blank', title, status });
+/** "690.00" or 690 → 69000 (minor units). */
+const toCents = (v) => Math.round(Number(v) * 100);
+const fromCents = (c) => c / 100;
+
+/**
+ * An in-memory Holded (API v2) for the calls worker/lib/holded.ts makes. `fetch(url, init)` answers like api.holded.com
+ * (any origin; paths from /api/v2/). Invoices and credit notes are created as drafts with no number; approving gives the
+ * next number of the series (`F260001`…). Tax per line from the line's `taxes` keys (`s_iva_21` = 21%), rounded per line in
+ * cents. `requests` logs every call with its kind; `failNext(kind, { status, after })` makes the next call of that kind
+ * answer `status` (default 500), after doing its work when `after` is true (the answer lost on the way back). Kinds:
+ * contact-create, contact-update, invoice-create, invoice-get, invoice-approve, invoice-pay, invoice-pdf, creditnote-create,
+ * creditnote-get, creditnote-approve, creditnote-pdf.
+ */
+export function createHoldedFake({ taxRates = { s_iva_21: 21 } } = {}) {
+  const contacts = new Map();
+  const docs = new Map();
+  const requests = [];
+  const failing = new Map();
+  let ids = 0;
+  let seq = 0;
+  const newId = () => (++ids).toString(16).padStart(24, '0');
+
+  function priced(items) {
+    let subtotal = 0;
+    let tax = 0;
+    const lines = (items ?? []).map((it) => {
+      const amount = Math.round(toCents(it.price) * Number(it.units ?? 1));
+      const rate = (it.taxes ?? []).reduce((r, k) => r + (taxRates[k] ?? 0), 0);
+      const lineTax = Math.round((amount * rate) / 100);
+      subtotal += amount;
+      tax += lineTax;
+      return { name: it.name, description: it.description ?? null, price: Number(it.price), units: Number(it.units ?? 1), taxes: it.taxes ?? [], tax: rate, taxAmountMinor: lineTax };
+    });
+    return { lines, subtotal, tax, total: subtotal + tax };
+  }
+
+  function view(d) {
+    const paid = d.payments.reduce((s, p) => s + p.amountMinor, 0);
+    return {
+      id: d.id, document_number: d.number, contact_id: d.contactId, description: d.description, date: d.date, currency: d.currency,
+      subtotal: fromCents(d.subtotal), tax: fromCents(d.tax), total: fromCents(d.total), draft: d.draft, approved_at: d.approvedAt,
+      status: paid >= d.total ? 'completed' : paid > 0 ? 'partial' : 'pending', payments_total: fromCents(paid), payments_pending: fromCents(Math.max(d.total - paid, 0)),
+      notes: d.notes, body: d.body, lines: d.lines.map(({ taxAmountMinor: _t, ...l }) => l),
+    };
+  }
+
+  async function fetch(input, init = {}) {
+    const req = input instanceof Request ? input : new Request(String(input), init);
+    const url = new URL(req.url);
+    const path = url.pathname.replace(/^.*?(\/api\/v2\/)/, '/api/v2/');
+    const text = req.method === 'GET' ? '' : await req.text();
+    let body = {};
+    try {
+      body = text ? JSON.parse(text) : {};
+    } catch {
+      return holdedError(400, 'Bad request');
+    }
+    const m = /^\/api\/v2\/(contacts|invoices|credit-notes)(?:\/([^/]+))?(?:\/(approve|payments|pdf))?$/.exec(path);
+    const group = m?.[1] === 'contacts' ? 'contact' : m?.[1] === 'invoices' ? 'invoice' : m?.[1] === 'credit-notes' ? 'creditnote' : null;
+    const id = m?.[2];
+    const sub = m?.[3];
+    const kind = !group ? 'other'
+      : group === 'contact' ? (req.method === 'POST' && !id ? 'contact-create' : req.method === 'PUT' && id ? 'contact-update' : 'other')
+      : req.method === 'POST' && !id ? `${group}-create`
+      : req.method === 'GET' && id && !sub ? `${group}-get`
+      : req.method === 'POST' && sub === 'approve' ? `${group}-approve`
+      : req.method === 'POST' && sub === 'payments' ? `${group}-pay`
+      : req.method === 'GET' && sub === 'pdf' ? `${group}-pdf` : 'other';
+    requests.push({ method: req.method, path, kind, body });
+    if (!/^Bearer \S+/.test(req.headers.get('authorization') ?? '')) return holdedError(401, 'Invalid or missing API key');
+    const fail = failing.get(kind);
+    if (fail && !fail.after) {
+      failing.delete(kind);
+      return holdedError(fail.status, 'Something went wrong');
+    }
+    const answer = handle(kind, id, body);
+    if (fail?.after) {
+      failing.delete(kind);
+      return holdedError(fail.status, 'Something went wrong');
+    }
+    return answer;
+  }
+
+  function handle(kind, id, body) {
+    if (kind === 'contact-create') {
+      if (!body.name) return holdedError(422, 'name is required');
+      const cid = newId();
+      contacts.set(cid, { id: cid, ...body });
+      return holdedJson(201, { id: cid });
+    }
+    if (kind === 'contact-update') {
+      if (!contacts.has(id)) return holdedError(404, 'Contact not found');
+      contacts.set(id, { ...contacts.get(id), ...body, id });
+      return holdedJson(200, { id });
+    }
+    if (kind === 'invoice-create' || kind === 'creditnote-create') {
+      if (!contacts.has(body.contact_id)) return holdedError(422, 'contact_id not found');
+      if (!Array.isArray(body.items) || !body.items.length) return holdedError(422, 'items are required');
+      const did = newId();
+      const p = priced(body.items);
+      docs.set(did, {
+        id: did, type: kind.split('-')[0], number: null, draft: true, approvedAt: null, contactId: body.contact_id, series: body.number_line_id ?? null,
+        description: body.description ?? null, notes: body.notes ?? null, body: body.body ?? null, date: body.date ?? null, currency: body.currency ?? null,
+        language: body.language ?? null, ...p, payments: [], raw: body,
+      });
+      return holdedJson(201, { id: did });
+    }
+    const d = id ? docs.get(id) : null;
+    const type = kind.split('-')[0];
+    if (!d || d.type !== type) return holdedError(404, 'Document not found');
+    if (kind.endsWith('-get')) return holdedJson(200, view(d));
+    if (kind.endsWith('-approve')) {
+      if (!d.draft) return holdedError(400, 'Document already approved');
+      d.draft = false;
+      d.approvedAt = Math.floor(Date.now() / 1000);
+      d.number = `${type === 'invoice' ? 'F' : 'R'}26${String(++seq).padStart(4, '0')}`;
+      return new Response('Invoice approved', { status: 200, headers: { 'content-type': 'text/plain' } });
+    }
+    if (kind.endsWith('-pay')) {
+      const amountMinor = body.amount === undefined ? d.total : toCents(body.amount);
+      d.payments.push({ amountMinor, currency: body.currency ?? null, treasuryId: body.treasury_id ?? null, date: body.date ?? null });
+      return holdedJson(201, { id: newId() });
+    }
+    if (kind.endsWith('-pdf')) {
+      if (d.draft) return holdedError(404, 'Document not found');
+      return new Response(new TextEncoder().encode(`%PDF-1.4\n% fake ${d.type} ${d.number}\n%%EOF\n`), { status: 200, headers: { 'content-type': 'application/pdf' } });
+    }
+    return holdedError(404, 'Not found');
+  }
+
+  return {
+    fetch,
+    contacts,
+    docs,
+    requests,
+    /** The next call of `kind` answers `status` (500); with `after` it does its work first (the answer is lost). */
+    failNext(kind, { status = 500, after = false } = {}) {
+      failing.set(kind, { status, after });
+    },
+    /** Documents of one type ('invoice' | 'creditnote'). */
+    list(type = 'invoice') {
+      return [...docs.values()].filter((d) => d.type === type);
+    },
+    reset() {
+      contacts.clear();
+      docs.clear();
+      requests.length = 0;
+      failing.clear();
+      ids = 0;
+      seq = 0;
+    },
+  };
+}
+
+/** The Holded API under /holded on the stub server. */
+async function holdedApi(fake, req, res, path) {
+  let body = '';
+  for await (const chunk of req) body += chunk;
+  const headers = new Headers();
+  for (const [k, v] of Object.entries(req.headers)) if (typeof v === 'string') headers.set(k, v);
+  const answer = await fake.fetch(new Request(`http://stub${path}`, { method: req.method, headers, body: req.method === 'GET' || req.method === 'HEAD' ? undefined : body }));
+  res.writeHead(answer.status, { 'content-type': answer.headers.get('content-type') ?? 'application/json' });
+  res.end(Buffer.from(await answer.arrayBuffer()));
+}
+
 const escHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
 /** The fake checkout page and its controls, under /stripe on the stub server. */
@@ -250,10 +433,12 @@ async function stripePages(fake, req, res, path) {
 /** Starts the stubs on `port` (0 = any free port). Resolves to the base URL and a close function. */
 export function startStubs({ port = 0, host = '127.0.0.1', stripeTaxRates = { txr_e2e_es: 21 } } = {}) {
   let fake = null;
+  const holded = createHoldedFake();
   const server = http.createServer((req, res) => {
     const path = new URL(req.url ?? '/', 'http://stub').pathname;
     if (req.method === 'POST' && path === '/vies/check-vat-number') return void vies(req, res);
     if (fake && path.startsWith('/stripe/')) return void stripePages(fake, req, res, path.slice('/stripe'.length));
+    if (path.startsWith('/holded/')) return void holdedApi(holded, req, res, path.slice('/holded'.length));
     send(res, 404, { error: 'not_found' });
   });
   return new Promise((resolve, reject) => {
@@ -265,6 +450,7 @@ export function startStubs({ port = 0, host = '127.0.0.1', stripeTaxRates = { tx
       resolve({
         url,
         stripe: fake,
+        holded,
         close: () => new Promise((r) => server.close(() => r())),
       });
     });

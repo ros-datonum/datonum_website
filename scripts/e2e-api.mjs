@@ -82,6 +82,10 @@ child = spawn('node', ['dist-api/server.mjs'], {
     STRIPE_SECRET_KEY: 'sk_test_e2e_stub',
     STRIPE_WEBHOOK_SECRET: 'whsec_e2e_stub',
     STRIPE_TAX_RATE_ES: 'txr_e2e_es',
+    // Test-only values for the Holded stub (any key is accepted there); no real key exists here.
+    HOLDED_API_KEY: 'holded_e2e_stub',
+    HOLDED_SERIES_ID: 'series_e2e',
+    HOLDED_TREASURY_ID: 'treasury_e2e',
     STRIPE_API_URL: `${stubs.url}/stripe`,
     HOLDED_API_URL: `${stubs.url}/holded`,
     VIES_API_URL: `${stubs.url}/vies`,

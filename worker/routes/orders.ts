@@ -126,7 +126,7 @@ async function orderDetail(env: Env, userId: string, orderId: string): Promise<O
      where order_id = ? and deleted_at is null and (kind in ('input', 'spend_proof') or ?) order by created_at, id`,
   ).bind(o.id, o.deliveredAt !== null).all<OrderDetail['files'][number]>()).results;
   return {
-    id: o.id, number: o.number, status: o.status, currency: o.currency,
+    id: o.id, number: o.number, status: o.status, currency: o.currency, invoiceIssued: o.holdedInvoiceNumber !== null,
     subtotalMinor: o.subtotalMinor, discountPct: o.discountPct, netMinor: o.netMinor, taxKind: o.taxKind, taxRatePct: o.taxRatePct, taxMinor: o.taxMinor, totalMinor: o.totalMinor,
     companyName: o.billingSnapshot.companyName, billingEmail: o.billingSnapshot.billingEmail,
     createdAt: o.createdAt, paidAt: o.paidAt, inputsRequestedAt: o.inputsRequestedAt, inputsReceivedAt: o.inputsReceivedAt, dueDate: o.dueDate,

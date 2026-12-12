@@ -172,7 +172,7 @@ describe('the return from Stripe (board Portal-Payment)', () => {
     guarantee: { offered: false, minMinor: null, basis: null, monthlyMinor: null },
   });
   const order = (sizes: ('S' | 'M' | 'L')[], totalMinor: number, currency: 'USD' | 'EUR' | 'GBP' = 'USD'): OrderDetail => ({
-    id: 'ord1', number: 1043, status: 'pending_payment', currency, subtotalMinor: totalMinor, discountPct: 0, netMinor: totalMinor, taxKind: 'not-subject',
+    id: 'ord1', number: 1043, status: 'pending_payment', currency, invoiceIssued: false, subtotalMinor: totalMinor, discountPct: 0, netMinor: totalMinor, taxKind: 'not-subject',
     taxRatePct: 0, taxMinor: 0, totalMinor, companyName: 'Acme', billingEmail: 'ros@acme.io', createdAt: 1, paidAt: null, inputsRequestedAt: null,
     inputsReceivedAt: null, dueDate: null, deliveredAt: null, liveAt: null, measureUntil: null, doneAt: null, refundedAt: null, cancelledAt: null,
     lines: sizes.map(lineOf), events: [], files: [],
@@ -191,6 +191,13 @@ describe('the return from Stripe (board Portal-Payment)', () => {
     expect(v.actions).toEqual([]);
     expect(paymentView('paid', order(['S', 'L'], 18900, 'GBP')).need!.text).toContain('delivery takes 5–21 working days');
     expect(paymentView('paid', order(['S'], 17910, 'EUR')).text).toBe('Order #1043 · 1 fix · €179.10. The receipt is on its way to ros@acme.io.');
+  });
+
+  test('paid: "See the invoice" (to Invoices and billing) once the invoice exists, from the event or the order read; never when not paid', () => {
+    expect(paymentView('paid', order(['M'], 69000)).invoice).toBeNull();
+    expect(paymentView('paid', order(['M'], 69000), true).invoice).toEqual({ label: 'See the invoice', href: '/account/billing' });
+    expect(paymentView('paid', { ...order(['M'], 69000), invoiceIssued: true }).invoice).toEqual({ label: 'See the invoice', href: '/account/billing' });
+    for (const s of ['pending', 'not_paid', 'cancelled', 'error'] as const) expect(paymentView(s, order(['M'], 69000), true).invoice).toBeNull();
   });
 
   test('declined, cancelled, pending and error', () => {

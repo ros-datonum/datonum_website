@@ -152,6 +152,8 @@ export type OrderSummary = {
 /** GET /api/orders/:id: the owner's view of one order (no Stripe or Holded ids, no admin note). */
 export type OrderDetail = {
   id: string; number: number; status: OrderStatusName; currency: Currency;
+  /** The Holded invoice exists (Task 7); Task 8 lists it on Invoices and billing. */
+  invoiceIssued: boolean;
   subtotalMinor: number; discountPct: number; netMinor: number; taxKind: TaxKind; taxRatePct: number; taxMinor: number; totalMinor: number;
   companyName: string; billingEmail: string;
   createdAt: number; paidAt: number | null; inputsRequestedAt: number | null; inputsReceivedAt: number | null; dueDate: string | null;
@@ -177,6 +179,8 @@ export interface PaymentView {
   /** Buttons: `pay` opens Stripe Checkout again; `href` a link. The first one is the primary. */
   actions: ({ label: string; pay: true } | { label: string; href: string })[];
   link: { label: string; href: string } | null;
+  /** "See the invoice" (paid only, once the invoice exists: the order's `invoice` event or the order read). */
+  invoice: { label: string; href: string } | null;
   foot: string | null;
 }
 
@@ -201,6 +205,8 @@ export const PAYMENT_COPY = {
   payFailed: 'We couldn’t open the payment page just now. Try again in a minute.',
   /** Checkout answered 409 already_paid: Stripe has a completed payment for this order. */
   alreadyPaid: 'This order is already paid.',
+  /** Not on the board: shown once the Holded invoice exists (the `invoice` stream event). */
+  seeInvoice: 'See the invoice',
 } as const;
 
 /** Statuses that mean the order is paid ("Payment received"); `cancelled` and `refunded` never do. */
@@ -218,12 +224,18 @@ export const orderHref = (orderId: string): string => `/account/orders#order-${o
 
 const fixes = (n: number) => `${n} ${n === 1 ? 'fix' : 'fixes'}`;
 
-/** The return banner for `state`; `order` fills the order line, the amounts and "[n]" (null while it could not be read). */
-export function paymentView(state: PaymentState, order: OrderDetail | null): PaymentView {
+/** Where the invoice link goes: Invoices and billing (Task 8 lists the invoices there, with the PDF). */
+export const INVOICES_HREF = '/account/billing';
+
+/**
+ * The return banner for `state`; `order` fills the order line, the amounts and "[n]" (null while it could not be read).
+ * `invoiced`: the invoice exists (the order's `invoice` event arrived, or the read said so) → "See the invoice" when paid.
+ */
+export function paymentView(state: PaymentState, order: OrderDetail | null, invoiced = false): PaymentView {
   const total = order ? formatMinor(order.totalMinor, order.currency) : '';
   const anchor = order ? `#order-${order.id}` : '#';
   const back = { label: PAYMENT_COPY.back, href: '/account' };
-  const base = { need: null, actions: [], link: null, foot: null };
+  const base = { need: null, actions: [], link: null, invoice: null, foot: null };
   if (state === 'paid') {
     const sizes = (order?.lines ?? []).map((l) => l.size).filter((s): s is Size => s !== 'custom');
     const when = sizes.length ? `, and delivery takes ${deliveryDaysText(sizes)} working days from then` : '';
@@ -236,6 +248,7 @@ export function paymentView(state: PaymentState, order: OrderDetail | null): Pay
         action: { label: PAYMENT_COPY.sendInputs, href: anchor },
       },
       link: { label: PAYMENT_COPY.seeOrder, href: anchor },
+      invoice: invoiced || order?.invoiceIssued ? { label: PAYMENT_COPY.seeInvoice, href: INVOICES_HREF } : null,
     };
   }
   if (state === 'not_paid') {

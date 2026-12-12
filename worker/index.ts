@@ -12,8 +12,12 @@ import { me } from './routes/me';
 import { orders } from './routes/orders';
 import { scans } from './routes/scans';
 import { stream } from './routes/stream';
+import { stripeRoutes } from './routes/stripe';
 import { workflows } from './routes/workflows';
 import { testHooks } from './routes/test-hooks';
+// Registers the `email` and `holded-invoice` job handlers and the order email templates (the runner in server.ts runs them).
+import './lib/emailJob';
+import './lib/invoiceJob';
 
 export type { AppEnv };
 
@@ -26,7 +30,9 @@ app.use('/api/*', async (c, next) => {
   await next();
   c.res.headers.set('Cache-Control', 'no-store');
 });
-app.use('/api/*', sameOrigin());
+app.use('/api/*', sameOrigin({ exempt: ['/api/stripe/webhook'] }));
+// Stripe's webhook before loadUser: no session is read for it (its signature is the authentication).
+app.route('/api/stripe', stripeRoutes);
 app.use('/api/*', loadUser());
 
 app.get('/api/health', async (c) => {

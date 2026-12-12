@@ -8,10 +8,15 @@ export function fail(c: Context, status: number, code: string, message?: string)
   return c.json((message ? { error: code, message } : { error: code }) as never, status as never);
 }
 
-/** Rejects state-changing requests whose Origin header differs from the request's own origin (works on any host: the public one behind nginx, localhost in e2e). */
-export function sameOrigin(): MiddlewareHandler {
+/**
+ * Rejects state-changing requests whose Origin header differs from the request's own origin (works on any host: the public
+ * one behind nginx, localhost in e2e). `exempt` lists exact paths that skip this check only (the Stripe webhook, which
+ * Stripe's servers call without an Origin and which authenticates by its signature); everything else about them is unchanged.
+ */
+export function sameOrigin(o: { exempt?: readonly string[] } = {}): MiddlewareHandler {
+  const exempt = new Set(o.exempt ?? []);
   return async (c, next) => {
-    if (['POST', 'PATCH', 'PUT', 'DELETE'].includes(c.req.method)) {
+    if (['POST', 'PATCH', 'PUT', 'DELETE'].includes(c.req.method) && !exempt.has(c.req.path)) {
       const origin = c.req.header('origin');
       const expected = new URL(c.req.url).origin;
       if (origin !== expected) return fail(c, 403, 'forbidden_origin');

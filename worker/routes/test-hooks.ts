@@ -3,8 +3,11 @@ import type { AppEnv } from '../env';
 import { normalizeEmail } from '../lib/codes';
 import { fail, json } from '../lib/http';
 import { testMailer } from '../lib/mailer';
+import { randomId } from '../lib/ids';
+import { retrieveSession, stripeFor } from '../lib/stripe';
+import { handleStripeWebhook } from './stripe';
 
-// Test-only: lets the e2e suite read the sign-in code the in-memory mailer "sent". Answers only when
+// Test-only: lets the e2e suite read the sign-in code the in-memory mailer "sent", and send signed Stripe events. Answers only when
 // TEST_HOOKS is exactly '1' (set only by scripts/e2e-api.mjs for the portal e2e); everywhere else it is a plain 404.
 export const testHooks = new Hono<AppEnv>();
 
@@ -26,5 +29,28 @@ testHooks.get('/last-mail', (c) => {
   const email = normalizeEmail(c.req.query('email'));
   const mail = email ? [...testMailer.sent].reverse().find((m) => m.to.toLowerCase() === email && !/sign-in code/.test(m.subject)) : undefined;
   if (!mail) return fail(c, 404, 'not_found');
-  return json(c, { subject: mail.subject, text: mail.text });
+  return json(c, { subject: mail.subject, text: mail.text, attachments: (mail.attachments ?? []).map((a) => a.name) });
+});
+
+// Stands in for Stripe calling the webhook: builds an event `{ type, data: { object } }` (the object as given, or the Checkout
+// Session `sessionId` as the Stripe stub has it now), signs it with STRIPE_WEBHOOK_SECRET exactly as Stripe does and hands
+// the signed bytes to the webhook handler. Answers what the webhook answered.
+testHooks.post('/stripe-event', async (c) => {
+  let b: { id?: unknown; type?: unknown; object?: unknown; sessionId?: unknown };
+  try {
+    b = (await c.req.json()) as typeof b;
+  } catch {
+    return fail(c, 400, 'bad_request');
+  }
+  if (typeof b.type !== 'string') return fail(c, 400, 'bad_request');
+  const object = typeof b.sessionId === 'string' ? await retrieveSession(c.env, b.sessionId) : b.object;
+  if (!object || typeof object !== 'object') return fail(c, 404, 'not_found');
+  const event = {
+    id: typeof b.id === 'string' ? b.id : `evt_test_${randomId()}`, object: 'event', api_version: '2026-11-18',
+    created: Math.floor(Date.now() / 1000), livemode: false, type: b.type, data: { object },
+  };
+  const payload = JSON.stringify(event);
+  const signature = stripeFor(c.env).webhooks.generateTestHeaderString({ payload, secret: c.env.STRIPE_WEBHOOK_SECRET });
+  const r = await handleStripeWebhook(c.env, payload, signature);
+  return json(c, { ...r.body, eventId: event.id }, r.status);
 });

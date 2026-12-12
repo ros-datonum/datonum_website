@@ -1,0 +1,178 @@
+// After payment (plan 3, Task 7): the `holded-invoice` job (queued by markPaid), email 3 with the invoice PDF, and the two
+// admin notices of the payment flow. Registered on import (worker/index.ts imports this module).
+//
+// `holded-invoice` is idempotent (P8) on the marker path (PF3, Step 0: Holded has no searchable reference). Every step is
+// safe to run again, and each result is committed in its own statement before the next Holded call:
+//   0. Contact: reuse the account's Holded contact from an earlier order (updated with this order's billing snapshot), or
+//      create one; its id is saved at once. A lost answer here can only leave a spare contact, never a second invoice.
+//   1. Invoice: `holded_invoice_id` set → skip. Otherwise, if `holded_invoice_started_at` is already set, an earlier run
+//      may have created the invoice without saving its id: InvoiceNeedsAttention (the job fails at once, no retry) and one
+//      invoice-needs-attention email to the admins. Never a blind re-create. If not set: set it (only if still unset), then
+//      create. Holded refusing the request (4xx) created nothing, so the marker is cleared for the retry; a 5xx, a timeout
+//      or a lost answer keeps it. A failure after Holded answered with the id (approving, reading the number) saves the id
+//      first, and the retry continues from it.
+//   2. Payment: Holded's total is checked against the order's (a mismatch is escalated once, never hidden), then the payment
+//      is recorded unless Holded already shows the invoice paid.
+//   3. One transaction: email 3 queued once per order (a job with its dedupe key, whatever its status, means it was queued
+//      already). After commit: `{ type: 'order', change: 'invoice' }` to the owner.
+import type { Env } from '../env';
+import { publish } from './bus';
+import { adminAddresses, registerEmailTemplate } from './emailJob';
+import { invoiceAttentionEmail, orderConfirmedEmail, otherPaidSessionEmail } from './emails';
+import { HoldedError, holdedFor, InvoiceCreatedError } from './holded';
+import { enqueue, FailJobNow, registerJob } from './jobs';
+import type { MailMessage } from './mailer';
+import { ORDER_COLUMNS, orderLines, type Order } from './orders';
+import type { Db } from '../platform/pg';
+import { formatMinor } from '../../src/lib/quoteView';
+
+/** The job stopped because a person must look at the order's invoice in Holded (P8/PF3). */
+export class InvoiceNeedsAttention extends FailJobNow {
+  override name = 'InvoiceNeedsAttention';
+}
+
+/** Email 3 was asked for before the order had its invoice (it is queued only after, so this is a retry-able oddity). */
+export class InvoiceMissingError extends Error {
+  override name = 'InvoiceMissingError';
+}
+
+const loadOrder = (db: Db, id: string) => db.prepare(`select ${ORDER_COLUMNS} from orders where id = ?`).bind(id).first<Order>();
+
+/**
+ * Queues `payload` as an `email` job unless any job (queued, done, failed or cancelled) already carries `key`: once per
+ * order, even when the step that queues it runs again after the job was sent.
+ */
+async function enqueueEmailOnce(db: Db, key: string, payload: Record<string, unknown>): Promise<boolean> {
+  const seen = await db.prepare('select 1 as x from jobs where dedupe_key = ? limit 1').bind(key).first<{ x: number }>();
+  if (seen) return false;
+  return (await enqueue(db, 'email', payload, { dedupeKey: key })) !== null;
+}
+
+const attention = (env: Env, orderId: string, reason: 'unknown' | 'total') =>
+  env.DB.tx((db) => enqueueEmailOnce(db, `email:invoice-attention:${orderId}:${reason}`, { template: 'invoice-attention', orderId, reason }));
+
+/** The `holded-invoice` job (payload `{ orderId }`). */
+export async function runHoldedInvoice(env: Env, payload: Record<string, unknown>): Promise<void> {
+  const orderId = String(payload.orderId ?? '');
+  let order = await loadOrder(env.DB, orderId);
+  // Removed, or never paid: nothing to invoice.
+  if (!order || order.paidAt === null || order.status === 'pending_payment') return;
+  const holded = holdedFor(env);
+  const reload = async () => (order = (await loadOrder(env.DB, orderId))!);
+
+  // 0. Contact.
+  if (!order.holdedContactId) {
+    const earlier = order.userId
+      ? await env.DB.prepare(
+          'select holded_contact_id as id from orders where user_id = ? and id <> ? and holded_contact_id is not null order by paid_at desc nulls last limit 1',
+        ).bind(order.userId, order.id).first<{ id: string }>()
+      : null;
+    const contactId = await holded.upsertContact(order.billingSnapshot, earlier?.id ?? null);
+    await env.DB.prepare('update orders set holded_contact_id = ? where id = ? and holded_contact_id is null').bind(contactId, order.id).run();
+    await reload();
+  }
+
+  // 1. Invoice.
+  if (!order.holdedInvoiceId) {
+    const mark = order.holdedInvoiceStartedAt === null
+      ? await env.DB.prepare('update orders set holded_invoice_started_at = ? where id = ? and holded_invoice_started_at is null and holded_invoice_id is null')
+          .bind(Date.now(), order.id).run()
+      : null;
+    if (!mark || mark.meta.changes !== 1) {
+      console.error(`holded invoice for order ${order.id} needs attention (started, no id)`);
+      await attention(env, order.id, 'unknown');
+      throw new InvoiceNeedsAttention();
+    }
+    const lines = await orderLines(env.DB, order.id);
+    const saveIds = (docId: string, number: string | null) =>
+      env.DB.prepare('update orders set holded_invoice_id = ?, holded_invoice_number = coalesce(?, holded_invoice_number) where id = ? and holded_invoice_id is null')
+        .bind(docId, number, order!.id).run();
+    let made: { docId: string; number: string };
+    try {
+      made = await holded.createInvoice(order, lines, order.billingSnapshot, order.billingSnapshot.tax);
+    } catch (err) {
+      if (err instanceof InvoiceCreatedError) {
+        await saveIds(err.docId, null);
+        throw err.cause;
+      }
+      if (err instanceof HoldedError && err.status >= 400 && err.status < 500) {
+        // Refused: Holded created nothing, so the next run may create it.
+        await env.DB.prepare('update orders set holded_invoice_started_at = null where id = ? and holded_invoice_id is null').bind(order.id).run();
+      }
+      throw err;
+    }
+    await saveIds(made.docId, made.number);
+    await reload();
+  }
+  const docId = order.holdedInvoiceId!;
+  if (!order.holdedInvoiceNumber) {
+    const done = await holded.finishInvoice(docId);
+    await env.DB.prepare('update orders set holded_invoice_number = ? where id = ?').bind(done.number, order.id).run();
+    await reload();
+  }
+
+  // 2. Payment.
+  const inv = await holded.getInvoice(docId);
+  if (inv.totalMinor !== order.totalMinor) {
+    console.error(`holded invoice total differs from order ${order.id} (invoice ${docId})`);
+    await attention(env, order.id, 'total');
+  }
+  if (!inv.paid) await holded.markPaid(docId, order.totalMinor, order.paidAt!, order.currency);
+
+  // 3. Email 3, once; then tell the owner's pages.
+  const owner = await env.DB.tx(async (db) => {
+    const o = await db.prepare('select user_id as "userId", status from orders where id = ? for update').bind(orderId).first<{ userId: string | null; status: Order['status'] }>();
+    if (!o) return null;
+    await enqueueEmailOnce(db, `email:order-confirmed:${orderId}`, { template: 'order-confirmed', orderId });
+    return o;
+  });
+  if (owner?.userId) publish(owner.userId, { type: 'order', orderId, status: owner.status, change: 'invoice' });
+}
+
+registerJob('holded-invoice', runHoldedInvoice);
+
+/* ---------- email templates ---------- */
+
+/** A file-name-safe invoice number ("F260001"; anything else becomes "-"). */
+const safeName = (s: string) => s.replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 60);
+
+// Email 3 to the account's email, with the invoice PDF fetched from Holded now and never stored (R16). A removed order or
+// a deleted account sends nothing.
+registerEmailTemplate('order-confirmed', async (env, p): Promise<MailMessage[]> => {
+  const order = await loadOrder(env.DB, String(p.orderId ?? ''));
+  if (!order || !order.userId) return [];
+  if (!order.holdedInvoiceId || !order.holdedInvoiceNumber) throw new InvoiceMissingError();
+  const user = await env.DB.prepare('select email from users where id = ?').bind(order.userId).first<{ email: string }>();
+  if (!user) return [];
+  const lines = await orderLines(env.DB, order.id);
+  const pdf = await holdedFor(env).pdf('invoice', order.holdedInvoiceId);
+  const mail = orderConfirmedEmail({
+    number: order.number,
+    lines: lines.map((l) => ({ name: l.name, size: l.size, kind: l.kind, amount: formatMinor(l.amountMinor, order.currency) })),
+    total: formatMinor(order.netMinor, order.currency),
+    inputsUrl: `${env.SITE_URL}/account/orders#order-${order.id}`,
+    termsUrl: `${env.SITE_URL}/terms`,
+    invoiceNumber: order.holdedInvoiceNumber,
+    guarantee: lines.some((l) => l.guaranteeOffered),
+  });
+  return [{
+    to: user.email, subject: mail.subject, html: mail.html, text: mail.text, tags: ['order-confirmed'],
+    attachments: [{ name: `invoice-${safeName(order.holdedInvoiceNumber)}.pdf`, contentBase64: Buffer.from(pdf).toString('base64') }],
+  }];
+});
+
+// P4: a paid Checkout Session that was not the order's current payment (queued by the webhook).
+registerEmailTemplate('other-paid-session', async (env, p): Promise<MailMessage[]> => {
+  const orderId = typeof p.orderId === 'string' ? p.orderId : null;
+  const order = orderId ? await env.DB.prepare('select number, status from orders where id = ?').bind(orderId).first<{ number: number; status: string }>() : null;
+  const mail = otherPaidSessionEmail({ orderId, number: order?.number ?? null, status: order?.status ?? null, sessionId: String(p.sessionId ?? '') });
+  return adminAddresses(env).map((to) => ({ to, subject: mail.subject, html: mail.html, text: mail.text, tags: ['admin', 'other-paid-session'] }));
+});
+
+// P8/PF3: the invoice job stopped for a person, or Holded's total differs from the order's.
+registerEmailTemplate('invoice-attention', async (env, p): Promise<MailMessage[]> => {
+  const order = await loadOrder(env.DB, String(p.orderId ?? ''));
+  if (!order) return [];
+  const mail = invoiceAttentionEmail({ orderId: order.id, number: order.number, reason: p.reason === 'total' ? 'total' : 'unknown', invoiceNumber: order.holdedInvoiceNumber });
+  return adminAddresses(env).map((to) => ({ to, subject: mail.subject, html: mail.html, text: mail.text, tags: ['admin', 'invoice-attention'] }));
+});
