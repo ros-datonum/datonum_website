@@ -159,4 +159,4 @@ invoice-list:focus{outline:none}
 .idlg-exec .mono{font-size:13px}
 .idlg-when{font-size:13px;color:var(--tx3)}
 .idlg-or{margin:0;font-size:13px;color:var(--tx3)}
-.idlg-sent{margin:6px 0 0;padding:0 0 0 18px;font-size:13px;line-height:1.5;color:var(--wn)}
+.idlg-exec-warn{margin:0 0 9px 29px}

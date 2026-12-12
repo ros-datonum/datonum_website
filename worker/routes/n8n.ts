@@ -9,11 +9,15 @@
 //   DELETE /api/n8n                     -> { deleted: true } now, or { deleted: false } while an active order uses n8n
 //                                         data (the key goes when the last such order ends, worker/lib/orders.ts)
 //   GET    /api/n8n/executions?workflowId= -> { executions: [{ id, startedAt }] }, the last 50 of one synced workflow
+//   POST   /api/orders/:id/inputs/from-n8n/check { executionIds }
+//          -> { executions: [{ id, size, items, hints, tooLarge }] }: what the send would store, with the personal-data
+//          hints, before anything is stored (QA40); stores and records nothing
 //   POST   /api/orders/:id/inputs/from-n8n { executionIds, confirmNoPersonalData: true }
-//          -> { files: [{ id, name, items, warning }], items }: each execution's input data as an input file (8 MiB at
-//          most), the same status rule and first-upload path as uploads, `orders.uses_n8n`, `inputs_sent` (source n8n)
-// Connect and sync share 10 per hour per account; the executions list 60 per hour; the inputs route takes one slot of the
-// shared upload limit (60 per hour). Without N8N_KEY_SECRET every route but DELETE answers 503 `unavailable`; a stored
+//          -> { files: [{ id, execution, name, items }], items }: reads the executions again and saves each one's input data
+//          as an input file (8 MiB at most), the same status rule and first-upload path as uploads, `orders.uses_n8n`,
+//          `inputs_sent` (source n8n)
+// Connect and sync share 10 per hour per account; the executions list and the check 60 per hour together; the send takes
+// one slot of the shared upload limit (60 per hour). Without N8N_KEY_SECRET every route but DELETE answers 503 `unavailable`; a stored
 // key that does not open (wrong secret) is 503 too, and stays stored.
 // Errors: 400 bad_request | bad_n8n_url { reason } | n8n_key | confirm_required | not_on_order, 401, 404 not_found,
 // 409 not_connected | not_n8n | not_accepting_inputs, 413 too_large, 429 too_many, 502 n8n_unreachable { reason }, 503.
@@ -31,7 +35,7 @@ import { loadOwnOrder, type OrderStatus } from '../lib/orders';
 import { ACTIVE_STATUSES } from '../lib/orderStatus';
 import { requireUser } from '../lib/session';
 import { countInputs, firstInputs, UPLOAD_LIMIT } from './files';
-import { INPUT_STATUSES, MAX_UPLOAD_BYTES, countItems, personalDataHints, personalDataWarning } from '../../src/lib/orderView';
+import { INPUT_STATUSES, MAX_UPLOAD_BYTES, countItems, personalDataHints } from '../../src/lib/orderView';
 
 export const n8n = new Hono<AppEnv>();
 export const n8nInputs = new Hono<AppEnv>();
@@ -57,7 +61,7 @@ const tooMany = (c: Context<AppEnv>, retryAfter: number) => {
 };
 
 /** An n8n failure as the API answers it: 400 for a refused URL or key, 502 for an n8n that did not answer as expected. */
-function n8nFailure(c: Context<AppEnv>, err: unknown): Response {
+export function n8nFailure(c: Context<AppEnv>, err: unknown): Response {
   const reason = failureReason(err);
   if (reason === null) throw err;
   if (reason === 'n8n_key') return fail(c, 400, 'n8n_key');
@@ -201,10 +205,15 @@ export const PICK_MIN = 10;
 export const PICK_MAX = 20;
 const EXECUTION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
-// Its own middleware only: this app is mounted under /api/orders, where a `*` middleware would reach every order route.
-n8nInputs.post('/:id/inputs/from-n8n', needSecret, requireUser(), async (c) => {
+type Pick = { orderId: string; ids: string[]; consent: boolean; baseUrl: string; apiKey: string; allowed: Set<string> };
+
+/**
+ * The validation the check and the send share: owner, the upload status rule, 10–20 distinct execution ids, a usable
+ * connection whose key opens, and an order with n8n workflows (their n8n ids are what each execution is checked against).
+ */
+async function readPick(c: Context<AppEnv>): Promise<Pick | Response> {
   const user = c.get('user')!;
-  const orderId = c.req.param('id');
+  const orderId = c.req.param('id')!;
   const order = await loadOwnOrder(c.env, user.id, orderId);
   if (!order) return fail(c, 404, 'not_found');
   if (!INPUT_STATUSES.includes(order.status)) return fail(c, 409, 'not_accepting_inputs');
@@ -219,7 +228,6 @@ n8nInputs.post('/:id/inputs/from-n8n', needSecret, requireUser(), async (c) => {
   const ids = b?.executionIds;
   if (!Array.isArray(ids) || ids.length < PICK_MIN || ids.length > PICK_MAX || !ids.every((x) => typeof x === 'string' && EXECUTION_ID.test(x))) return fail(c, 400, 'bad_request');
   if (new Set(ids).size !== ids.length) return fail(c, 400, 'bad_request');
-  if (b.confirmNoPersonalData !== true) return fail(c, 400, 'confirm_required');
   const conn = await loadConnection(c.env.DB, user.id);
   if (!usable(conn)) return fail(c, 409, 'not_connected');
   const apiKey = openStored(c.env, conn.keySealed);
@@ -230,30 +238,66 @@ n8nInputs.post('/:id/inputs/from-n8n', needSecret, requireUser(), async (c) => {
      where l.order_id = ? and w.user_id = ? and w.n8n_id is not null`,
   ).bind(orderId, user.id).all<{ n8nId: string }>()).results.map((r) => r.n8nId));
   if (!allowed.size) return fail(c, 409, 'not_n8n');
-  const slot = await reserveKeySlot(c.env, `uploads:${user.id}`, UPLOAD_LIMIT, HOUR_MS);
-  if (!slot.ok) return tooMany(c, slot.retryAfter);
+  return { orderId, ids: ids as string[], consent: b.confirmNoPersonalData === true, baseUrl: conn.baseUrl, apiKey, allowed };
+}
 
-  // Every execution is read and checked before anything is written.
-  type Made = { id: string; execution: string; name: string; text: string; items: number; warning: string | null };
-  const made: Made[] = [];
-  const enc = new TextEncoder();
-  for (const execution of ids as string[]) {
+type Read = { execution: string; text: string; size: number; items: number; hints: ('email' | 'phone')[] };
+const enc = new TextEncoder();
+
+/**
+ * Reads every picked execution through the guard and builds the input file each would be: refused as a whole (`not_on_order`)
+ * when one belongs to a workflow not on the order. Nothing is written here.
+ */
+async function readExecutions(c: Context<AppEnv>, p: Pick): Promise<Read[] | Response> {
+  const out: Read[] = [];
+  for (const execution of p.ids) {
     let input: Awaited<ReturnType<typeof executionInput>>;
     try {
-      input = await executionInput(c.env, conn.baseUrl, apiKey, execution);
+      input = await executionInput(c.env, p.baseUrl, p.apiKey, execution);
     } catch (err) {
       if (failureReason(err) === 'too-large') return fail(c, 413, 'too_large');
       return n8nFailure(c, err);
     }
-    if (!input.workflowId || !allowed.has(input.workflowId)) return fail(c, 400, 'not_on_order');
-    const body = JSON.stringify({ execution, startedAt: input.startedAt, items: input.items }, null, 2);
-    if (enc.encode(body).byteLength > MAX_UPLOAD_BYTES) return fail(c, 413, 'too_large');
-    made.push({
-      id: randomId(), execution, name: `execution-${execution}.json`, text: body, items: countItems('json', body) ?? 0,
-      // The same hint as an upload (a warning, never a block).
-      warning: personalDataWarning(personalDataHints(body)),
-    });
+    if (!input.workflowId || !p.allowed.has(input.workflowId)) return fail(c, 400, 'not_on_order');
+    const text = JSON.stringify({ execution, startedAt: input.startedAt, items: input.items }, null, 2);
+    // The same hint as an upload (a warning, never a block); none for a file too large to send.
+    const size = enc.encode(text).byteLength;
+    out.push({ execution, text, size, items: countItems('json', text) ?? 0, hints: size > MAX_UPLOAD_BYTES ? [] : personalDataHints(text) });
   }
+  return out;
+}
+
+/**
+ * POST /api/orders/:id/inputs/from-n8n/check { executionIds } (QA40): what the send would store, before anything is stored.
+ * Per execution its size, item count and personal-data hints (and whether it is over MAX_UPLOAD_BYTES). Stores nothing,
+ * records nothing, takes no upload slot; counts against the execution lists' limit.
+ */
+n8nInputs.post('/:id/inputs/from-n8n/check', needSecret, requireUser(), async (c) => {
+  const user = c.get('user')!;
+  const p = await readPick(c);
+  if (p instanceof Response) return p;
+  const slot = await reserveKeySlot(c.env, `n8n-read:${user.id}`, EXECUTIONS_LIMIT, HOUR_MS);
+  if (!slot.ok) return tooMany(c, slot.retryAfter);
+  const read = await readExecutions(c, p);
+  if (read instanceof Response) return read;
+  return json(c, { executions: read.map((r) => ({ id: r.execution, size: r.size, items: r.items, hints: r.hints, tooLarge: r.size > MAX_UPLOAD_BYTES })) });
+});
+
+// Its own middleware only: this app is mounted under /api/orders, where a `*` middleware would reach every order route.
+n8nInputs.post('/:id/inputs/from-n8n', needSecret, requireUser(), async (c) => {
+  const user = c.get('user')!;
+  const p = await readPick(c);
+  if (p instanceof Response) return p;
+  if (!p.consent) return fail(c, 400, 'confirm_required');
+  const orderId = p.orderId;
+  const slot = await reserveKeySlot(c.env, `uploads:${user.id}`, UPLOAD_LIMIT, HOUR_MS);
+  if (!slot.ok) return tooMany(c, slot.retryAfter);
+  // Read again (the check stored nothing), every one checked before anything is written.
+  const read = await readExecutions(c, p);
+  if (read instanceof Response) return read;
+  if (read.some((r) => r.size > MAX_UPLOAD_BYTES)) return fail(c, 413, 'too_large');
+  type Made = { id: string; execution: string; name: string; text: string; items: number };
+  const made: Made[] = read.map((r) => ({ id: randomId(), execution: r.execution, name: `execution-${r.execution}.json`, text: r.text, items: r.items }));
 
   const keyOf = (m: Made) => `u/${user.id}/orders/${orderId}/inputs/${m.id}.json`;
   const written: string[] = [];
@@ -288,5 +332,5 @@ n8nInputs.post('/:id/inputs/from-n8n', needSecret, requireUser(), async (c) => {
   }
   publish(user.id, { type: 'order', orderId, status: r.status, change: 'files' });
   if (r.first) publishAdmin({ type: 'admin', change: 'inputs_received', orderId });
-  return json(c, { files: made.map((m) => ({ id: m.id, execution: m.execution, name: m.name, items: m.items, warning: m.warning })), items: r.items });
+  return json(c, { files: made.map((m) => ({ id: m.id, execution: m.execution, name: m.name, items: m.items })), items: r.items });
 });

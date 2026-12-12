@@ -77,6 +77,7 @@ import { guardedGet } from '../../worker/lib/n8nGuard';
 import { openBus, subscribe, type LiveEvent } from '../../worker/lib/bus';
 import { runDueJobs } from '../../worker/lib/jobs';
 import { markPaid, transition } from '../../worker/lib/orders';
+import { hmacHex } from '../../worker/lib/codes';
 import { MAX_RUNS_COUNTED, openKey, sealKey } from '../../worker/lib/n8n';
 import { GUARD_COPY, KEY_REFUSED, n8nErrorText } from '../../src/lib/n8nView';
 
@@ -253,7 +254,7 @@ describe('PUT /api/n8n (connect)', () => {
     expect((await call('GET', '/api/n8n')).status).toBe(401);
     const s = await signIn();
     env.FEATURES = { orders: true, billing: true, n8n: false };
-    for (const [m, p] of [['GET', '/api/n8n'], ['PUT', '/api/n8n'], ['POST', '/api/n8n/sync'], ['DELETE', '/api/n8n'], ['GET', '/api/n8n/executions?workflowId=x'], ['POST', '/api/orders/x/inputs/from-n8n']] as const) {
+    for (const [m, p] of [['GET', '/api/n8n'], ['PUT', '/api/n8n'], ['POST', '/api/n8n/sync'], ['DELETE', '/api/n8n'], ['GET', '/api/n8n/executions?workflowId=x'], ['POST', '/api/orders/x/inputs/from-n8n'], ['POST', '/api/orders/x/inputs/from-n8n/check']] as const) {
       expect((await call(m, p, m === 'PUT' || m === 'POST' ? {} : undefined, s.cookie)).status, `${m} ${p}`).toBe(404);
     }
   });
@@ -263,7 +264,7 @@ describe('N8N_KEY_SECRET', () => {
   it('missing: the n8n routes answer 503 unavailable and the server keeps running', async () => {
     const s = await signIn();
     env.N8N_KEY_SECRET = '';
-    for (const [m, p] of [['GET', '/api/n8n'], ['PUT', '/api/n8n'], ['POST', '/api/n8n/sync'], ['GET', '/api/n8n/executions?workflowId=x'], ['POST', '/api/orders/x/inputs/from-n8n']] as const) {
+    for (const [m, p] of [['GET', '/api/n8n'], ['PUT', '/api/n8n'], ['POST', '/api/n8n/sync'], ['GET', '/api/n8n/executions?workflowId=x'], ['POST', '/api/orders/x/inputs/from-n8n'], ['POST', '/api/orders/x/inputs/from-n8n/check']] as const) {
       const res = await call(m, p, m === 'PUT' ? { url: URL_OK, apiKey: fake.key } : m === 'POST' ? {} : undefined, s.cookie);
       expect(res.status, `${m} ${p}`).toBe(503);
       expect(await res.json()).toEqual({ error: 'unavailable' });
@@ -327,10 +328,11 @@ describe('the n8n-sync job', () => {
     expect(list.map((w) => [w.source, w.n8nChanged])).toEqual([['n8n', false], ['n8n', false]]);
   });
 
-  it('a workflow changed in n8n is updated in place and marked; Scan again clears the mark', async () => {
+  it('a workflow changed in n8n is only marked: its stored file and scan stay; Scan again fetches, stores, rescans and clears the mark together (QA40)', async () => {
     const s = await connected();
     await runDueJobs(env);
     const [a] = await wfRows(s.userId);
+    const fileBefore = await (await env.FILES.get(a!.r2_key))!.text();
     const wf = fake.workflows.get('wf-a')!;
     wf.nodes = [...(wf.nodes as unknown[]), { name: 'Extra step', type: 'n8n-nodes-base.noOp', parameters: {} }];
     expect((await call('POST', '/api/n8n/sync', {}, s.cookie)).status).toBe(202);
@@ -340,20 +342,52 @@ describe('the n8n-sync job', () => {
     const after = rows.find((r) => r.n8n_id === 'wf-a')!;
     expect(after.id).toBe(a!.id);
     expect(after.n8n_changed_at).toBeGreaterThan(0);
-    expect(after.key).not.toBe(a!.key);
-    // The scan shown is still the earlier one until the client scans again.
-    expect(after.scanned_at).toBe(a!.scanned_at);
+    // The stored copy and its scan are exactly as before the sync: they always match.
+    expect(after.r2_key).toBe(a!.r2_key);
+    expect(await (await env.FILES.get(after.r2_key))!.text()).toBe(fileBefore);
+    for (const col of ['key', 'nodes', 'result_json', 'scanned_at', 'size', 'hotspots']) expect(after[col], col).toEqual(a![col]);
     expect(rows.find((r) => r.n8n_id === 'wf-b')!.n8n_changed_at).toBeNull();
     expect((await conn(s.userId))!.last_sync).toMatchObject({ added: 0, changed: 1, noAi: 1, failed: false });
-    expect(await env.FILES.get(a!.r2_key)).toBeNull();
+    // A second sync of the same change counts it once only.
+    expect((await call('POST', '/api/n8n/sync', {}, s.cookie)).status).toBe(202);
+    await runDueJobs(env);
+    expect((await conn(s.userId))!.last_sync).toMatchObject({ changed: 0 });
     const list = (await (await call('GET', '/api/workflows', undefined, s.cookie)).json()) as Body[];
     expect(list.find((w) => w.id === a!.id)!.n8nChanged).toBe(true);
+    fake.calls.length = 0;
+    const live = listen(s.userId);
     expect((await call('POST', `/api/workflows/${a!.id}/rescan`, {}, s.cookie)).status).toBe(200);
-    const re = await env.DB.prepare('select n8n_changed_at as c, nodes from workflows where id = ?').bind(a!.id).first<Body>();
-    expect(re!.c).toBeNull();
-    expect(re!.nodes).toBe((wf.nodes as unknown[]).length);
+    live.stop();
+    expect(fake.calls.map((x) => x.path)).toEqual(['/api/v1/workflows/wf-a']);
+    const re = (await env.DB.prepare('select * from workflows where id = ?').bind(a!.id).first<Body>())!;
+    expect(re.n8n_changed_at).toBeNull();
+    expect(re.nodes).toBe((wf.nodes as unknown[]).length);
+    expect(re.r2_key).not.toBe(a!.r2_key);
+    expect(re.scanned_at).toBeGreaterThan(a!.scanned_at);
+    const stored = await (await env.FILES.get(re.r2_key))!.json<Body>();
+    expect(stored.nodes).toHaveLength((wf.nodes as unknown[]).length);
+    expect(await env.FILES.get(a!.r2_key)).toBeNull();
+    expect(JSON.parse(re.result_json).aiRootNodes).toBeGreaterThan(0);
     const last = await env.DB.prepare('select source from scan_facts where workflow_id = ? order by id desc limit 1').bind(a!.id).first<Body>();
     expect(last!.source).toBe('n8n');
+    expect(live.events).toEqual([{ type: 'workflows', change: 'rescanned', count: 2 }]);
+    // The next sync sees the same content: no mark.
+    expect((await call('POST', '/api/n8n/sync', {}, s.cookie)).status).toBe(202);
+    await runDueJobs(env);
+    expect((await env.DB.prepare('select n8n_changed_at as c from workflows where id = ?').bind(a!.id).first<Body>())!.c).toBeNull();
+  });
+
+  it('Scan again on a changed n8n workflow without a connection → 409 not_connected, nothing changes', async () => {
+    const s = await connected();
+    await runDueJobs(env);
+    const [a] = await wfRows(s.userId);
+    await env.DB.prepare('update workflows set n8n_changed_at = 1 where id = ?').bind(a!.id).run();
+    expect((await call('DELETE', '/api/n8n', undefined, s.cookie)).status).toBe(200);
+    const res = await call('POST', `/api/workflows/${a!.id}/rescan`, {}, s.cookie);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'not_connected' });
+    const re = (await env.DB.prepare('select r2_key as k, n8n_changed_at as c from workflows where id = ?').bind(a!.id).first<Body>())!;
+    expect(re).toEqual({ k: a!.r2_key, c: 1 });
   });
 
   it('publishes progress at most once per 10 workflows, counts only', async () => {
@@ -607,10 +641,7 @@ describe('inputs from n8n executions', () => {
     const b = (await res.json()) as Body;
     expect(b.files).toHaveLength(10);
     expect(b.items).toBe(10);
-    const warned = b.files.filter((f: Body) => f.warning);
-    expect(warned).toHaveLength(1);
-    expect(warned[0].name).toBe(`execution-${picked[3]}.json`);
-    expect(warned[0].warning).toBe('This file looks like it has email addresses in it. Remove them or replace them with made-up ones.');
+    expect(b.files.every((f: Body) => !('warning' in f))).toBe(true);
     const files = (await env.DB.prepare("select id, name, file_key as k, items, counted_at as c from order_files where order_id = ? and kind = 'input' order by name").bind(o.orderId).all<Body>()).results;
     expect(files).toHaveLength(10);
     for (const f of files) {
@@ -637,10 +668,67 @@ describe('inputs from n8n executions', () => {
     expect(ev2.map((e) => e.props.files)).toEqual([10, 10]);
   });
 
-  it('every execution must belong to a workflow on the order (checked on the server); nothing is written otherwise', async () => {
+  const check = (cookie: string, orderId: string, body: unknown) => call('POST', `/api/orders/${orderId}/inputs/from-n8n/check`, body, cookie);
+
+  it('check: the personal-data hints and sizes before anything is stored; stores nothing, records nothing, takes no upload slot (QA40)', async () => {
     const o = await n8nOrder();
     await o.pay();
-    const res = await send(o.cookie, o.orderId, { executionIds: [...ids('wf-a', 9), ids('wf-x', 1)[0]], confirmNoPersonalData: true });
+    const picked = ids('wf-a', 10);
+    const uploadsKey = await hmacHex(env.CODE_PEPPER, `uploads:${o.userId}`);
+    const slots = async () => Number(await env.DB.prepare('select count(*)::int as n from rate_events where key = ?').bind(uploadsKey).first('n'));
+    const before = await slots();
+    const res = await check(o.cookie, o.orderId, { executionIds: picked });
+    expect(res.status).toBe(200);
+    const b = (await res.json()) as Body;
+    expect(b.executions.map((e: Body) => e.id)).toEqual(picked);
+    expect(b.executions[3]).toMatchObject({ id: picked[3], hints: ['email'], items: 1, tooLarge: false });
+    expect(b.executions[3].size).toBeGreaterThan(0);
+    expect(b.executions.filter((e: Body) => e.hints.length)).toHaveLength(1);
+    expect(JSON.stringify(b)).not.toContain('ana@example.org');
+    expect(await env.DB.prepare('select count(*)::int as n from order_files where order_id = ?').bind(o.orderId).first('n')).toBe(0);
+    expect((await env.FILES.list({ prefix: `u/${o.userId}/orders/${o.orderId}/` })).objects).toHaveLength(0);
+    expect(await env.DB.prepare("select count(*)::int as n from funnel_events where kind = 'inputs_sent' and order_id = ?").bind(o.orderId).first('n')).toBe(0);
+    const order = (await env.DB.prepare('select uses_n8n as u, inputs_received_at as r from orders where id = ?').bind(o.orderId).first<Body>())!;
+    expect(order).toEqual({ u: false, r: null });
+    expect(await slots()).toBe(before);
+    // The send after it reads them again and stores them.
+    const sent = await send(o.cookie, o.orderId, { executionIds: picked, confirmNoPersonalData: true });
+    expect(sent.status).toBe(200);
+    expect(await env.DB.prepare('select count(*)::int as n from order_files where order_id = ?').bind(o.orderId).first('n')).toBe(10);
+    expect(await slots()).toBe(before + 1);
+  });
+
+  it('check: an execution over 8 MiB is reported, not refused; the send refuses it', async () => {
+    const o = await n8nOrder();
+    await o.pay();
+    fake.executions.get('wf-a')![0]!.data = { resultData: { runData: { T: [{ source: [], data: { main: [[{ json: { big: 'x'.repeat(8 * 1024 * 1024 + 10) } }]] } }] } } };
+    const b = (await (await check(o.cookie, o.orderId, { executionIds: ids('wf-a', 10) })).json()) as Body;
+    expect(b.executions[0].tooLarge).toBe(true);
+    expect(b.executions.slice(1).every((e: Body) => e.tooLarge === false)).toBe(true);
+  });
+
+  it('check: the same validation as the send (owner, status, 10–20 ids, the order’s workflows)', async () => {
+    const o = await n8nOrder();
+    const ok = ids('wf-a', 10);
+    expect((await check(o.cookie, o.orderId, { executionIds: ok })).status).toBe(409);
+    await o.pay();
+    expect((await check(o.cookie, o.orderId, { executionIds: ids('wf-a', 9) })).status).toBe(400);
+    expect((await check(o.cookie, o.orderId, { executionIds: ids('wf-a', 21) })).status).toBe(400);
+    const other = await signIn();
+    expect((await check(other.cookie, o.orderId, { executionIds: ok })).status).toBe(404);
+  });
+
+  it('every execution must belong to a workflow on the order (checked on the server): an id from another order’s workflow → 400 on check and send, nothing written', async () => {
+    const o = await n8nOrder();
+    await o.pay();
+    // wf-x is on another order of the same account.
+    const x = o.rows.find((r) => r.n8n_id === 'wf-x')!;
+    expect((await call('POST', '/api/orders', { workflowIds: [x.id], currency: 'USD', acceptTerms: true }, o.cookie)).status).toBe(201);
+    const mixed = [...ids('wf-a', 9), ids('wf-x', 1)[0]];
+    const c = await check(o.cookie, o.orderId, { executionIds: mixed });
+    expect(c.status).toBe(400);
+    expect(await c.json()).toEqual({ error: 'not_on_order' });
+    const res = await send(o.cookie, o.orderId, { executionIds: mixed, confirmNoPersonalData: true });
     expect(res.status).toBe(400);
     expect(await res.json()).toEqual({ error: 'not_on_order' });
     expect(await env.DB.prepare('select count(*)::int as n from order_files where order_id = ?').bind(o.orderId).first('n')).toBe(0);

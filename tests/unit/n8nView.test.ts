@@ -2,10 +2,11 @@
 // (src/lib/n8nView.ts). Board strings verbatim; the guard's refusals in the page's words.
 import { describe, expect, it } from 'vitest';
 import {
-  CHANGED_COPY, GUARD_COPY, KEY_REFUSED, N8N_COPY, PICK_COPY, SYNC_TOO_MANY, dayTime, executionLabel, lastSyncLine, n8nErrorText, pickReady,
+  CHANGED_COPY, GUARD_COPY, KEY_REFUSED, N8N_COPY, PICK_COPY, SYNC_TOO_MANY, dayTime, executionLabel, executionWarning, lastSyncLine, n8nErrorText, pickReady,
   progressLine, readFromN8n, recentExecutions, reportRuns, selectedLine, syncFailedText,
 } from '../../src/lib/n8nView';
 import { rowsFor } from '../../src/lib/portalView';
+import { personalDataHints } from '../../src/lib/orderView';
 import type { WorkflowRow } from '../../src/lib/api';
 
 describe('n8n connection page copy (board Portal, n8n connection)', () => {
@@ -54,6 +55,23 @@ describe('"Pick from n8n" (board Portal-Dialogs #1)', () => {
     expect(recentExecutions('support-inbox')).toBe('Recent executions · support-inbox');
     expect(selectedLine(14)).toBe('14 selected · 10–20 needed');
     expect(executionLabel('48211')).toBe('#48211');
+  });
+
+  it('the personal-data hint, worded for an execution (QA40)', () => {
+    expect(executionWarning(['email'])).toBe('This execution looks like it has email addresses in it. Untick it and pick another one.');
+    expect(executionWarning(['email', 'phone'])).toBe('This execution looks like it has email addresses and phone numbers in it. Untick it and pick another one.');
+    expect(executionWarning([])).toBeNull();
+    expect(PICK_COPY.check).toBe('Check for personal data');
+    expect(GUARD_COPY['too-large']).toBe('Your n8n sent more data than we can read at once.');
+  });
+
+  it('the hint stays linear on inputs as large as an execution file (8 MiB)', () => {
+    for (const text of ['a'.repeat(8_000_000), 'a@'.repeat(4_000_000), `${'a'.repeat(4_000_000)}@${'b'.repeat(4_000_000)}`]) {
+      const t = Date.now();
+      expect(personalDataHints(text)).toEqual([]);
+      expect(Date.now() - t).toBeLessThan(3_000);
+    }
+    expect(personalDataHints(`${'x'.repeat(100_000)} write to ana@example.org`)).toEqual(['email']);
   });
 
   it('10–20 per workflow, or none', () => {

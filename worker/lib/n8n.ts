@@ -11,24 +11,24 @@
 // it. Workflows with no AI nodes are counted (`noAi`) and not stored. AI workflows are upserted by (user_id, n8n_id),
 // each in its own short transaction (the network calls are outside any transaction): a new one gets a row (source
 // 'n8n'), the sanitized copy on the file volume and a scan_facts row (source 'n8n'); a stored one whose content changed
-// gets the new sanitized copy and `n8n_changed_at` ("Changed in n8n after the scan. Scan again"), its scan stays until
-// the client scans again. The account stops at MAX_WORKFLOWS (`too_many_workflows`). Then runs per month = executions
-// in the last 30 days, at most MAX_RUNS_COUNTED per workflow (more: the cap is stored and `runsCapped` counts it), into
-// workflows.n8n_runs_per_month (never runs_per_month, the client's own figure). The result goes to
+// is only marked `n8n_changed_at` ("Changed in n8n after the scan. Scan again"): its stored copy and scan stay as they
+// are, so they always match, until "Scan again" fetches, stores and scans it together (rescanFromN8n, QA40). The account
+// stops at MAX_WORKFLOWS (`too_many_workflows`). Then runs per month = executions in the last 30 days, at most
+// MAX_RUNS_COUNTED per workflow (more: the cap is stored and `runsCapped` counts it), into workflows.n8n_runs_per_month (never runs_per_month, the client's own figure). The result goes to
 // n8n_connections.last_sync; a failure halfway records `failed` with a reason and keeps what was written. Stream events
 // (after each commit): `started`, `progress { done, total }` at most once per 10 workflows, then `done` or `failed`,
 // then `workflows saved` when rows changed. Counts and reasons only: never a workflow name.
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto';
 import type { Db, Env } from '../env';
 import { sanitizeWorkflow, workflowKey } from '../../src/lib/scanner/parse';
-import { scanWorkflow, type N8nWorkflow } from '../../src/lib/scanner/scan';
+import { scanWorkflow, type N8nWorkflow, type ScanResult } from '../../src/lib/scanner/scan';
 import { publish } from './bus';
 import { factStatement, isObjected, savedFacts } from './facts';
 import { randomId } from './ids';
 import { registerJob } from './jobs';
 import { N8nGuardError, guardedGet } from './n8nGuard';
 import { pepperHash } from './pepper';
-import { MAX_WORKFLOWS } from '../routes/workflows';
+import { MAX_WORKFLOWS } from './workflowLimits';
 
 /* ---------- the sealed key ---------- */
 
@@ -188,74 +188,140 @@ type Stored = 'added' | 'changed' | 'same' | 'noAi' | 'full';
 
 const sha256Hex = (s: string) => createHash('sha256').update(s).digest('hex');
 
-/** Fetches, sanitizes and scans one workflow, then upserts it in one short transaction. The file is written before the row. */
-async function storeWorkflow(env: Env, userId: string, n8nId: string, raw: unknown, objected: boolean): Promise<Stored> {
-  if (!isObj(raw) || !Array.isArray(raw.nodes) || !raw.nodes.every((n) => isObj(n) && typeof n.name === 'string' && typeof n.type === 'string')) return 'noAi';
-  const wf = sanitizeWorkflow({ ...(raw as N8nWorkflow), id: n8nId });
+/** The sanitized copy of a workflow n8n sent, or null when it is not a workflow (no nodes array of named, typed nodes). */
+function sanitizedOf(raw: unknown, n8nId: string): N8nWorkflow | null {
+  if (!isObj(raw) || !Array.isArray(raw.nodes) || !raw.nodes.every((n) => isObj(n) && typeof n.name === 'string' && typeof n.type === 'string')) return null;
+  return sanitizeWorkflow({ ...(raw as N8nWorkflow), id: n8nId });
+}
+
+/** Prefixed so a synced workflow never takes the content key of an uploaded export of it (both rows stay; the list marks the upload as the same workflow). */
+const n8nKey = (wf: N8nWorkflow) => `n8n:${workflowKey(wf)}`;
+const nameOf = (wf: N8nWorkflow, n8nId: string) => (typeof wf.name === 'string' && wf.name.trim().slice(0, 200)) || n8nId;
+
+/** Class-A facts of a stored n8n workflow (none for an account that objected); never fails the caller. */
+async function n8nFacts(env: Env, raw: Record<string, unknown>, wf: N8nWorkflow, result: ScanResult, userId: string, workflowId: string, at: number): Promise<void> {
+  if (await isObjected(env, userId)) return;
+  // Extracted from the sanitized copy and its scan; the two facts that need the raw workflow (errorWorkflowSet, the instance
+  // hash) come from what n8n sent, as the browser sends them for an upload.
+  const settings = isObj(raw.settings) ? raw.settings : {};
+  const instanceId = isObj(raw.meta) && typeof raw.meta.instanceId === 'string' && raw.meta.instanceId ? raw.meta.instanceId : null;
+  try {
+    const f = savedFacts(wf, result, {
+      source: 'n8n', currency: 'USD', page: 'portal', country: null, runsPerMonth: null,
+      errorWorkflowSet: typeof settings.errorWorkflow === 'string' && settings.errorWorkflow.length > 0,
+    });
+    await factStatement(env, at, {
+      facts: f, source: 'n8n', country: null, userId, workflowId,
+      instanceHash: instanceId ? pepperHash(env.CODE_PEPPER, sha256Hex(`instance:${instanceId}`)) : null,
+    }).run();
+  } catch (err) {
+    console.error('scan facts not recorded', err instanceof Error ? err.name : 'error');
+  }
+}
+
+/**
+ * One listed workflow. Stored already: its file and scan are never touched here, so they always match. When n8n's content
+ * differs from the stored copy it is only marked (`n8n_changed_at`; "Scan again" fetches, stores and scans it together,
+ * rescanFromN8n); when it matches again, the mark goes. New: sanitized and scanned; no AI nodes → counted, not stored; else
+ * the file, then the row in one short transaction (cap checked there), then its scan facts.
+ */
+async function storeWorkflow(env: Env, userId: string, n8nId: string, raw: unknown): Promise<Stored> {
+  const wf = sanitizedOf(raw, n8nId);
+  const before = await env.DB.prepare('select id, key, n8n_changed_at as "changedAt" from workflows where user_id = ? and n8n_id = ?')
+    .bind(userId, n8nId).first<{ id: string; key: string; changedAt: number | null }>();
+  if (before) {
+    if (wf && n8nKey(wf) === before.key) {
+      if (before.changedAt !== null) await env.DB.prepare('update workflows set n8n_changed_at = null where id = ?').bind(before.id).run();
+      return 'same';
+    }
+    const marked = await env.DB.prepare('update workflows set n8n_changed_at = ? where id = ? and n8n_changed_at is null').bind(Date.now(), before.id).run();
+    return marked.meta.changes ? 'changed' : 'same';
+  }
+  if (!wf) return 'noAi';
   const result = scanWorkflow(wf);
   if (result.size === null) return 'noAi';
-  // Prefixed so a synced workflow never takes the content key of an uploaded export of it (both rows stay; the list
-  // marks the upload as the same workflow).
-  const key = `n8n:${workflowKey(wf)}`;
-  const name = (typeof wf.name === 'string' && wf.name.trim().slice(0, 200)) || n8nId;
-  const before = await env.DB.prepare('select key from workflows where user_id = ? and n8n_id = ?').bind(userId, n8nId).first<{ key: string }>();
-  if (before?.key === key) {
-    await env.DB.prepare('update workflows set name = ?, file_name = ? where user_id = ? and n8n_id = ? and name <> ?').bind(name, name, userId, n8nId, name).run();
-    return 'same';
-  }
+  const key = n8nKey(wf);
+  const name = nameOf(wf, n8nId);
   const fileKey = `u/${userId}/workflows/${randomId()}.json`;
   await env.FILES.put(fileKey, JSON.stringify(wf), { httpMetadata: { contentType: 'application/json' } });
   const now = Date.now();
-  let r: { kind: 'added' | 'changed'; id: string; old: string | null } | { kind: 'same' | 'full' };
+  let r: { kind: 'added'; id: string } | { kind: 'same' | 'full' };
   try {
     r = await env.DB.tx(async (db) => {
-      const row = await db.prepare('select id, key, r2_key as "r2Key" from workflows where user_id = ? and n8n_id = ? for update')
-        .bind(userId, n8nId).first<{ id: string; key: string; r2Key: string | null }>();
-      if (!row) {
-        const n = Number((await db.prepare('select count(*) as n from workflows where user_id = ?').bind(userId).first<{ n: number }>())?.n ?? 0);
-        if (n >= MAX_WORKFLOWS) return { kind: 'full' as const };
-        const id = randomId();
-        const ins = await db.prepare(
-          `insert into workflows (id, user_id, key, name, source, file_name, nodes, ai_nodes, size, hotspots, result_json, r2_key, scanned_at, created_at, n8n_id)
-           values (?, ?, ?, ?, 'n8n', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict do nothing returning id`,
-        ).bind(id, userId, key, name, name, wf.nodes.length, result.sizePoints, result.size, result.hotspots.length, JSON.stringify(result), fileKey, now, now, n8nId)
-          .first<{ id: string }>();
-        return ins ? { kind: 'added' as const, id, old: null } : { kind: 'same' as const };
-      }
-      if (row.key === key) return { kind: 'same' as const };
-      // The new sanitized copy; the scan shown stays the earlier one until the client scans again.
-      await db.prepare('update workflows set key = ?, name = ?, file_name = ?, nodes = ?, r2_key = ?, n8n_changed_at = coalesce(n8n_changed_at, ?) where id = ?')
-        .bind(key, name, name, wf.nodes.length, fileKey, now, row.id).run();
-      return { kind: 'changed' as const, id: row.id, old: row.r2Key };
+      const n = Number((await db.prepare('select count(*) as n from workflows where user_id = ?').bind(userId).first<{ n: number }>())?.n ?? 0);
+      if (n >= MAX_WORKFLOWS) return { kind: 'full' as const };
+      const id = randomId();
+      // A sync running beside this one may have inserted it meanwhile (the unique index on (user_id, n8n_id)): no second row.
+      const ins = await db.prepare(
+        `insert into workflows (id, user_id, key, name, source, file_name, nodes, ai_nodes, size, hotspots, result_json, r2_key, scanned_at, created_at, n8n_id)
+         values (?, ?, ?, ?, 'n8n', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict do nothing returning id`,
+      ).bind(id, userId, key, name, name, wf.nodes.length, result.sizePoints, result.size, result.hotspots.length, JSON.stringify(result), fileKey, now, now, n8nId)
+        .first<{ id: string }>();
+      return ins ? { kind: 'added' as const, id } : { kind: 'same' as const };
     });
   } catch (err) {
     await env.FILES.delete(fileKey).catch(() => undefined);
     throw err;
   }
-  if (!('id' in r)) {
+  if (r.kind !== 'added') {
     await env.FILES.delete(fileKey).catch(() => undefined);
     return r.kind;
   }
-  if (r.old && r.old !== fileKey) await env.FILES.delete(r.old).catch(() => undefined);
-  if (!objected) {
-    // Class A (data catalogue): extracted from the sanitized copy and its scan; the two facts that need the raw workflow
-    // (errorWorkflowSet, the instance hash) come from what n8n sent, as the browser sends them for an upload.
-    const settings = isObj(raw.settings) ? raw.settings : {};
-    const instanceId = isObj(raw.meta) && typeof raw.meta.instanceId === 'string' && raw.meta.instanceId ? raw.meta.instanceId : null;
-    try {
-      const f = savedFacts(wf, result, {
-        source: 'n8n', currency: 'USD', page: 'portal', country: null, runsPerMonth: null,
-        errorWorkflowSet: typeof settings.errorWorkflow === 'string' && settings.errorWorkflow.length > 0,
-      });
-      await factStatement(env, now, {
-        facts: f, source: 'n8n', country: null, userId, workflowId: r.id,
-        instanceHash: instanceId ? pepperHash(env.CODE_PEPPER, sha256Hex(`instance:${instanceId}`)) : null,
-      }).run();
-    } catch (err) {
-      console.error('scan facts not recorded', err instanceof Error ? err.name : 'error');
-    }
+  await n8nFacts(env, raw as Record<string, unknown>, wf, result, userId, r.id, now);
+  return 'added';
+}
+
+/** "Scan again" on a synced workflow that n8n changed: why it could not be done. */
+export class RescanError extends Error {
+  override name = 'RescanError';
+  constructor(readonly code: 'not_connected' | 'unavailable' | 'conflict') {
+    super(code);
   }
-  return r.kind;
+}
+
+/**
+ * "Scan again" for a synced workflow n8n changed after its scan (Task 15, QA40): fetches it from n8n (guardedGet), then
+ * stores the new sanitized copy, scans it and clears `n8n_changed_at` in one row update, so the stored file and the scan
+ * always match. The old file goes after the row points at the new one. Records its scan facts. Throws RescanError, or the
+ * guard's error for the caller to answer.
+ */
+export async function rescanFromN8n(env: Env, userId: string, row: { id: string; n8nId: string; r2Key: string | null }): Promise<ScanResult> {
+  const c = await loadConnection(env.DB, userId);
+  if (!usable(c)) throw new RescanError('not_connected');
+  let apiKey: string;
+  try {
+    if (!env.N8N_KEY_SECRET) throw new KeyOpenError('no secret');
+    apiKey = openKey(env.N8N_KEY_SECRET, c.keySealed);
+  } catch {
+    console.error('n8n: a stored key could not be opened (N8N_KEY_SECRET missing or changed?)');
+    throw new RescanError('unavailable');
+  }
+  const raw = await guardedGet(env, c.baseUrl, `/api/v1/workflows/${encodeURIComponent(row.n8nId)}`, apiKey);
+  const wf = sanitizedOf(raw, row.n8nId);
+  if (!wf) throw new N8nShapeError('not a workflow');
+  const result = scanWorkflow(wf);
+  const name = nameOf(wf, row.n8nId);
+  const fileKey = `u/${userId}/workflows/${randomId()}.json`;
+  await env.FILES.put(fileKey, JSON.stringify(wf), { httpMetadata: { contentType: 'application/json' } });
+  const now = Date.now();
+  let changes = 0;
+  try {
+    changes = (await env.DB.prepare(
+      `update workflows set key = ?, name = ?, file_name = ?, nodes = ?, ai_nodes = ?, size = ?, hotspots = ?, result_json = ?, r2_key = ?,
+         scanned_at = ?, n8n_changed_at = null where id = ? and user_id = ? and r2_key is not distinct from ?`,
+    ).bind(n8nKey(wf), name, name, wf.nodes.length, result.sizePoints, result.size, result.hotspots.length, JSON.stringify(result), fileKey, now, row.id, userId, row.r2Key)
+      .run()).meta.changes;
+  } catch (err) {
+    await env.FILES.delete(fileKey).catch(() => undefined);
+    throw err;
+  }
+  if (changes !== 1) {
+    await env.FILES.delete(fileKey).catch(() => undefined);
+    throw new RescanError('conflict');
+  }
+  if (row.r2Key && row.r2Key !== fileKey) await env.FILES.delete(row.r2Key).catch(() => undefined);
+  await n8nFacts(env, raw as Record<string, unknown>, wf, result, userId, row.id, now);
+  return result;
 }
 
 /** Executions of `n8nId` started since `since`, paging newest first; at MAX_RUNS_COUNTED it stops with `capped`. */
@@ -315,7 +381,6 @@ export async function runSync(env: Env, userId: string, syncId: string): Promise
     return finish(true, 'unavailable');
   }
   const base = c.baseUrl;
-  const objected = await isObjected(env, userId);
   const check = () => {
     if (Date.now() - started > SYNC_BUDGET_MS) throw new SyncStop('timeout');
   };
@@ -347,7 +412,7 @@ export async function runSync(env: Env, userId: string, syncId: string): Promise
     for (const id of ids) {
       check();
       const raw = await guardedGet(env, base, `/api/v1/workflows/${encodeURIComponent(id)}`, apiKey);
-      const r = await storeWorkflow(env, userId, id, raw, objected);
+      const r = await storeWorkflow(env, userId, id, raw);
       if (r === 'full') throw new SyncStop('too_many_workflows');
       if (r === 'noAi') stats.noAi += 1;
       else {

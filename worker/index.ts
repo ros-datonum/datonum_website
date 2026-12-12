@@ -68,6 +68,7 @@ app.use('/api/n8n', requireFeature('n8n'));
 app.use('/api/n8n/*', requireFeature('n8n'));
 app.route('/api/n8n', n8n);
 app.use('/api/orders/:id/inputs/from-n8n', requireFeature('n8n'));
+app.use('/api/orders/:id/inputs/from-n8n/*', requireFeature('n8n'));
 app.route('/api/orders', n8nInputs);
 app.route('/api/orders', files);
 app.route('/api/orders', orders);

@@ -371,13 +371,26 @@ export function countItems(ext: InputExt, text: string): number | null {
   return ext === 'csv' ? Math.max(0, lines.length - 1) : lines.length;
 }
 
-const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/;
+// An email address: a local-part character, `@`, then a domain with a dot and a 2+ letter TLD. Checked at each `@` with a
+// sticky regex over at most 255 characters, so the cost stays linear in the text (an unanchored search for the whole
+// address backtracks quadratically over long runs of letters, which an 8 MiB input from n8n can be, Task 15).
+const LOCAL_CHAR = /[A-Za-z0-9._%+-]/;
+const DOMAIN = /[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/y;
+function hasEmail(text: string): boolean {
+  for (let at = text.indexOf('@'); at !== -1; at = text.indexOf('@', at + 1)) {
+    if (at === 0 || !LOCAL_CHAR.test(text[at - 1]!)) continue;
+    const rest = text.slice(at + 1, at + 256);
+    DOMAIN.lastIndex = 0;
+    if (DOMAIN.test(rest)) return true;
+  }
+  return false;
+}
 const PHONES = [/(?:\+|\b00)\d{1,3}(?:[ .-]?\(?\d{1,4}\)?){2,5}/g, /\(\d{3}\)\s?\d{3}[ .-]\d{4}\b/g, /\b\d{3}[.-]\d{3}[.-]\d{4}\b/g];
 
 /** What in a text looks like personal data (a warning in the dialog; it never blocks a send). */
 export function personalDataHints(text: string): ('email' | 'phone')[] {
   const out: ('email' | 'phone')[] = [];
-  if (EMAIL.test(text)) out.push('email');
+  if (hasEmail(text)) out.push('email');
   const phone = PHONES.some((re) => [...text.matchAll(re)].some((m) => {
     const digits = m[0].replace(/\D/g, '').length;
     return digits >= 8 && digits <= 15;

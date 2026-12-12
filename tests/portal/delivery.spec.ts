@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 
 // Plan 3, Task 10 against the Node API bundle and the stubs: delivery (board Portal-Delivery #1), "It's live" with email 6,
 // the result (#2) with the same three figures as email 7, "Write to us", and the page updating from stream events only.
-// The admin acts through the admin API in a second browser context (ADMIN_EMAILS is admin@acme-e2e.io in scripts/e2e-api.mjs).
+// The admin acts through the admin API in a second browser context (ADMIN_EMAILS in scripts/e2e-api.mjs lists admin@acme-e2e.io; each spec file that signs in an admin has its own address).
 let counter = 0;
 const ADMIN = 'admin@acme-e2e.io';
 

@@ -451,7 +451,18 @@ export async function listExecutions(workflowId: string): Promise<ExecutionItem[
   return fail(status, body);
 }
 
-export type N8nInputFile = { id: string; execution: string; name: string; items: number; warning: string | null };
+export type N8nInputFile = { id: string; execution: string; name: string; items: number };
+
+/** What the send would store for one picked execution (QA40): its size, items and the personal-data hints. */
+export type N8nCheckItem = { id: string; size: number; items: number; hints: ('email' | 'phone')[]; tooLarge: boolean };
+
+/** POST /api/orders/:id/inputs/from-n8n/check: reads the picked executions and stores nothing. */
+export async function checkN8nInputs(orderId: string, executionIds: string[]): Promise<N8nCheckItem[]> {
+  const { status, body } = await post<{ executions?: N8nCheckItem[]; error?: string; reason?: string; retryAfter?: number }>(
+    `/api/orders/${encodeURIComponent(orderId)}/inputs/from-n8n/check`, { executionIds });
+  if (status === 200 && Array.isArray(body.executions)) return body.executions;
+  return fail(status, body);
+}
 
 /** POST /api/orders/:id/inputs/from-n8n: 10–20 executions as input files, after the consent box. */
 export async function sendN8nInputs(orderId: string, executionIds: string[]): Promise<{ files: N8nInputFile[]; items: number }> {

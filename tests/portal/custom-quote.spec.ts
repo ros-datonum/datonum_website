@@ -4,7 +4,9 @@ import { expect, test, type APIRequestContext, type Page, type PlaywrightWorkerA
 // the `quotes` event (no reload), reads "Quote · valid until {date}" with one primary action, "Accept and pay"; accepting needs
 // billing details, then makes the order at the quote's price and goes to the (stub) Stripe page. The admin acts through the admin API.
 let counter = 0;
-const ADMIN = 'admin@acme-e2e.io';
+// Its own admin address (the third in ADMIN_EMAILS, scripts/e2e-api.mjs): sign-in codes are rate limited per address, so no two
+// spec files share one (delivery.spec uses admin@, claim.spec claims-admin@).
+const ADMIN = 'quotes-admin@acme-e2e.io';
 const BASE = `http://localhost:${process.env.E2E_PORT ?? 8788}`;
 const STRIPE_PAGE = /\/stripe\/pay\/cs_test_/;
 

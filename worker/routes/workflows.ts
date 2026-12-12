@@ -15,6 +15,9 @@ import { clientHints } from '../platform/request';
 import { randomId } from '../lib/ids';
 import { MailError, mailerFor } from '../lib/mailer';
 import { requireUser } from '../lib/session';
+import { MAX_WORKFLOWS } from '../lib/workflowLimits';
+import { RescanError, rescanFromN8n } from '../lib/n8n';
+import { n8nFailure } from './n8n';
 
 export const workflows = new Hono<AppEnv>();
 
@@ -23,8 +26,8 @@ const MAX_BODY = 8 * 1024 * 1024;
 const CURRENCIES = ['USD', 'EUR', 'GBP'] as const;
 type Currency = (typeof CURRENCIES)[number];
 
-/** Most workflows one account keeps. */
-export const MAX_WORKFLOWS = 200;
+/** Most workflows one account keeps (worker/lib/workflowLimits.ts, shared with the n8n sync). */
+export { MAX_WORKFLOWS };
 
 type Prices = Record<Currency, number | null>;
 
@@ -300,9 +303,10 @@ workflows.patch('/:id', requireUser(), async (c) => {
   return json(c, { id: row.id, runsPerMonth: d!.runsPerMonth, agentModel: d!.agentModel });
 });
 
-type Owned = { id: string; r2Key: string | null; source: string | null };
+type Owned = { id: string; r2Key: string | null; source: string | null; n8nId: string | null; n8nChangedAt: number | null };
 const owned = (c: { env: AppEnv['Bindings'] }, userId: string, id: string) =>
-  c.env.DB.prepare('select id, r2_key as "r2Key", source from workflows where id = ? and user_id = ?').bind(id, userId).first<Owned>();
+  c.env.DB.prepare('select id, r2_key as "r2Key", source, n8n_id as "n8nId", n8n_changed_at as "n8nChangedAt" from workflows where id = ? and user_id = ?')
+    .bind(id, userId).first<Owned>();
 
 /** DELETE /api/workflows/:id: the row and its stored copy. Another account's id is a 404. */
 workflows.delete('/:id', requireUser(), async (c) => {
@@ -316,10 +320,31 @@ workflows.delete('/:id', requireUser(), async (c) => {
   return c.body(null, 204);
 });
 
-/** POST /api/workflows/:id/rescan: scans the stored copy again with the current rules. Sends no email. */
+/**
+ * POST /api/workflows/:id/rescan: scans the stored copy again with the current rules. Sends no email. A workflow synced from
+ * n8n that n8n changed after its scan ("Scan again", Task 15, QA40) is fetched from n8n instead: the new copy is stored and
+ * scanned and the mark cleared together (rescanFromN8n); 409 `not_connected` without a usable connection, 503 without the
+ * key secret, the n8n errors as the n8n routes answer them.
+ */
 workflows.post('/:id/rescan', requireUser(), async (c) => {
   const user = c.get('user')!;
   const row = await owned(c, user.id, c.req.param('id'));
+  if (row && row.n8nId && row.n8nChangedAt !== null) {
+    let result: ScanResult;
+    try {
+      if (!c.env.FEATURES?.n8n) throw new RescanError('not_connected');
+      result = await rescanFromN8n(c.env, user.id, { id: row.id, n8nId: row.n8nId, r2Key: row.r2Key });
+    } catch (err) {
+      if (err instanceof RescanError) return err.code === 'unavailable' ? fail(c, 503, 'unavailable') : fail(c, 409, err.code);
+      return n8nFailure(c, err);
+    }
+    if (!(await isObjected(c.env, user.id))) {
+      await recordEvent(c.env, { kind: 'scan_done', userId: user.id, workflowId: row.id, props: { origin: 'rescan', size: result.size ?? 'none', hotspots: result.hotspots.length, aiNodes: result.sizePoints, replaced: true } });
+    }
+    const rows = await accountRows(c.env.DB, user.id);
+    publish(user.id, { type: 'workflows', change: 'rescanned', count: rows.length });
+    return json(c, toRow(rows.find((r) => r.id === row.id)!, duplicates(rows)));
+  }
   const obj = row?.r2Key ? await c.env.FILES.get(row.r2Key) : null;
   if (!row || !obj) return fail(c, 404, 'not_found');
   let result: ScanResult;
@@ -332,8 +357,7 @@ workflows.post('/:id/rescan', requireUser(), async (c) => {
   } catch {
     return fail(c, 404, 'not_found');
   }
-  // A synced workflow that n8n changed (Task 15) is scanned here from its new copy: the mark goes.
-  await c.env.DB.prepare('update workflows set nodes = ?, ai_nodes = ?, size = ?, hotspots = ?, result_json = ?, scanned_at = ?, n8n_changed_at = null where id = ? and user_id = ?')
+  await c.env.DB.prepare('update workflows set nodes = ?, ai_nodes = ?, size = ?, hotspots = ?, result_json = ?, scanned_at = ? where id = ? and user_id = ?')
     .bind(nodes, result.sizePoints, result.size, result.hotspots.length, JSON.stringify(result), Date.now(), row.id, user.id)
     .run();
   if (!(await isObjected(c.env, user.id))) {

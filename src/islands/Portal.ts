@@ -7,7 +7,7 @@
 // and once per reconnect. The selection bar's order button opens the order dialog (src/islands/OrderDialog.ts). A workflow
 // synced from n8n and changed there after its scan carries "Changed in n8n after the scan. Scan again" (Task 15).
 import { ApiError, deleteWorkflow, listWorkflows, requireSession, rescanWorkflow, saveWorkflows, signOut, type SessionUser, type WorkflowRow } from '../lib/api';
-import { CHANGED_COPY } from '../lib/n8nView';
+import { CHANGED_COPY, n8nErrorText } from '../lib/n8nView';
 import { MAX_FILE_BYTES, parseWorkflowFiles, type ParsedFile } from '../lib/scanner/parse';
 import { attachFacts } from '../lib/factsClient';
 import { collect, saveItems, skippedLine } from '../lib/scanView';
@@ -228,14 +228,16 @@ class PortalApp extends HTMLElement {
     else if (t.dataset.rescan) void this.rescan(t.dataset.rescan);
   }
 
-  /** "Scan again" on a workflow n8n changed after its scan (Task 15): the stored new copy is scanned, the mark goes. */
+  /** "Scan again" on a workflow n8n changed after its scan (Task 15, QA40): the API fetches it from n8n, stores and scans it, the mark goes. */
   private async rescan(id: string): Promise<void> {
     this.mutating += 1;
     try {
       await rescanWorkflow(id);
       this.status([{ text: 'Scanned again with the current rules.' }]);
-    } catch {
-      this.status([{ text: RESCAN_FAILED, error: true }]);
+    } catch (err) {
+      // A workflow changed in n8n is fetched from n8n (QA40): say why when the connection or n8n is the reason.
+      const n8n = err instanceof ApiError && ['not_connected', 'n8n_key', 'bad_n8n_url', 'n8n_unreachable', 'unavailable'].includes(err.code);
+      this.status([{ text: n8n ? n8nErrorText((err as ApiError).code, (err as ApiError).reason) : RESCAN_FAILED, error: true }]);
     } finally {
       this.mutating -= 1;
     }

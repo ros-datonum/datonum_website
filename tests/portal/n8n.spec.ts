@@ -211,10 +211,16 @@ test('inputs dialog: "Pick from n8n" — recent executions, 10–20 selected, th
     'GET /api/n8n': ok(CONNECTED),
     'GET /api/n8n/executions': ok({ executions }),
   });
+  const checked: unknown[] = [];
+  await page.route(`**/api/orders/${o.orderId}/inputs/from-n8n/check`, async (route) => {
+    checked.push(route.request().postDataJSON());
+    const ids = (route.request().postDataJSON() as { executionIds: string[] }).executionIds;
+    await route.fulfill({ json: { executions: ids.map((id) => ({ id, size: 200, items: 1, hints: [], tooLarge: false })) } });
+  });
   await page.route(`**/api/orders/${o.orderId}/inputs/from-n8n`, async (route) => {
     posted.push(route.request().postDataJSON());
     const ids = (route.request().postDataJSON() as { executionIds: string[] }).executionIds;
-    await route.fulfill({ json: { files: ids.map((id) => ({ id: `f${id}`, execution: id, name: `execution-${id}.json`, items: 1, warning: null })), items: ids.length } });
+    await route.fulfill({ json: { files: ids.map((id) => ({ id: `f${id}`, execution: id, name: `execution-${id}.json`, items: 1 })), items: ids.length } });
   });
   await page.goto('/account/orders');
   await page.locator(`#order-${o.orderId}`).getByRole('button', { name: 'Upload inputs' }).click();
@@ -236,6 +242,12 @@ test('inputs dialog: "Pick from n8n" — recent executions, 10–20 selected, th
   await expect(dialog.getByTestId('n8n-selected')).toHaveText('14 selected · 10–20 needed');
   await expect(dialog.getByText('14 inputs ready', { exact: true })).toBeVisible();
   await expect(dialog.locator('.bp')).toHaveCount(1);
+  // Nothing goes until the picked executions were checked for personal data (QA40).
+  await expect(dialog.getByRole('button', { name: 'Send 14 inputs' })).toBeDisabled();
+  await dialog.getByRole('button', { name: 'Check for personal data' }).click();
+  await expect(dialog.getByTestId('n8n-checked')).toHaveText('None of these look like they have email addresses or phone numbers in them.');
+  expect(checked).toEqual([{ executionIds: executions.map((e) => e.id) }]);
+  expect(posted).toEqual([]);
   // Keyboard: the tabs move with the arrow keys.
   await pick.focus();
   await page.keyboard.press('ArrowRight');
@@ -245,28 +257,47 @@ test('inputs dialog: "Pick from n8n" — recent executions, 10–20 selected, th
   await dialog.getByRole('button', { name: 'Send 14 inputs' }).click();
   await expect(dialog).toBeHidden();
   expect(posted).toEqual([{ executionIds: executions.map((e) => e.id), confirmNoPersonalData: true }]);
-  expect(log).toEqual(['GET /api/n8n', `GET /api/n8n/executions`]);
+  expect(log).toEqual(['GET /api/n8n', 'GET /api/n8n/executions']);
 });
 
-test('inputs dialog: an execution that looks like it holds personal data keeps the dialog open and says so', async ({ page }) => {
+test('inputs dialog: the personal-data hints show before anything is sent; a changed selection needs a new check (QA40)', async ({ page }) => {
   await signedIn(page);
   const o = await paidOrder(page);
   await linesFromN8n(page);
   await fakeN8n(page, { 'GET /api/n8n': ok(CONNECTED), 'GET /api/n8n/executions': ok({ executions }) });
-  await page.route(`**/api/orders/${o.orderId}/inputs/from-n8n`, async (route) => {
+  const posted: unknown[] = [];
+  let checks = 0;
+  await page.route(`**/api/orders/${o.orderId}/inputs/from-n8n/check`, async (route) => {
+    checks += 1;
     const ids = (route.request().postDataJSON() as { executionIds: string[] }).executionIds;
-    await route.fulfill({ json: { items: ids.length, files: ids.map((id, i) => ({ id: `f${id}`, execution: id, name: `execution-${id}.json`, items: 1,
-      warning: i === 0 ? 'This file looks like it has email addresses in it. Remove them or replace them with made-up ones.' : null })) } });
+    await route.fulfill({ json: { executions: ids.map((id) => ({ id, size: 200, items: 1, hints: id === '48211' ? ['email'] : [], tooLarge: false })) } });
+  });
+  await page.route(`**/api/orders/${o.orderId}/inputs/from-n8n`, async (route) => {
+    posted.push(route.request().postDataJSON());
+    const ids = (route.request().postDataJSON() as { executionIds: string[] }).executionIds;
+    await route.fulfill({ json: { items: ids.length, files: ids.map((id) => ({ id: `f${id}`, execution: id, name: `execution-${id}.json`, items: 1 })) } });
   });
   await page.goto('/account/orders');
   await page.locator(`#order-${o.orderId}`).getByRole('button', { name: 'Upload inputs' }).click();
   const dialog = page.getByRole('dialog', { name: 'Send past inputs for support-inbox' });
   const boxes = dialog.getByTestId('n8n-executions').getByRole('checkbox');
   for (let i = 0; i < 10; i++) await boxes.nth(i).check();
+  await dialog.getByRole('button', { name: 'Check for personal data' }).click();
+  await expect(dialog.getByTestId('n8n-warning')).toHaveText(['This execution looks like it has email addresses in it. Untick it and pick another one.']);
+  await expect(boxes.nth(0)).toHaveAccessibleDescription('This execution looks like it has email addresses in it. Untick it and pick another one.');
+  expect(posted).toEqual([]);
+  // Unticking it and picking another: the new selection is checked again before it can go.
+  await boxes.nth(0).uncheck();
+  await boxes.nth(10).check();
   await dialog.getByRole('checkbox', { name: /I confirm these inputs/ }).check();
+  await expect(dialog.getByRole('button', { name: 'Send 10 inputs' })).toBeDisabled();
+  await dialog.getByRole('button', { name: 'Check for personal data' }).click();
+  await expect(dialog.getByTestId('n8n-checked')).toBeVisible();
+  await expect(dialog.getByTestId('n8n-warning')).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Send 10 inputs' }).click();
-  await expect(dialog.locator('[data-i-status]')).toContainText('Sent. Some executions look like they have personal data in them.');
-  await expect(dialog.getByTestId('n8n-warning')).toHaveText(['#48211: This file looks like it has email addresses in it. Remove them or replace them with made-up ones.']);
+  await expect(dialog).toBeHidden();
+  expect(checks).toBe(2);
+  expect(posted).toEqual([{ executionIds: executions.slice(1, 11).map((e) => e.id), confirmNoPersonalData: true }]);
 });
 
 test('report: runs read from n8n executions show with their date and unlock the guarantee line when the estimate meets the threshold', async ({ page }) => {

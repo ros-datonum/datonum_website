@@ -55,7 +55,7 @@ export const GUARD_COPY: Record<string, string> = {
   dns: 'We couldn’t find this address. Check the spelling.',
   redirect: 'This address redirects. Enter the address your n8n answers on.',
   timeout: 'Your n8n didn’t answer in time. Try again in a minute.',
-  'too-large': 'Your n8n sent more data than we read at once.',
+  'too-large': 'Your n8n sent more data than we can read at once.',
   'bad-response': 'Your n8n didn’t answer as we expected. Check the address.',
 };
 
@@ -145,9 +145,21 @@ export const PICK_COPY = {
   none: 'No recent executions for this workflow.',
   /** Not on the board. */
   loadFailed: 'We couldn’t load the executions. Try again in a minute.',
-  /** Not on the board: after a send where some executions look like they hold personal data. */
-  sentWithWarnings: 'Sent. Some executions look like they have personal data in them. If it’s real data, email hello@datonum.com and we’ll delete it.',
+  /** Not on the board: reads the picked executions and shows the personal-data hints before anything is stored (QA40). */
+  check: 'Check for personal data',
+  /** Not on the board. */
+  checking: 'Checking the executions.',
+  /** Not on the board. */
+  checkedClean: 'None of these look like they have email addresses or phone numbers in them.',
+  /** Not on the board. */
+  tooLarge: 'This execution is over 8 MB. Untick it and pick another one.',
 } as const;
+
+/** The hint under a picked execution (the upload hint's logic, worded for an execution). Not on the board. */
+export function executionWarning(hints: readonly ('email' | 'phone')[]): string | null {
+  const what = hints.includes('email') && hints.includes('phone') ? 'email addresses and phone numbers' : hints.includes('email') ? 'email addresses' : hints.includes('phone') ? 'phone numbers' : null;
+  return what ? `This execution looks like it has ${what} in it. Untick it and pick another one.` : null;
+}
 
 /** "Recent executions · support-inbox" (board). */
 export const recentExecutions = (name: string): string => `Recent executions · ${name}`;
@@ -164,8 +176,6 @@ export const PICK_LIMITS = { min: 10, max: 20 } as const;
 /** The selection of one workflow can be sent: none picked, or 10 to 20. */
 export const pickReady = (n: number): boolean => n === 0 || (n >= PICK_LIMITS.min && n <= PICK_LIMITS.max);
 
-/** "#48211: This file looks like …" for the status list after a send. */
-export const sentWarning = (id: string, warning: string): string => `${executionLabel(id)}: ${warning}`;
 
 /* ---------- the report: runs read from n8n executions (board Portal-Report-Dollars) ---------- */
 

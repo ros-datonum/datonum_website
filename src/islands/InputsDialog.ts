@@ -5,17 +5,19 @@
 // than 10 items is allowed, with the hint "10–20 needed". The page updates from the order's `files` stream event.
 // "Pick from n8n" (Task 15): with FEATURES.n8n on, an order line synced from n8n and the connection up (one GET /api/n8n when
 // the dialog opens), the dialog opens on that tab: the last 50 executions of the workflow (GET /api/n8n/executions, read once
-// per workflow), 10–20 per workflow, each one input. Sending posts them with the same consent
-// (POST /api/orders/:id/inputs/from-n8n, one request per workflow); the API checks each execution belongs to the order. When
-// one of them looks like it holds personal data the dialog stays open and says so (the API applies the upload hint).
+// per workflow), 10–20 per workflow, each one input. Before anything is stored, "Check for personal data" reads the picked
+// executions (POST /api/orders/:id/inputs/from-n8n/check, nothing stored) and shows, under each one, the upload's
+// personal-data hint and whether it is over 8 MB (QA40); a changed selection needs a new check. Then the same consent box,
+// and sending posts them (POST /api/orders/:id/inputs/from-n8n, one request per workflow), which reads them again and
+// stores them; the API checks each execution belongs to the order.
 // Pure copy and checks: src/lib/orderView.ts and src/lib/n8nView.ts. Every name goes through esc().
-import { ApiError, getN8n, inputsDone, listExecutions, sendN8nInputs, uploadOrderFile, type ExecutionItem } from '../lib/api';
+import { ApiError, checkN8nInputs, getN8n, inputsDone, listExecutions, sendN8nInputs, uploadOrderFile, type ExecutionItem, type N8nCheckItem } from '../lib/api';
 import { iconSvg } from '../lib/icons';
 import {
   INPUTS_COPY, INPUT_EXTS, MAX_UPLOAD_BYTES, UPLOAD_COPY, countItems, fileExt, inputsDialogView, personalDataHints, personalDataWarning, uploadErrorText,
   type InputExt, type OrderDetail,
 } from '../lib/orderView';
-import { PICK_COPY, PICK_LIMITS, dayTime, executionLabel, n8nErrorText, pickReady, recentExecutions, selectedLine, sentWarning } from '../lib/n8nView';
+import { PICK_COPY, PICK_LIMITS, dayTime, executionLabel, executionWarning, n8nErrorText, pickReady, recentExecutions, selectedLine } from '../lib/n8nView';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
@@ -41,7 +43,6 @@ class InputsDialog {
   private sending = false;
   private status = '';
   private statusErr = false;
-  private statusList: string[] = [];
   private seq = 0;
   private closed = false;
   /** Order lines synced from n8n; the pick tab exists once the connection is known to be up. */
@@ -51,6 +52,10 @@ class InputsDialog {
   private current = 0;
   private executions = new Map<string, ExecutionItem[] | 'loading' | 'error'>();
   private picks = new Map<string, Set<string>>();
+  /** The last check per workflow: the selection it was for (sorted ids) and what it found. */
+  private checks = new Map<string, { key: string; items: Map<string, N8nCheckItem> }>();
+  private checking = false;
+  private checkError: string | null = null;
 
   constructor(
     private readonly order: OrderDetail,
@@ -132,9 +137,52 @@ class InputsDialog {
     return [...this.picks.values()].every((s) => pickReady(s.size));
   }
 
+  private selectionKey(set: Set<string>): string {
+    return [...set].sort().join(',');
+  }
+
+  /** The check of workflow `wid` when it matches the current selection, else null. */
+  private checkOf(wid: string): Map<string, N8nCheckItem> | null {
+    const set = this.picks.get(wid);
+    const c = this.checks.get(wid);
+    return set && c && c.key === this.selectionKey(set) ? c.items : null;
+  }
+
+  /** Every picked workflow is checked for its current selection, and nothing picked is over the size limit. */
+  private picksChecked(): boolean {
+    for (const [wid, set] of this.picks) {
+      const items = this.checkOf(wid);
+      if (!items || [...set].some((id) => items.get(id)?.tooLarge)) return false;
+    }
+    return true;
+  }
+
+  /** Reads the current workflow's picked executions; nothing is stored. */
+  private async check(): Promise<void> {
+    const wid = this.line().workflowId;
+    const set = this.picks.get(wid);
+    if (!set || !pickReady(set.size) || this.checking) return;
+    this.checking = true;
+    this.checkError = null;
+    this.render('check');
+    const key = this.selectionKey(set);
+    try {
+      const items = await checkN8nInputs(this.order.id, [...set]);
+      this.checks.set(wid, { key, items: new Map(items.map((i) => [i.id, i])) });
+    } catch (err) {
+      this.checkError = err instanceof ApiError
+        ? ['too_large', 'too_many', 'not_accepting_inputs'].includes(err.code) ? uploadErrorText(err.code) : n8nErrorText(err.code, err.reason)
+        : UPLOAD_COPY.failed;
+    } finally {
+      this.checking = false;
+    }
+    if (!this.closed) this.render('check');
+  }
+
   private onClick(e: Event): void {
-    const t = (e.target as HTMLElement).closest<HTMLElement>('[data-i-close],[data-i-pick],[data-i-remove],[data-i-tab],[data-i-retry]');
+    const t = (e.target as HTMLElement).closest<HTMLElement>('[data-i-close],[data-i-pick],[data-i-remove],[data-i-tab],[data-i-retry],[data-i-check]');
     if (!t || this.sending) return;
+    if (t.hasAttribute('data-i-check')) return void this.check();
     if (t.hasAttribute('data-i-tab')) {
       this.tab = t.getAttribute('data-i-tab') === 'pick' ? 'pick' : 'upload';
       this.render(`tab-${this.tab}`);
@@ -184,6 +232,7 @@ class InputsDialog {
       else set.delete(id);
       if (set.size) this.picks.set(wid, set);
       else this.picks.delete(wid);
+      this.checkError = null;
       return this.render(`exec-${id}`);
     }
     if (t.hasAttribute('data-i-file')) {
@@ -199,21 +248,18 @@ class InputsDialog {
     if (this.closed) return;
     this.files = [...this.files, ...read];
     this.status = '';
-    this.statusList = [];
     this.render('pick');
   }
 
   private async send(): Promise<void> {
     const todo = this.ready();
     const picks = [...this.picks.entries()].filter(([, s]) => s.size > 0);
-    if (!this.agreed || (!todo.length && !picks.length) || !this.picksOk() || this.sending) return;
+    if (!this.agreed || (!todo.length && !picks.length) || !this.picksOk() || !this.picksChecked() || this.sending) return;
     this.sending = true;
     this.status = INPUTS_COPY.sending;
     this.statusErr = false;
-    this.statusList = [];
     this.render();
     const sent: string[] = [];
-    const warnings: string[] = [];
     let failed: string | null = null;
     for (const f of todo) {
       try {
@@ -232,9 +278,9 @@ class InputsDialog {
     if (!failed) {
       for (const [wid, set] of picks) {
         try {
-          const r = await sendN8nInputs(this.order.id, [...set]);
+          await sendN8nInputs(this.order.id, [...set]);
           this.picks.delete(wid);
-          for (const f of r.files) if (f.warning) warnings.push(sentWarning(f.execution, f.warning));
+          this.checks.delete(wid);
         } catch (err) {
           failed = err instanceof ApiError
             ? ['too_large', 'too_many', 'not_accepting_inputs'].includes(err.code) ? uploadErrorText(err.code) : n8nErrorText(err.code, err.reason)
@@ -245,10 +291,9 @@ class InputsDialog {
     }
     this.sending = false;
     if (this.closed) return;
-    if (!failed && !warnings.length) return this.el.close();
-    this.status = failed ?? PICK_COPY.sentWithWarnings;
-    this.statusErr = !!failed;
-    this.statusList = failed ? [] : warnings;
+    if (!failed) return this.el.close();
+    this.status = failed;
+    this.statusErr = true;
     this.render();
   }
 
@@ -266,11 +311,21 @@ class InputsDialog {
     else if (list === 'error') body = `<p class="idlg-err" role="alert">${esc(PICK_COPY.loadFailed)} <button type="button" class="linkbtn" data-i-retry data-focus-key="retry">Try again</button></p>`;
     else if (!list.length) body = `<p class="odlg-hint">${esc(PICK_COPY.none)}</p>`;
     else {
+      const found = this.checkOf(line.workflowId);
       body = `<ul class="idlg-execs" data-testid="n8n-executions">${list.map((x) => {
         const on = set.has(x.id);
-        return `<li><label class="idlg-exec"><input type="checkbox" data-i-exec="${esc(x.id)}" data-focus-key="exec-${esc(x.id)}"${on ? ' checked' : ''}${(full && !on) || this.sending ? ' disabled' : ''}>
-          <span class="mono">${esc(executionLabel(x.id))}</span><span class="idlg-when">${x.startedAt === null ? '' : esc(dayTime(x.startedAt))}</span></label></li>`;
+        const c = on ? found?.get(x.id) : undefined;
+        const note = c ? (c.tooLarge ? PICK_COPY.tooLarge : executionWarning(c.hints)) : null;
+        return `<li><label class="idlg-exec"><input type="checkbox" data-i-exec="${esc(x.id)}" data-focus-key="exec-${esc(x.id)}"${on ? ' checked' : ''}${(full && !on) || this.sending ? ' disabled' : ''}${note ? ` aria-describedby="idlg-w-${esc(x.id)}"` : ''}>
+          <span class="mono">${esc(executionLabel(x.id))}</span><span class="idlg-when">${x.startedAt === null ? '' : esc(dayTime(x.startedAt))}</span></label>${
+          note ? `<p class="idlg-warn idlg-exec-warn" id="idlg-w-${esc(x.id)}" data-testid="n8n-warning">${iconSvg('alert', 15, 1.6)}${esc(note)}</p>` : ''}</li>`;
       }).join('')}</ul>`;
+      const ready = pickReady(set.size) && set.size > 0;
+      const clean = found && [...set].every((id) => { const c = found.get(id); return c && !c.tooLarge && !c.hints.length; });
+      body += this.checkError
+        ? `<p class="idlg-err" role="alert">${esc(this.checkError)}</p>`
+        : found ? (clean ? `<p class="odlg-hint" data-testid="n8n-checked">${esc(PICK_COPY.checkedClean)}</p>` : '')
+        : ready ? `<div><button type="button" class="btn btnq" data-i-check data-focus-key="check"${this.checking || this.sending ? ' disabled' : ''}>${esc(this.checking ? PICK_COPY.checking : PICK_COPY.check)}</button></div>` : '';
     }
     return `<div class="idlg-n8n" role="tabpanel" id="idlg-panel-pick" aria-labelledby="idlg-tab-pick">
       ${select}
@@ -285,7 +340,7 @@ class InputsDialog {
     const had = (this.el.querySelector<HTMLElement>(':focus') ?? null)?.getAttribute('data-focus-key') ?? null;
     const counted = [...this.ready(), ...Array.from({ length: this.pickedCount() }, () => ({ items: 1 }))];
     const v = inputsDialogView(this.order, counted);
-    const canSend = this.agreed && counted.length > 0 && this.picksOk() && !this.sending;
+    const canSend = this.agreed && counted.length > 0 && this.picksOk() && this.picksChecked() && !this.sending;
     const list = this.files.map((f) => `<li class="idlg-file" data-testid="input-file">
         <span class="idlg-ico">${iconSvg('file', 18, 1.5)}</span>
         <span class="idlg-main"><span class="mono idlg-name">${esc(f.name)}</span>
@@ -312,8 +367,7 @@ class InputsDialog {
       ${filesBlock}
       <label class="odlg-agree"><input type="checkbox" data-i-agree data-focus-key="agree"${this.agreed ? ' checked' : ''}${this.sending ? ' disabled' : ''}>
         <span>${esc(v.consent)} <a href="/dpa" class="lnk" target="_blank" rel="noopener">${esc(INPUTS_COPY.dataTerms)}</a></span></label>
-      <div class="odlg-status${this.statusErr ? ' err' : ''}" role="status" aria-live="polite" data-i-status>${esc(this.status)}${
-        this.statusList.length ? `<ul class="idlg-sent">${this.statusList.map((w) => `<li data-testid="n8n-warning">${esc(w)}</li>`).join('')}</ul>` : ''}</div>
+      <p class="odlg-status${this.statusErr ? ' err' : ''}" role="status" aria-live="polite" data-i-status>${esc(this.status)}</p>
       <div class="odlg-foot"><span class="odlg-inv mono" data-i-ready>${esc(v.ready)}</span>
         <div class="acts"><button type="button" class="btn ghost" data-i-close data-focus-key="cancel"${this.sending ? ' disabled' : ''}>${esc(INPUTS_COPY.cancel)}</button>
         <button type="submit" class="btn bp" data-i-send data-focus-key="send"${canSend ? '' : ' disabled'}>${esc(v.send)}</button></div></div>
