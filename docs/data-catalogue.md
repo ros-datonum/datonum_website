@@ -126,6 +126,14 @@ Service data that runs an order, not analytics: never part of classes A to C, ne
 - Guarantee claims (`claims`, Task 11): when the client asked for the payback guarantee refund (terms §9), the optional message they wrote (at most 2,000 characters), its state (`open`, `refunded`, `rejected`) and, when we close it without a refund, when and our reason (at most 2,000 characters, not shown to the client). Purpose: decide and pay the refund. Kept with the order (6 years). The message is read only by us; it never goes into analytics or a stream event.
 - Refunds (`refunds`, Task 11): amount (minor units, VAT included), reason (`guarantee`, `partial`, `cancelled`, `no_inputs`, `other`), our internal note, the Stripe refund id, the Holded credit-note id and the progress of the refund's steps. Purpose: return the money once and issue the credit note once. Kept with the order and billing records (6 years).
 
+## J. The n8n connection (service data, plan 3, Task 15)
+
+Service data that runs the n8n sync, not analytics; never gated by an analytics objection (the scan facts a sync writes are, as for uploads).
+
+- Connection record (`n8n_connections`), one row per account: the n8n base URL the client entered (as normalized by the fetch guard), the API key sealed with AES-256-GCM (`key_sealed`; never returned by the API, never logged), `connected_at`, `disconnect_requested_at`, and the last sync's result (`last_sync`: when, its id, counts of workflows read, added, changed and without AI nodes, whether it failed and an enum reason, and how many workflows hit the runs cap; `last_sync_at`). Purpose: read the client's workflows and executions on their request. Deleted on disconnect, or when the last order that uses n8n data ends if that is later (privacy page), and with the account.
+- Synced workflows: the sanitized copy and its scan, stored like an uploaded workflow (`workflows`, `source` `n8n`), plus `n8n_id` (the workflow's id in the client's n8n), `n8n_changed_at` (n8n changed it after its scan), `n8n_runs_per_month` (executions started in the last 30 days, at most 50,000) and `n8n_runs_at` (when that count was read). Workflows without AI nodes are counted in `last_sync`, never stored. Kept until the client deletes the workflow or the account.
+- Execution reads: only the executions the client picks as past inputs are read in full, and only their start nodes' output (the trigger items) is kept, as input files (section I). The execution list in the inputs dialog (ids and start times) is shown and not stored.
+
 ## Rules for using the data
 
 - Analysis and benchmarks use classes A and B; class C only after redaction (names, emails, phone numbers, URLs, numbers that look like ids are removed before any analysis or embedding).

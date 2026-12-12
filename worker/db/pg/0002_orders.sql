@@ -229,6 +229,8 @@ create table n8n_connections (
 -- n8n sync (P18): the n8n workflow id, when n8n last changed it, and runs per month from executions (never written to
 -- runs_per_month, which stays the client's own figure).
 alter table workflows add column n8n_id text, add column n8n_changed_at bigint, add column n8n_runs_per_month integer;
+-- When n8n_runs_per_month was last read from the executions (the report's "Read from n8n executions, 5 Dec", Task 15).
+alter table workflows add column n8n_runs_at bigint;
 -- One row per n8n workflow per account (QA3); rows without an n8n id (uploads) are not constrained.
 create unique index workflows_n8n_idx on workflows (user_id, n8n_id) where n8n_id is not null;
 

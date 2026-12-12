@@ -1,10 +1,11 @@
 // Browser client for the API's /api/auth routes. Same origin: the API serves /api on datonum.com.
 import { safeReturnPath } from './authView';
 import type { InvoiceItem, OrderDetail, QuoteItem, ServerQuote } from './orderView';
+import type { N8nState } from './n8nView';
 
 export type SessionUser = { id: string; email: string; name: string | null; company: string | null };
 
-export type ApiErrorCode = 'bad_email' | 'too_many' | 'mail_failed' | 'wrong_code' | 'expired' | 'signed_out' | 'too_many_workflows' | 'too_large' | 'not_found' | 'bad_request' | 'email_in_use' | 'same_email' | 'not_linked' | 'company_required' | 'bad_country' | 'bad_vat_id' | 'billing_required' | 'not_orderable' | 'terms_required' | 'bad_currency' | 'currency_mismatch' | 'not_payable' | 'already_paid' | 'busy' | 'session_mismatch' | 'stripe_unavailable' | 'unavailable' | 'bad_file' | 'confirm_required' | 'not_accepting_inputs' | 'not_accepting_proof' | 'not_needed' | 'too_many_files' | 'not_delivered' | 'claim_open' | 'not_eligible' | 'inputs_received' | 'not_cancellable' | 'active_order' | 'claim_window_open' | 'quote_accepted' | 'quote_expired' | 'network' | 'server_error';
+export type ApiErrorCode = 'bad_email' | 'too_many' | 'mail_failed' | 'wrong_code' | 'expired' | 'signed_out' | 'too_many_workflows' | 'too_large' | 'not_found' | 'bad_request' | 'email_in_use' | 'same_email' | 'not_linked' | 'company_required' | 'bad_country' | 'bad_vat_id' | 'billing_required' | 'not_orderable' | 'terms_required' | 'bad_currency' | 'currency_mismatch' | 'not_payable' | 'already_paid' | 'busy' | 'session_mismatch' | 'stripe_unavailable' | 'unavailable' | 'bad_file' | 'confirm_required' | 'not_accepting_inputs' | 'not_accepting_proof' | 'not_needed' | 'too_many_files' | 'not_delivered' | 'claim_open' | 'not_eligible' | 'inputs_received' | 'not_cancellable' | 'active_order' | 'claim_window_open' | 'quote_accepted' | 'quote_expired' | 'bad_n8n_url' | 'n8n_key' | 'n8n_unreachable' | 'not_connected' | 'not_n8n' | 'not_on_order' | 'network' | 'server_error';
 
 /** A failed API call. `network` covers an unreachable API (offline, or the static nginx-only preview that has no /api). */
 export class ApiError extends Error {
@@ -12,6 +13,8 @@ export class ApiError extends Error {
     readonly code: ApiErrorCode,
     readonly status: number,
     readonly retryAfter?: number,
+    /** The n8n guard's reason with `bad_n8n_url` and `n8n_unreachable` (src/lib/n8nView.ts words it). */
+    readonly reason?: string,
   ) {
     super(code);
     this.name = 'ApiError';
@@ -39,11 +42,11 @@ function post<T>(path: string, data?: unknown) {
   });
 }
 
-const KNOWN: ApiErrorCode[] = ['bad_email', 'too_many', 'mail_failed', 'wrong_code', 'expired', 'signed_out', 'too_many_workflows', 'too_large', 'not_found', 'bad_request', 'email_in_use', 'same_email', 'not_linked', 'company_required', 'bad_country', 'bad_vat_id', 'billing_required', 'not_orderable', 'terms_required', 'bad_currency', 'currency_mismatch', 'not_payable', 'already_paid', 'busy', 'session_mismatch', 'stripe_unavailable', 'unavailable', 'bad_file', 'confirm_required', 'not_accepting_inputs', 'not_accepting_proof', 'not_needed', 'too_many_files', 'not_delivered', 'claim_open', 'not_eligible', 'inputs_received', 'not_cancellable', 'active_order', 'claim_window_open', 'quote_accepted', 'quote_expired'];
+const KNOWN: ApiErrorCode[] = ['bad_email', 'too_many', 'mail_failed', 'wrong_code', 'expired', 'signed_out', 'too_many_workflows', 'too_large', 'not_found', 'bad_request', 'email_in_use', 'same_email', 'not_linked', 'company_required', 'bad_country', 'bad_vat_id', 'billing_required', 'not_orderable', 'terms_required', 'bad_currency', 'currency_mismatch', 'not_payable', 'already_paid', 'busy', 'session_mismatch', 'stripe_unavailable', 'unavailable', 'bad_file', 'confirm_required', 'not_accepting_inputs', 'not_accepting_proof', 'not_needed', 'too_many_files', 'not_delivered', 'claim_open', 'not_eligible', 'inputs_received', 'not_cancellable', 'active_order', 'claim_window_open', 'quote_accepted', 'quote_expired', 'bad_n8n_url', 'n8n_key', 'n8n_unreachable', 'not_connected', 'not_n8n', 'not_on_order'];
 
-function fail(status: number, body: { error?: string; retryAfter?: number }): never {
+function fail(status: number, body: { error?: string; retryAfter?: number; reason?: string }): never {
   const code = KNOWN.find((k) => k === body.error) ?? 'server_error';
-  throw new ApiError(code, status, typeof body.retryAfter === 'number' ? body.retryAfter : undefined);
+  throw new ApiError(code, status, typeof body.retryAfter === 'number' ? body.retryAfter : undefined, typeof body.reason === 'string' ? body.reason : undefined);
 }
 
 /** Asks for a sign-in code by email. Resolves with the seconds to wait before another request. */
@@ -91,6 +94,10 @@ export async function requireSession(): Promise<SessionUser> {
 export type WorkflowRow = {
   id: string; name: string; fileName: string; source: string; nodes: number; aiNodes: number; size: string | null; hotspots: number;
   price: Record<'USD' | 'EUR' | 'GBP', number | null>; scannedAt: number; duplicateOf: string | null;
+  /** Synced from n8n and changed there after its scan (Task 15). */
+  n8nChanged?: boolean;
+  /** Synced from n8n: when the last sync read it. */
+  syncedAt?: number | null;
 };
 
 export async function listWorkflows(): Promise<WorkflowRow[]> {
@@ -100,7 +107,11 @@ export async function listWorkflows(): Promise<WorkflowRow[]> {
 }
 
 /** GET /api/workflows/:id: the row, the sanitized workflow, the stored scan and the saved dollar inputs. */
-export type WorkflowDetail = WorkflowRow & { runsPerMonth: number | null; agentModel: string | null; workflow: unknown; result: unknown };
+export type WorkflowDetail = WorkflowRow & {
+  runsPerMonth: number | null; agentModel: string | null; workflow: unknown; result: unknown;
+  /** Runs per month read from n8n executions (Task 15) and when; the client's own runsPerMonth wins over it. */
+  n8nRunsPerMonth?: number | null; n8nRunsAt?: number | null;
+};
 
 export async function getWorkflow(id: string): Promise<WorkflowDetail> {
   const { status, body } = await call<WorkflowDetail & { error?: string }>(`/api/workflows/${encodeURIComponent(id)}`, { headers: { accept: 'application/json' } });
@@ -395,5 +406,57 @@ export async function inputsDone(orderId: string, fileIds: string[]): Promise<{ 
 export async function listInvoices(): Promise<InvoiceItem[]> {
   const { status, body } = await call<{ invoices?: InvoiceItem[]; error?: string }>('/api/invoices', { headers: { accept: 'application/json' } });
   if (status === 200 && Array.isArray(body.invoices)) return body.invoices;
+  return fail(status, body);
+}
+
+/* ---------- the n8n connection (Task 15): the API key goes in once and never comes back ---------- */
+
+/** GET /api/n8n: the connection and the last sync's result. */
+export async function getN8n(): Promise<N8nState> {
+  const { status, body } = await call<N8nState & { error?: string }>('/api/n8n', { headers: { accept: 'application/json' } });
+  if (status === 200 && typeof body.connected === 'boolean') return body;
+  return fail(status, body);
+}
+
+/** PUT /api/n8n: tests the key, stores it sealed and starts the first sync. */
+export async function connectN8n(url: string, apiKey: string): Promise<{ syncId: string; url: string }> {
+  const { status, body } = await call<{ syncId?: string; url?: string; error?: string; reason?: string; retryAfter?: number }>('/api/n8n', {
+    method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url, apiKey }),
+  });
+  if (status === 200 && body.syncId) return { syncId: body.syncId, url: body.url ?? url };
+  return fail(status, body);
+}
+
+/** POST /api/n8n/sync: 202 with the queued sync (the one already waiting, if any). */
+export async function syncN8n(): Promise<{ syncId: string }> {
+  const { status, body } = await post<{ syncId?: string; error?: string; retryAfter?: number }>('/api/n8n/sync');
+  if (status === 202 && body.syncId) return { syncId: body.syncId };
+  return fail(status, body);
+}
+
+/** DELETE /api/n8n: `deleted` false while an order still uses the n8n data (the key goes when it ends). */
+export async function disconnectN8n(): Promise<{ deleted: boolean }> {
+  const { status, body } = await call<{ deleted?: boolean; error?: string }>('/api/n8n', { method: 'DELETE' });
+  if (status === 200 && typeof body.deleted === 'boolean') return { deleted: body.deleted };
+  return fail(status, body);
+}
+
+export type ExecutionItem = { id: string; startedAt: number | null };
+
+/** GET /api/n8n/executions: the last 50 executions of one synced workflow (id and start time). */
+export async function listExecutions(workflowId: string): Promise<ExecutionItem[]> {
+  const { status, body } = await call<{ executions?: ExecutionItem[]; error?: string; reason?: string }>(
+    `/api/n8n/executions?workflowId=${encodeURIComponent(workflowId)}`, { headers: { accept: 'application/json' } });
+  if (status === 200 && Array.isArray(body.executions)) return body.executions;
+  return fail(status, body);
+}
+
+export type N8nInputFile = { id: string; execution: string; name: string; items: number; warning: string | null };
+
+/** POST /api/orders/:id/inputs/from-n8n: 10–20 executions as input files, after the consent box. */
+export async function sendN8nInputs(orderId: string, executionIds: string[]): Promise<{ files: N8nInputFile[]; items: number }> {
+  const { status, body } = await post<{ files?: N8nInputFile[]; items?: number; error?: string; reason?: string; retryAfter?: number }>(
+    `/api/orders/${encodeURIComponent(orderId)}/inputs/from-n8n`, { executionIds, confirmNoPersonalData: true });
+  if (status === 200 && Array.isArray(body.files)) return { files: body.files, items: body.items ?? 0 };
   return fail(status, body);
 }

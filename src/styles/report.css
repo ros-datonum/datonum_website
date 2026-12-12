@@ -89,6 +89,7 @@
 .rpt .inputs .est-form .field:nth-child(1){width:170px}
 .rpt .inputs .est-form .field:nth-child(2){width:240px}
 .rpt .inputs .est-form .btn{align-self:flex-end}
+.rpt .est-from{align-self:flex-end;padding-bottom:12px;font-size:13.5px;color:var(--tx3)}
 
 /* aside cards */
 .rpt .fix,.rpt .totals{padding:22px;display:flex;flex-direction:column;gap:12px}

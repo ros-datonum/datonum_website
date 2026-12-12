@@ -140,3 +140,23 @@ invoice-list:focus{outline:none}
 @media (prefers-reduced-motion:reduce){
   .ord,.inv-t tr{scroll-behavior:auto}
 }
+
+/* The inputs dialog: "Pick from n8n" (Task 15, board Portal-Dialogs #1) */
+.idlg-tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px;border-radius:var(--r-lg);background:var(--bg2)}
+.idlg .idlg-tab{min-height:38px;font-size:14px;color:var(--tx2);background:transparent;box-shadow:none}
+.idlg .idlg-tab[aria-selected='true']{color:var(--tx);background:var(--sf);box-shadow:var(--e1)}
+.idlg .idlg-tab:focus-visible{outline:2px solid var(--acx);outline-offset:2px}
+.idlg-n8n{display:flex;flex-direction:column;gap:8px}
+.idlg-wf{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:600;color:var(--tx2)}
+.idlg-wf .inp{min-height:40px;padding:0 12px;border-radius:var(--r-md);border:0;font:14px var(--font-sans);color:var(--tx);background:var(--bg2);box-shadow:inset 0 0 0 1.5px var(--line2)}
+.idlg-wf .inp:focus-visible{outline:2px solid var(--acx);outline-offset:2px}
+.idlg-execs-head{display:flex;justify-content:space-between;gap:12px;font-size:13px;color:var(--tx3)}
+.idlg-execs-head b{color:var(--tx)}
+.idlg-execs{margin:0;padding:0;list-style:none;max-height:280px;overflow-y:auto}
+.idlg-exec{display:grid;grid-template-columns:auto 1fr auto;gap:12px;align-items:center;padding:9px 0;border-top:1px solid var(--line);font-size:14px}
+.idlg-exec input{width:17px;height:17px;accent-color:var(--ac)}
+.idlg-exec input:focus-visible{outline:2px solid var(--acx);outline-offset:2px}
+.idlg-exec .mono{font-size:13px}
+.idlg-when{font-size:13px;color:var(--tx3)}
+.idlg-or{margin:0;font-size:13px;color:var(--tx3)}
+.idlg-sent{margin:6px 0 0;padding:0 0 0 18px;font-size:13px;line-height:1.5;color:var(--wn)}

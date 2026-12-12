@@ -12,7 +12,8 @@ export type LiveEvent =
   | { type: 'order'; orderId: string; status: OrderStatus; change: 'status' | 'files' | 'invoice' | 'refund' | 'claim' | 'due' | 'measurement' }
   | { type: 'quotes'; change: 'created' | 'accepted' }
   | { type: 'workflows'; change: 'saved' | 'deleted' | 'rescanned'; count: number }
-  | { type: 'n8n'; phase: 'started' | 'progress' | 'done' | 'failed'; done?: number; total?: number; added?: number; changed?: number; noAi?: number }
+  // n8n sync (Task 15): counts and an enum reason only. `disconnected` lets the account's other open n8n pages drop the form.
+  | { type: 'n8n'; phase: 'started' | 'progress' | 'done' | 'failed' | 'disconnected'; done?: number; total?: number; added?: number; changed?: number; noAi?: number; reason?: string }
   | { type: 'billing'; change: 'saved' }
   | {
       type: 'admin';

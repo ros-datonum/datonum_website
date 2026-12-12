@@ -3,17 +3,24 @@
 // (a hint, never a block). "Send N inputs" stays disabled until the consent box is ticked. Sending posts one file per request
 // (POST /api/orders/:id/inputs, which needs the same box) and then POST /api/orders/:id/inputs/done with the ids sent. Fewer
 // than 10 items is allowed, with the hint "10–20 needed". The page updates from the order's `files` stream event.
-// "Pick from n8n" comes with the n8n connection (Task 15). Pure copy and checks: src/lib/orderView.ts. Every name goes through esc().
-import { ApiError, inputsDone, uploadOrderFile } from '../lib/api';
+// "Pick from n8n" (Task 15): with FEATURES.n8n on, an order line synced from n8n and the connection up (one GET /api/n8n when
+// the dialog opens), the dialog opens on that tab: the last 50 executions of the workflow (GET /api/n8n/executions, read once
+// per workflow), 10–20 per workflow, each one input. Sending posts them with the same consent
+// (POST /api/orders/:id/inputs/from-n8n, one request per workflow); the API checks each execution belongs to the order. When
+// one of them looks like it holds personal data the dialog stays open and says so (the API applies the upload hint).
+// Pure copy and checks: src/lib/orderView.ts and src/lib/n8nView.ts. Every name goes through esc().
+import { ApiError, getN8n, inputsDone, listExecutions, sendN8nInputs, uploadOrderFile, type ExecutionItem } from '../lib/api';
 import { iconSvg } from '../lib/icons';
 import {
   INPUTS_COPY, INPUT_EXTS, MAX_UPLOAD_BYTES, UPLOAD_COPY, countItems, fileExt, inputsDialogView, personalDataHints, personalDataWarning, uploadErrorText,
   type InputExt, type OrderDetail,
 } from '../lib/orderView';
+import { PICK_COPY, PICK_LIMITS, dayTime, executionLabel, n8nErrorText, pickReady, recentExecutions, selectedLine, sentWarning } from '../lib/n8nView';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
 type Picked = { key: number; file: File; name: string; items: number; warning: string | null; error: string | null };
+type Line = { workflowId: string; name: string };
 
 /** What the dialog shows for one picked file: its item count and warning, or why it can't be sent. */
 export async function readPicked(file: File, key: number): Promise<Picked> {
@@ -34,19 +41,30 @@ class InputsDialog {
   private sending = false;
   private status = '';
   private statusErr = false;
+  private statusList: string[] = [];
   private seq = 0;
   private closed = false;
+  /** Order lines synced from n8n; the pick tab exists once the connection is known to be up. */
+  private readonly lines: Line[];
+  private n8nUp = false;
+  private tab: 'pick' | 'upload' = 'upload';
+  private current = 0;
+  private executions = new Map<string, ExecutionItem[] | 'loading' | 'error'>();
+  private picks = new Map<string, Set<string>>();
 
   constructor(
     private readonly order: OrderDetail,
     private readonly opener: HTMLElement | null,
     private readonly onClosed: (() => void) | null = null,
+    n8n = false,
   ) {
+    this.lines = n8n ? order.lines.filter((l) => l.n8n && l.workflowId).map((l) => ({ workflowId: l.workflowId!, name: l.name })) : [];
     this.el = document.createElement('dialog');
     this.el.className = 'odlg idlg';
     this.el.setAttribute('aria-labelledby', 'idlg-h');
     this.el.addEventListener('click', (e) => this.onClick(e));
     this.el.addEventListener('change', (e) => this.onChange(e));
+    this.el.addEventListener('keydown', (e) => this.onKey(e));
     this.el.addEventListener('submit', (e) => {
       e.preventDefault();
       void this.send();
@@ -65,15 +83,68 @@ class InputsDialog {
     this.render();
     this.el.showModal();
     this.el.querySelector<HTMLElement>('[data-i-pick]')?.focus();
+    if (this.lines.length) void this.checkN8n();
+  }
+
+  /** One read of the connection when the dialog opens: the pick tab only with n8n connected. */
+  private async checkN8n(): Promise<void> {
+    try {
+      this.n8nUp = (await getN8n()).connected;
+    } catch {
+      this.n8nUp = false;
+    }
+    if (this.closed || !this.n8nUp) return;
+    this.tab = 'pick';
+    this.render('tab-pick');
+    void this.loadExecutions();
+  }
+
+  private line(): Line {
+    return this.lines[this.current]!;
+  }
+
+  /** The current workflow's executions, read once per workflow while the dialog is open. */
+  private async loadExecutions(): Promise<void> {
+    const id = this.line().workflowId;
+    const have = this.executions.get(id);
+    if (have && have !== 'error') return;
+    this.executions.set(id, 'loading');
+    this.render();
+    try {
+      this.executions.set(id, await listExecutions(id));
+    } catch {
+      this.executions.set(id, 'error');
+    }
+    if (!this.closed) this.render();
   }
 
   private ready(): Picked[] {
     return this.files.filter((f) => !f.error);
   }
 
+  private pickedCount(): number {
+    let n = 0;
+    for (const s of this.picks.values()) n += s.size;
+    return n;
+  }
+
+  private picksOk(): boolean {
+    return [...this.picks.values()].every((s) => pickReady(s.size));
+  }
+
   private onClick(e: Event): void {
-    const t = (e.target as HTMLElement).closest<HTMLElement>('[data-i-close],[data-i-pick],[data-i-remove]');
+    const t = (e.target as HTMLElement).closest<HTMLElement>('[data-i-close],[data-i-pick],[data-i-remove],[data-i-tab],[data-i-retry]');
     if (!t || this.sending) return;
+    if (t.hasAttribute('data-i-tab')) {
+      this.tab = t.getAttribute('data-i-tab') === 'pick' ? 'pick' : 'upload';
+      this.render(`tab-${this.tab}`);
+      if (this.tab === 'pick') void this.loadExecutions();
+      return;
+    }
+    if (t.hasAttribute('data-i-retry')) {
+      this.executions.delete(this.line().workflowId);
+      return void this.loadExecutions();
+    }
     if (t.hasAttribute('data-i-pick')) return this.el.querySelector<HTMLInputElement>('[data-i-file]')!.click();
     if (t.hasAttribute('data-i-remove')) {
       const key = Number(t.getAttribute('data-i-remove'));
@@ -84,15 +155,41 @@ class InputsDialog {
     this.el.close();
   }
 
+  /** Left and right arrows move between the two tabs (WAI-ARIA tabs). */
+  private onKey(e: KeyboardEvent): void {
+    const t = e.target as HTMLElement;
+    if (!t.hasAttribute('data-i-tab') || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+    e.preventDefault();
+    this.tab = this.tab === 'pick' ? 'upload' : 'pick';
+    this.render(`tab-${this.tab}`);
+    if (this.tab === 'pick') void this.loadExecutions();
+  }
+
   private onChange(e: Event): void {
-    const t = e.target as HTMLInputElement;
+    const t = e.target as HTMLInputElement | HTMLSelectElement;
     if (t.hasAttribute('data-i-agree')) {
-      this.agreed = t.checked;
+      this.agreed = (t as HTMLInputElement).checked;
       return this.render('agree');
     }
+    if (t.hasAttribute('data-i-workflow')) {
+      this.current = Math.max(0, Math.min(this.lines.length - 1, Number(t.value)));
+      this.render('workflow');
+      return void this.loadExecutions();
+    }
+    if (t.hasAttribute('data-i-exec')) {
+      const wid = this.line().workflowId;
+      const set = this.picks.get(wid) ?? new Set<string>();
+      const id = t.getAttribute('data-i-exec')!;
+      if ((t as HTMLInputElement).checked && set.size < PICK_LIMITS.max) set.add(id);
+      else set.delete(id);
+      if (set.size) this.picks.set(wid, set);
+      else this.picks.delete(wid);
+      return this.render(`exec-${id}`);
+    }
     if (t.hasAttribute('data-i-file')) {
-      const picked = [...(t.files ?? [])];
-      t.value = '';
+      const input = t as HTMLInputElement;
+      const picked = [...(input.files ?? [])];
+      input.value = '';
       void this.add(picked);
     }
   }
@@ -102,17 +199,21 @@ class InputsDialog {
     if (this.closed) return;
     this.files = [...this.files, ...read];
     this.status = '';
+    this.statusList = [];
     this.render('pick');
   }
 
   private async send(): Promise<void> {
     const todo = this.ready();
-    if (!this.agreed || !todo.length || this.sending) return;
+    const picks = [...this.picks.entries()].filter(([, s]) => s.size > 0);
+    if (!this.agreed || (!todo.length && !picks.length) || !this.picksOk() || this.sending) return;
     this.sending = true;
     this.status = INPUTS_COPY.sending;
     this.statusErr = false;
+    this.statusList = [];
     this.render();
     const sent: string[] = [];
+    const warnings: string[] = [];
     let failed: string | null = null;
     for (const f of todo) {
       try {
@@ -128,19 +229,63 @@ class InputsDialog {
     }
     // The funnel event for what did arrive, even when a later file failed.
     if (sent.length) await inputsDone(this.order.id, sent).catch(() => undefined);
+    if (!failed) {
+      for (const [wid, set] of picks) {
+        try {
+          const r = await sendN8nInputs(this.order.id, [...set]);
+          this.picks.delete(wid);
+          for (const f of r.files) if (f.warning) warnings.push(sentWarning(f.execution, f.warning));
+        } catch (err) {
+          failed = err instanceof ApiError
+            ? ['too_large', 'too_many', 'not_accepting_inputs'].includes(err.code) ? uploadErrorText(err.code) : n8nErrorText(err.code, err.reason)
+            : UPLOAD_COPY.failed;
+          break;
+        }
+      }
+    }
     this.sending = false;
     if (this.closed) return;
-    if (!failed) return this.el.close();
-    this.status = failed;
-    this.statusErr = true;
+    if (!failed && !warnings.length) return this.el.close();
+    this.status = failed ?? PICK_COPY.sentWithWarnings;
+    this.statusErr = !!failed;
+    this.statusList = failed ? [] : warnings;
     this.render();
+  }
+
+  private pickPanel(): string {
+    const line = this.line();
+    const list = this.executions.get(line.workflowId);
+    const set = this.picks.get(line.workflowId) ?? new Set<string>();
+    const full = set.size >= PICK_LIMITS.max;
+    const select = this.lines.length > 1
+      ? `<label class="idlg-wf">${esc(PICK_COPY.workflow)}<select class="inp" data-i-workflow data-focus-key="workflow"${this.sending ? ' disabled' : ''}>${
+        this.lines.map((l, i) => `<option value="${i}"${i === this.current ? ' selected' : ''}>${esc(l.name)}</option>`).join('')}</select></label>`
+      : '';
+    let body: string;
+    if (!list || list === 'loading') body = `<p class="odlg-hint">${esc(PICK_COPY.loading)}</p>`;
+    else if (list === 'error') body = `<p class="idlg-err" role="alert">${esc(PICK_COPY.loadFailed)} <button type="button" class="linkbtn" data-i-retry data-focus-key="retry">Try again</button></p>`;
+    else if (!list.length) body = `<p class="odlg-hint">${esc(PICK_COPY.none)}</p>`;
+    else {
+      body = `<ul class="idlg-execs" data-testid="n8n-executions">${list.map((x) => {
+        const on = set.has(x.id);
+        return `<li><label class="idlg-exec"><input type="checkbox" data-i-exec="${esc(x.id)}" data-focus-key="exec-${esc(x.id)}"${on ? ' checked' : ''}${(full && !on) || this.sending ? ' disabled' : ''}>
+          <span class="mono">${esc(executionLabel(x.id))}</span><span class="idlg-when">${x.startedAt === null ? '' : esc(dayTime(x.startedAt))}</span></label></li>`;
+      }).join('')}</ul>`;
+    }
+    return `<div class="idlg-n8n" role="tabpanel" id="idlg-panel-pick" aria-labelledby="idlg-tab-pick">
+      ${select}
+      <div class="idlg-execs-head"><span>${esc(recentExecutions(line.name))}</span><span data-testid="n8n-selected"><b>${set.size}</b> ${esc(selectedLine(set.size).replace(/^\d+ /, ''))}</span></div>
+      ${body}
+      <p class="odlg-hint">${esc(INPUTS_COPY.mix)}</p>
+    </div>`;
   }
 
   /** Draws the dialog; focus goes back to the control `key` names (or the one that had it). */
   private render(key?: string): void {
     const had = (this.el.querySelector<HTMLElement>(':focus') ?? null)?.getAttribute('data-focus-key') ?? null;
-    const v = inputsDialogView(this.order, this.ready());
-    const canSend = this.agreed && this.ready().length > 0 && !this.sending;
+    const counted = [...this.ready(), ...Array.from({ length: this.pickedCount() }, () => ({ items: 1 }))];
+    const v = inputsDialogView(this.order, counted);
+    const canSend = this.agreed && counted.length > 0 && this.picksOk() && !this.sending;
     const list = this.files.map((f) => `<li class="idlg-file" data-testid="input-file">
         <span class="idlg-ico">${iconSvg('file', 18, 1.5)}</span>
         <span class="idlg-main"><span class="mono idlg-name">${esc(f.name)}</span>
@@ -148,30 +293,42 @@ class InputsDialog {
           ${f.warning ? `<span class="idlg-warn" data-testid="input-warning">${iconSvg('alert', 15, 1.6)}${esc(f.warning)}</span>` : ''}</span>
         <button type="button" class="linkbtn" data-i-remove="${f.key}" data-focus-key="remove-${f.key}"${this.sending ? ' disabled' : ''}>${esc(INPUTS_COPY.remove)}<span class="sr"> ${esc(f.name)}</span></button>
       </li>`).join('');
+    const tabs = this.n8nUp && this.lines.length
+      ? `<div class="idlg-tabs" role="tablist" aria-label="${esc(PICK_COPY.pickTab)}">${(['pick', 'upload'] as const).map((t) =>
+        `<button type="button" role="tab" id="idlg-tab-${t}" aria-controls="idlg-panel-${t}" aria-selected="${this.tab === t}" tabindex="${this.tab === t ? 0 : -1}" class="btn idlg-tab" data-i-tab="${t}" data-focus-key="tab-${t}"${this.sending ? ' disabled' : ''}>${esc(t === 'pick' ? PICK_COPY.pickTab : PICK_COPY.uploadTab)}</button>`).join('')}</div>`
+      : '';
+    const uploadPanel = `<div class="idlg-pick"${tabs ? ' role="tabpanel" id="idlg-panel-upload" aria-labelledby="idlg-tab-upload"' : ''}>
+        <button type="button" class="btn btnq" data-i-pick data-focus-key="pick"${this.sending ? ' disabled' : ''}>${iconSvg('upload', 18, 1.5)}${esc(INPUTS_COPY.uploadFiles)}</button>
+        <p class="odlg-hint">${esc(v.mix)}</p>
+      </div>`;
+    const panel = tabs && this.tab === 'pick' ? this.pickPanel() : uploadPanel;
+    const filesBlock = list ? `${tabs && this.tab === 'pick' ? `<p class="idlg-or">${esc(INPUTS_COPY.uploaded)}</p>` : ''}<ul class="idlg-files">${list}</ul>` : '';
     this.el.innerHTML = `<form class="odlg-in" novalidate>
       <div class="odlg-head"><div><h2 id="idlg-h">${esc(v.title)}</h2><p class="odlg-sub">${esc(v.sub)}</p></div>
         <button type="button" class="odlg-x" data-i-close data-focus-key="close" aria-label="${esc(INPUTS_COPY.close)}">${iconSvg('close', 18, 1.6)}</button></div>
-      <div class="idlg-pick">
-        <button type="button" class="btn btnq" data-i-pick data-focus-key="pick"${this.sending ? ' disabled' : ''}>${iconSvg('upload', 18, 1.5)}${esc(INPUTS_COPY.uploadFiles)}</button>
-        <input type="file" multiple accept=".json,.csv,.txt" data-i-file hidden>
-        <p class="odlg-hint">${esc(v.mix)}</p>
-      </div>
-      ${list ? `<ul class="idlg-files">${list}</ul>` : ''}
+      ${tabs}
+      ${panel}
+      <input type="file" multiple accept=".json,.csv,.txt" data-i-file hidden>
+      ${filesBlock}
       <label class="odlg-agree"><input type="checkbox" data-i-agree data-focus-key="agree"${this.agreed ? ' checked' : ''}${this.sending ? ' disabled' : ''}>
         <span>${esc(v.consent)} <a href="/dpa" class="lnk" target="_blank" rel="noopener">${esc(INPUTS_COPY.dataTerms)}</a></span></label>
-      <p class="odlg-status${this.statusErr ? ' err' : ''}" role="status" aria-live="polite" data-i-status>${esc(this.status)}</p>
+      <div class="odlg-status${this.statusErr ? ' err' : ''}" role="status" aria-live="polite" data-i-status>${esc(this.status)}${
+        this.statusList.length ? `<ul class="idlg-sent">${this.statusList.map((w) => `<li data-testid="n8n-warning">${esc(w)}</li>`).join('')}</ul>` : ''}</div>
       <div class="odlg-foot"><span class="odlg-inv mono" data-i-ready>${esc(v.ready)}</span>
         <div class="acts"><button type="button" class="btn ghost" data-i-close data-focus-key="cancel"${this.sending ? ' disabled' : ''}>${esc(INPUTS_COPY.cancel)}</button>
         <button type="submit" class="btn bp" data-i-send data-focus-key="send"${canSend ? '' : ' disabled'}>${esc(v.send)}</button></div></div>
     </form>`;
     const want = key ?? had;
     const again = want ? this.el.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(want)}"]:not([disabled])`) : null;
-    (again ?? this.el.querySelector<HTMLElement>('[data-i-pick]:not([disabled])') ?? this.el.querySelector<HTMLElement>('[data-i-close]'))?.focus();
+    (again ?? this.el.querySelector<HTMLElement>('[data-i-tab][aria-selected="true"]:not([disabled]), [data-i-pick]:not([disabled])') ?? this.el.querySelector<HTMLElement>('[data-i-close]'))?.focus();
   }
 }
 
-/** Opens the inputs dialog for `order`. When it closes, `onClosed` places focus (else focus returns to `opener`). */
-export function openInputsDialog(order: OrderDetail, opener: HTMLElement | null = null, onClosed: (() => void) | null = null): void {
+/**
+ * Opens the inputs dialog for `order`. When it closes, `onClosed` places focus (else focus returns to `opener`). `n8n`: the
+ * n8n feature is on (the dialog then offers "Pick from n8n" for lines synced from n8n while the connection is up).
+ */
+export function openInputsDialog(order: OrderDetail, opener: HTMLElement | null = null, onClosed: (() => void) | null = null, o: { n8n?: boolean } = {}): void {
   if (document.querySelector('dialog.idlg')) return;
-  new InputsDialog(order, opener, onClosed);
+  new InputsDialog(order, opener, onClosed, o.n8n === true);
 }

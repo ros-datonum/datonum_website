@@ -4,8 +4,10 @@
 // again by the API). Pure view logic lives in src/lib/portalView.ts.
 // It opens the page's one live stream (src/lib/live.ts) once the session is known and re-dispatches every event on `window`
 // (`datonum:live`) for the page's own island. The workflow list loads on the first `hello`, then again on a `workflows` event
-// and once per reconnect. The selection bar's order button opens the order dialog (src/islands/OrderDialog.ts).
-import { ApiError, deleteWorkflow, listWorkflows, requireSession, saveWorkflows, signOut, type SessionUser, type WorkflowRow } from '../lib/api';
+// and once per reconnect. The selection bar's order button opens the order dialog (src/islands/OrderDialog.ts). A workflow
+// synced from n8n and changed there after its scan carries "Changed in n8n after the scan. Scan again" (Task 15).
+import { ApiError, deleteWorkflow, listWorkflows, requireSession, rescanWorkflow, saveWorkflows, signOut, type SessionUser, type WorkflowRow } from '../lib/api';
+import { CHANGED_COPY } from '../lib/n8nView';
 import { MAX_FILE_BYTES, parseWorkflowFiles, type ParsedFile } from '../lib/scanner/parse';
 import { attachFacts } from '../lib/factsClient';
 import { collect, saveItems, skippedLine } from '../lib/scanView';
@@ -20,6 +22,7 @@ const LOAD_FAILED = 'We couldn’t load your workflows. Try again in a minute.';
 const SAVE_FAILED = 'We couldn’t save your files just now. Try again in a minute.';
 const TOO_MANY = 'You can keep 200 workflows. Remove some, then upload again.';
 const REMOVE_FAILED = 'We couldn’t remove that upload just now. Try again in a minute.';
+const RESCAN_FAILED = 'We couldn’t scan this workflow again just now. Try again in a minute.';
 
 class PortalApp extends HTMLElement {
   private rows: WorkflowRow[] = [];
@@ -193,6 +196,10 @@ class PortalApp extends HTMLElement {
         dup
           ? `<p class="dup">${iconSvg('alert', 15, 1.5)}Same workflow as <span class="mono">${esc(dup.of)}</span>. <button type="button" class="linkbtn" data-remove="${esc(r.id)}">Remove this upload</button></p>`
           : ''
+      }${
+        r.n8nChanged
+          ? `<p class="dup changed" data-testid="n8n-changed">${iconSvg('sync', 15, 1.5)}${esc(CHANGED_COPY.text)} <button type="button" class="linkbtn" data-rescan="${esc(r.id)}" data-focus-key="rescan-${esc(r.id)}">${esc(CHANGED_COPY.action)}<span class="sr"> ${esc(r.name)}</span></button></p>`
+          : ''
       }</td>
       <td class="c-src nw"><span class="src">${iconSvg(icon, 16, 1.5)}${esc(r.source)}</span></td>
       <td class="c-found nw"><span class="found${r.hasHotspots ? '' : ' none'}">${esc(r.found)}</span></td>
@@ -204,7 +211,7 @@ class PortalApp extends HTMLElement {
   /* ---------- events ---------- */
 
   private onClick(e: Event): void {
-    const t = (e.target as HTMLElement).closest<HTMLElement>('[data-upload],[data-toggle-noai],[data-remove],[data-retry],[data-order]');
+    const t = (e.target as HTMLElement).closest<HTMLElement>('[data-upload],[data-toggle-noai],[data-remove],[data-retry],[data-order],[data-rescan]');
     if (!t) return;
     if (t.hasAttribute('data-order')) {
       // The order dialog prices the selection on the server (src/islands/OrderDialog.ts).
@@ -218,6 +225,22 @@ class PortalApp extends HTMLElement {
       this.loaded = 'loading';
       void this.load();
     } else if (t.dataset.remove) void this.removeWorkflow(t.dataset.remove);
+    else if (t.dataset.rescan) void this.rescan(t.dataset.rescan);
+  }
+
+  /** "Scan again" on a workflow n8n changed after its scan (Task 15): the stored new copy is scanned, the mark goes. */
+  private async rescan(id: string): Promise<void> {
+    this.mutating += 1;
+    try {
+      await rescanWorkflow(id);
+      this.status([{ text: 'Scanned again with the current rules.' }]);
+    } catch {
+      this.status([{ text: RESCAN_FAILED, error: true }]);
+    } finally {
+      this.mutating -= 1;
+    }
+    await this.load();
+    this.$<HTMLElement>('[data-list]')?.focus();
   }
 
   private onChange(e: Event): void {

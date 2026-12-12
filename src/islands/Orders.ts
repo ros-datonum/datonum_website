@@ -127,7 +127,7 @@ class OrdersList extends HTMLElement {
     const id = t.closest<HTMLElement>('[data-order]')?.dataset.order ?? null;
     const o = this.order(id);
     if (!o) return;
-    if (t.hasAttribute('data-inputs')) return openInputsDialog(o, t, () => this.afterInputs(o.id));
+    if (t.hasAttribute('data-inputs')) return openInputsDialog(o, t, () => this.afterInputs(o.id), { n8n: this.dataset.n8n === '1' });
     if (t.getAttribute('aria-disabled') === 'true') return;
     if (t.hasAttribute('data-proof')) {
       this.proofFor = o.id;

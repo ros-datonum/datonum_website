@@ -14,6 +14,8 @@ export interface RowView {
   selectable: boolean;
   /** Set when the row is the same workflow as an older one: `of` is that one's name. */
   duplicate: { of: string } | null;
+  /** Synced from n8n and changed there after its scan: "Changed in n8n after the scan. Scan again" (board). */
+  n8nChanged: boolean;
   reportHref: string;
 }
 
@@ -40,13 +42,14 @@ function view(r: WorkflowRow, byId: Map<string, WorkflowRow>, currency: Currency
     id: r.id,
     name: label(r),
     nodes: `${r.nodes} ${plural(r.nodes, 'node', 'nodes')}`,
-    source: `${r.source === 'n8n' ? 'n8n · synced' : 'Uploaded'} ${shortDate(r.scannedAt)}`,
+    source: `${r.source === 'n8n' ? 'n8n · synced' : 'Uploaded'} ${shortDate(r.source === 'n8n' && r.syncedAt ? r.syncedAt : r.scannedAt)}`,
     found: noAi ? 'No AI nodes' : r.hotspots > 0 ? hotspotLabel(r.hotspots) : 'No cost hotspots',
     hasHotspots: r.hotspots > 0,
     size: noAi ? null : r.size === 'custom' ? 'Custom' : r.size,
     price: !fixable ? DASH : r.size === 'custom' ? 'Custom' : text,
     selectable: fixable && !original,
     duplicate: original ? { of: label(original) } : null,
+    n8nChanged: r.source === 'n8n' && r.n8nChanged === true,
     reportHref: `/account/report?id=${encodeURIComponent(r.id)}`,
   };
 }

@@ -161,6 +161,8 @@ export type OrderDetail = {
   lines: {
     id: number; workflowId: string | null; kind: 'fix' | 'custom'; name: string; size: Size | 'custom'; unitMinor: number; discountPct: number; amountMinor: number; taxMinor: number;
     guarantee: { offered: boolean; minMinor: number | null; basis: SpendBasis | null; monthlyMinor: number | null };
+    /** The line's workflow was synced from n8n (Task 15): its executions can be picked as inputs. */
+    n8n?: boolean;
   }[];
   events: { at: number; from: OrderStatusName | null; to: OrderStatusName }[];
   files: { id: string; kind: 'input' | 'fixed' | 'report' | 'spend_proof'; name: string; size: number; items: number | null; createdAt: number }[];

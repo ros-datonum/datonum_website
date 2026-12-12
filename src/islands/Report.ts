@@ -1,6 +1,8 @@
 // <report-view>: the full report of one workflow (boards Portal "Full report" and Portal-Report-Dollars).
 // Loads GET /api/workflows/:id (the sanitized workflow and the stored scan), draws the map, the hotspot cards and the fix card, and
-// with runs per month saved it estimates dollars in the browser (estimateCosts) and shows the dollar view. Pure view logic is in
+// with runs per month saved it estimates dollars in the browser (estimateCosts) and shows the dollar view. Without the
+// client's own runs, a workflow synced from n8n uses the runs read from its executions ("Read from n8n executions, 5 Dec",
+// Task 15), for the estimate and for the guarantee line alike. Pure view logic is in
 // src/lib/portalView.ts; markup shared with the scan block is in src/lib/reportHtml.ts. Every name from the file goes through esc().
 import { ApiError, getWorkflow, rescanWorkflow, saveEstimateInputs, sendEvent, type WorkflowDetail } from '../lib/api';
 import { currentCurrency, initCurrency, onCurrencyChange } from '../lib/currencyChoice';
@@ -15,6 +17,7 @@ import { PRICES, priceOf } from '../lib/scanner/prices';
 import type { N8nWorkflow, ScanResult } from '../lib/scanner/scan';
 import { DELIVERY_DAYS } from '../config/pricing';
 import { formatPrice, guaranteeCovered, guaranteeIfLine } from '../lib/quoteView';
+import { readFromN8n, reportRuns } from '../lib/n8nView';
 import { ESTIMATE_CAVEAT, REPORT, dollarRows, dollarsText, reportConnectN8n, reportOrderLink, longDate, parseRuns, paybackSentence, usd, withAgentModel } from '../lib/portalView';
 
 const LOAD_FAILED = 'We couldn’t load this report. Try again in a minute.';
@@ -122,7 +125,7 @@ class ReportView extends HTMLElement {
   /** The estimate's "before" monthly figure in USD (a lower bound of model spend); null without a dollar estimate. */
   private monthlySpend(): number | null {
     const d = this.detail!;
-    return estimatedMonthlySpend(d.workflow as N8nWorkflow, d.result as ScanResult, d.runsPerMonth, d.agentModel);
+    return estimatedMonthlySpend(d.workflow as N8nWorkflow, d.result as ScanResult, reportRuns(d).runs, d.agentModel);
   }
 
   /* ---------- rendering ---------- */
@@ -159,7 +162,7 @@ class ReportView extends HTMLElement {
     const e = this.entry();
     const n = e.result.hotspots.length;
     const hot = new Set(e.result.hotspots.map((h) => h.node));
-    const dollars = d.runsPerMonth !== null && n > 0 ? this.dollars(e) : null;
+    const dollars = reportRuns(d).runs !== null && n > 0 ? this.dollars(e) : null;
     const mapCard = `<section class="map-card" aria-label="Workflow map">
       <div class="map-head"><span class="map-title">Workflow map <span class="mono dim">${esc(d.fileName)}</span></span></div>
       <div class="map-view" data-r-map aria-hidden="true"></div>
@@ -222,14 +225,16 @@ class ReportView extends HTMLElement {
 
   private form(): string {
     const d = this.detail!;
-    const dr = (this.draft ??= { runs: d.runsPerMonth === null ? '' : d.runsPerMonth.toLocaleString('en-US'), model: d.agentModel ?? '', error: null });
+    const runs = reportRuns(d);
+    const dr = (this.draft ??= { runs: runs.runs === null ? '' : runs.runs.toLocaleString('en-US'), model: d.agentModel ?? '', error: null });
     const err = (f: 'runs' | 'model') => (dr.error?.field === f ? `<span class="f-err" id="r-${f}-err" role="alert">${esc(dr.error.text)}</span>` : '');
     const bad = (f: 'runs' | 'model') => (dr.error?.field === f ? ` aria-invalid="true" aria-describedby="r-${f}-err"` : '');
     return `<form class="est-form" data-r-form novalidate>
       <label class="field">Runs per month<input class="inp mono" name="runs" inputmode="numeric" autocomplete="off" value="${esc(dr.runs)}" data-r-field="runs" data-focus-key="runs"${bad('runs')}>${err('runs')}</label>
       <label class="field">Agent model<input class="inp" name="model" list="r-models" autocomplete="off" placeholder="From the workflow" value="${esc(dr.model)}" data-r-field="model" data-focus-key="model"${bad('model')}>${err('model')}</label>
       <datalist id="r-models">${Object.keys(PRICES).map((k) => `<option value="${esc(k)}"></option>`).join('')}</datalist>
-      <button type="submit" class="btn ${d.runsPerMonth === null ? 'bp' : 'btnq'}" data-focus-key="save"${this.busy ? ' disabled' : ''}>${d.runsPerMonth === null ? 'Show dollars' : 'Update estimate'}</button>
+      <button type="submit" class="btn ${runs.runs === null ? 'bp' : 'btnq'}" data-focus-key="save"${this.busy ? ' disabled' : ''}>${runs.runs === null ? 'Show dollars' : 'Update estimate'}</button>
+      ${runs.from === 'n8n' ? `<span class="est-from" data-testid="runs-from-n8n">${esc(readFromN8n(runs.at))}</span>` : ''}
     </form>`;
   }
 
@@ -237,7 +242,7 @@ class ReportView extends HTMLElement {
   private dollars(e: Entry): { main: string; totals: string; caveat: string } {
     const d = this.detail!;
     const result = withAgentModel(e.result, d.agentModel);
-    const est = estimateCosts(e.wf, result, { runsPerMonth: d.runsPerMonth! });
+    const est = estimateCosts(e.wf, result, { runsPerMonth: reportRuns(d).runs! });
     const dr = dollarRows(e, est);
     const icons = hotspotCards(e);
     const cards = dr.rows.map((r, i) => {

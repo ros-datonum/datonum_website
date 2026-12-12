@@ -1,0 +1,292 @@
+// The n8n API connection (plan 3, Task 15), mounted at /api/n8n behind requireFeature('n8n'); the inputs route below is
+// mounted under /api/orders behind both `orders` and `n8n`. Every request to the client's n8n goes through guardedGet
+// (worker/lib/n8nGuard.ts) via worker/lib/n8n.ts. The API key is sealed (worker/lib/n8n.ts) and never returned or logged.
+//   GET    /api/n8n                     -> { connected, url, connectedAt, lastSync, syncing, pendingDisconnect }
+//   PUT    /api/n8n { url, apiKey }     -> tests the key with GET /api/v1/workflows?limit=1, stores it sealed, queues the
+//                                         first sync: { connected: true, url, syncId } (url as stored)
+//   POST   /api/n8n/sync                -> 202 { syncId }; one queued sync per account (P1): while one is queued this
+//                                         answers its id and queues nothing
+//   DELETE /api/n8n                     -> { deleted: true } now, or { deleted: false } while an active order uses n8n
+//                                         data (the key goes when the last such order ends, worker/lib/orders.ts)
+//   GET    /api/n8n/executions?workflowId= -> { executions: [{ id, startedAt }] }, the last 50 of one synced workflow
+//   POST   /api/orders/:id/inputs/from-n8n { executionIds, confirmNoPersonalData: true }
+//          -> { files: [{ id, name, items, warning }], items }: each execution's input data as an input file (8 MiB at
+//          most), the same status rule and first-upload path as uploads, `orders.uses_n8n`, `inputs_sent` (source n8n)
+// Connect and sync share 10 per hour per account; the executions list 60 per hour; the inputs route takes one slot of the
+// shared upload limit (60 per hour). Without N8N_KEY_SECRET every route but DELETE answers 503 `unavailable`; a stored
+// key that does not open (wrong secret) is 503 too, and stays stored.
+// Errors: 400 bad_request | bad_n8n_url { reason } | n8n_key | confirm_required | not_on_order, 401, 404 not_found,
+// 409 not_connected | not_n8n | not_accepting_inputs, 413 too_large, 429 too_many, 502 n8n_unreachable { reason }, 503.
+import { Hono, type Context } from 'hono';
+import type { AppEnv, Env } from '../env';
+import { publish, publishAdmin } from '../lib/bus';
+import { reserveKeySlot } from '../lib/codes';
+import { readLimited } from '../lib/facts';
+import { fail, json } from '../lib/http';
+import { randomId } from '../lib/ids';
+import { cancelJobs, enqueue } from '../lib/jobs';
+import { KeyOpenError, executionInput, failureReason, loadConnection, openKey, recentExecutions, sealKey, testConnection, usable } from '../lib/n8n';
+import { parseN8nUrl } from '../lib/n8nGuard';
+import { loadOwnOrder, type OrderStatus } from '../lib/orders';
+import { ACTIVE_STATUSES } from '../lib/orderStatus';
+import { requireUser } from '../lib/session';
+import { countInputs, firstInputs, UPLOAD_LIMIT } from './files';
+import { INPUT_STATUSES, MAX_UPLOAD_BYTES, countItems, personalDataHints, personalDataWarning } from '../../src/lib/orderView';
+
+export const n8n = new Hono<AppEnv>();
+export const n8nInputs = new Hono<AppEnv>();
+
+const HOUR_MS = 3_600_000;
+/** Connects and syncs per account per hour, together. */
+export const N8N_LIMIT = 10;
+/** Execution lists per account per hour (each one is a request to the client's n8n). */
+export const EXECUTIONS_LIMIT = 60;
+const ACTIVE_SQL = ACTIVE_STATUSES.map((s) => `'${s}'`).join(', ');
+const syncKey = (userId: string) => `n8n-sync:${userId}`;
+
+/** No N8N_KEY_SECRET: the n8n routes are unavailable (the server keeps running). DELETE never needs the key. */
+const needSecret = async (c: Context<AppEnv>, next: () => Promise<void>) => {
+  if (!c.env.N8N_KEY_SECRET && c.req.method !== 'DELETE') return fail(c, 503, 'unavailable');
+  await next();
+};
+n8n.use('*', needSecret);
+
+const tooMany = (c: Context<AppEnv>, retryAfter: number) => {
+  c.header('Retry-After', String(retryAfter));
+  return json(c, { error: 'too_many', retryAfter }, 429);
+};
+
+/** An n8n failure as the API answers it: 400 for a refused URL or key, 502 for an n8n that did not answer as expected. */
+function n8nFailure(c: Context<AppEnv>, err: unknown): Response {
+  const reason = failureReason(err);
+  if (reason === null) throw err;
+  if (reason === 'n8n_key') return fail(c, 400, 'n8n_key');
+  const urlReasons = ['bad-url', 'not-https', 'port', 'userinfo', 'ip-literal', 'private-host', 'private-address', 'dns'];
+  if (urlReasons.includes(reason)) return json(c, { error: 'bad_n8n_url', reason }, 400);
+  return json(c, { error: 'n8n_unreachable', reason }, 502);
+}
+
+/** Opens the stored key; null (and the caller answers 503) when it does not open. Never logs the key. */
+function openStored(env: Env, sealed: string): string | null {
+  try {
+    return openKey(env.N8N_KEY_SECRET, sealed);
+  } catch (err) {
+    if (!(err instanceof KeyOpenError)) throw err;
+    console.error('n8n: a stored key could not be opened (N8N_KEY_SECRET changed?)');
+    return null;
+  }
+}
+
+const queuedSync = (env: Env, userId: string) =>
+  env.DB.prepare("select payload->>'syncId' as id from jobs where dedupe_key = ? and status = 'queued'").bind(syncKey(userId)).first<{ id: string }>();
+
+n8n.get('/', requireUser(), async (c) => {
+  const user = c.get('user')!;
+  const conn = await loadConnection(c.env.DB, user.id);
+  const live = usable(conn);
+  return json(c, {
+    connected: live,
+    url: live ? conn.baseUrl : null,
+    connectedAt: live ? conn.connectedAt : null,
+    lastSync: live ? conn.lastSync : null,
+    syncing: live ? !!(await queuedSync(c.env, user.id)) : false,
+    pendingDisconnect: !!conn && conn.disconnectRequestedAt !== null,
+  });
+});
+
+n8n.put('/', requireUser(), async (c) => {
+  const user = c.get('user')!;
+  const text = await readLimited(c.req.raw, 16 * 1024);
+  if (text === null) return fail(c, 413, 'too_large');
+  let b: { url?: unknown; apiKey?: unknown };
+  try {
+    b = JSON.parse(text) as typeof b;
+  } catch {
+    return fail(c, 400, 'bad_request');
+  }
+  if (!b || typeof b.url !== 'string' || typeof b.apiKey !== 'string') return fail(c, 400, 'bad_request');
+  const raw = b.url.trim();
+  const apiKey = b.apiKey.trim();
+  if (!raw || raw.length > 2000 || !apiKey || apiKey.length > 2000 || /[\s\u0000-\u001f]/.test(apiKey)) return fail(c, 400, 'bad_request');
+  const slot = await reserveKeySlot(c.env, `n8n:${user.id}`, N8N_LIMIT, HOUR_MS);
+  if (!slot.ok) return tooMany(c, slot.retryAfter);
+  // The guard's own parse first: a refused URL never reaches the network.
+  const u = parseN8nUrl(raw);
+  if (!u.ok) return json(c, { error: 'bad_n8n_url', reason: u.reason }, 400);
+  const baseUrl = u.origin + u.basePath;
+  try {
+    await testConnection(c.env, baseUrl, apiKey);
+  } catch (err) {
+    return n8nFailure(c, err);
+  }
+  const sealed = sealKey(c.env.N8N_KEY_SECRET, apiKey);
+  const syncId = randomId();
+  const now = Date.now();
+  const queued = await c.env.DB.tx(async (db) => {
+    await db.prepare(
+      `insert into n8n_connections (user_id, base_url, key_sealed, connected_at) values (?, ?, ?, ?)
+       on conflict (user_id) do update set base_url = excluded.base_url, key_sealed = excluded.key_sealed, connected_at = excluded.connected_at,
+         disconnect_requested_at = null`,
+    ).bind(user.id, baseUrl, sealed, now).run();
+    const job = await enqueue(db, 'n8n-sync', { userId: user.id, syncId }, { dedupeKey: syncKey(user.id) });
+    return job ? syncId : ((await db.prepare("select payload->>'syncId' as id from jobs where dedupe_key = ? and status = 'queued'").bind(syncKey(user.id)).first<{ id: string }>())?.id ?? syncId);
+  });
+  return json(c, { connected: true, url: baseUrl, syncId: queued });
+});
+
+n8n.post('/sync', requireUser(), async (c) => {
+  const user = c.get('user')!;
+  const conn = await loadConnection(c.env.DB, user.id);
+  if (!usable(conn)) return fail(c, 409, 'not_connected');
+  if (openStored(c.env, conn.keySealed) === null) return fail(c, 503, 'unavailable');
+  // One queued sync per account (P1): a second request while it waits or runs gets its id and queues nothing.
+  const waiting = await queuedSync(c.env, user.id);
+  if (waiting) return json(c, { syncId: waiting.id }, 202);
+  const slot = await reserveKeySlot(c.env, `n8n:${user.id}`, N8N_LIMIT, HOUR_MS);
+  if (!slot.ok) return tooMany(c, slot.retryAfter);
+  const syncId = randomId();
+  const id = await c.env.DB.tx(async (db) => {
+    const job = await enqueue(db, 'n8n-sync', { userId: user.id, syncId }, { dedupeKey: syncKey(user.id) });
+    return job ? syncId : ((await db.prepare("select payload->>'syncId' as id from jobs where dedupe_key = ? and status = 'queued'").bind(syncKey(user.id)).first<{ id: string }>())?.id ?? syncId);
+  });
+  return json(c, { syncId: id }, 202);
+});
+
+n8n.delete('/', requireUser(), async (c) => {
+  const user = c.get('user')!;
+  // The connection row is locked first; onTransition locks it too before it looks for a pending disconnect, so an order
+  // ending at the same moment either sees the request or is seen by it (the key is never left behind).
+  const deleted = await c.env.DB.tx(async (db) => {
+    const conn = await loadConnection(db, user.id, true);
+    await cancelJobs(db, syncKey(user.id));
+    if (!conn) return true;
+    const active = await db.prepare(`select 1 as x from orders where user_id = ? and uses_n8n and status in (${ACTIVE_SQL}) limit 1`).bind(user.id).first();
+    if (!active) {
+      await db.prepare('delete from n8n_connections where user_id = ?').bind(user.id).run();
+      return true;
+    }
+    // Privacy page: the key goes on disconnect or when the order ends, whichever comes later.
+    await db.prepare('update n8n_connections set disconnect_requested_at = coalesce(disconnect_requested_at, ?) where user_id = ?').bind(Date.now(), user.id).run();
+    return false;
+  });
+  publish(user.id, { type: 'n8n', phase: 'disconnected' });
+  return json(c, { deleted });
+});
+
+/** A synced workflow of the caller: its n8n id, or null. */
+const n8nIdOf = async (env: Env, userId: string, workflowId: string) =>
+  (await env.DB.prepare('select n8n_id as "n8nId" from workflows where id = ? and user_id = ? and n8n_id is not null').bind(workflowId, userId).first<{ n8nId: string }>())?.n8nId ?? null;
+
+n8n.get('/executions', requireUser(), async (c) => {
+  const user = c.get('user')!;
+  const workflowId = c.req.query('workflowId') ?? '';
+  if (!workflowId || workflowId.length > 64) return fail(c, 400, 'bad_request');
+  const n8nId = await n8nIdOf(c.env, user.id, workflowId);
+  if (!n8nId) return fail(c, 404, 'not_found');
+  const conn = await loadConnection(c.env.DB, user.id);
+  if (!usable(conn)) return fail(c, 409, 'not_connected');
+  const apiKey = openStored(c.env, conn.keySealed);
+  if (apiKey === null) return fail(c, 503, 'unavailable');
+  const slot = await reserveKeySlot(c.env, `n8n-read:${user.id}`, EXECUTIONS_LIMIT, HOUR_MS);
+  if (!slot.ok) return tooMany(c, slot.retryAfter);
+  try {
+    return json(c, { executions: await recentExecutions(c.env, conn.baseUrl, apiKey, n8nId) });
+  } catch (err) {
+    return n8nFailure(c, err);
+  }
+});
+
+/** Execution ids one request takes (board: "10–20 needed"). */
+export const PICK_MIN = 10;
+export const PICK_MAX = 20;
+const EXECUTION_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+// Its own middleware only: this app is mounted under /api/orders, where a `*` middleware would reach every order route.
+n8nInputs.post('/:id/inputs/from-n8n', needSecret, requireUser(), async (c) => {
+  const user = c.get('user')!;
+  const orderId = c.req.param('id');
+  const order = await loadOwnOrder(c.env, user.id, orderId);
+  if (!order) return fail(c, 404, 'not_found');
+  if (!INPUT_STATUSES.includes(order.status)) return fail(c, 409, 'not_accepting_inputs');
+  const text = await readLimited(c.req.raw, 16 * 1024);
+  if (text === null) return fail(c, 413, 'too_large');
+  let b: { executionIds?: unknown; confirmNoPersonalData?: unknown };
+  try {
+    b = JSON.parse(text) as typeof b;
+  } catch {
+    return fail(c, 400, 'bad_request');
+  }
+  const ids = b?.executionIds;
+  if (!Array.isArray(ids) || ids.length < PICK_MIN || ids.length > PICK_MAX || !ids.every((x) => typeof x === 'string' && EXECUTION_ID.test(x))) return fail(c, 400, 'bad_request');
+  if (new Set(ids).size !== ids.length) return fail(c, 400, 'bad_request');
+  if (b.confirmNoPersonalData !== true) return fail(c, 400, 'confirm_required');
+  const conn = await loadConnection(c.env.DB, user.id);
+  if (!usable(conn)) return fail(c, 409, 'not_connected');
+  const apiKey = openStored(c.env, conn.keySealed);
+  if (apiKey === null) return fail(c, 503, 'unavailable');
+  // The n8n workflows on this order's lines, checked here on the server: an execution of any other workflow is refused.
+  const allowed = new Set((await c.env.DB.prepare(
+    `select w.n8n_id as "n8nId" from order_lines l join workflows w on w.id = l.workflow_id
+     where l.order_id = ? and w.user_id = ? and w.n8n_id is not null`,
+  ).bind(orderId, user.id).all<{ n8nId: string }>()).results.map((r) => r.n8nId));
+  if (!allowed.size) return fail(c, 409, 'not_n8n');
+  const slot = await reserveKeySlot(c.env, `uploads:${user.id}`, UPLOAD_LIMIT, HOUR_MS);
+  if (!slot.ok) return tooMany(c, slot.retryAfter);
+
+  // Every execution is read and checked before anything is written.
+  type Made = { id: string; execution: string; name: string; text: string; items: number; warning: string | null };
+  const made: Made[] = [];
+  const enc = new TextEncoder();
+  for (const execution of ids as string[]) {
+    let input: Awaited<ReturnType<typeof executionInput>>;
+    try {
+      input = await executionInput(c.env, conn.baseUrl, apiKey, execution);
+    } catch (err) {
+      if (failureReason(err) === 'too-large') return fail(c, 413, 'too_large');
+      return n8nFailure(c, err);
+    }
+    if (!input.workflowId || !allowed.has(input.workflowId)) return fail(c, 400, 'not_on_order');
+    const body = JSON.stringify({ execution, startedAt: input.startedAt, items: input.items }, null, 2);
+    if (enc.encode(body).byteLength > MAX_UPLOAD_BYTES) return fail(c, 413, 'too_large');
+    made.push({
+      id: randomId(), execution, name: `execution-${execution}.json`, text: body, items: countItems('json', body) ?? 0,
+      // The same hint as an upload (a warning, never a block).
+      warning: personalDataWarning(personalDataHints(body)),
+    });
+  }
+
+  const keyOf = (m: Made) => `u/${user.id}/orders/${orderId}/inputs/${m.id}.json`;
+  const written: string[] = [];
+  let r: { status: OrderStatus; first: boolean; items: number } | 'gone' | 'closed';
+  try {
+    for (const m of made) {
+      await c.env.FILES.put(keyOf(m), m.text, { httpMetadata: { contentType: 'application/json' } });
+      written.push(keyOf(m));
+    }
+    r = await c.env.DB.tx(async (db) => {
+      const o = await db.prepare('select status, inputs_received_at as "receivedAt", quote_id as "quoteId" from orders where id = ? and user_id = ? for update')
+        .bind(orderId, user.id).first<{ status: OrderStatus; receivedAt: number | null; quoteId: string | null }>();
+      if (!o) return 'gone' as const;
+      if (!INPUT_STATUSES.includes(o.status)) return 'closed' as const;
+      const now = Date.now();
+      for (const m of made) {
+        await db.prepare('insert into order_files (id, order_id, kind, name, file_key, size, items, created_at) values (?, ?, \'input\', ?, ?, ?, ?, ?)')
+          .bind(m.id, orderId, m.name, keyOf(m), enc.encode(m.text).byteLength, m.items, now).run();
+      }
+      await db.prepare('update orders set uses_n8n = true where id = ?').bind(orderId).run();
+      const first = await firstInputs(db, orderId, o, now);
+      const counted = await countInputs(c.env, db, user.id, orderId, made.map((m) => m.id), 'n8n');
+      return { status: o.status, first, items: counted.items };
+    });
+  } catch (err) {
+    await c.env.FILES.delete(written).catch(() => undefined);
+    throw err;
+  }
+  if (r === 'gone' || r === 'closed') {
+    await c.env.FILES.delete(written).catch(() => undefined);
+    return r === 'gone' ? fail(c, 404, 'not_found') : fail(c, 409, 'not_accepting_inputs');
+  }
+  publish(user.id, { type: 'order', orderId, status: r.status, change: 'files' });
+  if (r.first) publishAdmin({ type: 'admin', change: 'inputs_received', orderId });
+  return json(c, { files: made.map((m) => ({ id: m.id, execution: m.execution, name: m.name, items: m.items, warning: m.warning })), items: r.items });
+});

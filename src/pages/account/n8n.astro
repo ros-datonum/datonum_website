@@ -1,0 +1,29 @@
+---
+// n8n connection (board Portal, "n8n connection"). With FEATURES.n8n on, the <n8n-connection> island (src/islands/N8nConnection.ts)
+// reads GET /api/n8n once on the stream's first signal and once after a reconnect; a running sync shows from the stream's
+// `n8n` events (started, progress, done, failed). Nothing fetches on a timer. The API key is typed once and never shown again.
+import Portal from '../../layouts/Portal.astro';
+import { FEATURES } from '../../config/features';
+import { N8N_COPY } from '../../lib/n8nView';
+import '../../styles/n8n.css';
+---
+
+<Portal title={N8N_COPY.title} active="n8n">
+  <div class="head">
+    <div class="head-text">
+      <h1>{N8N_COPY.title}</h1>
+      <p>{N8N_COPY.sub}</p>
+    </div>
+  </div>
+  {FEATURES.n8n && (
+    <n8n-connection class="n8n">
+      <p class="note" id="n8n-status" data-status role="status" aria-live="polite" hidden></p>
+      <div data-n8n><p class="loading">Loading your n8n connection.</p></div>
+    </n8n-connection>
+  )}
+</Portal>
+
+<script>
+  // Defines <n8n-connection>; with FEATURES.n8n off the page has none, so this does nothing.
+  import '../../islands/N8nConnection';
+</script>

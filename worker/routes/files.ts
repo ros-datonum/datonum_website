@@ -44,6 +44,35 @@ const proofCount = async (db: Db, orderId: string) =>
   Number((await db.prepare("select count(*) as n from order_files where order_id = ? and kind = 'spend_proof' and deleted_at is null").bind(orderId).first<{ n: number }>())?.n ?? 0);
 
 /**
+ * The first inputs of an order (an upload or a pick from n8n), inside the transaction that holds the order row lock: the
+ * clock for delivery starts (R5, P25) and the reminder and day-60 timers stop. True when these were the first.
+ */
+export async function firstInputs(db: Db, orderId: string, o: { receivedAt: number | null; quoteId: string | null }, now: number): Promise<boolean> {
+  if (o.receivedAt !== null) return false;
+  const quote = o.quoteId ? await db.prepare('select delivery_days as d from quotes where id = ?').bind(o.quoteId).first<{ d: number | null }>() : null;
+  const due = addWorkdays(madridDate(now), dueDays({ lines: await orderLines(db, orderId), quoteDeliveryDays: quote?.d ?? null }));
+  await db.prepare('update orders set inputs_received_at = ?, due_date = coalesce(due_date, ?) where id = ?').bind(now, due, orderId).run();
+  await cancelJobs(db, `inputs:${orderId}:`);
+  return true;
+}
+
+/**
+ * The counted-once path (QA30): marks the order's input files `ids` counted, only those not counted before, and records
+ * one `inputs_sent` event for them with the transaction's `db` (P5). Returns what it counted.
+ */
+export async function countInputs(
+  env: AppEnv['Bindings'], db: Db, userId: string, orderId: string, ids: string[], source: 'upload' | 'n8n',
+): Promise<{ files: number; items: number }> {
+  const marks = ids.map(() => '?').join(', ');
+  const fresh = (await db.prepare(
+    `update order_files set counted_at = ? where order_id = ? and kind = 'input' and counted_at is null and id in (${marks}) returning id, items`,
+  ).bind(Date.now(), orderId, ...ids).all<{ id: string; items: number | null }>()).results;
+  const items = fresh.reduce((a, f) => a + (f.items ?? 0), 0);
+  if (fresh.length) await recordEvent(env, { kind: 'inputs_sent', userId, orderId, props: { orderId, files: fresh.length, items, source } }, db);
+  return { files: fresh.length, items };
+}
+
+/**
  * The common path of both uploads: owner, status, rate limit, body, then the file on the volume and its row in one
  * transaction with the order locked (the status checked again there, so a cancel in between wins and the file goes again).
  */
@@ -89,13 +118,8 @@ async function upload(c: Context<AppEnv>, kind: Kind): Promise<Response> {
       const now = Date.now();
       await db.prepare('insert into order_files (id, order_id, kind, name, file_key, size, items, created_at) values (?, ?, ?, ?, ?, ?, ?, ?)')
         .bind(fileId, orderId, kind, up.name, key, up.bytes.byteLength, items, now).run();
-      if (kind !== 'input' || o.receivedAt !== null) return { status: o.status, first: false };
-      // The first inputs: the clock for delivery starts (R5, P25), and the reminder and day-60 timers stop.
-      const quote = o.quoteId ? await db.prepare('select delivery_days as d from quotes where id = ?').bind(o.quoteId).first<{ d: number | null }>() : null;
-      const due = addWorkdays(madridDate(now), dueDays({ lines: await orderLines(db, orderId), quoteDeliveryDays: quote?.d ?? null }));
-      await db.prepare('update orders set inputs_received_at = ?, due_date = coalesce(due_date, ?) where id = ?').bind(now, due, orderId).run();
-      await cancelJobs(db, `inputs:${orderId}:`);
-      return { status: o.status, first: true };
+      if (kind !== 'input') return { status: o.status, first: false };
+      return { status: o.status, first: await firstInputs(db, orderId, o, now) };
     });
   } catch (err) {
     await c.env.FILES.delete(key).catch(() => undefined);
@@ -138,14 +162,7 @@ files.post('/:id/inputs/done', requireUser(), async (c) => {
   ).bind(orderId, ...unique).all<{ id: string }>()).results;
   if (known.length !== unique.length) return fail(c, 400, 'bad_request');
   // Only files not counted before (QA30): a repeated "done" records nothing new. Marked and recorded in one transaction.
-  const r = await c.env.DB.tx(async (db) => {
-    const fresh = (await db.prepare(
-      `update order_files set counted_at = ? where order_id = ? and kind = 'input' and counted_at is null and id in (${marks}) returning id, items`,
-    ).bind(Date.now(), orderId, ...unique).all<{ id: string; items: number | null }>()).results;
-    const items = fresh.reduce((a, f) => a + (f.items ?? 0), 0);
-    if (fresh.length) await recordEvent(c.env, { kind: 'inputs_sent', userId: user.id, orderId, props: { orderId, files: fresh.length, items, source: 'upload' } }, db);
-    return { files: fresh.length, items };
-  });
+  const r = await c.env.DB.tx((db) => countInputs(c.env, db, user.id, orderId, unique, 'upload'));
   return json(c, r);
 });
 

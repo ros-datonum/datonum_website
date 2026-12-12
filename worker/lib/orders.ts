@@ -12,7 +12,7 @@ import { recordEvent } from './facts';
 import { HttpError } from './http';
 import { randomId } from './ids';
 import { cancelJobs, enqueue } from './jobs';
-import type { OrderStatus } from './orderStatus';
+import { ACTIVE_STATUSES, type OrderStatus } from './orderStatus';
 import { checkCurrency, loadBilling, orderableRows, quoteWith, QuoteError, type BillingRow, type QuoteInput, type ServerQuote, type ServerQuoteLine } from './pricing';
 import { checkVies, type TaxTreatment } from './tax';
 
@@ -165,7 +165,10 @@ const ENDED: readonly OrderStatus[] = ['done', 'refunded', 'cancelled'];
  * - Ending the order (`done`, `refunded`, `cancelled`) starts the input deletion at + 30 days; only the first end does, so a
  *   done order refunded later keeps its first timer (the handler re-checks and finds nothing left either way).
  * - Entering `refunded` or `cancelled` also starts the spend-proof deletion at + 30 days.
- * Task 15 adds the n8n key cleanup. Every handler is in worker/lib/orderTimers.ts.
+ * - Ending an order that used n8n data (`uses_n8n`) while the client asked to disconnect n8n, when no other active order
+ *   of the account uses n8n data, starts the key cleanup at once (Task 15; privacy: the key goes on disconnect or when the
+ *   order ends, whichever comes later). The connection row is locked first, as DELETE /api/n8n does.
+ * Every handler is in worker/lib/orderTimers.ts.
  */
 export async function onTransition(db: Db, order: Order, from: OrderStatus, to: OrderStatus): Promise<void> {
   const id = order.id;
@@ -191,6 +194,16 @@ export async function onTransition(db: Db, order: Order, from: OrderStatus, to: 
   if (to === 'refunded' || to === 'cancelled') {
     const endedAt = (to === 'refunded' ? order.refundedAt : order.cancelledAt) ?? Date.now();
     await enqueue(db, 'order-timer', { action: 'delete-spend-proof', orderId: id, basis: 'ended' }, { runAt: endedAt + AFTER_END_MS, dedupeKey: `proof:${id}:ended` });
+  }
+  if (ENDED.includes(to) && !ENDED.includes(from) && order.usesN8n && order.userId) {
+    const conn = await db.prepare('select disconnect_requested_at as at from n8n_connections where user_id = ? for update').bind(order.userId).first<{ at: number | null }>();
+    const others = conn?.at != null
+      ? await db.prepare(`select 1 as x from orders where user_id = ? and id <> ? and uses_n8n and status in (${ACTIVE_STATUSES.map((s) => `'${s}'`).join(', ')}) limit 1`)
+        .bind(order.userId, id).first()
+      : null;
+    if (conn?.at != null && !others) {
+      await enqueue(db, 'order-timer', { action: 'n8n-key-cleanup', userId: order.userId }, { dedupeKey: `n8n-key:${order.userId}` });
+    }
   }
 }
 

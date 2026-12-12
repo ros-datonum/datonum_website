@@ -5,6 +5,7 @@ import { fail, json } from '../lib/http';
 import { testMailer } from '../lib/mailer';
 import { randomId } from '../lib/ids';
 import { retrieveSession, stripeFor } from '../lib/stripe';
+import { publish } from '../lib/bus';
 import { handleStripeWebhook } from './stripe';
 
 // Test-only: lets the e2e suite read the sign-in code the in-memory mailer "sent", and send signed Stripe events. Answers only when
@@ -70,4 +71,24 @@ testHooks.post('/age-order', async (c) => {
   const r = await c.env.DB.prepare(`update orders set ${cols.map((col) => `${col} = ${col} - ?`).join(', ')} where id = ?`).bind(...cols.map(() => ms), b.orderId).run();
   await c.env.DB.prepare('update order_events set at = at - ? where order_id = ?').bind(ms, b.orderId).run();
   return r.meta.changes ? json(c, { aged: b.days }) : fail(c, 404, 'not_found');
+});
+
+// Publishes one `n8n` stream event to the signed-in caller's own streams: lets the portal e2e drive the n8n page's sync
+// progress (its /api/n8n calls are Playwright routes, P36(b)) without a real n8n. Only the `n8n` type, counts only.
+testHooks.post('/n8n-event', async (c) => {
+  const user = c.get('user');
+  if (!user) return fail(c, 401, 'signed_out');
+  let b: Record<string, unknown>;
+  try {
+    b = (await c.req.json()) as Record<string, unknown>;
+  } catch {
+    return fail(c, 400, 'bad_request');
+  }
+  const phases = ['started', 'progress', 'done', 'failed', 'disconnected'] as const;
+  if (!phases.includes(b.phase as never)) return fail(c, 400, 'bad_request');
+  const e: Record<string, unknown> = { type: 'n8n', phase: b.phase };
+  for (const k of ['done', 'total', 'added', 'changed', 'noAi']) if (Number.isInteger(b[k])) e[k] = b[k];
+  if (typeof b.reason === 'string' && /^[a-z_-]{1,40}$/.test(b.reason)) e.reason = b.reason;
+  publish(user.id, e as never);
+  return json(c, { published: true });
 });

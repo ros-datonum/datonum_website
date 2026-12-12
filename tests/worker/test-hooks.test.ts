@@ -46,3 +46,26 @@ describe('test-only age-order route (Task 11)', () => {
     expect((await post({ orderId: 'x', days: 1.5 }, '1')).status).toBe(400);
   });
 });
+
+describe('test-only n8n-event route (Task 15)', () => {
+  const post = (body: unknown, hooks: string | undefined, cookie?: string) =>
+    app.request('https://datonum.com/api/test/n8n-event', {
+      method: 'POST', headers: { Origin: 'https://datonum.com', 'content-type': 'application/json', ...(cookie ? { cookie } : {}) }, body: JSON.stringify(body),
+    }, { ...env, TEST_HOOKS: hooks });
+
+  it('404s without TEST_HOOKS; with it, publishes one n8n event (counts only) to the caller’s own streams', async () => {
+    const { signIn } = await import('./helpers');
+    const { openBus, subscribe } = await import('../../worker/lib/bus');
+    const s = await signIn();
+    const userId = (await env.DB.prepare('select id from users where email = ?').bind(s.email).first<{ id: string }>())!.id;
+    openBus();
+    const seen: unknown[] = [];
+    const stop = subscribe({ userId, sessionHash: 'h', isAdmin: false }, (e) => seen.push(e));
+    expect((await post({ phase: 'done', total: 3 }, undefined, s.cookie)).status).toBe(404);
+    expect((await post({ phase: 'done', total: 3 }, '1')).status).toBe(401);
+    expect((await post({ phase: 'nope' }, '1', s.cookie)).status).toBe(400);
+    expect((await post({ phase: 'progress', done: 10, total: 25, name: 'secret' }, '1', s.cookie)).status).toBe(200);
+    stop();
+    expect(seen).toEqual([{ type: 'n8n', phase: 'progress', done: 10, total: 25 }]);
+  });
+});

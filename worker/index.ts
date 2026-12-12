@@ -11,6 +11,7 @@ import { geo } from './routes/geo';
 import { me } from './routes/me';
 import { invoices, orders } from './routes/orders';
 import { files } from './routes/files';
+import { n8n, n8nInputs } from './routes/n8n';
 import { admin } from './routes/admin';
 import { quotes } from './routes/quotes';
 import { scans } from './routes/scans';
@@ -18,12 +19,13 @@ import { stream } from './routes/stream';
 import { stripeRoutes } from './routes/stripe';
 import { workflows } from './routes/workflows';
 import { testHooks } from './routes/test-hooks';
-// Registers the `email`, `holded-invoice`, `refund` and `order-timer` job handlers and the order email templates (the runner in server.ts runs them).
+// Registers the `email`, `holded-invoice`, `refund`, `order-timer` and `n8n-sync` job handlers and the order email templates (the runner in server.ts runs them).
 import './lib/emailJob';
 import './lib/invoiceJob';
 import './lib/orderEmails';
 import './lib/refund';
 import './lib/orderTimers';
+import './lib/n8n';
 
 export type { AppEnv };
 
@@ -61,6 +63,12 @@ app.use('/api/billing', requireFeature('billing'));
 app.route('/api/billing', billing);
 app.use('/api/orders', requireFeature('orders'));
 app.use('/api/orders/*', requireFeature('orders'));
+// n8n (Task 15): the connection, and the inputs picked from executions (orders and n8n both on).
+app.use('/api/n8n', requireFeature('n8n'));
+app.use('/api/n8n/*', requireFeature('n8n'));
+app.route('/api/n8n', n8n);
+app.use('/api/orders/:id/inputs/from-n8n', requireFeature('n8n'));
+app.route('/api/orders', n8nInputs);
 app.route('/api/orders', files);
 app.route('/api/orders', orders);
 app.use('/api/quotes/*', requireFeature('orders'));
