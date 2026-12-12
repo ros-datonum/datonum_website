@@ -474,7 +474,7 @@ ${ask ? `\n${ask}\n` : ''}`;
  * several lines, so the saving was not checked against the price (QA34). Internal copy.
  */
 export function claimFiledEmail(o: {
-  orderId: string; number: number; message: string | null; saved: string; price: string; refund: string; mixed: boolean; savingChecked: boolean; weeks: number;
+  orderId: string; number: number; message: string | null; saved: string; price: string; refund: string | null; mixed: boolean; savingChecked: boolean; weeks: number;
 }): Email {
   const checks = `sizes, spend proof, go-live, the 90 to 120 day window${o.savingChecked ? ', the saving below the price' : ''}`;
   const lines = [
@@ -486,7 +486,10 @@ export function claimFiledEmail(o: {
     // QA36: fewer weeks than the 90 days: the saving was not checked either.
     ...(!o.savingChecked && !o.mixed ? ['The weeks entered don’t cover the 90 days, so the site didn’t check the saving: check the 90 days of provider invoices.'] : []),
     'Check what the site can’t: the AI nodes, models, prompts and schedule unchanged, and the invoices sent.',
-    `If it applies, refund with reason "guarantee" (POST /api/admin/orders/:id/refund): without amountMinor that refunds ${o.refund}, VAT included (the covered fixes). Give amountMinor for any other amount.`,
+    // No covered line any more (the spend proof changed since): no default, never a $0 figure.
+    o.refund !== null
+      ? `If it applies, refund with reason "guarantee" (POST /api/admin/orders/:id/refund): without amountMinor that refunds ${o.refund}, VAT included (the covered fixes). Give amountMinor for any other amount.`
+      : 'No fix is covered by the guarantee now, so there is no default amount. Enter the amount by hand (amountMinor) if it applies.',
     ...(o.message ? [`Their message: ${o.message}`] : ['No message.']),
   ];
   const html = layout('A guarantee claim to check.', [

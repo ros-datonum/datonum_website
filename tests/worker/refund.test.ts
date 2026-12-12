@@ -581,6 +581,26 @@ describe('QA36: one guarantee refund per order, and the guarantee amount', () =>
     expect(await res.json()).toEqual({ error: 'amount_required' });
   });
 
+  it('the saving counts the first 13 weeks only (§9\'s 90 days): a saving in week 14 does not refuse the claim', async () => {
+    const o = await doneOrder({ weeks: 13, saved: 0 });
+    const weeks = [...Array.from({ length: 13 }, () => ({ costMinor: 1_000_000, runs: 100 })), { costMinor: 0, runs: 100 }];
+    await env.DB.prepare('update measurements set weeks = ?::jsonb where order_id = ?').bind(JSON.stringify(weeks), o.orderId).run();
+    const detail = (await (await call('GET', `/api/orders/${o.orderId}`, undefined, o.cookie)).json()) as Body;
+    expect(detail).toMatchObject({ savedMinor: 0, measuredWeeks: 14 });
+    expect((await call('POST', `/api/orders/${o.orderId}/claim`, {}, o.cookie)).status).toBe(200);
+  });
+
+  it('the claim email never says $0: with no covered fix left (the proof changed since), no default amount, "Enter the amount by hand"', async () => {
+    const o = await doneOrder();
+    expect((await call('POST', `/api/orders/${o.orderId}/claim`, {}, o.cookie)).status).toBe(200);
+    await env.DB.prepare('update orders set spend_proof_checked = null where id = ?').bind(o.orderId).run();
+    await runJobs();
+    const mail = testMailer.sent.find((m) => m.subject === `Guarantee claim: order #${o.number}`)!;
+    expect(mail.text).toContain('Enter the amount by hand');
+    expect(mail.text).not.toContain('without amountMinor that refunds');
+    expect(mail.text).not.toMatch(/\$0(?![.\d])/);
+  });
+
   it('13 weeks entered: the saving is checked, and the email says so (no invoices line)', async () => {
     const o = await doneOrder({ weeks: 13 });
     expect((await call('POST', `/api/orders/${o.orderId}/claim`, {}, o.cookie)).status).toBe(200);
@@ -639,12 +659,17 @@ describe('fix round 1: the minors', () => {
     const job = (await one("select status, attempts, last_error from jobs where kind = 'refund' and payload->>'refundId' = ?", refundId))!;
     expect(job).toEqual({ status: 'failed', attempts: 5, last_error: 'RefundNeedsAttention' });
     await runJobs(171);
-    const notices = testMailer.sent.filter((m) => m.to === 'hello@datonum.com' && m.subject === `Refund needs attention: order #${o.number}`);
-    expect(notices).toHaveLength(1);
-    expect(notices[0]!.text).toContain('went through Stripe, so the money is back with the client');
-    expect(notices[0]!.text).toContain(`dedupe_key = 'refund:${refundId}'`);
-    expect(testMailer.sent.some((m) => /job/i.test(m.subject) && m.to === 'hello@datonum.com' && m !== notices[0])).toBe(false);
+    const notices = () => testMailer.sent.filter((m) => m.to === 'hello@datonum.com' && m.subject === `Refund needs attention: order #${o.number}`);
+    expect(notices()).toHaveLength(1);
+    expect(notices()[0]!.text).toContain('went through Stripe, so the money is back with the client');
+    expect(notices()[0]!.text).toContain(`dedupe_key = 'refund:${refundId}'`);
+    expect(testMailer.sent.some((m) => /job/i.test(m.subject) && m.to === 'hello@datonum.com' && m !== notices()[0])).toBe(false);
     expect(stripe.refunds.size).toBe(1);
+    // A person re-queues it while the invoice is still missing: it stops again, and says so again (one email per stop).
+    await new Promise((r) => setTimeout(r, 2));
+    await env.DB.prepare("update jobs set status = 'queued', run_at = ?, attempts = 5, locked_until = null where dedupe_key = ? and status = 'failed'").bind(Date.now(), `refund:${refundId}`).run();
+    await runJobs(172);
+    expect(notices()).toHaveLength(2);
   });
 
   it('a dashboard refund while a refund of ours has no Stripe id yet: logged with ids only', async () => {

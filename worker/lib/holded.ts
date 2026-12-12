@@ -132,9 +132,11 @@ export const lineTax = (netMinor: number, ratePct: number): number => Math.round
  * The lines of a credit note that refunds `amountMinor` (VAT included) as one free-form amount (QA35): the largest net whose
  * total (net + its tax) is not above the refund, then, when that total is one unit short (at 21% some totals have no net:
  * 10,000 falls between 9,999 and 10,001), a 0.01 "Rounding" line without tax, so the credit note's total is the refund.
+ * The walk starts one above floor(amount × 100 / (100 + rate)): a tax that rounds down lets that net reach the amount exactly
+ * (12,200 at 21%: 10,083 + 2,117), and no larger net can, since net + its tax ≥ net × (1 + rate/100) − 0.5.
  */
 export function amountCreditLines(name: string, amountMinor: number, ratePct: number): CreditLine[] {
-  let net = Math.floor((amountMinor * 100) / (100 + ratePct));
+  let net = Math.floor((amountMinor * 100) / (100 + ratePct)) + 1;
   while (net > 0 && net + lineTax(net, ratePct) > amountMinor) net--;
   const rest = amountMinor - net - lineTax(net, ratePct);
   return [{ name, netMinor: net, taxed: true }, ...(rest > 0 ? [{ name: 'Rounding', netMinor: rest, taxed: false }] : [])];

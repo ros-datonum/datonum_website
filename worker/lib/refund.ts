@@ -35,7 +35,7 @@ import { ALLOWED, ORDER_COLUMNS, orderLines, transition, type Order, type OrderL
 import { upsertOutcome } from './outcomes';
 import { stripeFor, stripeLineName, StripeUnavailableError } from './stripe';
 import { formatMinor } from '../../src/lib/quoteView';
-import { claimEligibility, coveredGross, coveredLines, savingView } from '../../src/lib/orderView';
+import { CLAIM_FULL_WEEKS, claimEligibility, coveredGross, coveredLines, savingView, type MeasurementInput } from '../../src/lib/orderView';
 
 export const REFUND_REASONS: readonly RefundReason[] = ['guarantee', 'partial', 'cancelled', 'no_inputs', 'other'];
 
@@ -83,12 +83,15 @@ export async function refundedSoFar(db: Db, orderId: string): Promise<number> {
   return Number(r?.n ?? 0);
 }
 
+/** The measurement as §9 counts it for a claim: the first 13 weeks after go-live (the 90 days), never the weeks after. */
+export const claimWindow = (m: MeasurementInput | null): MeasurementInput | null => (m ? { ...m, weeks: m.weeks.slice(0, CLAIM_FULL_WEEKS) } : null);
+
 /**
  * What claimEligibility needs beyond the order row (QA36): the §9 sum of the measurement and its weeks after go-live, and
  * whether a guarantee refund was made or is under way (a claim refunded, or a refund row with reason `guarantee`, not failed).
  */
 export async function claimFacts(db: Db, order: Pick<Order, 'id' | 'netMinor'>): Promise<{ savedMinor: number | null; measuredWeeks: number; guaranteeRefunded: boolean }> {
-  const m = await loadMeasurement({ DB: db }, order.id);
+  const m = claimWindow(await loadMeasurement({ DB: db }, order.id));
   const done = await db.prepare(
     `select 1 as x where exists (select 1 from claims where order_id = ? and status = 'refunded')
        or exists (select 1 from refunds where order_id = ? and reason = 'guarantee' and steps->'failed' is null)`,
@@ -209,7 +212,8 @@ export async function runRefund(env: Env, refundId: string): Promise<void> {
     if (!o.holdedInvoiceId || !o.holdedInvoiceNumber || !o.holdedContactId) {
       // On the job's last attempt a person is told: the money is back, the credit note waits for the invoice.
       const job = await env.DB.prepare("select attempts from jobs where dedupe_key = ? and status = 'queued'").bind(`refund:${refundId}`).first<{ attempts: number }>();
-      if (job && job.attempts > BACKOFF_MIN.length) return attention(env, refundId, 'invoice-wait', 'once');
+      // Per stop (the time): a run re-queued by a person that stops again emails again.
+      if (job && job.attempts > BACKOFF_MIN.length) return attention(env, refundId, 'invoice-wait', Date.now());
       throw new InvoiceNotReadyError();
     }
     const holded = holdedFor(env);
@@ -343,12 +347,12 @@ registerEmailTemplate('claim-filed', async (env, p): Promise<MailMessage[]> => {
   const covered = coveredLines(order, lines);
   const left = Math.max(0, order.totalMinor - (await refundedSoFar(env.DB, order.id)));
   // The amount POST /refund { reason: 'guarantee' } refunds without an amount (defaultRefund), so the email and the call agree.
-  const refund = defaultRefund(order, lines, 'guarantee', left) ?? 0;
+  const refund = defaultRefund(order, lines, 'guarantee', left);
   const mail = claimFiledEmail({
     orderId: order.id, number: order.number, message: claim.message,
     saved: formatMinor(Math.max(0, facts.savedMinor ?? 0), order.currency),
     price: formatMinor(covered.reduce((a, l) => a + l.amountMinor, 0), order.currency),
-    refund: formatMinor(refund, order.currency),
+    refund: refund === null ? null : formatMinor(refund, order.currency),
     mixed: lines.length > 1,
     savingChecked: claimEligibility({ ...order, ...facts }, lines, Date.now()).savingChecked,
     weeks: facts.measuredWeeks,

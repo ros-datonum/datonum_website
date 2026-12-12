@@ -132,11 +132,18 @@ describe('creditNote (used by Task 11)', () => {
     expect(amountCreditLines('R', 69_000, 0)).toEqual([{ name: 'R', netMinor: 69_000, taxed: true }]);
     // 10,000 at 21%: 8,264 gives 9,999 and 8,265 gives 10,001.
     expect(amountCreditLines('R', 10_000, 21)).toEqual([{ name: 'R', netMinor: 8_264, taxed: true }, { name: 'Rounding', netMinor: 1, taxed: false }]);
-    // Every amount up to 3,000.00 comes out exact, the rounding never more than 0.01.
+    // The exact net can lie one above floor(a × 100 / 121), where the tax rounds down: 10,083 + 2,117 = 12,200.
+    expect(amountCreditLines('R', 12_200, 21)).toEqual([{ name: 'R', netMinor: 10_083, taxed: true }]);
+    expect(amountCreditLines('R', 122, 21)).toEqual([{ name: 'R', netMinor: 101, taxed: true }]);
+    // Every amount up to 3,000.00 comes out exact, the rounding never more than 0.01, and only when no net reaches it.
+    const total = (n: number) => n + lineTax(n, 21);
     for (let a = 1; a <= 300_000; a += 7) {
       const ls = amountCreditLines('R', a, 21);
       expect(ls.reduce((t, l) => t + l.netMinor + (l.taxed ? lineTax(l.netMinor, 21) : 0), 0)).toBe(a);
-      expect(ls.length === 1 || ls[1]!.netMinor === 1).toBe(true);
+      const base = Math.floor((a * 100) / 121);
+      const reachable = [base - 1, base, base + 1, base + 2].some((n) => n >= 0 && total(n) === a);
+      expect(ls.length, String(a)).toBe(reachable ? 1 : 2);
+      if (ls.length === 2) expect(ls[1]!.netMinor).toBe(1);
     }
   });
 });

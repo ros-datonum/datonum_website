@@ -33,7 +33,7 @@ import { requireUser } from '../lib/session';
 import { HoldedError, holdedFor } from '../lib/holded';
 import { madridDate } from '../lib/workdays';
 import { paymentIntentOf, retrieveSession, sessionMatches, startCheckout, stripeFor, type ConfirmStatus } from '../lib/stripe';
-import { claimFacts, queueRefund, refundedSoFar } from '../lib/refund';
+import { claimFacts, claimWindow, queueRefund, refundedSoFar } from '../lib/refund';
 import { upsertOutcome } from '../lib/outcomes';
 import { randomId } from '../lib/ids';
 import { CANCEL_STATUSES, MAX_CLAIM_MESSAGE, claimEligibility, savingView, type InvoiceItem, type OrderDetail } from '../../src/lib/orderView';
@@ -276,7 +276,8 @@ async function orderDetail(env: Env, userId: string, orderId: string): Promise<O
     testedOn: o.deliveredAt !== null ? o.testedOn : null,
     result: o.status === 'done' && m && m.weeks.length ? m : null,
     guaranteeVoid: o.guaranteeVoid, spendProofChecked: o.spendProofChecked, spendProofMonthlyMinor: o.spendProofMonthlyMinor,
-    savedMinor: m && m.weeks.length ? savingView(m, o.netMinor).savedMinor : null,
+    // The §9 sum over the first 13 weeks (the 90 days), as the server's claim check counts it.
+    savedMinor: m && m.weeks.length ? savingView(claimWindow(m)!, o.netMinor).savedMinor : null,
     measuredWeeks: m ? m.weeks.length : 0,
     guaranteeRefunded: facts.guaranteeRefunded,
     refundedMinor: await refundedSoFar(env.DB, o.id),
