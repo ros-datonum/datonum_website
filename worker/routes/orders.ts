@@ -33,7 +33,7 @@ import { requireUser } from '../lib/session';
 import { HoldedError, holdedFor } from '../lib/holded';
 import { madridDate } from '../lib/workdays';
 import { paymentIntentOf, retrieveSession, sessionMatches, startCheckout, stripeFor, type ConfirmStatus } from '../lib/stripe';
-import { queueRefund, refundedSoFar } from '../lib/refund';
+import { claimFacts, queueRefund, refundedSoFar } from '../lib/refund';
 import { upsertOutcome } from '../lib/outcomes';
 import { randomId } from '../lib/ids';
 import { CANCEL_STATUSES, MAX_CLAIM_MESSAGE, claimEligibility, savingView, type InvoiceItem, type OrderDetail } from '../../src/lib/orderView';
@@ -175,9 +175,8 @@ orders.post('/:id/claim', requireUser(), async (c) => {
     if (!o) return 'gone' as const;
     if (await db.prepare("select 1 as x from claims where order_id = ? and status = 'open'").bind(orderId).first<{ x: number }>()) return 'open' as const;
     const lines = await orderLines(db, orderId);
-    const m = await loadMeasurement({ DB: db }, orderId);
-    const savedMinor = m && m.weeks.length ? savingView(m, o.netMinor).savedMinor : null;
-    const check = claimEligibility({ ...o, savedMinor }, lines, Date.now());
+    // The measurement, its weeks and any guarantee refund already made (QA36), read in this transaction.
+    const check = claimEligibility({ ...o, ...(await claimFacts(db, o)) }, lines, Date.now());
     if (!check.eligible) return { reasons: check.reasons };
     const claimId = randomId();
     await db.prepare("insert into claims (id, order_id, at, message, status) values (?, ?, ?, ?, 'open')").bind(claimId, orderId, Date.now(), message).run();
@@ -260,6 +259,7 @@ async function orderDetail(env: Env, userId: string, orderId: string): Promise<O
   // The measurement shows once the order is done (never a half-measured one); an order closed without one has none. The
   // §9 sum so far is there while measuring or done, for the claim panel (Task 11).
   const m = o.status === 'done' || o.status === 'measuring' ? await loadMeasurement(env, o.id) : null;
+  const facts = await claimFacts(env.DB, o);
   const claim = await env.DB.prepare('select status, at from claims where order_id = ? order by at desc, id limit 1').bind(o.id).first<NonNullable<OrderDetail['claim']>>();
   return {
     id: o.id, number: o.number, status: o.status, currency: o.currency, invoiceIssued: o.holdedInvoiceNumber !== null,
@@ -277,6 +277,8 @@ async function orderDetail(env: Env, userId: string, orderId: string): Promise<O
     result: o.status === 'done' && m && m.weeks.length ? m : null,
     guaranteeVoid: o.guaranteeVoid, spendProofChecked: o.spendProofChecked, spendProofMonthlyMinor: o.spendProofMonthlyMinor,
     savedMinor: m && m.weeks.length ? savingView(m, o.netMinor).savedMinor : null,
+    measuredWeeks: m ? m.weeks.length : 0,
+    guaranteeRefunded: facts.guaranteeRefunded,
     refundedMinor: await refundedSoFar(env.DB, o.id),
     claim: claim ?? null,
   };

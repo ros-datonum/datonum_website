@@ -78,7 +78,8 @@ const stripeError = (status, type, code, message) => stripeJson(status, { error:
  * (the answer lost on the way back).
  * Refunds (Task 11): `POST /v1/refunds { payment_intent, amount? }` against what the paid session of that payment intent
  * charged; more than is left is a 400 invalid_request_error. `refunds` holds every refund; `refundOutside(pi, amount)` is one
- * made in the Stripe dashboard (no API call of ours); `charge(pi)` is the Charge as a `charge.refunded` event carries it.
+ * made in the Stripe dashboard (no API call of ours; `metadata` stands in for one of ours whose answer was lost long ago);
+ * `GET /v1/refunds?payment_intent=` lists them, newest first; `charge(pi)` is the Charge as a `charge.refunded` event carries it.
  */
 /** @param {{ publicBase?: string, taxRates?: Record<string, number | { percentage: number, inclusive: true }> }} [options] */
 export function createStripeFake({ publicBase = 'https://checkout.stripe.test', taxRates = { txr_test_es: 21 } } = {}) {
@@ -165,7 +166,8 @@ export function createStripeFake({ publicBase = 'https://checkout.stripe.test', 
     const kind = req.method === 'POST' && path === '/v1/checkout/sessions' ? 'create'
       : req.method === 'GET' && /^\/v1\/checkout\/sessions\/[^/]+$/.test(path) ? 'retrieve'
       : req.method === 'POST' && /^\/v1\/checkout\/sessions\/[^/]+\/expire$/.test(path) ? 'expire'
-      : req.method === 'POST' && path === '/v1/refunds' ? 'refund' : 'other';
+      : req.method === 'POST' && path === '/v1/refunds' ? 'refund'
+      : req.method === 'GET' && path === '/v1/refunds' ? 'refund-list' : 'other';
     requests.push({ method: req.method, path, kind, idempotencyKey: kind === 'create' || kind === 'refund' ? key : null, params });
     if (!/^Bearer sk_/.test(auth)) return stripeError(401, 'invalid_request_error', null, 'Invalid API Key provided');
     const hook = hooks.get(kind);
@@ -176,6 +178,11 @@ export function createStripeFake({ publicBase = 'https://checkout.stripe.test', 
     if (failing.has(kind)) {
       failing.delete(kind);
       return stripeError(500, 'api_error', null, 'Something went wrong');
+    }
+    if (kind === 'refund-list') {
+      const pi = url.searchParams.get('payment_intent');
+      const data = [...refunds.values()].filter((x) => !pi || x.payment_intent === pi).reverse();
+      return stripeJson(200, { object: 'list', data, has_more: false, url: '/v1/refunds' });
     }
     if (kind === 'refund') {
       const idemKey = key ? `refund:${key}` : null;
@@ -229,8 +236,8 @@ export function createStripeFake({ publicBase = 'https://checkout.stripe.test', 
       losing.add(kind);
     },
     /** A refund made in the Stripe dashboard: no API call of ours, no idempotency key. */
-    refundOutside(pi, amount) {
-      return makeRefund(pi, amount).json();
+    refundOutside(pi, amount, metadata = {}) {
+      return makeRefund(pi, amount, metadata).json();
     },
     /** The Charge of a payment intent as `charge.refunded` carries it (amount_refunded is what Stripe refunded so far). */
     charge(pi) {

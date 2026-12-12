@@ -26,16 +26,16 @@ import { publish, publishAdmin } from './bus';
 import { adminAddresses, registerEmailTemplate } from './emailJob';
 import { claimFiledEmail, outsideRefundEmail, refundAttentionEmail, refundEmail, type RefundReason } from './emails';
 import { recordEvent } from './facts';
-import { HoldedError, holdedFor, InvoiceCreatedError } from './holded';
+import { amountCreditLines, HoldedError, holdedFor, InvoiceCreatedError, type CreditLine } from './holded';
 import { randomId } from './ids';
-import { enqueue, FailJobNow, registerJob } from './jobs';
+import { BACKOFF_MIN, enqueue, FailJobNow, registerJob } from './jobs';
 import type { MailMessage } from './mailer';
 import { loadMeasurement } from './orderEmails';
-import { ALLOWED, ORDER_COLUMNS, orderLines, transition, type Order } from './orders';
+import { ALLOWED, ORDER_COLUMNS, orderLines, transition, type Order, type OrderLine } from './orders';
 import { upsertOutcome } from './outcomes';
-import { stripeFor, StripeUnavailableError } from './stripe';
+import { stripeFor, stripeLineName, StripeUnavailableError } from './stripe';
 import { formatMinor } from '../../src/lib/quoteView';
-import { coveredLines, savingView } from '../../src/lib/orderView';
+import { claimEligibility, coveredGross, coveredLines, savingView } from '../../src/lib/orderView';
 
 export const REFUND_REASONS: readonly RefundReason[] = ['guarantee', 'partial', 'cancelled', 'no_inputs', 'other'];
 
@@ -83,6 +83,47 @@ export async function refundedSoFar(db: Db, orderId: string): Promise<number> {
   return Number(r?.n ?? 0);
 }
 
+/**
+ * What claimEligibility needs beyond the order row (QA36): the §9 sum of the measurement and its weeks after go-live, and
+ * whether a guarantee refund was made or is under way (a claim refunded, or a refund row with reason `guarantee`, not failed).
+ */
+export async function claimFacts(db: Db, order: Pick<Order, 'id' | 'netMinor'>): Promise<{ savedMinor: number | null; measuredWeeks: number; guaranteeRefunded: boolean }> {
+  const m = await loadMeasurement({ DB: db }, order.id);
+  const done = await db.prepare(
+    `select 1 as x where exists (select 1 from claims where order_id = ? and status = 'refunded')
+       or exists (select 1 from refunds where order_id = ? and reason = 'guarantee' and steps->'failed' is null)`,
+  ).bind(order.id, order.id).first<{ x: number }>();
+  return { savedMinor: m && m.weeks.length ? savingView(m, order.netMinor).savedMinor : null, measuredWeeks: m?.weeks.length ?? 0, guaranteeRefunded: !!done };
+}
+
+/**
+ * The default amount of an admin refund (P30, QA36): for reason `guarantee`, what was paid for the covered fixes, VAT
+ * included (an S+L order: the S line only); anything else, the rest of the total. Never more than `left`. Null: a
+ * guarantee refund with no covered line, so the admin must give the amount.
+ */
+export function defaultRefund(order: Order, lines: readonly OrderLine[], reason: RefundReason, left: number): number | null {
+  if (reason !== 'guarantee') return left;
+  const covered = coveredLines(order, lines);
+  return covered.length ? Math.min(coveredGross(covered), left) : null;
+}
+
+/** The invoice's own lines, as a credit note mirrors them: the same names, nets and (per line, P7) tax. */
+const mirror = (lines: readonly OrderLine[]): CreditLine[] =>
+  lines.map((l) => ({ name: stripeLineName(l), description: l.discountPct > 0 ? `volume discount −${l.discountPct}%` : null, netMinor: l.amountMinor, taxed: true }));
+
+/**
+ * The credit note's lines for a refund (QA35). The whole total refunded at once (cancel, the default refund of an order not
+ * refunded before): the invoice's lines, so the credit note equals the invoice. A guarantee refund of exactly the covered
+ * fixes: those lines. Anything else (a partial amount, the rest after earlier partial refunds): one line of the amount
+ * (amountCreditLines), with a 0.01 rounding line when no net gives the amount exactly. The total is always the refund.
+ */
+export function creditLines(order: Order, lines: readonly OrderLine[], refund: Pick<RefundRow, 'amountMinor' | 'reason'>, earlierMinor: number): CreditLine[] {
+  if (earlierMinor === 0 && refund.amountMinor === order.totalMinor) return mirror(lines);
+  const covered = coveredLines(order, lines);
+  if (refund.reason === 'guarantee' && covered.length && refund.amountMinor === coveredGross(covered)) return mirror(covered);
+  return amountCreditLines(`Refund · order #${order.number}`, refund.amountMinor, order.taxRatePct);
+}
+
 /** Refunded through Stripe on the order (the stripe step done, not failed). */
 async function refundedThroughStripe(db: Db, orderId: string): Promise<number> {
   const r = await db.prepare("select coalesce(sum(amount_minor), 0) as n from refunds where order_id = ? and stripe_refund_id is not null and steps->'failed' is null")
@@ -111,7 +152,7 @@ async function enqueueEmailOnce(db: Db, key: string, payload: Record<string, unk
 const loadOrder = (db: Db, id: string) => db.prepare(`select ${ORDER_COLUMNS} from orders where id = ?`).bind(id).first<Order>();
 
 /** Stops the refund for a person: the attention email (once per occurrence), then the job fails at once. */
-async function attention(env: Env, refundId: string, reason: 'credit-note' | 'stripe-refused' | 'no-payment', occurrence: string | number): Promise<never> {
+async function attention(env: Env, refundId: string, reason: 'credit-note' | 'stripe-refused' | 'no-payment' | 'invoice-wait', occurrence: string | number): Promise<never> {
   await env.DB.tx((db) => enqueueEmailOnce(db, `email:refund-attention:${refundId}:${reason}:${occurrence}`, { template: 'refund-attention', refundId, reason }));
   throw new RefundNeedsAttention();
 }
@@ -140,7 +181,11 @@ export async function runRefund(env: Env, refundId: string): Promise<void> {
     const stripe = stripeFor(env);
     let refund: Stripe.Refund;
     try {
-      refund = await stripe.refunds.create(
+      // A refund of ours that Stripe already has (a lost answer, a crash before the record) is adopted, not made again:
+      // the idempotency key covers 24 hours, the `refundId` in its metadata covers any later retry.
+      const listed = await stripe.refunds.list({ payment_intent: order.stripePaymentIntent, limit: 100 });
+      const ours = listed.data.find((x) => x.metadata?.refundId === refundId && x.status !== 'failed' && x.status !== 'canceled');
+      refund = ours ?? await stripe.refunds.create(
         { payment_intent: order.stripePaymentIntent, amount: r.amountMinor, metadata: { orderId: order.id, refundId } },
         { idempotencyKey: `refund:${refundId}` },
       );
@@ -161,7 +206,12 @@ export async function runRefund(env: Env, refundId: string): Promise<void> {
   // 2. The Holded credit note.
   if (!r.steps.creditNote) {
     const o = (await loadOrder(env.DB, r.orderId))!;
-    if (!o.holdedInvoiceId || !o.holdedInvoiceNumber || !o.holdedContactId) throw new InvoiceNotReadyError();
+    if (!o.holdedInvoiceId || !o.holdedInvoiceNumber || !o.holdedContactId) {
+      // On the job's last attempt a person is told: the money is back, the credit note waits for the invoice.
+      const job = await env.DB.prepare("select attempts from jobs where dedupe_key = ? and status = 'queued'").bind(`refund:${refundId}`).first<{ attempts: number }>();
+      if (job && job.attempts > BACKOFF_MIN.length) return attention(env, refundId, 'invoice-wait', 'once');
+      throw new InvoiceNotReadyError();
+    }
     const holded = holdedFor(env);
     if (r.holdedCreditNoteId) {
       // Posted earlier, not approved then: approve that one.
@@ -181,8 +231,11 @@ export async function runRefund(env: Env, refundId: string): Promise<void> {
         return attention(env, refundId, 'credit-note', r.steps.creditStartedAt ?? 0);
       }
       let made: { docId: string; number: string };
+      const earlier = await env.DB.prepare("select coalesce(sum(amount_minor), 0) as n from refunds where order_id = ? and id <> ? and steps->'failed' is null")
+        .bind(o.id, refundId).first<{ n: number | string }>();
+      const credit = creditLines(o, await orderLines(env.DB, o.id), r, Number(earlier?.n ?? 0));
       try {
-        made = await holded.creditNote(o, { amountMinor: r.amountMinor, at: Date.now(), refundId });
+        made = await holded.creditNote(o, { at: Date.now(), lines: credit });
       } catch (err) {
         if (err instanceof InvoiceCreatedError) {
           await env.DB.prepare('update refunds set holded_credit_note_id = ? where id = ? and holded_credit_note_id is null').bind(err.docId, refundId).run();
@@ -216,7 +269,7 @@ export async function runRefund(env: Env, refundId: string): Promise<void> {
       if (row.reason === 'guarantee') await db.prepare("update claims set status = 'refunded' where order_id = ? and status = 'open'").bind(o.id).run();
       await recordEvent(env, {
         kind: 'refunded', userId: o.userId, orderId: o.id,
-        props: { orderId: o.id, netMinor: row.amountMinor, currency: o.currency, reason: row.reason },
+        props: { orderId: o.id, amountMinor: row.amountMinor, currency: o.currency, reason: row.reason },
       }, db);
       await patchSteps(db, refundId, { status: { at: Date.now(), full } });
       return true;
@@ -286,15 +339,19 @@ registerEmailTemplate('claim-filed', async (env, p): Promise<MailMessage[]> => {
   const order = await loadOrder(env.DB, claim.orderId);
   if (!order) return [];
   const lines = await orderLines(env.DB, order.id);
-  const m = await loadMeasurement(env, order.id);
+  const facts = await claimFacts(env.DB, order);
   const covered = coveredLines(order, lines);
   const left = Math.max(0, order.totalMinor - (await refundedSoFar(env.DB, order.id)));
+  // The amount POST /refund { reason: 'guarantee' } refunds without an amount (defaultRefund), so the email and the call agree.
+  const refund = defaultRefund(order, lines, 'guarantee', left) ?? 0;
   const mail = claimFiledEmail({
     orderId: order.id, number: order.number, message: claim.message,
-    saved: formatMinor(Math.max(0, m ? savingView(m, order.netMinor).savedMinor : 0), order.currency),
+    saved: formatMinor(Math.max(0, facts.savedMinor ?? 0), order.currency),
     price: formatMinor(covered.reduce((a, l) => a + l.amountMinor, 0), order.currency),
-    refund: formatMinor(Math.min(covered.reduce((a, l) => a + l.amountMinor + l.taxMinor, 0), left), order.currency),
+    refund: formatMinor(refund, order.currency),
     mixed: lines.length > 1,
+    savingChecked: claimEligibility({ ...order, ...facts }, lines, Date.now()).savingChecked,
+    weeks: facts.measuredWeeks,
   });
   return adminAddresses(env).map((to) => ({ to, subject: mail.subject, html: mail.html, text: mail.text, tags: ['admin', 'claim-filed'] }));
 });
@@ -305,7 +362,7 @@ registerEmailTemplate('refund-attention', async (env, p): Promise<MailMessage[]>
   if (!r) return [];
   const order = await loadOrder(env.DB, r.orderId);
   if (!order) return [];
-  const reason = p.reason === 'stripe-refused' || p.reason === 'no-payment' ? p.reason : 'credit-note';
+  const reason = p.reason === 'stripe-refused' || p.reason === 'no-payment' || p.reason === 'invoice-wait' ? p.reason : 'credit-note';
   const mail = refundAttentionEmail({ orderId: order.id, refundId: r.id, number: order.number, amount: formatMinor(r.amountMinor, order.currency), reason });
   return adminAddresses(env).map((to) => ({ to, subject: mail.subject, html: mail.html, text: mail.text, tags: ['admin', 'refund-attention'] }));
 });

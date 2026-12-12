@@ -112,30 +112,32 @@ export interface Holded {
    * A credit note for a refund of `amountMinor` (VAT included) of the order, approved (Task 11). Holded API v2 (checked
    * December 2026): `POST /api/v2/credit-notes` has no field that links the credit note to the invoice it corrects, so the
    * invoice number goes into `description` and `notes`. Numbering: HOLDED_CREDIT_SERIES_ID as `number_line_id` when it is
-   * set, else Holded's default credit-note series (QA34). The line's net comes from creditNet. Posting succeeded but
-   * approving or reading the number failed: InvoiceCreatedError with the id, so the caller finishes that one (finishCreditNote).
+   * set, else Holded's default credit-note series (QA34). The lines come from creditLines (QA35): taxed lines carry the
+   * treatment's tax key and Holded computes their tax per line; an untaxed line (the 0.01 rounding) carries none. Posting
+   * succeeded but approving or reading the number failed: InvoiceCreatedError with the id, so the caller finishes that one
+   * (finishCreditNote).
    */
-  creditNote(order: Order, refund: { amountMinor: number; at: number; refundId?: string }): Promise<{ docId: string; number: string }>;
+  creditNote(order: Order, refund: { at: number; lines: CreditLine[] }): Promise<{ docId: string; number: string }>;
   /** Approves the credit note if it is still a draft and returns its number. */
   finishCreditNote(docId: string): Promise<{ docId: string; number: string }>;
 }
 
+/** One credit-note line: its name and description, its net in minor units, and whether the treatment's tax applies to it. */
+export type CreditLine = { name: string; description?: string | null; netMinor: number; taxed: boolean };
+
+/** What Holded adds to a taxed line of `netMinor` at `ratePct`: the tax rounded per line, as on the invoice (P7). */
+export const lineTax = (netMinor: number, ratePct: number): number => Math.round((netMinor * ratePct) / 100);
+
 /**
- * The net of a one-line credit note for a refund of `amountMinor` VAT included, at `ratePct` (QA34): Holded adds
- * round(net × rate / 100) per line, so the net is the value whose total is exactly the refund, tried at
- * round(amount × 100 / (100 + rate)) and one either side. Some totals have no such net (at 21%, 10,000 falls between 9,999
- * and 10,001): then the nearest, and on a tie the one that does not credit more than was refunded; `diff` is its total
- * minus the refund (−1, 0 or +1).
+ * The lines of a credit note that refunds `amountMinor` (VAT included) as one free-form amount (QA35): the largest net whose
+ * total (net + its tax) is not above the refund, then, when that total is one unit short (at 21% some totals have no net:
+ * 10,000 falls between 9,999 and 10,001), a 0.01 "Rounding" line without tax, so the credit note's total is the refund.
  */
-export function creditNet(amountMinor: number, ratePct: number): { net: number; diff: number } {
-  if (!ratePct) return { net: amountMinor, diff: 0 };
-  const total = (n: number) => n + Math.round((n * ratePct) / 100);
-  const base = Math.round((amountMinor * 100) / (100 + ratePct));
-  const tries = [base, base - 1, base + 1].filter((n) => n >= 0);
-  const exact = tries.find((n) => total(n) === amountMinor);
-  if (exact !== undefined) return { net: exact, diff: 0 };
-  const [net] = tries.sort((a, b) => Math.abs(total(a) - amountMinor) - Math.abs(total(b) - amountMinor) || total(a) - total(b));
-  return { net: net!, diff: total(net!) - amountMinor };
+export function amountCreditLines(name: string, amountMinor: number, ratePct: number): CreditLine[] {
+  let net = Math.floor((amountMinor * 100) / (100 + ratePct));
+  while (net > 0 && net + lineTax(net, ratePct) > amountMinor) net--;
+  const rest = amountMinor - net - lineTax(net, ratePct);
+  return [{ name, netMinor: net, taxed: true }, ...(rest > 0 ? [{ name: 'Rounding', netMinor: rest, taxed: false }] : [])];
 }
 
 /** The Holded client for this env; 503 `unavailable` while HOLDED_API_KEY, HOLDED_SERIES_ID or HOLDED_TREASURY_ID is unset. */
@@ -308,9 +310,6 @@ export function holdedFor(
     creditNote(order, refund) {
       if (!order.holdedContactId) throw new Error('order has no Holded contact');
       const tax = order.billingSnapshot.tax;
-      // The refund includes VAT; the credit note's line is the net at the order's rate whose total Holded makes the refund.
-      const { net, diff } = creditNet(refund.amountMinor, order.taxRatePct);
-      if (diff !== 0) console.error(`holded credit note total differs from the refund by ${diff} (order ${order.id}, refund ${refund.refundId ?? 'unknown'})`);
       const series = env.HOLDED_CREDIT_SERIES_ID?.trim();
       return createDoc('creditnote', {
         contact_id: order.holdedContactId,
@@ -322,7 +321,7 @@ export function holdedFor(
         // The invoice this corrects (no API field links them, see the interface).
         notes: order.holdedInvoiceNumber ? `Corrects invoice ${order.holdedInvoiceNumber}.` : null,
         body: tax.note,
-        items: [{ name: `Refund · order #${order.number}`, units: 1, price: decimal(net), taxes: TAX_KEYS[tax.kind] }],
+        items: refund.lines.map((l) => ({ name: l.name, description: l.description ?? null, units: 1, price: decimal(l.netMinor), taxes: l.taxed ? TAX_KEYS[tax.kind] : [] })),
       });
     },
 

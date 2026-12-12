@@ -9,7 +9,7 @@
 import type { OrderStatus } from './orderStatus';
 
 export type LiveEvent =
-  | { type: 'order'; orderId: string; status: OrderStatus; change: 'status' | 'files' | 'invoice' | 'refund' | 'claim' | 'due' }
+  | { type: 'order'; orderId: string; status: OrderStatus; change: 'status' | 'files' | 'invoice' | 'refund' | 'claim' | 'due' | 'measurement' }
   | { type: 'quotes'; change: 'created' | 'accepted' }
   | { type: 'workflows'; change: 'saved' | 'deleted' | 'rescanned'; count: number }
   | { type: 'n8n'; phase: 'started' | 'progress' | 'done' | 'failed'; done?: number; total?: number; added?: number; changed?: number; noAi?: number }

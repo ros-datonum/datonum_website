@@ -6,7 +6,8 @@
 //   GET   /orders/:id/files/:fileId      any stored file of the order, streamed
 //   POST  /orders/:id/status             { to: 'in_progress' | 'delivered' | 'done', note? } (refunds and cancels: below and Task 11)
 //   POST  /orders/:id/refund             { amountMinor?, reason: 'guarantee' | 'partial' | 'cancelled' | 'no_inputs' | 'other', note? }
-//                                        -> { refundId, amountMinor } (Task 11, P30: default = what is left of the total, VAT included)
+//                                        -> { refundId, amountMinor } (Task 11, P30: default = what is left of the total, VAT included;
+//                                        for `guarantee`, the covered fixes' net plus tax, QA36; 400 amount_required when none is covered)
 //   POST  /orders/:id/claim/close        { note } -> { status: 'rejected' } (QA34: the open guarantee claim closed without a refund)
 //   POST  /orders/:id/deliverables       multipart: kind=fixed (.json) | report (.pdf) + one file, 8 MiB at most
 //   POST  /orders/:id/testing            { testedOn, equalOn }
@@ -35,7 +36,7 @@ import { loadMeasurement } from '../lib/orderEmails';
 import { ALLOWED, ORDER_COLUMNS, OrderNotFoundError, orderLines, sizeCounts, transition, TransitionError, type Order } from '../lib/orders';
 import { ORDER_STATUSES, type OrderStatus } from '../lib/orderStatus';
 import { replaceFixes, spendBand, upsertOutcome, type FixEntry } from '../lib/outcomes';
-import { queueRefund, refundedSoFar, REFUND_REASONS } from '../lib/refund';
+import { defaultRefund, queueRefund, refundedSoFar, REFUND_REASONS } from '../lib/refund';
 import type { RefundReason } from '../lib/emails';
 import { downloadFile, readUpload, sniffJson, sniffProof } from '../lib/uploads';
 import { RULES } from '../../src/lib/scanner/features';
@@ -291,6 +292,8 @@ admin.post('/orders/:id/measurement', async (c) => {
   ).bind(o.id, m.weekBeforeMinor, m.runsBefore, JSON.stringify(m.weeks), Date.now()).run();
   const s = savingView(m, o.netMinor);
   await upsertOutcome(c.env, o.id, { weekBeforeMinor: m.weekBeforeMinor, runsBefore: m.runsBefore, weeksAfter: m.weeks, savedMinor: s.savedMinor });
+  // The owner's page reads the order again: the claim panel depends on the weeks entered (QA36).
+  if (o.userId) publish(o.userId, { type: 'order', orderId: o.id, status: o.status, change: 'measurement' });
   touched(o.id);
   return json(c, { saving: s });
 });
@@ -390,11 +393,14 @@ admin.post('/orders/:id/refund', async (c) => {
     if (o.paidAt === null || o.status === 'pending_payment') return 'not_paid' as const;
     const left = o.totalMinor - (await refundedSoFar(db, orderId));
     if (left <= 0) return 'nothing_to_refund' as const;
-    const amount = (b.amountMinor as number | undefined) ?? left;
+    // Without an amount: the rest of the total; for a guarantee refund, the covered fixes only (QA36).
+    const amount = (b.amountMinor as number | undefined) ?? defaultRefund(o, await orderLines(db, orderId), reason, left);
+    if (amount === null) return 'amount_required' as const;
     if (amount > left) return 'exceeds_remaining' as const;
     return { refundId: await queueRefund(db, orderId, amount, reason, note), amountMinor: amount };
   });
   if (r === 'gone') return notFound(c);
+  if (r === 'amount_required') return fail(c, 400, r);
   if (typeof r === 'string') return fail(c, 409, r);
   touched(orderId);
   return json(c, r);

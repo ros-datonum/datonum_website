@@ -473,14 +473,20 @@ ${ask ? `\n${ask}\n` : ''}`;
  * Admin notice (P29): a client asked for the guarantee refund. The server checked terms §9 first. `mixed`: the order has
  * several lines, so the saving was not checked against the price (QA34). Internal copy.
  */
-export function claimFiledEmail(o: { orderId: string; number: number; message: string | null; saved: string; price: string; refund: string; mixed: boolean }): Email {
+export function claimFiledEmail(o: {
+  orderId: string; number: number; message: string | null; saved: string; price: string; refund: string; mixed: boolean; savingChecked: boolean; weeks: number;
+}): Email {
+  const checks = `sizes, spend proof, go-live, the 90 to 120 day window${o.savingChecked ? ', the saving below the price' : ''}`;
   const lines = [
-    `The client of order #${o.number} asked for the payback guarantee refund. The order passed the checks the site can make (sizes, spend proof, go-live, the 90 to 120 day window, the saving below the price).`,
+    `The client of order #${o.number} asked for the payback guarantee refund. The order passed the checks the site can make (${checks}).`,
     `Order: ${o.orderId}`,
-    `Saved so far: ${o.saved}. Price of the covered fixes: ${o.price}. Refund if it applies: ${o.refund}, VAT included.`,
+    `Saved so far: ${o.saved} over ${o.weeks} ${o.weeks === 1 ? 'week' : 'weeks'} entered. Price of the covered fixes: ${o.price}.`,
     // QA34: the site measures the order, the terms guarantee each fix; with several lines the saving was not checked.
     ...(o.mixed ? ['Mixed order: check the saving per fix.'] : []),
-    'Check what the site can’t: the AI nodes, models, prompts and schedule unchanged, and the invoices sent. Then refund with reason "guarantee" (POST /api/admin/orders/:id/refund).',
+    // QA36: fewer weeks than the 90 days: the saving was not checked either.
+    ...(!o.savingChecked && !o.mixed ? ['The weeks entered don’t cover the 90 days, so the site didn’t check the saving: check the 90 days of provider invoices.'] : []),
+    'Check what the site can’t: the AI nodes, models, prompts and schedule unchanged, and the invoices sent.',
+    `If it applies, refund with reason "guarantee" (POST /api/admin/orders/:id/refund): without amountMinor that refunds ${o.refund}, VAT included (the covered fixes). Give amountMinor for any other amount.`,
     ...(o.message ? [`Their message: ${o.message}`] : ['No message.']),
   ];
   const html = layout('A guarantee claim to check.', [
@@ -494,15 +500,21 @@ export function claimFiledEmail(o: { orderId: string; number: number; message: s
  * creates a second one); `stripe-refused`: Stripe refused the refund for good (nothing refunded, the row no longer counts);
  * `no-payment`: the order has no Stripe payment to refund. Internal copy.
  */
-export function refundAttentionEmail(o: { orderId: string; refundId: string; number: number; amount: string; reason: 'credit-note' | 'stripe-refused' | 'no-payment' }): Email {
+export function refundAttentionEmail(o: {
+  orderId: string; refundId: string; number: number; amount: string; reason: 'credit-note' | 'stripe-refused' | 'no-payment' | 'invoice-wait';
+}): Email {
   const first =
-    o.reason === 'credit-note'
+    o.reason === 'invoice-wait'
+      ? `The refund of ${o.amount} for order #${o.number} went through Stripe, so the money is back with the client. The Holded credit note waits for the order’s invoice, which isn’t in Holded yet, so the job stopped.`
+      : o.reason === 'credit-note'
       ? `The refund of ${o.amount} for order #${o.number} went through Stripe, but the job stopped before it saved the Holded credit note. It may or may not be in Holded, so the job won’t try again by itself.`
       : o.reason === 'stripe-refused'
         ? `Stripe refused the refund of ${o.amount} for order #${o.number}. Nothing was refunded, and this refund no longer counts against the order’s total.`
         : `Order #${o.number} has no Stripe payment to refund ${o.amount} from. Nothing was refunded.`;
   const next =
-    o.reason === 'credit-note'
+    o.reason === 'invoice-wait'
+      ? `Once the invoice exists (see the invoice job’s own notice for that order), queue the refund again: update jobs set status = 'queued', run_at = <now in ms>, attempts = 0, locked_until = null where dedupe_key = 'refund:${o.refundId}' and status = 'failed'. It continues with the credit note and the client’s refund email.`
+      : o.reason === 'credit-note'
       ? 'Search Holded for the order number. If the credit note is there, set holded_credit_note_id on the refund and queue the job again. If it isn’t, remove creditStartedAt from the refund’s steps and queue the job again. The client gets the refund email when it finishes.'
       : 'Check the payment in the Stripe dashboard, then refund again from the admin API if it is still due.';
   const lines = [first, `Order: ${o.orderId}`, `Refund: ${o.refundId}`, next];

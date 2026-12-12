@@ -76,6 +76,7 @@ Plan 3 event kinds (`funnel_events.kind`; `funnel_events.order_id` links the ord
 | `lines` | count | Order lines |
 | `s`, `m`, `l` | count | Lines per size |
 | `netMinor` | integer | Net amount in minor units, ex. VAT |
+| `amountMinor` | integer | On `refunded` only: the amount refunded, in minor units, VAT included |
 | `currency` | enum | `USD`, `EUR`, `GBP` |
 | `discountPct` | integer | Discount applied, percent |
 | `files` | count | Files sent |

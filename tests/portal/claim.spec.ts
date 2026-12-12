@@ -100,20 +100,23 @@ const apiLog = (page: Page): Request[] => {
 };
 const paths = (rs: Request[]) => rs.map((r) => `${r.method()} ${new URL(r.url()).pathname}`);
 
-/** A done order with the guarantee (stated $1,000 on an M fix, the proof checked at $1,000), measured: $52.50 saved. */
-async function doneOrder(page: Page, playwright: PlaywrightWorkerArgs['playwright']) {
+/**
+ * A done order with the guarantee (stated $1,000 on an M fix, the proof checked at $1,000), measured over `weeks` weeks at
+ * $52.50 saved each. 13 weeks cover the 90 days, so the saving is checked (QA36); fewer leave it to the admin.
+ */
+async function doneOrder(page: Page, playwright: PlaywrightWorkerArgs['playwright'], weeks = 1) {
   const o = await paidOrder(page, 1000);
   const adm = await adminApi(playwright);
   await adm.deliver(o.orderId);
   expect((await page.request.post(`/api/orders/${o.orderId}/live`, { headers: hdr, data: {} })).status()).toBe(200);
-  await adm.post(`/api/admin/orders/${o.orderId}/measurement`, { weekBeforeMinor: 8410, runsBefore: 100, weeks: [{ costMinor: 3160, runs: 100 }] });
+  await adm.post(`/api/admin/orders/${o.orderId}/measurement`, { weekBeforeMinor: 8410, runsBefore: 100, weeks: Array.from({ length: weeks }, () => ({ costMinor: 3160, runs: 100 })) });
   await adm.post(`/api/admin/orders/${o.orderId}/status`, { to: 'done' });
   await adm.post(`/api/admin/orders/${o.orderId}/spend-proof`, { checked: true, monthlySpendMinor: 100_000, provider: 'openai' });
   return o;
 }
 
 test('claim (Portal-Delivery #3): not before day 90; on day 91 the panel with the four figures and "within 5 working days"; sent by keyboard; the admin email', async ({ page, playwright }) => {
-  const o = await doneOrder(page, playwright);
+  const o = await doneOrder(page, playwright, 13);
   await page.goto('/account/orders');
   const card = page.locator(`#order-${o.orderId}`);
   await expect(card.getByTestId('order-status')).toHaveText('Done');
@@ -137,7 +140,7 @@ test('claim (Portal-Delivery #3): not before day 90; on day 91 the panel with th
   await expect(dialog.locator('.odlg-sub')).toHaveText(new RegExp(`^Order #${o.number} · lead-router · Size M · \\$690\\. Paid \\d+ \\w{3}, live \\d+ \\w{3}\\.$`));
   await expect(dialog.locator('.cdlg-row')).toHaveText([
     'Days since it went live91 of 90',
-    'Saved so far, from your invoices$52.50',
+    'Saved so far, from your invoices$682.50',
     'Price of the fix$690',
     'Your monthly model spend$1,000+ · checked',
   ]);
@@ -178,9 +181,15 @@ test('claim (Portal-Delivery #3): not before day 90; on day 91 the panel with th
 test('the guarantee refund: email 8 with the credit note, the order refunded on the open page', async ({ page, playwright }) => {
   const o = await doneOrder(page, playwright);
   expect((await page.request.post('/api/test/age-order', { headers: hdr, data: { orderId: o.orderId, days: 91 } })).status()).toBe(200);
-  expect((await page.request.post(`/api/orders/${o.orderId}/claim`, { headers: hdr, data: {} })).status()).toBe(200);
+  // One week entered (QA36): the panel promises to check the invoices instead of the board's saving sentence.
   await page.goto('/account/orders');
   const card = page.locator(`#order-${o.orderId}`);
+  await card.getByRole('button', { name: 'Ask for your money back' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Ask for your money back' });
+  await expect(dialog.locator('.cdlg-note')).toHaveText('Ask for your money back and we’ll check your provider invoices for the 90 days.');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  expect((await page.request.post(`/api/orders/${o.orderId}/claim`, { headers: hdr, data: {} })).status()).toBe(200);
   await expect(card.getByTestId('claim')).toContainText('We got your refund request on');
   const adm = await adminApi(playwright);
   await adm.post(`/api/admin/orders/${o.orderId}/refund`, { reason: 'guarantee' });

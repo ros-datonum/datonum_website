@@ -176,6 +176,10 @@ export type OrderDetail = {
   spendProofMonthlyMinor: number | null;
   /** The terms §9 sum over the weeks measured so far, while measuring or done; null without a measurement. */
   savedMinor: number | null;
+  /** Weeks after go-live in that measurement (0 without one): the saving is judged only once they cover the 90 days (QA36). */
+  measuredWeeks: number;
+  /** A guarantee refund was made or is under way (a claim refunded, or a refund with reason `guarantee`): one per order (QA36). */
+  guaranteeRefunded: boolean;
   /** Refunded or being refunded so far (refunds not failed), VAT included. */
   refundedMinor: number;
   /** The latest guarantee claim, if any. */
@@ -809,12 +813,17 @@ export const cancellable = (o: Pick<OrderDetail, 'status' | 'inputsReceivedAt' |
 /** What is left to refund, VAT included: the total less the refunds already made or under way. */
 export const refundable = (o: Pick<OrderDetail, 'totalMinor' | 'refundedMinor'>): number => Math.max(0, o.totalMinor - (o.refundedMinor ?? 0));
 
-export type ClaimReason = 'not-s-or-m' | 'not-offered' | 'spend-unchecked' | 'spend-below' | 'late-go-live' | 'never-live' | 'too-early' | 'window-closed' | 'saved-enough';
+export type ClaimReason =
+  | 'not-s-or-m' | 'not-offered' | 'spend-unchecked' | 'spend-below' | 'late-go-live' | 'never-live' | 'too-early' | 'window-closed' | 'saved-enough'
+  | 'already-refunded';
 
-/** What claimEligibility reads of an order: the row, plus the §9 sum of its measurement (savingView's savedMinor) or null. */
+/**
+ * What claimEligibility reads of an order: the row; the §9 sum of its measurement (savingView's savedMinor) or null, and how
+ * many weeks after go-live that measurement has; whether a guarantee refund was already made or is under way.
+ */
 export type ClaimOrder = {
   status: OrderStatusName; liveAt: number | null; guaranteeVoid: string | null; spendProofChecked: boolean | null; spendProofMonthlyMinor: number | null;
-  savedMinor: number | null;
+  savedMinor: number | null; measuredWeeks: number; guaranteeRefunded: boolean;
 };
 /** What claimEligibility reads of a line. `amountMinor` is the line's price after discount, ex. VAT. */
 export type ClaimLine = { size: string; amountMinor: number; taxMinor: number; guaranteeOffered: boolean };
@@ -823,6 +832,8 @@ const DAY_MS = 86_400_000;
 /** Terms §9: the saving is measured over 90 days from going live; the refund is asked for within 30 days after day 90. */
 export const CLAIM_OPENS_DAYS = 90;
 export const CLAIM_CLOSES_DAYS = 120;
+/** Weeks of measurement that cover the 90 days (13 weeks = 91 days): fewer, and the saving is left to the admin (QA36). */
+export const CLAIM_FULL_WEEKS = 13;
 
 const isSM = (size: string) => size === 'S' || size === 'M';
 
@@ -836,6 +847,9 @@ export function coveredLines<L extends ClaimLine>(o: Pick<ClaimOrder, 'spendProo
   return lines.filter((l) => isSM(l.size) && l.guaranteeOffered && guaranteeCovered(l.size, o.spendProofMonthlyMinor! / 100));
 }
 
+/** The guarantee refund of an order: what was paid for the covered fixes, VAT included (their net plus their tax, P7). */
+export const coveredGross = (lines: readonly ClaimLine[]): number => lines.reduce((a, l) => a + l.amountMinor + l.taxMinor, 0);
+
 /**
  * Terms §9, condition by condition. "If an S or M fix does not save its price within 90 days of going live, we refund the
  * price of that fix. L fixes have no payback guarantee":
@@ -847,13 +861,15 @@ export function coveredLines<L extends ClaimLine>(o: Pick<ClaimOrder, 'spendProo
  *   - never-live / late-go-live: "you put the fixed workflow live within 14 days of delivery and clicked 'It's live'";
  *   - too-early / window-closed: "you ask for the refund within 30 days after day 90": from day 90 to day 120 after going live;
  *   - saved-enough: the saving (the §9 sum: cost per run before minus cost per run in each week, times that week's runs,
- *     added up) reached the price of the covered fixes, ex. VAT. No measurement yet counts as nothing saved. Only for an
- *     order of one line (QA34): the measurement is per order and §9 per fix, so an order of several lines is never refused
- *     on it; the admin checks the saving per fix (the claim email says so).
+ *     added up) reached the price of the covered fixes, ex. VAT. Judged only for an order of one line (QA34: the measurement
+ *     is per order, §9 per fix) and only once the weeks entered cover the 90 days (CLAIM_FULL_WEEKS, QA36). Otherwise it is
+ *     not judged here (`savingChecked: false`) and the admin checks the saving from the provider invoices;
+ *   - already-refunded: one guarantee refund per order (QA36): a claim was refunded, or a guarantee refund was made or is
+ *     under way.
  * The conditions a page cannot check (the workflow left unchanged, the invoices sent) stay with the admin, who refunds by hand.
  * Every reason that applies is listed. Only an order measuring or done can be eligible (refunded and cancelled never are).
  */
-export function claimEligibility(o: ClaimOrder, lines: readonly ClaimLine[], now: number): { eligible: boolean; reasons: ClaimReason[] } {
+export function claimEligibility(o: ClaimOrder, lines: readonly ClaimLine[], now: number): { eligible: boolean; reasons: ClaimReason[]; savingChecked: boolean } {
   const reasons: ClaimReason[] = [];
   const sm = lines.filter((l) => isSM(l.size));
   const offered = sm.filter((l) => l.guaranteeOffered);
@@ -871,18 +887,21 @@ export function claimEligibility(o: ClaimOrder, lines: readonly ClaimLine[], now
     else if (now > o.liveAt + CLAIM_CLOSES_DAYS * DAY_MS) reasons.push('window-closed');
   }
   const priced = covered.length ? covered : offered;
-  if (priced.length && lines.length === 1) {
+  const savingChecked = priced.length > 0 && lines.length === 1 && o.measuredWeeks >= CLAIM_FULL_WEEKS;
+  if (savingChecked) {
     const price = priced.reduce((a, l) => a + l.amountMinor, 0);
     if ((o.savedMinor ?? 0) >= price) reasons.push('saved-enough');
   }
-  return { eligible: reasons.length === 0 && (o.status === 'measuring' || o.status === 'done'), reasons };
+  if (o.guaranteeRefunded) reasons.push('already-refunded');
+  return { eligible: reasons.length === 0 && (o.status === 'measuring' || o.status === 'done'), reasons, savingChecked };
 }
 
 /** The claim inputs of an order as the Orders page has it. */
 export const claimInput = (o: OrderDetail): { order: ClaimOrder; lines: ClaimLine[] } => ({
   order: {
     status: o.status, liveAt: o.liveAt, guaranteeVoid: o.guaranteeVoid ?? null, spendProofChecked: o.spendProofChecked ?? null,
-    spendProofMonthlyMinor: o.spendProofMonthlyMinor ?? null, savedMinor: o.savedMinor ?? null,
+    spendProofMonthlyMinor: o.spendProofMonthlyMinor ?? null, savedMinor: o.savedMinor ?? null, measuredWeeks: o.measuredWeeks ?? 0,
+    guaranteeRefunded: o.guaranteeRefunded ?? false,
   },
   lines: o.lines.map((l) => ({ size: l.size, amountMinor: l.amountMinor, taxMinor: l.taxMinor, guaranteeOffered: l.guarantee.offered })),
 });
@@ -906,6 +925,8 @@ export const CLAIM_COPY = {
   sending: 'Sending your request.',
   failed: 'We couldn’t send your request just now. Try again in a minute.',
   notEligible: 'The payback guarantee no longer applies to this order.',
+  /** Not on the board (QA36): the weeks entered do not cover the 90 days, so the saving is checked by hand. */
+  unchecked: 'Ask for your money back and we’ll check your provider invoices for the 90 days.',
 } as const;
 
 /** Longest message with a claim (the API refuses more). */
@@ -916,7 +937,7 @@ export interface ClaimView {
   sub: string;
   rows: { label: string; value: string }[];
   note: string;
-  /** The refund amount inside `note` (the board sets it in bold figures). */
+  /** The refund amount inside `note` (the board sets it in bold figures); `note` may not name it (the unchecked variant). */
   refund: string;
   message: string;
   optional: string;
@@ -929,15 +950,18 @@ export interface ClaimView {
  * The claim panel (board Portal-Delivery #3), or null when it is not shown: the order is not eligible (claimEligibility,
  * computed from `now`, the page load or the order's event: never on a timer) or a claim is already open. The four figures:
  * days since going live, the §9 sum so far, the price of the covered fixes (ex. VAT) and the size threshold the checked
- * spend meets. The refund is what was paid for the covered fixes, VAT included, never more than is left to refund.
+ * spend meets. The refund is what was paid for the covered fixes, VAT included, never more than is left to refund. The
+ * board's sentence ("The fix saved less than its price in 90 days…") only when the saving was judged; otherwise the plain
+ * promise to check the invoices (QA36).
  */
 export function claimView(o: OrderDetail, now: number): ClaimView | null {
   if (o.claim?.status === 'open') return null;
   const { order, lines } = claimInput(o);
-  if (!claimEligibility(order, lines, now).eligible) return null;
+  const check = claimEligibility(order, lines, now);
+  if (!check.eligible) return null;
   const covered = coveredLines(order, lines);
   const price = covered.reduce((a, l) => a + l.amountMinor, 0);
-  const refund = Math.min(covered.reduce((a, l) => a + l.amountMinor + l.taxMinor, 0), refundable(o));
+  const refund = Math.min(coveredGross(covered), refundable(o));
   const threshold = Math.max(...covered.map((l) => guaranteeMinSpend(l.size) ?? 0));
   const one = o.lines.length === 1 ? o.lines[0]! : null;
   const net = formatMinor(o.netMinor, o.currency);
@@ -952,7 +976,9 @@ export function claimView(o: OrderDetail, now: number): ClaimView | null {
       { label: covered.length === 1 ? CLAIM_COPY.price : CLAIM_COPY.prices, value: formatMinor(price, o.currency) },
       { label: CLAIM_COPY.spend, value: `${formatPrice(threshold, o.currency)}+ · checked` },
     ],
-    note: `The fix saved less than its price in ${CLAIM_OPENS_DAYS} days, so the guarantee applies. We refund ${formatMinor(refund, o.currency)} to the card you paid with, within ${REFUND_DAYS} working days.`,
+    note: check.savingChecked
+      ? `The fix saved less than its price in ${CLAIM_OPENS_DAYS} days, so the guarantee applies. We refund ${formatMinor(refund, o.currency)} to the card you paid with, within ${REFUND_DAYS} working days.`
+      : CLAIM_COPY.unchecked,
     refund: formatMinor(refund, o.currency),
     message: CLAIM_COPY.message,
     optional: CLAIM_COPY.optional,

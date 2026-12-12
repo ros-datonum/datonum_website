@@ -53,7 +53,7 @@ async function requested(country = 'US', n = 1, o: { vat?: string } = {}) {
  * A done order on day `day` after going live, as the admin leaves it: the M line carries the guarantee, the spend proof is
  * checked at `monthly` (minor units), and the measurement saved `saved` over the weeks (one week, 100 runs each side).
  */
-async function doneOrder(o: { day?: number; monthly?: number | null; checked?: boolean | null; saved?: number; offered?: boolean; country?: string; void?: string | null; lines?: number } = {}) {
+async function doneOrder(o: { day?: number; monthly?: number | null; checked?: boolean | null; saved?: number; offered?: boolean; country?: string; void?: string | null; lines?: number; weeks?: number } = {}) {
   const r = await requested(o.country ?? 'US', o.lines ?? 1);
   const now = Date.now();
   const liveAt = now - (o.day ?? 91) * DAY;
@@ -64,9 +64,10 @@ async function doneOrder(o: { day?: number; monthly?: number | null; checked?: b
   ).bind(liveAt - 5 * DAY, liveAt - DAY, liveAt, liveAt + 7 * DAY, liveAt + 8 * DAY, o.void ?? null, o.checked === undefined ? true : o.checked,
     o.monthly === undefined ? 100_000 : o.monthly, r.orderId).run();
   const saved = o.saved ?? 14_280;
-  // Cost per run before 100 → after (100 − saved/100): the §9 sum is exactly `saved`.
+  // Week 1 costs `saved` less than the week before, at the same runs; any later week costs the same: the §9 sum is `saved`.
+  const weeks = Array.from({ length: o.weeks ?? 1 }, (_, i) => ({ costMinor: i === 0 ? 1_000_000 - saved : 1_000_000, runs: 100 }));
   await env.DB.prepare('insert into measurements (order_id, week_before_minor, runs_before, weeks, entered_at) values (?, ?, ?, ?::jsonb, ?)')
-    .bind(r.orderId, 1_000_000, 100, JSON.stringify([{ costMinor: 1_000_000 - saved, runs: 100 }]), now).run();
+    .bind(r.orderId, 1_000_000, 100, JSON.stringify(weeks), now).run();
   return r;
 }
 
@@ -119,6 +120,10 @@ describe('POST /api/orders/:id/claim (terms §9, P29)', () => {
     expect(mail.text).toContain('Volume went up in week 6.');
     expect(mail.text).toContain(o.orderId);
     expect(mail.text).not.toContain('Mixed order');
+    // One week entered: the email never claims the saving was checked (QA36) and names the default refund exactly.
+    expect(mail.text).toContain('(sizes, spend proof, go-live, the 90 to 120 day window).');
+    expect(mail.text).toContain('The weeks entered don’t cover the 90 days, so the site didn’t check the saving: check the 90 days of provider invoices.');
+    expect(mail.text).toContain('without amountMinor that refunds $690, VAT included (the covered fixes)');
     // The order shows the open claim.
     const detail = (await (await call('GET', `/api/orders/${o.orderId}`, undefined, o.cookie)).json()) as Body;
     expect(detail.claim).toMatchObject({ status: 'open' });
@@ -143,7 +148,7 @@ describe('POST /api/orders/:id/claim (terms §9, P29)', () => {
     ['spend-below', { monthly: 99_900 }],
     ['not-offered', { offered: false }],
     ['late-go-live', { void: 'late_go_live' }],
-    ['saved-enough', { saved: 69_000 }],
+    ['saved-enough', { saved: 69_000, weeks: 13 }],
   ] as const)('ineligible (%s): 409 not_eligible with the reasons, nothing written', async (reason, setup) => {
     const o = await doneOrder(setup);
     const res = await call('POST', `/api/orders/${o.orderId}/claim`, {}, o.cookie);
@@ -276,7 +281,7 @@ describe('POST /api/orders/:id/cancel (terms §10, P14)', () => {
     expect(Buffer.from(mail.attachments![0]!.contentBase64, 'base64').toString()).toContain('fake creditnote');
     // The funnel event: the refunded amount, currency and reason only.
     const fe = (await one<{ props: Body }>("select props from funnel_events where kind = 'refunded' and order_id = ?", o.orderId))!;
-    expect(fe.props).toEqual({ orderId: o.orderId, netMinor: o.total, currency: 'USD', reason: 'cancelled' });
+    expect(fe.props).toEqual({ orderId: o.orderId, amountMinor: o.total, currency: 'USD', reason: 'cancelled' });
     expect((await one('select refunded from order_outcomes where order_id = ?', o.orderId))!.refunded).toBe(true);
   });
 
@@ -422,18 +427,35 @@ describe('runRefund resumes and never refunds or credits twice', () => {
     expect(mails[0]!.attachments!.map((a) => a.name)).toEqual([`credit-note-${holded.list('creditnote')[0]!.number}.pdf`]);
   });
 
-  it('a lost Stripe answer: the retry sends the same idempotency key and Stripe replays it (one refund)', async () => {
+  it('a lost Stripe answer: the retry finds the refund by its metadata and adopts it (one refund, no second create)', async () => {
     const o = await requested();
     const { refundId } = (await (await call('POST', `/api/orders/${o.orderId}/cancel`, {}, o.cookie)).json()) as { refundId: string };
     stripe.loseNext('refund');
     await runJobs();
     expect((await one('select stripe_refund_id from refunds where id = ?', refundId))!.stripe_refund_id).toBeNull();
     expect(stripe.refunds.size).toBe(1);
+    expect([...stripe.refunds.values()][0]!.metadata).toMatchObject({ refundId, orderId: o.orderId });
     await runJobs(2);
-    expect(stripeRefundCalls()).toHaveLength(2);
-    expect(new Set(stripeRefundCalls().map((r) => r.idempotencyKey))).toEqual(new Set([`refund:${refundId}`]));
+    expect(stripeRefundCalls(refundId)).toHaveLength(1);
     expect(stripe.refunds.size).toBe(1);
-    expect((await one('select finished_at from refunds where id = ?', refundId))!.finished_at).not.toBeNull();
+    const row = (await one('select stripe_refund_id, finished_at from refunds where id = ?', refundId))!;
+    expect(row.stripe_refund_id).toBe([...stripe.refunds.keys()][0]);
+    expect(row.finished_at).not.toBeNull();
+  });
+
+  it('a refund of ours Stripe already has (its key long expired): adopted by metadata.refundId, never created again', async () => {
+    const o = await requested();
+    const { refundId } = (await (await call('POST', `/api/orders/${o.orderId}/cancel`, {}, o.cookie)).json()) as { refundId: string };
+    // Another refund on the charge with someone else's metadata is not ours.
+    const theirs = await stripe.refundOutside(o.pi, 100, { refundId: 'someone-else' });
+    const earlier = await stripe.refundOutside(o.pi, o.total - 100, { refundId, orderId: o.orderId });
+    await env.DB.prepare('update refunds set amount_minor = ? where id = ?').bind(o.total - 100, refundId).run();
+    await runJobs();
+    expect(stripeRefundCalls(refundId)).toHaveLength(0);
+    expect(stripe.requests.filter((r) => r.kind === 'refund-list')).toHaveLength(1);
+    expect((await one('select stripe_refund_id from refunds where id = ?', refundId))!.stripe_refund_id).toBe(earlier.id);
+    expect(earlier.id).not.toBe(theirs.id);
+    expect(stripe.refunds.size).toBe(2);
   });
 
   it('a credit note posted whose answer was lost: the marker stops the job at once with the attention email; never a second credit note', async () => {
@@ -503,6 +525,135 @@ describe('runRefund resumes and never refunds or credits twice', () => {
     expect(holded.list('creditnote')).toHaveLength(1);
     expect(await count("jobs where kind = 'email' and payload->>'template' = 'refund-sent' and payload->>'refundId' = ?", refundId)).toBe(1);
     expect(await count("funnel_events where kind = 'refunded' and order_id = ?", o.orderId)).toBe(1);
+  });
+});
+
+/* ---------- fix round 1: one guarantee refund per order, guarantee amounts, credit-note lines (QA35, QA36) ---------- */
+
+/** A done S+L order, paid $1,380 (the Stripe session's total): S line $199 with the guarantee, L line $1,181 without. */
+async function sPlusL() {
+  const o = await doneOrder({ lines: 2, monthly: 30_000 });
+  const ids = (await rows<{ id: number }>('select id from order_lines where order_id = ? order by id', o.orderId)).map((l) => l.id);
+  await env.DB.prepare("update order_lines set size = 'S', unit_minor = 19900, amount_minor = 19900, guarantee_offered = true where id = ?").bind(ids[0]).run();
+  await env.DB.prepare("update order_lines set size = 'L', unit_minor = 118100, amount_minor = 118100, guarantee_offered = false where id = ?").bind(ids[1]).run();
+  return o;
+}
+
+describe('QA36: one guarantee refund per order, and the guarantee amount', () => {
+  it('S+L: the claim email names the S fix\'s amount; { reason: guarantee } refunds exactly that, credits the S line; the order stays done and no second claim is possible', async () => {
+    const o = await sPlusL();
+    expect((await call('POST', `/api/orders/${o.orderId}/claim`, {}, o.cookie)).status).toBe(200);
+    await runJobs();
+    const claimMail = testMailer.sent.find((m) => m.subject === `Guarantee claim: order #${o.number}`)!;
+    expect(claimMail.text).toContain('without amountMinor that refunds $199, VAT included (the covered fixes)');
+    expect(claimMail.text).toContain('Mixed order: check the saving per fix.');
+
+    const res = await asAdmin('POST', `/api/admin/orders/${o.orderId}/refund`, { reason: 'guarantee' });
+    expect(await res.json()).toMatchObject({ amountMinor: 19_900 });
+    await runJobs();
+    expect([...stripe.refunds.values()].map((r) => r.amount)).toEqual([19_900]);
+    expect((await one('select status from orders where id = ?', o.orderId))!.status).toBe('done');
+    const [cn] = holded.list('creditnote');
+    expect(cn!.raw.items).toEqual([{ name: 'Workflow fix · Size S', description: null, units: 1, price: '199.00', taxes: [] }]);
+    expect(cn!.total).toBe(19_900);
+
+    // The card offers nothing again, and the server refuses a second claim.
+    const detail = (await (await call('GET', `/api/orders/${o.orderId}`, undefined, o.cookie)).json()) as Body;
+    expect(detail).toMatchObject({ guaranteeRefunded: true, claim: { status: 'refunded' } });
+    const again = await call('POST', `/api/orders/${o.orderId}/claim`, {}, o.cookie);
+    expect(again.status).toBe(409);
+    expect(((await again.json()) as Body).reasons).toEqual(['already-refunded']);
+  });
+
+  it('a guarantee refund row under way (no claim) already counts; a failed one does not', async () => {
+    const o = await doneOrder();
+    const { refundId } = (await (await asAdmin('POST', `/api/admin/orders/${o.orderId}/refund`, { reason: 'guarantee', amountMinor: 100 })).json()) as { refundId: string };
+    const res = await call('POST', `/api/orders/${o.orderId}/claim`, {}, o.cookie);
+    expect(((await res.json()) as Body).reasons).toEqual(['already-refunded']);
+    await env.DB.prepare(`update refunds set steps = '{"failed":{"at":1,"why":"stripe-refused"}}'::jsonb where id = ?`).bind(refundId).run();
+    expect((await call('POST', `/api/orders/${o.orderId}/claim`, {}, o.cookie)).status).toBe(200);
+  });
+
+  it('a guarantee refund with no covered line needs the amount: 400 amount_required', async () => {
+    const o = await doneOrder({ checked: null });
+    const res = await asAdmin('POST', `/api/admin/orders/${o.orderId}/refund`, { reason: 'guarantee' });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'amount_required' });
+  });
+
+  it('13 weeks entered: the saving is checked, and the email says so (no invoices line)', async () => {
+    const o = await doneOrder({ weeks: 13 });
+    expect((await call('POST', `/api/orders/${o.orderId}/claim`, {}, o.cookie)).status).toBe(200);
+    await runJobs();
+    const mail = testMailer.sent.find((m) => m.subject === `Guarantee claim: order #${o.number}`)!;
+    expect(mail.text).toContain('(sizes, spend proof, go-live, the 90 to 120 day window, the saving below the price).');
+    expect(mail.text).toContain('over 13 weeks entered');
+    expect(mail.text).not.toContain('don’t cover the 90 days');
+  });
+
+  it('an admin measurement entry tells the owner\'s page (the claim panel depends on it)', async () => {
+    const o = await doneOrder();
+    const ev = await listen(o.userId, async () => {
+      expect((await asAdmin('POST', `/api/admin/orders/${o.orderId}/measurement`, { weekBeforeMinor: 8410, runsBefore: 100, weeks: [{ costMinor: 3160, runs: 100 }] })).status).toBe(200);
+    });
+    expect(ev.own).toEqual([{ type: 'order', orderId: o.orderId, status: 'done', change: 'measurement' }]);
+  });
+});
+
+describe('QA35: the credit note\'s lines', () => {
+  it('a full refund of a multi-line ES order mirrors the invoice: the same nets and per-line tax, the exact total', async () => {
+    const o = await requested('ES', 2);
+    expect((await call('POST', `/api/orders/${o.orderId}/cancel`, {}, o.cookie)).status).toBe(200);
+    await runJobs();
+    const [cn] = holded.list('creditnote');
+    const [inv] = holded.list('invoice');
+    expect(cn!.raw.items).toEqual(inv!.raw.items);
+    expect(cn!.total).toBe(o.total);
+    expect(cn!.total).toBe(inv!.total);
+  });
+
+  it('a partial refund no net reaches (ES, $100): the net below and a 0.01 Rounding line without tax; the total is the refund', async () => {
+    const o = await requested('ES');
+    expect((await asAdmin('POST', `/api/admin/orders/${o.orderId}/refund`, { reason: 'partial', amountMinor: 10_000 })).status).toBe(200);
+    await runJobs();
+    const [cn] = holded.list('creditnote');
+    expect(cn!.raw.items).toEqual([
+      { name: `Refund · order #${o.number}`, description: null, units: 1, price: '82.64', taxes: ['s_iva_21'] },
+      { name: 'Rounding', description: null, units: 1, price: '0.01', taxes: [] },
+    ]);
+    expect(cn!.total).toBe(10_000);
+    // The rest of the total after it: one line of the amount, the total again exact.
+    expect((await asAdmin('POST', `/api/admin/orders/${o.orderId}/refund`, { reason: 'other' })).status).toBe(200);
+    await runJobs();
+    expect(holded.list('creditnote')[1]!.total).toBe(o.total - 10_000);
+    expect((await one('select status from orders where id = ?', o.orderId))!.status).toBe('refunded');
+  });
+});
+
+describe('fix round 1: the minors', () => {
+  it('the credit note waits for the invoice: on the last attempt the admins are told once (the money is back, how to re-queue)', async () => {
+    const o = await requested();
+    const { refundId } = (await (await call('POST', `/api/orders/${o.orderId}/cancel`, {}, o.cookie)).json()) as { refundId: string };
+    await env.DB.prepare('update orders set holded_invoice_id = null, holded_invoice_number = null where id = ?').bind(o.orderId).run();
+    for (const m of [0, 2, 8, 40, 170]) await runJobs(m);
+    const job = (await one("select status, attempts, last_error from jobs where kind = 'refund' and payload->>'refundId' = ?", refundId))!;
+    expect(job).toEqual({ status: 'failed', attempts: 5, last_error: 'RefundNeedsAttention' });
+    await runJobs(171);
+    const notices = testMailer.sent.filter((m) => m.to === 'hello@datonum.com' && m.subject === `Refund needs attention: order #${o.number}`);
+    expect(notices).toHaveLength(1);
+    expect(notices[0]!.text).toContain('went through Stripe, so the money is back with the client');
+    expect(notices[0]!.text).toContain(`dedupe_key = 'refund:${refundId}'`);
+    expect(testMailer.sent.some((m) => /job/i.test(m.subject) && m.to === 'hello@datonum.com' && m !== notices[0])).toBe(false);
+    expect(stripe.refunds.size).toBe(1);
+  });
+
+  it('a dashboard refund while a refund of ours has no Stripe id yet: logged with ids only', async () => {
+    const o = await requested();
+    const { refundId } = (await (await asAdmin('POST', `/api/admin/orders/${o.orderId}/refund`, { reason: 'partial', amountMinor: 10_000 })).json()) as { refundId: string };
+    await stripe.refundOutside(o.pi, 5_000);
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    expect((await deliver(stripeEvent('charge.refunded', stripe.charge(o.pi)))).status).toBe(200);
+    expect(spy).toHaveBeenCalledWith(`stripe charge ch_${o.pi.slice(3)} refunded while refund ${refundId} of order ${o.orderId} has no Stripe refund id yet`);
   });
 });
 

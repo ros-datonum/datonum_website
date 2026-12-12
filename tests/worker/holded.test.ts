@@ -6,7 +6,7 @@ import { env } from './env';
 import { completed, count, deliver, holded, orderRow, paidOrder, useFakes, withOrder, type Body } from './orderSetup';
 import { openBus, subscribe, type LiveEvent } from '../../worker/lib/bus';
 import { runEmailJob } from '../../worker/lib/emailJob';
-import { creditNet, holdedFor, HoldedError } from '../../worker/lib/holded';
+import { amountCreditLines, holdedFor, HoldedError, lineTax } from '../../worker/lib/holded';
 import { HttpError } from '../../worker/lib/http';
 import { runHoldedInvoice } from '../../worker/lib/invoiceJob';
 import { BACKOFF_MIN, enqueue, registerJob, runDueJobs, startJobRunner } from '../../worker/lib/jobs';
@@ -95,15 +95,19 @@ describe('holdedFor', () => {
 });
 
 describe('creditNote (used by Task 11)', () => {
-  it('one approved credit note to the order\'s contact: the net at the order\'s rate, Holded\'s total equals the refund', async () => {
+  it('one approved credit note to the order\'s contact with the lines given; taxed lines carry the tax key, the rounding line none', async () => {
     const o = await paid('ES', 1);
     await runDueJobs(env);
     const order = (await loadOwnOrder(env, o.userId, o.orderId))!;
-    const cn = await holdedFor(env).creditNote(order, { amountMinor: order.totalMinor, at: Date.now() });
+    const lines = [{ name: 'Workflow fix · Size M', netMinor: order.netMinor, taxed: true }, { name: 'Rounding', netMinor: 1, taxed: false }];
+    const cn = await holdedFor(env).creditNote(order, { at: Date.now(), lines });
     expect(cn.number).toMatch(/^R26\d{4}$/);
     const [doc] = holded.list('creditnote');
-    expect(doc).toMatchObject({ id: cn.docId, contactId: order.holdedContactId, draft: false, total: order.totalMinor, currency: 'EUR' });
-    expect(doc!.raw.items).toEqual([{ name: `Refund · order #${order.number}`, units: 1, price: (order.netMinor / 100).toFixed(2), taxes: ['s_iva_21'] }]);
+    expect(doc).toMatchObject({ id: cn.docId, contactId: order.holdedContactId, draft: false, total: order.totalMinor + 1, currency: 'EUR' });
+    expect(doc!.raw.items).toEqual([
+      { name: 'Workflow fix · Size M', description: null, units: 1, price: (order.netMinor / 100).toFixed(2), taxes: ['s_iva_21'] },
+      { name: 'Rounding', description: null, units: 1, price: '0.01', taxes: [] },
+    ]);
     expect(doc!.description).toBe(`Refund, order #${order.number}, invoice ${order.holdedInvoiceNumber}`);
     expect(doc!.notes).toBe(`Corrects invoice ${order.holdedInvoiceNumber}.`);
   });
@@ -112,8 +116,9 @@ describe('creditNote (used by Task 11)', () => {
     const o = await paid('US', 1);
     await runDueJobs(env);
     const order = (await loadOwnOrder(env, o.userId, o.orderId))!;
-    await holdedFor({ ...env, HOLDED_CREDIT_SERIES_ID: '' }).creditNote(order, { amountMinor: 10_000, at: Date.now() });
-    await holdedFor({ ...env, HOLDED_CREDIT_SERIES_ID: 'cn_series' }).creditNote(order, { amountMinor: 10_000, at: Date.now() });
+    const lines = amountCreditLines('Refund', 10_000, 0);
+    await holdedFor({ ...env, HOLDED_CREDIT_SERIES_ID: '' }).creditNote(order, { at: Date.now(), lines });
+    await holdedFor({ ...env, HOLDED_CREDIT_SERIES_ID: 'cn_series' }).creditNote(order, { at: Date.now(), lines });
     const [plain, numbered] = holded.list('creditnote');
     expect('number_line_id' in plain!.raw).toBe(false);
     expect(plain!.series).toBeNull();
@@ -122,24 +127,17 @@ describe('creditNote (used by Task 11)', () => {
     for (const d of [plain!, numbered!]) expect(d.notes).toBe(`Corrects invoice ${order.holdedInvoiceNumber}.`);
   });
 
-  it('QA34: a partial credit note\'s net makes Holded\'s total the refund; when no net does, the nearest below, logged with the ids', async () => {
-    // 24,079 = 19,900 + 21%: exact. The plain formula is exact whenever an exact net exists at 21%.
-    expect(creditNet(24_079, 21)).toEqual({ net: 19_900, diff: 0 });
-    expect(creditNet(69_000, 0)).toEqual({ net: 69_000, diff: 0 });
-    // 10,000: round(10,000 × 100 / 121) = 8,264 gives 9,999 and 8,265 gives 10,001. Nearest, not more than refunded: 8,264.
-    expect(creditNet(10_000, 21)).toEqual({ net: 8_264, diff: -1 });
-    const o = await paid('ES', 1);
-    await runDueJobs(env);
-    const order = (await loadOwnOrder(env, o.userId, o.orderId))!;
-    const spy = quiet();
-    await holdedFor(env).creditNote(order, { amountMinor: 24_079, at: Date.now(), refundId: 'ref_exact' });
-    expect(spy).not.toHaveBeenCalled();
-    await holdedFor(env).creditNote(order, { amountMinor: 10_000, at: Date.now(), refundId: 'ref_odd' });
-    const [exact, odd] = holded.list('creditnote');
-    expect(exact!.total).toBe(24_079);
-    expect(odd!.raw.items[0].price).toBe('82.64');
-    expect(odd!.total).toBe(9_999);
-    expect(spy).toHaveBeenCalledWith(`holded credit note total differs from the refund by -1 (order ${order.id}, refund ref_odd)`);
+  it('QA35: amountCreditLines: the net whose total reaches the refund, else the one a cent short plus a 0.01 Rounding line', () => {
+    expect(amountCreditLines('R', 24_079, 21)).toEqual([{ name: 'R', netMinor: 19_900, taxed: true }]);
+    expect(amountCreditLines('R', 69_000, 0)).toEqual([{ name: 'R', netMinor: 69_000, taxed: true }]);
+    // 10,000 at 21%: 8,264 gives 9,999 and 8,265 gives 10,001.
+    expect(amountCreditLines('R', 10_000, 21)).toEqual([{ name: 'R', netMinor: 8_264, taxed: true }, { name: 'Rounding', netMinor: 1, taxed: false }]);
+    // Every amount up to 3,000.00 comes out exact, the rounding never more than 0.01.
+    for (let a = 1; a <= 300_000; a += 7) {
+      const ls = amountCreditLines('R', a, 21);
+      expect(ls.reduce((t, l) => t + l.netMinor + (l.taxed ? lineTax(l.netMinor, 21) : 0), 0)).toBe(a);
+      expect(ls.length === 1 || ls[1]!.netMinor === 1).toBe(true);
+    }
   });
 });
 

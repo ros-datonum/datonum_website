@@ -111,9 +111,14 @@ async function chargeRefunded(env: Env, ev: Stripe.Event): Promise<WebhookAnswer
   const charge = ev.data.object as Stripe.Charge;
   const pi = typeof charge.payment_intent === 'string' ? charge.payment_intent : (charge.payment_intent?.id ?? null);
   const order = pi ? await env.DB.prepare(`select ${ORDER_COLUMNS} from orders where stripe_payment_intent = ?`).bind(pi).first<Order>() : null;
+  let inFlight: string[] = [];
   const r = await env.DB.tx(async (db) => {
     if (!(await recordEvent(db, ev, order?.id ?? null))) return 'duplicate' as const;
     const ours = order ? await refundedSoFar(db, order.id) : 0;
+    // Refunds of ours not through Stripe yet: they count above, so a dashboard refund at the same moment could pass for one.
+    inFlight = order
+      ? (await db.prepare("select id from refunds where order_id = ? and stripe_refund_id is null and steps->'failed' is null").bind(order.id).all<{ id: string }>()).results.map((x) => x.id)
+      : [];
     const refunded = typeof charge.amount_refunded === 'number' ? charge.amount_refunded : 0;
     if (refunded <= ours) return 'ours' as const;
     await enqueue(db, 'email', {
@@ -122,6 +127,7 @@ async function chargeRefunded(env: Env, ev: Stripe.Event): Promise<WebhookAnswer
     return 'outside' as const;
   });
   if (r === 'duplicate') return { status: 200, body: { duplicate: true } };
+  if (inFlight.length) console.error(`stripe charge ${charge.id} refunded while refund ${inFlight.join(', ')} of order ${order!.id} has no Stripe refund id yet`);
   if (r === 'outside') {
     console.error(`stripe charge ${charge.id} has a refund the site did not start (order ${order?.id ?? 'unknown'})`);
     if (order) publishAdmin({ type: 'admin', change: 'order', orderId: order.id });

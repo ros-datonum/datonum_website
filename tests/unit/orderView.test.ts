@@ -462,14 +462,15 @@ describe('claimEligibility (terms §9, word for word)', () => {
   const L_ = (o: Partial<L> = {}): L => ({ size: 'L', amountMinor: 169000, taxMinor: 0, guaranteeOffered: false, ...o });
   type O = Parameters<typeof claimEligibility>[0];
   const ord = (o: Partial<O> = {}): O => ({
-    status: 'done', liveAt: LIVE, guaranteeVoid: null, spendProofChecked: true, spendProofMonthlyMinor: 30000, savedMinor: 14280, ...o,
+    status: 'done', liveAt: LIVE, guaranteeVoid: null, spendProofChecked: true, spendProofMonthlyMinor: 30000, savedMinor: 14280, measuredWeeks: 13,
+    guaranteeRefunded: false, ...o,
   });
   const at = (days: number) => LIVE + days * DAY;
   const check = (o: Partial<O> = {}, lines: L[] = [S()], now = at(91)) => claimEligibility(ord(o), lines, now);
 
   test('eligible: an S fix with the guarantee, spend checked at the threshold, live on time, day 91, saved less than its price', () => {
-    expect(check()).toEqual({ eligible: true, reasons: [] });
-    expect(check({ status: 'measuring' })).toEqual({ eligible: true, reasons: [] });
+    expect(check()).toMatchObject({ eligible: true, reasons: [] });
+    expect(check({ status: 'measuring' })).toMatchObject({ eligible: true, reasons: [] });
   });
 
   test('the window: from day 90 to day 120 after going live (asked within 30 days after day 90)', () => {
@@ -514,9 +515,23 @@ describe('claimEligibility (terms §9, word for word)', () => {
     expect(check({ savedMinor: 19900 }, [S({ taxMinor: 4179 })]).reasons).toEqual(['saved-enough']);
     // QA34: the measurement is per order, §9 per fix. An order of several lines is never refused on the saving, even when the
     // order saved more than the covered fixes cost: the admin checks the saving per fix.
-    expect(check({ spendProofMonthlyMinor: 50_000, savedMinor: 20_000 }, [S(), M()])).toEqual({ eligible: true, reasons: [] });
-    expect(check({ spendProofMonthlyMinor: 100_000, savedMinor: 1_000_000 }, [M(), M()])).toEqual({ eligible: true, reasons: [] });
-    expect(check({ spendProofMonthlyMinor: 100_000, savedMinor: 1_000_000 }, [M(), L_()])).toEqual({ eligible: true, reasons: [] });
+    expect(check({ spendProofMonthlyMinor: 50_000, savedMinor: 20_000 }, [S(), M()])).toMatchObject({ eligible: true, reasons: [] });
+    expect(check({ spendProofMonthlyMinor: 100_000, savedMinor: 1_000_000 }, [M(), M()])).toMatchObject({ eligible: true, reasons: [] });
+    expect(check({ spendProofMonthlyMinor: 100_000, savedMinor: 1_000_000 }, [M(), L_()])).toMatchObject({ eligible: true, reasons: [] });
+  });
+
+  test('QA36: the saving is judged only once the weeks entered cover the 90 days (13 weeks); fewer leaves it to the admin', () => {
+    expect(check({ savedMinor: 50_000, measuredWeeks: 13 })).toEqual({ eligible: false, reasons: ['saved-enough'], savingChecked: true });
+    expect(check({ savedMinor: 50_000, measuredWeeks: 12 })).toEqual({ eligible: true, reasons: [], savingChecked: false });
+    expect(check({ savedMinor: 50_000, measuredWeeks: 1 })).toEqual({ eligible: true, reasons: [], savingChecked: false });
+    expect(check({ savedMinor: null, measuredWeeks: 0 })).toMatchObject({ eligible: true, savingChecked: false });
+    // An order of several lines is never judged on it, however many weeks.
+    expect(check({ spendProofMonthlyMinor: 100_000, savedMinor: 1_000_000, measuredWeeks: 13 }, [M(), L_()])).toMatchObject({ eligible: true, savingChecked: false });
+  });
+
+  test('QA36: one guarantee refund per order: already-refunded', () => {
+    expect(check({ guaranteeRefunded: true }).reasons).toEqual(['already-refunded']);
+    expect(check({ guaranteeRefunded: true, status: 'done' }, [S(), L_()]).eligible).toBe(false);
   });
 
   test('every reason that applies is listed; a refunded or cancelled order is never eligible', () => {
@@ -540,7 +555,8 @@ describe('the claim panel (board Portal-Delivery #3) and cancelling before input
     paidAt: Date.parse('2026-09-02T10:00:00Z'), inputsRequestedAt: null, inputsReceivedAt: Date.parse('2026-09-03T10:00:00Z'), dueDate: null,
     deliveredAt: Date.parse('2026-09-08T10:00:00Z'), liveAt: LIVE, measureUntil: LIVE + 7 * DAY, doneAt: LIVE + 8 * DAY, refundedAt: null, cancelledAt: null,
     lines: [line()], events: [], files: [], testedOn: 16, result: null,
-    guaranteeVoid: null, spendProofChecked: true, spendProofMonthlyMinor: 30000, savedMinor: 14280, refundedMinor: 0, claim: null, ...o,
+    guaranteeVoid: null, spendProofChecked: true, spendProofMonthlyMinor: 30000, savedMinor: 14280, measuredWeeks: 13, guaranteeRefunded: false,
+    refundedMinor: 0, claim: null, ...o,
   });
   const at = (days: number) => LIVE + days * DAY;
 
@@ -571,6 +587,18 @@ describe('the claim panel (board Portal-Delivery #3) and cancelling before input
     expect(claimView(vat, at(95))!.note).toContain('We refund $240.79 to the card');
     expect(claimView(vat, at(95))!.rows[2]).toEqual({ label: 'Price of the fix', value: '$199' });
     expect(claimView({ ...vat, refundedMinor: 10000 }, at(95))!.note).toContain('We refund $140.79 to the card');
+  });
+
+  test('QA36: fewer weeks than the 90 days: the panel promises to check the invoices instead of the board\'s saving sentence', () => {
+    const v = claimView(order({ measuredWeeks: 1 }), at(91))!;
+    expect(v.note).toBe('Ask for your money back and we’ll check your provider invoices for the 90 days.');
+    expect(v.rows[1]).toEqual({ label: 'Saved so far, from your invoices', value: '$142.80' });
+    expect(claimView(order({ measuredWeeks: 13 }), at(91))!.note).toMatch(/^The fix saved less than its price in 90 days, so the guarantee applies\./);
+  });
+
+  test('QA36: after a guarantee refund (partial, the order still done) the panel never comes back', () => {
+    expect(claimView(order({ guaranteeRefunded: true, claim: { status: 'refunded', at: at(92) } }), at(95))).toBeNull();
+    expect(orderCardView(order({ guaranteeRefunded: true }), { n8n: true }, at(95)).claim).toBeNull();
   });
 
   test('not shown before day 90, after day 120, when not eligible, or while a claim is open', () => {
