@@ -1,6 +1,6 @@
 // The order dialog's view (board Portal-Dialogs #2), pure: amounts through formatMinor, "[n]" from DELIVERY_DAYS, the guarantee per line.
 import { describe, expect, test } from 'vitest';
-import { savingView, FIX_CODES, MAX_STATED_SPEND, ORDER_COPY, PAYMENT_COPY, orderHref, paymentStateFor, paymentView, readPaymentReturn, type OrderDetail, parseSpend, deliveryDaysText, orderDialogView, orderTitle, quoteErrorText, type ServerQuote } from '../../src/lib/orderView';
+import { dayText, resultFigures, writeToUsHref, orderCardView, pageActions, ORDERS_COPY, savingView, FIX_CODES, MAX_STATED_SPEND, ORDER_COPY, PAYMENT_COPY, orderHref, paymentStateFor, paymentView, readPaymentReturn, type OrderDetail, parseSpend, deliveryDaysText, orderDialogView, orderTitle, quoteErrorText, type ServerQuote } from '../../src/lib/orderView';
 
 type Line = ServerQuote['lines'][number];
 const line = (o: Partial<Line> & Pick<Line, 'workflowId' | 'size' | 'unitMinor'>): Line => ({
@@ -283,5 +283,155 @@ describe('savingView (terms §9: (cost per run before − cost per run in the we
 
   test('fix codes are the catalogue list', () => {
     expect(FIX_CODES).toEqual(['memory-window', 'tool-description-trim', 'model-downgrade', 'prompt-caching', 'batching', 'trigger-debounce', 'dedupe', 'output-cap', 'routing', 'other']);
+  });
+});
+
+/* ---------- Task 10: delivery, "It's live" and the result (boards Portal-Delivery #1 and #2) ---------- */
+
+describe('dayText (the date as the boards show it)', () => {
+  test('"2026-12-19" is "19 Dec"; with the year when asked', () => {
+    expect(dayText('2026-12-19')).toBe('19 Dec');
+    expect(dayText('2026-01-05', true)).toBe('5 Jan 2026');
+  });
+});
+
+describe('resultFigures: the three figures of email 7 and of the Done panel, one helper', () => {
+  const board = { weekBeforeMinor: 8410, runsBefore: 100, weeks: [{ costMinor: 3160, runs: 100 }] };
+
+  test("the board's example, through formatMinor", () => {
+    expect(resultFigures(board, 19900, 'USD')).toEqual({
+      weeks: 1, weekBefore: '$84.10', weekAfterLabel: 'Week after', weekAfter: '$31.60', savedPerWeek: '$52.50', price: '$199', paybackWeeks: 4, saving: true,
+    });
+  });
+
+  test('several weeks: "Average week after" is the average weekly cost; saved per week is the average saving', () => {
+    const f = resultFigures({ weekBeforeMinor: 8000, runsBefore: 100, weeks: [{ costMinor: 3000, runs: 100 }, { costMinor: 5000, runs: 100 }] }, 19900, 'USD');
+    expect(f).toMatchObject({ weeks: 2, weekAfterLabel: 'Average week after', weekAfter: '$40', savedPerWeek: '$40', paybackWeeks: 5, saving: true });
+  });
+
+  test('no saving or a loss: no saved-per-week figure and no payback', () => {
+    expect(resultFigures({ ...board, weeks: [{ costMinor: 8410, runs: 100 }] }, 19900, 'USD')).toMatchObject({ savedPerWeek: null, paybackWeeks: null, saving: false });
+    expect(resultFigures({ ...board, weeks: [{ costMinor: 9410, runs: 100 }] }, 19900, 'EUR')).toMatchObject({ weekAfter: '€94.10', savedPerWeek: null, saving: false });
+  });
+});
+
+describe('writeToUsHref', () => {
+  test('mailto:hello@datonum.com with the order number in the URL-encoded subject', () => {
+    const href = writeToUsHref(1042);
+    expect(href.startsWith('mailto:hello@datonum.com?subject=')).toBe(true);
+    expect(href).not.toContain(' ');
+    expect(decodeURIComponent(href.split('subject=')[1]!)).toContain('Order #1042');
+  });
+});
+
+describe('orderCardView, delivered, measuring and done', () => {
+  const D2 = (iso: string) => Date.parse(`${iso}T10:00:00Z`);
+  const wf = (name: string, guaranteed = false): OrderDetail['lines'][number] => ({
+    id: 1, workflowId: 'w', kind: 'fix', name, size: 'S', unitMinor: 19900, discountPct: 0, amountMinor: 19900, taxMinor: 0,
+    guarantee: { offered: guaranteed, minMinor: 30000, basis: guaranteed ? 'stated' : null, monthlyMinor: guaranteed ? 40000 : null },
+  });
+  const file = (id: string, kind: OrderDetail['files'][number]['kind'], name: string): OrderDetail['files'][number] => ({ id, kind, name, size: 10, items: null, createdAt: 1 });
+  const base = (o: Partial<OrderDetail> = {}): OrderDetail => ({
+    id: 'o1', number: 1042, status: 'delivered', currency: 'USD', invoiceIssued: true, subtotalMinor: 19900, discountPct: 0, netMinor: 19900, taxKind: 'not-subject',
+    taxRatePct: 0, taxMinor: 0, totalMinor: 19900, companyName: 'Acme', billingEmail: 'ap@acme.io', createdAt: D2('2026-12-01'), paidAt: D2('2026-12-02'),
+    inputsRequestedAt: D2('2026-12-02'), inputsReceivedAt: D2('2026-12-03'), dueDate: '2026-12-10', deliveredAt: D2('2026-12-08'), liveAt: null, measureUntil: null,
+    doneAt: null, refundedAt: null, cancelledAt: null, lines: [wf('support-inbox.json')], events: [], testedOn: 16,
+    files: [file('f1', 'input', 'in.json'), file('f2', 'fixed', 'support-inbox.fixed.json'), file('f3', 'report', 'report.pdf')], result: null, ...o,
+  });
+  const card = (o: Partial<OrderDetail> = {}) => orderCardView(base(o), { n8n: true });
+
+  test('delivered (board #1): the files, the testing line, "Put it live" with its four steps verbatim, "It’s live" and "Write to us"', () => {
+    const c = card();
+    expect(c.delivered).toMatchObject({ title: 'support-inbox · your fixed copy is ready', tested: 'Tested on 16 of your past inputs: same results on all 16.' });
+    expect(c.delivered!.files.map((f) => f.name)).toEqual(['support-inbox.fixed.json', 'report.pdf']);
+    expect(c.live).toEqual({
+      title: 'Put it live',
+      steps: [
+        { text: 'In n8n, open Workflows › ⋯ › Import from file, and choose the .json.', sub: null },
+        { text: 'Pick your credentials on the nodes marked in the report.', sub: 'Credentials are never inside the file, so n8n asks for them once.' },
+        { text: 'Deactivate the old workflow, then activate the new one.', sub: 'Keep the old one for a week in case you want to switch back.' },
+        { text: 'Tell us it’s live. The measurement week starts then.', sub: null },
+      ],
+      action: 'It’s live',
+      help: { label: 'Something doesn’t work? Write to us', href: writeToUsHref(1042) },
+    });
+    expect(c.result).toBeNull();
+  });
+
+  test('several workflows say "copies"; no testing entered shows no testing line', () => {
+    const c = card({ lines: [wf('a.json'), wf('b.json')], testedOn: null });
+    expect(c.delivered).toMatchObject({ title: 'a and b · your fixed copies are ready', tested: null });
+  });
+
+  test('the "It’s live" panel is only for a delivered order', () => {
+    for (const status of ['measuring', 'done', 'in_progress'] as const) expect(card({ status }).live).toBeNull();
+  });
+
+  test('pageActions: one primary; inputs first, then "It’s live", then payment', () => {
+    const live = card();
+    const pay = orderCardView(base({ id: 'p', status: 'pending_payment', deliveredAt: null, files: [] }), { n8n: true });
+    const need = orderCardView(base({ id: 'n', status: 'data_requested', deliveredAt: null, files: [] }), { n8n: true });
+    expect(pageActions([pay, live]).primary).toBe('o1');
+    expect(pageActions([pay, live, need]).primary).toBe('n');
+    expect(pageActions([pay]).primary).toBe('p');
+  });
+
+  test('measuring: the status says until when; no "It’s live" any more', () => {
+    const c = card({ status: 'measuring', liveAt: D2('2026-12-12'), measureUntil: D2('2026-12-19') });
+    expect(c.status.label).toBe('Measuring until 19 Dec');
+    expect(c.live).toBeNull();
+  });
+
+  const measured = { weekBeforeMinor: 8410, runsBefore: 9410, weeks: [{ costMinor: 3160, runs: 9622 }] };
+  const done = (o: Partial<OrderDetail> = {}) => card({ status: 'done', doneAt: D2('2026-12-12'), liveAt: D2('2026-12-05'), result: measured, ...o });
+
+  test('done (board #2): the three figures, the payback sentence, the footnote and the two actions', () => {
+    const c = done({ lines: [wf('content-digest.json', true)] });
+    expect(c.result).toEqual({
+      title: 'content-digest · the saving, from your invoice',
+      tiles: [
+        { label: 'Week before', value: '$84.10', accent: false },
+        { label: 'Week after', value: '$31.60', accent: false },
+        { label: 'Saved per week', value: '$54.39', accent: true },
+      ],
+      payback: 'At this rate the fix pays back its $199 in about 4 weeks, well inside the 90 days.',
+      note: 'Both weeks come from your provider’s invoice for the same model and API key. Run counts were similar in both weeks: 9,410 and 9,622.',
+      pdf: { id: 'f3', name: 'report.pdf', href: '/api/orders/o1/files/f3' },
+      scan: { label: 'Scan another workflow', href: '/account' },
+    });
+    expect(c.result!.tiles.map((t) => t.value)).toEqual(['$84.10', '$31.60', '$54.39']);
+  });
+
+  test('done without the guarantee: no "well inside the 90 days"; a slow payback never claims it', () => {
+    expect(done().result!.payback).toBe('At this rate the fix pays back its $199 in about 4 weeks.');
+    const slow = done({ lines: [wf('x.json', true)], result: { ...measured, weeks: [{ costMinor: 8000, runs: 9410 }] } });
+    expect(slow.result!.payback).toMatch(/^At this rate the fix pays back its \$199 in about \d+ weeks\.$/);
+  });
+
+  test('done, several weeks: the label says "Average week after", the footnote leaves out the run counts', () => {
+    const c = done({ result: { weekBeforeMinor: 8000, runsBefore: 100, weeks: [{ costMinor: 3000, runs: 100 }, { costMinor: 5000, runs: 100 }] } });
+    expect(c.result!.tiles.map((t) => [t.label, t.value])).toEqual([['Week before', '$80'], ['Average week after', '$40'], ['Saved per week', '$40']]);
+    expect(c.result!.note).toBe('The weeks come from your provider’s invoice for the same model and API key.');
+  });
+
+  test('done, run counts far apart: the footnote does not call them similar', () => {
+    const c = done({ result: { weekBeforeMinor: 8410, runsBefore: 9410, weeks: [{ costMinor: 800, runs: 2000 }] } });
+    expect(c.result!.note).toBe('Both weeks come from your provider’s invoice for the same model and API key. Run counts were 9,410 and 2,000.');
+  });
+
+  test('done with no saving or a loss: two figures, no payback sentence, the plain notice', () => {
+    const c = done({ result: { ...measured, weeks: [{ costMinor: 9410, runs: 9410 }] } });
+    expect(c.result!.tiles.map((t) => t.label)).toEqual(['Week before', 'Week after']);
+    expect(c.result!.payback).toBeNull();
+    expect(c.result!.note).toContain('We didn’t measure a saving in the week after the change.');
+  });
+
+  test('done with no measurement (closed as never live): no result panel; a removed report leaves no PDF link', () => {
+    expect(done({ result: null }).result).toBeNull();
+    expect(done({ files: [] }).result!.pdf).toBeNull();
+  });
+
+  test('copy constants', () => {
+    expect(ORDERS_COPY.live).toBe('It’s live');
   });
 });

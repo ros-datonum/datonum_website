@@ -22,7 +22,7 @@ function order(o: Partial<OrderDetail> = {}): OrderDetail {
       { at: D('2026-12-02'), from: 'pending_payment', to: 'paid' },
       { at: D('2026-12-02'), from: 'paid', to: 'data_requested' },
     ],
-    files: [],
+    files: [], testedOn: null, result: null,
     ...o,
   };
 }
@@ -100,7 +100,10 @@ describe('orderCardView: the order card (board Portal, Orders)', () => {
     expect(v.delivered).toEqual({
       title: 'Delivered',
       files: [{ id: 'x1', name: 'content-digest.fixed.json', href: '/api/orders/ord1/files/x1' }, { id: 'r1', name: 'report.pdf', href: '/api/orders/ord1/files/r1' }],
+      tested: null,
     });
+    expect(v.live).toBeNull();
+    expect(v.result).toBeNull();
     expect(v.inputs).toBeNull();
   });
 

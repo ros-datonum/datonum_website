@@ -9,8 +9,9 @@ import { account, admin, count, multipart, paidOrder, postMultipart, useFakes, t
 import { openBus, subscribe, type LiveEvent } from '../../worker/lib/bus';
 import { runDueJobs } from '../../worker/lib/jobs';
 import { testMailer } from '../../worker/lib/mailer';
-import { markPaid } from '../../worker/lib/orders';
-import { MAX_UPLOAD_BYTES } from '../../src/lib/orderView';
+import { markPaid, onTransition, transition, ORDER_COLUMNS, type Order } from '../../worker/lib/orders';
+import { MAX_UPLOAD_BYTES, dayText } from '../../src/lib/orderView';
+import { madridDate } from '../../worker/lib/workdays';
 
 const DAY = 86_400_000;
 const enc = new TextEncoder();
@@ -841,5 +842,242 @@ describe('the admin account sees outcome-free orders of other accounts too', () 
     expect(other.userId).toBeTruthy();
     const o = await requested();
     expect((await as('GET', `/api/admin/orders/${o.orderId}`)).status).toBe(200);
+  });
+});
+
+/* ---------- Task 10: "It's live" ---------- */
+
+describe('POST /api/orders/:id/live', () => {
+  const live = (cookie: string | undefined, id: string) => call('POST', `/api/orders/${id}/live`, {}, cookie);
+  const row = (id: string) => one('select status, live_at, measure_until, delivered_at, guarantee_void from orders where id = ?', id);
+  const funnel = (id: string) => sql("select user_id, props from funnel_events where order_id = ? and kind = 'live'", id);
+  const timers = (id: string) => sql("select payload, run_at, dedupe_key, status from jobs where kind = 'order-timer' and dedupe_key = ?", `proof:${id}:live`);
+
+  it('owner only: another account is 404, signed out 401, the admin is not the owner (404); nothing changes', async () => {
+    const o = await delivered();
+    const other = await account();
+    expect((await live(other.cookie, o.orderId)).status).toBe(404);
+    expect((await live(undefined, o.orderId)).status).toBe(401);
+    expect((await live((await admin()).cookie, o.orderId)).status).toBe(404);
+    expect((await live(o.cookie, 'nope')).status).toBe(404);
+    expect((await row(o.orderId))!.status).toBe('delivered');
+    expect(await count("order_events where order_id = ? and to_status = 'measuring'", o.orderId)).toBe(0);
+  });
+
+  it('only from delivered: every other status is 409 and changes nothing', async () => {
+    const o = await requested();
+    for (const st of ['data_requested', 'in_progress', 'measuring', 'done', 'cancelled', 'refunded']) {
+      await env.DB.prepare('update orders set status = ? where id = ?').bind(st, o.orderId).run();
+      const res = await live(o.cookie, o.orderId);
+      expect(res.status, st).toBe(409);
+      expect(((await res.json()) as Body).error).toBe('not_delivered');
+    }
+    expect(await count("order_events where order_id = ? and to_status = 'measuring'", o.orderId)).toBe(0);
+    expect(await count("jobs where kind = 'order-timer' and dedupe_key = ?", `proof:${o.orderId}:live`)).toBe(0);
+    expect(await funnel(o.orderId)).toHaveLength(0);
+  });
+
+  it('goes to measuring: live_at now, measure_until 7 days on, an order_event by the client, the stream event after commit; a second click is 409', async () => {
+    const o = await delivered();
+    const t0 = Date.now();
+    let res!: Response;
+    const r = await listen(o.userId, async () => {
+      res = await live(o.cookie, o.orderId);
+    });
+    expect(res.status).toBe(200);
+    const r1 = (await row(o.orderId))!;
+    expect(r1.status).toBe('measuring');
+    expect(Number(r1.live_at)).toBeGreaterThanOrEqual(t0);
+    expect(Number(r1.measure_until)).toBe(Number(r1.live_at) + 7 * DAY);
+    expect(r1.guarantee_void).toBeNull();
+    expect(await res.json()).toEqual({ status: 'measuring', liveAt: Number(r1.live_at), measureUntil: Number(r1.measure_until) });
+    expect(await sql("select actor, from_status, to_status from order_events where order_id = ? and to_status = 'measuring'", o.orderId)).toEqual([{ actor: 'client', from_status: 'delivered', to_status: 'measuring' }]);
+    expect(r.own).toEqual([{ type: 'order', orderId: o.orderId, status: 'measuring', change: 'status' }]);
+    expect(r.other).toEqual([]);
+    expect(r.admins).toEqual([{ type: 'admin', change: 'order', orderId: o.orderId }]);
+    expect((await live(o.cookie, o.orderId)).status).toBe(409);
+    expect(Number((await row(o.orderId))!.live_at)).toBe(Number(r1.live_at));
+  });
+
+  it('a refused request publishes nothing', async () => {
+    const o = await ready();
+    const r = await listen(o.userId, async () => {
+      expect((await live(o.cookie, o.orderId)).status).toBe(409);
+    });
+    expect(r.own).toEqual([]);
+    expect(r.admins).toEqual([]);
+  });
+
+  it('within 14 days of delivery the guarantee stays; after more than 14 days it still goes live with guarantee_void late_go_live', async () => {
+    const on = await delivered();
+    await env.DB.prepare('update orders set delivered_at = ? where id = ?').bind(Date.now() - 14 * DAY + 60_000, on.orderId).run();
+    expect((await live(on.cookie, on.orderId)).status).toBe(200);
+    expect((await row(on.orderId))!.guarantee_void).toBeNull();
+
+    const late = await delivered();
+    await env.DB.prepare('update orders set delivered_at = ? where id = ?').bind(Date.now() - 14 * DAY - 60_000, late.orderId).run();
+    expect((await live(late.cookie, late.orderId)).status).toBe(200);
+    const l = (await row(late.orderId))!;
+    expect(l).toMatchObject({ status: 'measuring', guarantee_void: 'late_go_live' });
+    expect(Number(l.measure_until)).toBe(Number(l.live_at) + 7 * DAY);
+  });
+
+  it('a guarantee_void that is already set is never overwritten, late or not', async () => {
+    const o = await delivered();
+    await env.DB.prepare("update orders set delivered_at = ?, guarantee_void = 'spend_below_minimum' where id = ?").bind(Date.now() - 30 * DAY, o.orderId).run();
+    expect((await live(o.cookie, o.orderId)).status).toBe(200);
+    expect((await row(o.orderId))!.guarantee_void).toBe('spend_below_minimum');
+  });
+
+  it('records the live funnel event with the catalogue props, in the same transaction; an objected account gets none but still goes live', async () => {
+    const o = await delivered();
+    await live(o.cookie, o.orderId);
+    const [e] = await funnel(o.orderId);
+    expect(e).toMatchObject({ user_id: o.userId });
+    expect(e!.props).toEqual({ orderId: o.orderId, lines: 1, s: 0, m: 1, l: 0, netMinor: expect.any(Number), currency: 'USD', discountPct: 0, guaranteeOffered: false });
+
+    const x = await ready(true);
+    await status(x.orderId, 'delivered');
+    expect((await live(x.cookie, x.orderId)).status).toBe(200);
+    expect((await row(x.orderId))!.status).toBe('measuring');
+    expect(await funnel(x.orderId)).toHaveLength(0);
+  });
+
+  it('a failure after the transition rolls everything back: no status change, no email, no timer', async () => {
+    const o = await delivered();
+    const before = await count("jobs where kind = 'email'");
+    // Email 6 is queued inside the transaction, after the status change and the timer: an error there must undo both.
+    await env.DB.prepare('alter table jobs add constraint t10_no_email check (kind <> \'email\') not valid').run();
+    try {
+      expect((await live(o.cookie, o.orderId)).status).toBe(500);
+    } finally {
+      await env.DB.prepare('alter table jobs drop constraint t10_no_email').run();
+    }
+    expect((await row(o.orderId))!.status).toBe('delivered');
+    expect(await count("order_events where order_id = ? and to_status = 'measuring'", o.orderId)).toBe(0);
+    expect(await count("jobs where kind = 'email'")).toBe(before);
+    expect(await timers(o.orderId)).toHaveLength(0);
+  });
+
+  it('enqueues the delete-spend-proof timer at live_at + 150 days with its dedupe key, only through onTransition (P22)', async () => {
+    const o = await delivered();
+    await live(o.cookie, o.orderId);
+    const t = await timers(o.orderId);
+    expect(t).toHaveLength(1);
+    const r1 = (await row(o.orderId))!;
+    expect(t[0]).toMatchObject({ payload: { action: 'delete-spend-proof', orderId: o.orderId }, status: 'queued' });
+    expect(Number(t[0]!.run_at)).toBe(Number(r1.live_at) + 150 * DAY);
+
+    // The same timer comes from transition() alone, so the route has none of its own.
+    const p = await delivered();
+    await env.DB.tx((db) => transition(db, p.orderId, 'measuring', 'system'));
+    expect(await timers(p.orderId)).toHaveLength(1);
+    // Other transitions start no such timer; entering measuring twice never queues twice.
+    const q = await ready();
+    await env.DB.tx((db) => transition(db, q.orderId, 'delivered', 'system'));
+    expect(await timers(q.orderId)).toHaveLength(0);
+    const order = (await env.DB.prepare(`select ${ORDER_COLUMNS} from orders where id = ?`).bind(p.orderId).first<Order>())!;
+    await env.DB.tx((db) => onTransition(db, order, 'delivered', 'measuring'));
+    expect(await timers(p.orderId)).toHaveLength(1);
+  });
+
+  it('the runner meets the timer without crashing even though its handler arrives in Task 12', async () => {
+    const o = await delivered();
+    await live(o.cookie, o.orderId);
+    const due = Number((await row(o.orderId))!.live_at) + 151 * DAY;
+    await expect(runDueJobs(env, due)).resolves.toBeDefined();
+    const [t] = await timers(o.orderId);
+    expect(t).toMatchObject({ status: 'queued' });
+    expect((await one("select last_error from jobs where kind = 'order-timer' and dedupe_key = ?", `proof:${o.orderId}:live`))!.last_error).toBe('NoHandlerError');
+  });
+
+  it('email 6: queued once in the transaction; subject, preheader and body from the board, the date 7 days on in Europe/Madrid', async () => {
+    const o = await delivered();
+    await runDueJobs(env);
+    testMailer.reset();
+    // 23:30 UTC on 20 Dec is 00:30 on 21 Dec in Madrid; seven days on is 28 Dec there.
+    const now = Date.parse('2026-12-20T23:30:00Z');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(now);
+    await env.DB.prepare('update orders set delivered_at = ?, uses_n8n = true where id = ?').bind(now - DAY, o.orderId).run();
+    expect((await live(o.cookie, o.orderId)).status).toBe(200);
+    expect(await count("jobs where kind = 'email' and dedupe_key = ?", `email:order-live:${o.orderId}`)).toBe(1);
+    await live(o.cookie, o.orderId);
+    expect(await count("jobs where kind = 'email' and dedupe_key = ?", `email:order-live:${o.orderId}`)).toBe(1);
+    await runDueJobs(env);
+    const mail = mailTo(o.email);
+    expect(mail).toHaveLength(1);
+    expect(madridDate(now + 7 * DAY)).toBe('2026-12-28');
+    expect(mail[0]).toMatchObject({ subject: 'Measuring your saving from today', to: o.email });
+    expect(mail[0]!.html).toContain('Next result: 28 Dec.');
+    expect(mail[0]!.text).toContain('Thanks, we see flow-0 is live. We compare the 7 days before the change with the 7 days from today.');
+    expect(mail[0]!.text).toContain('On 28 Dec we’ll ask for your provider invoice or usage export for both weeks, unless your n8n connection already gives us the numbers.');
+    expect(mail[0]!.text).toContain(`See the order: ${env.SITE_URL}/account/orders#order-${o.orderId}`);
+    expect(dayText(madridDate(now + 7 * DAY))).toBe('28 Dec');
+  });
+
+  it('email 6 for several workflows names them all; an order with no n8n connection leaves out the n8n clause', async () => {
+    const o = await paidOrder('US', 2);
+    await markPaid(env, { orderId: o.orderId, sessionId: o.sid, paymentIntent: 'pi_9', via: 'webhook' });
+    await status(o.orderId, 'in_progress');
+    await deliverable(o.orderId, 'fixed');
+    await deliverable(o.orderId, 'report');
+    await testing(o.orderId, 20, 20);
+    await status(o.orderId, 'delivered');
+    await runDueJobs(env);
+    testMailer.reset();
+    await live(o.cookie, o.orderId);
+    await runDueJobs(env);
+    const [m] = mailTo(o.email);
+    expect(m!.text).toContain('Thanks, we see flow-0 and flow-1 are live.');
+    expect(m!.text).toMatch(/we’ll ask for your provider invoice or usage export for both weeks\.\n/);
+    expect(m!.text).not.toContain('n8n connection');
+  });
+});
+
+describe('the owner’s view of delivery and the result', () => {
+  const detail = async (cookie: string, id: string) => (await (await call('GET', `/api/orders/${id}`, undefined, cookie)).json()) as Body;
+
+  it('testedOn shows once delivered; the measurement shows only when the order is done', async () => {
+    const o = await ready();
+    expect((await detail(o.cookie, o.orderId)).testedOn).toBeNull();
+    await status(o.orderId, 'delivered');
+    expect((await detail(o.cookie, o.orderId)).testedOn).toBe(16);
+    await measurement(o.orderId);
+    expect((await detail(o.cookie, o.orderId)).result).toBeNull();
+    await call('POST', `/api/orders/${o.orderId}/live`, {}, o.cookie);
+    expect((await detail(o.cookie, o.orderId)).result).toBeNull();
+    await status(o.orderId, 'done');
+    const d = await detail(o.cookie, o.orderId);
+    expect(d.result).toEqual({ weekBeforeMinor: 8410, runsBefore: 100, weeks: [{ costMinor: 3160, runs: 100 }] });
+    expect(JSON.stringify(d)).not.toMatch(/admin_note|adminNote|saved_minor/);
+  });
+
+  it('a done order that never went live has no result', async () => {
+    const o = await delivered();
+    await env.DB.prepare('update orders set delivered_at = ? where id = ?').bind(Date.now() - 15 * DAY, o.orderId).run();
+    await status(o.orderId, 'done', 'Never live.');
+    expect((await detail(o.cookie, o.orderId)).result).toBeNull();
+  });
+
+  it('deliverables (fixed and report): hidden and 404 until delivered, then an attachment for the owner only; another user’s file id is 404', async () => {
+    const o = await ready();
+    const files = await liveFiles(o.orderId);
+    expect(files).toHaveLength(2);
+    for (const f of files) expect((await call('GET', `/api/orders/${o.orderId}/files/${f.id}`, undefined, o.cookie)).status, `${f.kind} before`).toBe(404);
+    expect(((await detail(o.cookie, o.orderId)).files as Body[]).map((f) => f.kind)).not.toContain('report');
+    await status(o.orderId, 'delivered');
+    expect(((await detail(o.cookie, o.orderId)).files as Body[]).map((f) => f.kind).sort()).toEqual(['fixed', 'report']);
+    const other = await account();
+    for (const f of files) {
+      const own = await call('GET', `/api/orders/${o.orderId}/files/${f.id}`, undefined, o.cookie);
+      expect(own.status).toBe(200);
+      expect(own.headers.get('content-disposition')).toMatch(/^attachment; filename=/);
+      expect((await call('GET', `/api/orders/${o.orderId}/files/${f.id}`, undefined, other.cookie)).status).toBe(404);
+      expect((await call('GET', `/api/orders/${o.orderId}/files/${f.id}`)).status).toBe(401);
+    }
+    // The other account's own order: this order's file id through it is not found.
+    const theirs = await requested();
+    expect((await call('GET', `/api/orders/${theirs.orderId}/files/${files[0]!.id}`, undefined, theirs.cookie)).status).toBe(404);
   });
 });

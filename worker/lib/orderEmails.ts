@@ -1,13 +1,13 @@
-// Client emails of the delivery flow (plan 3, Task 9), registered with the `email` job: email 4 (`inputs-reminder`), email 5
-// (`order-delivered`) and email 7 (`order-result`). Payloads carry the order id only; each template reads what it needs when
+// Client emails of the delivery flow (plan 3, Tasks 9 and 10), registered with the `email` job: email 4 (`inputs-reminder`), email 5
+// (`order-delivered`), email 6 (`order-live`) and email 7 (`order-result`). Payloads carry the order id only; each template reads what it needs when
 // the job runs. An order whose account is gone sends nothing.
 import { registerEmailTemplate } from './emailJob';
-import { deliveredEmail, inputsReminderEmail, resultEmail } from './emails';
+import { deliveredEmail, inputsReminderEmail, liveEmail, resultEmail } from './emails';
 import type { MailMessage } from './mailer';
 import { ORDER_COLUMNS, orderLines, type Order } from './orders';
 import type { Env } from '../env';
-import { deliveryDaysText, savingView, type MeasurementInput } from '../../src/lib/orderView';
-import { formatMinor } from '../../src/lib/quoteView';
+import { dayText, deliveryDaysText, resultFigures, type MeasurementInput } from '../../src/lib/orderView';
+import { madridDate } from './workdays';
 
 
 const workflowName = (name: string) => name.replace(/\.json$/i, '');
@@ -59,12 +59,19 @@ registerEmailTemplate('order-result', async (env, p): Promise<MailMessage[]> => 
   if (!o) return [];
   const m = await loadMeasurement(env, o.order.id);
   if (!m || !m.weeks.length) return [];
-  const s = savingView(m, o.order.netMinor);
-  const cur = o.order.currency;
+  // The same three figures as the Done panel on the orders page (resultFigures).
+  const f = resultFigures(m, o.order.netMinor, o.order.currency);
   const mail = resultEmail({
-    names: o.names, weekBefore: formatMinor(m.weekBeforeMinor, cur), weeks: m.weeks.length, weekAfter: formatMinor(Math.round(m.weeks.reduce((a, w) => a + w.costMinor, 0) / m.weeks.length), cur),
-    savedPerWeek: formatMinor(s.savedPerWeekMinor, cur), price: formatMinor(o.order.netMinor, cur), paybackWeeks: s.paybackWeeks, saving: s.paybackWeeks !== null,
+    names: o.names, weeks: f.weeks, weekBefore: f.weekBefore, weekAfter: f.weekAfter, savedPerWeek: f.savedPerWeek ?? '', price: f.price, paybackWeeks: f.paybackWeeks, saving: f.saving,
     orderUrl: orderUrl(env, o.order.id),
   });
   return [{ to: o.email, subject: mail.subject, html: mail.html, text: mail.text, tags: ['order-result'] }];
+});
+
+// Email 6: "It’s live" moved the order to measuring. The date is seven days on (measure_until) as a Madrid calendar day.
+registerEmailTemplate('order-live', async (env, p): Promise<MailMessage[]> => {
+  const o = await load(env, p);
+  if (!o || o.order.measureUntil === null) return [];
+  const mail = liveEmail({ names: o.names, date: dayText(madridDate(o.order.measureUntil)), n8n: o.order.usesN8n, orderUrl: orderUrl(env, o.order.id) });
+  return [{ to: o.email, subject: mail.subject, html: mail.html, text: mail.text, tags: ['order-live'] }];
 });

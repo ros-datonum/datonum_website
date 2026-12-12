@@ -1,12 +1,13 @@
 // <orders-list>: the orders on the Orders page (board Portal, Orders): one card per order with the status, the timeline with
 // dates, the "We need 10–20 past inputs" card while data is requested, the inputs sent, the deliverables once delivered, the
-// provider invoice for the payback guarantee (P15) and, for an unpaid order, "Continue to payment".
+// provider invoice for the payback guarantee (P15), for a delivered order "Put it live" with "It’s live" (board Portal-Delivery
+// #1), for a done one the result (#2) and, for an unpaid order, "Continue to payment".
 // Loads once (GET /api/orders, every order with its details) on the portal shell's first live signal, then updates from the
 // stream: an `order` event reads that one order (GET /api/orders/:id; the `invoice` change needs nothing here), a `quotes` event
 // and a reconnect read the list again. Nothing runs on a timer. Each card has the id `order-{id}`, the target of the payment
 // banner's links and email 3. One primary button per page: the first card that waits for the client, unless the payment
 // banner shows its own. Pure view logic and copy: src/lib/orderView.ts.
-import { ApiError, getOrder, listOrders, startCheckout, uploadOrderFile } from '../lib/api';
+import { ApiError, getOrder, listOrders, markLive, startCheckout, uploadOrderFile } from '../lib/api';
 import { iconSvg } from '../lib/icons';
 import { onLive } from '../lib/live';
 import { ORDERS_COPY, PAYMENT_BANNER_EVENT, PAYMENT_COPY, orderCardView, pageActions, uploadErrorText, type OrderCard, type OrderDetail } from '../lib/orderView';
@@ -101,7 +102,7 @@ class OrdersList extends HTMLElement {
   }
 
   private onClick(e: Event): void {
-    const t = (e.target as HTMLElement).closest<HTMLElement>('[data-inputs],[data-proof],[data-pay],[data-retry]');
+    const t = (e.target as HTMLElement).closest<HTMLElement>('[data-inputs],[data-proof],[data-pay],[data-live],[data-retry]');
     if (!t) return;
     if (t.hasAttribute('data-retry')) {
       this.state = 'loading';
@@ -118,6 +119,7 @@ class OrdersList extends HTMLElement {
       return this.picker.click();
     }
     if (t.hasAttribute('data-pay')) void this.pay(o.id);
+    if (t.hasAttribute('data-live')) void this.live(o.id);
   }
 
   /** The inputs dialog closed (QA30): "Upload more" if the card shows it by now, else the button still there, else the card. */
@@ -146,6 +148,22 @@ class OrdersList extends HTMLElement {
       // The order's `files` event redraws the card with the new file.
     } catch (err) {
       this.notes.set(id, { text: uploadErrorText(err instanceof ApiError ? err.code : 'server_error', 'proof'), err: true });
+    }
+    this.busy.delete(id);
+    this.draw();
+  }
+
+  /** "It’s live". The order's `status` event redraws the card as Measuring; a 409 means it already is, so read the order again. */
+  private async live(id: string): Promise<void> {
+    if (this.busy.has(id)) return;
+    this.busy.add(id);
+    this.notes.delete(id);
+    this.draw();
+    try {
+      await markLive(id);
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'not_delivered') void this.refresh(id);
+      else this.notes.set(id, { text: ORDERS_COPY.liveFailed, err: true });
     }
     this.busy.delete(id);
     this.draw();
@@ -229,7 +247,8 @@ class OrdersList extends HTMLElement {
         ${c.sent.action ? `<button type="button" class="btn btnq ord-more" data-inputs data-focus-key="more-${esc(c.id)}">${esc(c.sent.action)}</button>` : ''}</div>`);
     }
     if (c.delivered) {
-      boxes.push(`<div class="ord-box" data-testid="delivered"><p class="ord-bt">${esc(c.delivered.title)}</p>${c.delivered.files.map(link).join('')}</div>`);
+      boxes.push(`<div class="ord-box" data-testid="delivered"><p class="ord-bt">${esc(c.delivered.title)}</p>${c.delivered.files.map(link).join('')}
+        ${c.delivered.tested ? `<p class="ord-meta">${esc(c.delivered.tested)}</p>` : ''}</div>`);
     }
     if (c.proof) {
       boxes.push(`<div class="ord-box" data-testid="spend-proof"><p class="ord-bt">${esc(c.proof.title)}</p><p class="ord-meta">${esc(c.proof.text)}</p>
@@ -237,6 +256,21 @@ class OrdersList extends HTMLElement {
         <button type="button" class="btn btnq ord-more" data-proof data-focus-key="proof-${esc(c.id)}" aria-disabled="${busy}">${iconSvg('upload', 18, 1.5)}${esc(c.proof.action)}</button></div>`);
     }
     if (boxes.length) parts.push(`<div class="ord-boxes">${boxes.join('')}</div>`);
+    if (c.live) {
+      parts.push(`<section class="ord-live" data-testid="put-it-live" aria-labelledby="${esc(c.anchor)}-live"><h3 id="${esc(c.anchor)}-live" class="ord-lt">${esc(c.live.title)}</h3>
+        <ol class="ord-steps">${c.live.steps.map((st, i) => `<li class="ord-step"><span class="mono ord-sn" aria-hidden="true">${i + 1}</span><div><p>${esc(st.text)}</p>${st.sub ? `<p class="ord-meta">${esc(st.sub)}</p>` : ''}</div></li>`).join('')}</ol>
+        <div class="ord-livebar"><a class="lnk" href="${esc(c.live.help.href)}" data-focus-key="help-${esc(c.id)}">${esc(c.live.help.label)}</a>
+          <button type="button" class="${cls(true)}" data-live data-focus-key="live-${esc(c.id)}" aria-disabled="${busy}">${esc(c.live.action)}</button></div></section>`);
+    }
+    if (c.result) {
+      const r = c.result;
+      parts.push(`<section class="ord-result" data-testid="result" aria-labelledby="${esc(c.anchor)}-result"><h3 id="${esc(c.anchor)}-result" class="ord-lt">${esc(r.title)}</h3>
+        <div class="ord-tiles">${r.tiles.map((t) => `<div class="ord-tile"><span class="ord-tl">${esc(t.label)}</span><span class="mono ord-tv${t.accent ? ' ord-acc' : ''}">${esc(t.value)}</span></div>`).join('')}</div>
+        ${r.payback ? `<div class="ord-pay">${iconSvg('check', 20, 1.5)}<p>${esc(r.payback)}</p></div>` : ''}
+        <p class="ord-meta">${esc(r.note)}</p>
+        <div class="ord-act">${r.pdf ? `<a class="btn btnq" href="${esc(r.pdf.href)}" download data-focus-key="pdf-${esc(c.id)}">${iconSvg('download', 18, 1.5)}${esc(ORDERS_COPY.resultPdf)}</a>` : ''}
+          <a class="btn btnq" href="${esc(r.scan.href)}" data-focus-key="scan-${esc(c.id)}">${esc(r.scan.label)}</a></div></section>`);
+    }
     return `<article class="card ord" id="${esc(c.anchor)}" data-order="${esc(c.id)}" data-focus-key="card-${esc(c.id)}" tabindex="-1" aria-labelledby="${esc(c.anchor)}-h">
       <div class="ord-head"><div class="ord-ht"><span class="mono ord-no">${esc(c.head)}</span><h2 id="${esc(c.anchor)}-h">${esc(c.title)}</h2>
         ${c.lines.length ? `<ul class="ord-lines">${c.lines.map((l) => `<li class="mono">${esc(l)}</li>`).join('')}</ul>` : ''}</div>

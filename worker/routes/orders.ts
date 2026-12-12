@@ -11,12 +11,18 @@
 //   GET  /api/orders                                    -> { orders: OrderDetail[] } (newest first; Task 8)
 //   GET  /api/orders/:id                                -> OrderDetail (lines, events, visible files, due date)
 // Payment errors: 404 not_found, 409 not_payable | already_paid | busy, 429 too_many, 502 stripe_unavailable, 503 unavailable.
+// Delivery (Task 10):
+//   POST /api/orders/:id/live                           -> { status: 'measuring', liveAt, measureUntil } ("It's live"; only from delivered, else
+//        409 not_delivered; after 14 days from delivery it still goes live, with guarantee_void 'late_go_live' unless one is set)
 import { Hono } from 'hono';
 import type { AppEnv, Env } from '../env';
+import { publish, publishAdmin } from '../lib/bus';
 import { reserveKeySlot } from '../lib/codes';
 import { fail, HttpError, json } from '../lib/http';
-import { readLimited } from '../lib/facts';
-import { createOrder, loadOwnOrder, markPaid, orderLines } from '../lib/orders';
+import { readLimited, recordEvent } from '../lib/facts';
+import { enqueue } from '../lib/jobs';
+import { loadMeasurement } from '../lib/orderEmails';
+import { createOrder, loadOwnOrder, markPaid, orderLines, ORDER_COLUMNS, sizeCounts, transition, type Order, type OrderStatus } from '../lib/orders';
 import { parseQuoteInput, serverQuote } from '../lib/pricing';
 import { requireUser } from '../lib/session';
 import { HoldedError, holdedFor } from '../lib/holded';
@@ -98,6 +104,48 @@ orders.post('/:id/confirm-payment', requireUser(), async (c) => {
   return json(c, { status });
 });
 
+
+const DAY_MS = 86_400_000;
+/** The measurement week: seven days from "It's live" (email 6: "the 7 days from today"). */
+const MEASURE_MS = 7 * DAY_MS;
+/** Past this long after delivery the guarantee no longer applies to an order put live (PF2). */
+const GUARANTEE_GO_LIVE_MS = 14 * DAY_MS;
+
+// "It's live" (board Portal-Delivery #1). One transaction: the order is locked, so a second click or a refund in between wins
+// or loses cleanly; transition() writes the status, the order_event and (in onTransition) the spend-proof timer; the `live`
+// funnel event and email 6 join it. The stream event goes out after commit.
+orders.post('/:id/live', requireUser(), async (c) => {
+  const user = c.get('user')!;
+  const orderId = c.req.param('id');
+  if (!(await loadOwnOrder(c.env, user.id, orderId))) return fail(c, 404, 'not_found');
+  const r = await c.env.DB.tx(async (db) => {
+    const o = await db.prepare(`select ${ORDER_COLUMNS} from orders where id = ? and user_id = ? for update`).bind(orderId, user.id).first<Order>();
+    if (!o) return 'gone' as const;
+    if (o.status !== 'delivered') return 'not_delivered' as const;
+    const after = await transition(db, orderId, 'measuring', 'client');
+    const liveAt = after.liveAt!;
+    // More than 14 days since delivery (the locked row's delivered_at): still live, but the guarantee is void. A reason already
+    // on the order stays.
+    const late = o.deliveredAt !== null && liveAt - o.deliveredAt > GUARANTEE_GO_LIVE_MS;
+    await db.prepare('update orders set measure_until = ?, guarantee_void = coalesce(guarantee_void, ?) where id = ?').bind(liveAt + MEASURE_MS, late ? 'late_go_live' : null, orderId).run();
+    const lines = await orderLines(db, orderId);
+    await recordEvent(c.env, {
+      kind: 'live', userId: user.id, orderId,
+      props: {
+        orderId, lines: lines.length, ...sizeCounts(lines), netMinor: after.netMinor, currency: after.currency, discountPct: after.discountPct,
+        guaranteeOffered: lines.some((l) => l.guaranteeOffered),
+      },
+    }, db);
+    await enqueue(db, 'email', { template: 'order-live', orderId }, { dedupeKey: `email:order-live:${orderId}` });
+    return { status: 'measuring' as OrderStatus, liveAt, measureUntil: liveAt + MEASURE_MS };
+  });
+  if (r === 'gone') return fail(c, 404, 'not_found');
+  if (r === 'not_delivered') return fail(c, 409, 'not_delivered');
+  publish(user.id, { type: 'order', orderId, status: r.status, change: 'status' });
+  publishAdmin({ type: 'admin', change: 'order', orderId });
+  return json(c, r);
+});
+
 // Every order of the account with its details, newest first: the Orders page renders from this one read (Task 8).
 orders.get('/', requireUser(), async (c) => {
   const userId = c.get('user')!.id;
@@ -130,6 +178,8 @@ async function orderDetail(env: Env, userId: string, orderId: string): Promise<O
     `select id, kind, name, size, items, created_at as "createdAt" from order_files
      where order_id = ? and deleted_at is null and (kind in ('input', 'spend_proof') or ?) order by created_at, id`,
   ).bind(o.id, o.deliveredAt !== null).all<OrderDetail['files'][number]>()).results;
+  // The measurement shows once the order is done (never a half-measured one); an order closed without one has none.
+  const m = o.status === 'done' ? await loadMeasurement(env, o.id) : null;
   return {
     id: o.id, number: o.number, status: o.status, currency: o.currency, invoiceIssued: o.holdedInvoiceNumber !== null,
     subtotalMinor: o.subtotalMinor, discountPct: o.discountPct, netMinor: o.netMinor, taxKind: o.taxKind, taxRatePct: o.taxRatePct, taxMinor: o.taxMinor, totalMinor: o.totalMinor,
@@ -142,6 +192,8 @@ async function orderDetail(env: Env, userId: string, orderId: string): Promise<O
     })),
     events,
     files,
+    testedOn: o.deliveredAt !== null ? o.testedOn : null,
+    result: m && m.weeks.length ? m : null,
   };
 }
 

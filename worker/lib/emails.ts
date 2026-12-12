@@ -373,6 +373,29 @@ ${keep}
 }
 
 /**
+ * Email 6, "Measuring" (board Emails #6), after "It’s live". `date` is the day the measurement week ends, as the boards show
+ * dates ("28 Dec", Europe/Madrid). `n8n` false (the order has no n8n connection) leaves out the clause about n8n numbers.
+ */
+export function liveEmail(o: { names: string[]; date: string; n8n: boolean; orderUrl: string }): Email {
+  const list = nameList(o.names);
+  const verb = o.names.length > 1 ? 'are' : 'is';
+  const preheader = `Next result: ${o.date}.`;
+  const intro = `Thanks, we see ${list} ${verb} live. We compare the 7 days before the change with the 7 days from today.`;
+  const introHtml = `Thanks, we see ${bold(o.names)} ${verb} live. We compare the 7 days before the change with the 7 days from today.`;
+  const ask = `On ${o.date} we’ll ask for your provider invoice or usage export for both weeks${o.n8n ? ', unless your n8n connection already gives us the numbers' : ''}.`;
+  const html = layout(preheader, [p(introHtml), p(esc(ask)), p(`<a href="${esc(o.orderUrl)}" style="color:${TEAL};font-weight:600;">See the order</a>`)]);
+  const text = `Datonum
+
+${intro}
+
+${ask}
+
+See the order: ${o.orderUrl}
+`;
+  return { subject: 'Measuring your saving from today', preheader, html, text };
+}
+
+/**
  * Email 7, "Done" (board Emails #7). Amounts are already formatted with formatMinor. `weeks` is how many weeks were measured:
  * "Week after" is then the average weekly cost. `saving` false (nothing saved, or a loss) leaves out "Saved per week" and the
  * payback sentence and says so plainly.

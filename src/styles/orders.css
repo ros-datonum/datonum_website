@@ -49,6 +49,27 @@
 .ord-more{align-self:flex-start;min-height:40px}
 .ord .note{margin:0}
 .ord .btn[disabled],.ord .btn[aria-disabled='true']{opacity:.5;cursor:default;transform:none}
+/* Delivery (board Portal-Delivery #1): "Put it live", numbered steps, "Write to us" and "It's live". */
+.ord-live,.ord-result{display:flex;flex-direction:column;gap:14px}
+.ord-lt{margin:0;font-size:15px;font-weight:600}
+.ord-steps{margin:0;padding:0;list-style:none}
+.ord-step{display:grid;grid-template-columns:30px 1fr;gap:12px;padding:12px 0;border-top:1px solid var(--line)}
+.ord-step p{margin:0;font-size:15px;line-height:1.5}
+.ord-step .ord-meta{margin-top:2px;font-size:13.5px}
+.ord-sn{width:26px;height:26px;border-radius:var(--r-sm);display:flex;align-items:center;justify-content:center;font-size:13px;color:var(--acx);box-shadow:inset 0 0 0 1.5px var(--line2)}
+.ord-livebar{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;padding-top:4px}
+.ord-livebar .lnk{font-size:14px}
+.ord-livebar .btn{min-height:44px;font-size:15px;padding:0 18px}
+/* The result (board Portal-Delivery #2): three figures, the payback line, the footnote and two actions. */
+.ord-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.ord-tile{padding:14px 16px;border-radius:var(--r-lg);background:var(--bg2);display:flex;flex-direction:column;gap:4px}
+.ord-tl{font-size:12.5px;color:var(--tx3)}
+.ord-tv{font-size:22px}
+.ord-acc{color:var(--acx)}
+.ord-pay{display:flex;gap:14px;align-items:center;padding:16px 18px;border-radius:var(--r-lg);background:var(--scan);box-shadow:inset 0 0 0 1.5px var(--ac)}
+.ord-pay > svg{flex-shrink:0;color:var(--acx)}
+.ord-pay p{margin:0;font-size:15px;line-height:1.5}
+.ord-result .btn{min-height:44px;font-size:15px;padding:0 18px;gap:8px}
 orders-list:focus{outline:none}
 
 /* The inputs dialog */

@@ -164,6 +164,10 @@ export type OrderDetail = {
   }[];
   events: { at: number; from: OrderStatusName | null; to: OrderStatusName }[];
   files: { id: string; kind: 'input' | 'fixed' | 'report' | 'spend_proof'; name: string; size: number; items: number | null; createdAt: number }[];
+  /** Past inputs the fixed copy was tested on (all gave the same results, P40); null until delivered. */
+  testedOn: number | null;
+  /** The measurement behind the result, once the order is done; null before, and for an order closed without one. */
+  result: MeasurementInput | null;
 };
 
 /** What the Orders page shows after Stripe sends the client back. `error`: the payment could not be checked. */
@@ -381,7 +385,7 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', '
 /** Epoch ms → the Madrid calendar date (orders run on Madrid days, R5). */
 const madridIso = (ms: number): string => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Madrid' }).format(new Date(ms));
 /** "2026-12-02" → "2 Dec" or "2 Dec 2026". */
-function dayText(iso: string, year = false): string {
+export function dayText(iso: string, year = false): string {
   const [y, m, d] = iso.split('-').map(Number);
   return `${d} ${MONTHS[(m ?? 1) - 1]}${year ? ` ${y}` : ''}`;
 }
@@ -418,6 +422,12 @@ export const ORDERS_COPY = {
   waiting: 'Waiting for payment',
   cancelled: 'Cancelled',
   refunded: 'Refunded',
+  /** Board Portal-Delivery #1, the button. */
+  live: 'It’s live',
+  /** Board Portal-Delivery #2, the button. */
+  resultPdf: 'Result as PDF',
+  /** Not on the board: "It’s live" could not be saved. */
+  liveFailed: 'We couldn’t save that. Try again in a minute.',
   loading: 'Loading your orders.',
   loadFailed: 'We couldn’t load your orders. Try again in a minute.',
   retry: 'Try again',
@@ -443,7 +453,12 @@ export interface OrderCard {
   inputs: { title: string; text: string; action: string } | null;
   /** The inputs sent so far; `action` while the order still takes inputs. */
   sent: { title: string; files: (FileLink & { meta: string })[]; total: string; due: string | null; action: string | null } | null;
-  delivered: { title: string; files: FileLink[] } | null;
+  /** The deliverables; once delivered, with the board's heading and the testing line. */
+  delivered: { title: string; files: FileLink[]; tested: string | null } | null;
+  /** Board Portal-Delivery #1, "Put it live": the import steps, "It’s live" and "Write to us". Only while the order is delivered. */
+  live: { title: string; steps: { text: string; sub: string | null }[]; action: string; help: { label: string; href: string } } | null;
+  /** Board Portal-Delivery #2, the result: only for a done order that was measured. */
+  result: ResultCard | null;
   /** The spend proof (P15, QA28): an S or M line that carries the guarantee, before delivery. */
   proof: { title: string; text: string; files: FileLink[]; action: string } | null;
   pay: { label: string } | null;
@@ -485,6 +500,7 @@ export function orderCardView(o: OrderDetail, opts: { n8n: boolean }): OrderCard
   const sum = inputFiles.reduce((a, f) => a + (f.items ?? 0), 0);
   const deliverables = o.deliveredAt !== null ? o.files.filter((f) => f.kind === 'fixed' || f.kind === 'report') : [];
   const proofs = o.files.filter((f) => f.kind === 'spend_proof');
+  const names = o.lines.map((l) => l.name.replace(/\.json$/i, ''));
   // The proof only counts for a line that carries the payback guarantee (QA28).
   const guaranteed = o.lines.some((l) => (l.size === 'S' || l.size === 'M') && l.guarantee.offered);
   return {
@@ -507,11 +523,114 @@ export function orderCardView(o: OrderDetail, opts: { n8n: boolean }): OrderCard
           action: open ? ORDERS_COPY.uploadMore : null,
         }
       : null,
-    delivered: deliverables.length ? { title: ORDERS_COPY.delivered, files: deliverables.map((f) => ({ id: f.id, name: f.name, href: fileHref(o.id, f.id) })) } : null,
+    delivered: deliverables.length
+      ? {
+          title: o.status === 'delivered' ? `${nameList(names)} · ${names.length === 1 ? 'your fixed copy is ready' : 'your fixed copies are ready'}` : ORDERS_COPY.delivered,
+          files: deliverables.map((f) => ({ id: f.id, name: f.name, href: fileHref(o.id, f.id) })),
+          tested: o.testedOn !== null ? `Tested on ${o.testedOn} of your past inputs: same results on all ${o.testedOn}.` : null,
+        }
+      : null,
+    live: o.status === 'delivered' ? { title: LIVE_STEPS.title, steps: LIVE_STEPS.steps, action: ORDERS_COPY.live, help: { label: LIVE_STEPS.help, href: writeToUsHref(o.number) } } : null,
+    result: o.status === 'done' && o.result && o.result.weeks.length ? resultCard(o, names, deliverables.find((f) => f.kind === 'report') ?? null) : null,
     proof: guaranteed && PROOF_STATUSES.includes(o.status) && o.deliveredAt === null
       ? { title: ORDERS_COPY.proofTitle, text: ORDERS_COPY.proofText, files: proofs.map((f) => ({ id: f.id, name: f.name, href: fileHref(o.id, f.id) })), action: ORDERS_COPY.proofAction }
       : null,
     pay: o.status === 'pending_payment' ? { label: PAYMENT_COPY.cont } : null,
+  };
+}
+
+/* ---------- delivery, "It's live" and the result (boards Portal-Delivery #1 and #2) ---------- */
+
+/** "a", "a and b", "a, b and c". */
+export const nameList = (names: readonly string[]): string => (names.length <= 2 ? names.join(' and ') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
+
+/** Where "Write to us" goes. */
+export const SUPPORT_EMAIL = 'hello@datonum.com';
+/** "Something doesn’t work? Write to us": a mailto with the order number in the (URL-encoded) subject. */
+export const writeToUsHref = (orderNumber: number): string => `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(`Order #${orderNumber}: something doesn’t work`)}`;
+
+/** Board Portal-Delivery #1, verbatim. */
+const LIVE_STEPS = {
+  title: 'Put it live',
+  steps: [
+    { text: 'In n8n, open Workflows › ⋯ › Import from file, and choose the .json.', sub: null },
+    { text: 'Pick your credentials on the nodes marked in the report.', sub: 'Credentials are never inside the file, so n8n asks for them once.' },
+    { text: 'Deactivate the old workflow, then activate the new one.', sub: 'Keep the old one for a week in case you want to switch back.' },
+    { text: 'Tell us it’s live. The measurement week starts then.', sub: null },
+  ] as { text: string; sub: string | null }[],
+  help: 'Something doesn’t work? Write to us',
+};
+
+/**
+ * The three figures of the result, formatted with formatMinor: the week before, the week after (the average weekly cost over
+ * the weeks measured, so "Average week after" when there are several) and the saving per week. Email 7 and the Done panel
+ * both read this one helper. `saving` is false for a zero or negative saving: no "Saved per week", no payback.
+ */
+export interface ResultFigures {
+  weeks: number;
+  weekBefore: string;
+  weekAfterLabel: 'Week after' | 'Average week after';
+  weekAfter: string;
+  savedPerWeek: string | null;
+  price: string;
+  paybackWeeks: number | null;
+  saving: boolean;
+}
+
+export function resultFigures(m: MeasurementInput, netMinor: number, currency: Currency): ResultFigures {
+  const s = savingView(m, netMinor);
+  const n = m.weeks.length;
+  const average = n ? Math.round(m.weeks.reduce((a, w) => a + w.costMinor, 0) / n) : 0;
+  const saving = s.paybackWeeks !== null;
+  return {
+    weeks: n, weekBefore: formatMinor(m.weekBeforeMinor, currency), weekAfterLabel: n === 1 ? 'Week after' : 'Average week after', weekAfter: formatMinor(average, currency),
+    savedPerWeek: saving ? formatMinor(s.savedPerWeekMinor, currency) : null, price: formatMinor(netMinor, currency), paybackWeeks: s.paybackWeeks, saving,
+  };
+}
+
+/** The payback guarantee runs this many days (GUARANTEE.refund: "in 90 days"). */
+const GUARANTEE_DAYS = 90;
+/** Run counts this close (within 20%) are called "similar" in the Done panel's footnote. */
+const SIMILAR_RUNS = 0.2;
+
+export interface ResultCard {
+  title: string;
+  tiles: { label: string; value: string; accent: boolean }[];
+  payback: string | null;
+  note: string;
+  pdf: FileLink | null;
+  scan: { label: string; href: string };
+}
+
+/** Board Portal-Delivery #2. The "Example figures" tag is the mock's and is left out. */
+function resultCard(o: OrderDetail, names: string[], report: { id: string; name: string } | null): ResultCard {
+  const m = o.result!;
+  const f = resultFigures(m, o.netMinor, o.currency);
+  const guaranteed = o.lines.some((l) => (l.size === 'S' || l.size === 'M') && l.guarantee.offered);
+  // "Well inside the 90 days" only where the guarantee applies and the payback is under half the window.
+  const inside = guaranteed && f.paybackWeeks !== null && f.paybackWeeks * 7 * 2 <= GUARANTEE_DAYS ? `, well inside the ${GUARANTEE_DAYS} days` : '';
+  const payback = f.paybackWeeks === null ? null : `At this rate the fix pays back its ${f.price} in about ${f.paybackWeeks} ${f.paybackWeeks === 1 ? 'week' : 'weeks'}${inside}.`;
+  const after = m.weeks[0]!.runs;
+  const runs = (n: number) => n.toLocaleString('en-US');
+  let note: string;
+  if (!f.saving) {
+    note = `We didn’t measure a saving in ${f.weeks === 1 ? 'the week' : 'the weeks'} after the change. The numbers come from your provider’s invoice for the same model and API key.`;
+  } else if (f.weeks === 1) {
+    const similar = m.runsBefore > 0 && Math.abs(after - m.runsBefore) / m.runsBefore <= SIMILAR_RUNS;
+    note = `Both weeks come from your provider’s invoice for the same model and API key. Run counts were ${similar ? 'similar in both weeks: ' : ''}${runs(m.runsBefore)} and ${runs(after)}.`;
+  } else {
+    note = 'The weeks come from your provider’s invoice for the same model and API key.';
+  }
+  return {
+    title: `${nameList(names)} · the saving, from your invoice`,
+    tiles: [
+      { label: 'Week before', value: f.weekBefore, accent: false },
+      { label: f.weekAfterLabel, value: f.weekAfter, accent: false },
+      ...(f.savedPerWeek !== null ? [{ label: 'Saved per week', value: f.savedPerWeek, accent: true }] : []),
+    ],
+    payback, note,
+    pdf: report ? { id: report.id, name: report.name, href: fileHref(o.id, report.id) } : null,
+    scan: { label: 'Scan another workflow', href: '/account' },
   };
 }
 
@@ -520,10 +639,10 @@ export const PAYMENT_BANNER_EVENT = 'datonum:payment-banner';
 
 /**
  * One primary button per page: "Upload inputs" on the first paid order still waiting for them (the board's card), else
- * "Continue to payment" on the first unpaid one.
+ * "It’s live" on the first delivered one, else "Continue to payment" on the first unpaid one.
  */
 export function pageActions(cards: readonly OrderCard[]): { primary: string | null } {
-  return { primary: (cards.find((c) => c.inputs) ?? cards.find((c) => c.pay))?.id ?? null };
+  return { primary: (cards.find((c) => c.inputs) ?? cards.find((c) => c.live) ?? cards.find((c) => c.pay))?.id ?? null };
 }
 
 /* ---------- the inputs dialog (board Portal-Dialogs #1) ---------- */
