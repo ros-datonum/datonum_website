@@ -257,11 +257,15 @@ async function orderDetail(env: Env, userId: string, orderId: string): Promise<O
   const o = await loadOwnOrder(env, userId, orderId);
   if (!o) return null;
   const lines = await orderLines(env.DB, o.id);
-  // Lines whose workflow was synced from n8n (Task 15): the inputs dialog offers "Pick from n8n" for them.
+  // Lines whose workflow was synced from the connected n8n instance (Task 15, QA41): the inputs dialog offers "Pick from
+  // n8n" for them. A workflow from another instance is not linked.
   const wfIds = lines.map((l) => l.workflowId).filter((x): x is string => !!x);
-  const synced = new Set(wfIds.length
-    ? (await env.DB.prepare(`select id from workflows where user_id = ? and n8n_id is not null and id in (${wfIds.map(() => '?').join(', ')})`)
-      .bind(userId, ...wfIds).all<{ id: string }>()).results.map((r) => r.id)
+  const origin = wfIds.length
+    ? (await env.DB.prepare('select base_url as u from n8n_connections where user_id = ? and key_sealed is not null and disconnect_requested_at is null').bind(userId).first<{ u: string }>())?.u ?? null
+    : null;
+  const synced = new Set(origin
+    ? (await env.DB.prepare(`select id from workflows where user_id = ? and n8n_id is not null and n8n_origin = ? and id in (${wfIds.map(() => '?').join(', ')})`)
+      .bind(userId, origin, ...wfIds).all<{ id: string }>()).results.map((r) => r.id)
     : []);
   const events = (await env.DB.prepare('select at, from_status as "from", to_status as "to" from order_events where order_id = ? order by at, id')
     .bind(o.id).all<OrderDetail['events'][number]>()).results;

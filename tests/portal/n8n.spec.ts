@@ -310,6 +310,7 @@ test('report: runs read from n8n executions show with their date and unlock the 
   // The same workflow with runs read from n8n (and the model the client named): the estimate passes the M threshold.
   const at = Date.UTC(2026, 11, 5, 12);
   await page.route(`**/api/workflows/${o.workflowId}`, async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
     const res = await route.fetch();
     const body = await res.json();
     await route.fulfill({ response: res, json: { ...body, runsPerMonth: null, agentModel: 'gpt-6-astra', n8nRunsPerMonth: 50_000, n8nRunsAt: at } });
@@ -320,4 +321,14 @@ test('report: runs read from n8n executions show with their date and unlock the 
   await expect(page.getByTestId('dollar-totals')).toBeVisible();
   await expect(page.getByTestId('fix-card').getByText('90-day payback guarantee', { exact: true })).toBeVisible();
   await expect(page.getByTestId('fix-guarantee-condition')).toHaveCount(0);
+  // Saving another model leaves the runs to n8n: the figure read from n8n is not sent as the client's own (QA41).
+  const patch = page.waitForRequest((r) => r.method() === 'PATCH' && new URL(r.url()).pathname === `/api/workflows/${o.workflowId}`);
+  await page.getByLabel('Agent model').fill('gpt-6.2-astra');
+  await page.getByRole('button', { name: 'Update estimate' }).click();
+  expect((await patch).postDataJSON()).toEqual({ agentModel: 'gpt-6.2-astra' });
+  // Typing in the runs field makes it the client's own figure.
+  const patch2 = page.waitForRequest((r) => r.method() === 'PATCH' && new URL(r.url()).pathname === `/api/workflows/${o.workflowId}`);
+  await page.getByLabel('Runs per month').fill('1,200');
+  await page.getByRole('button', { name: 'Update estimate' }).click();
+  expect((await patch2).postDataJSON()).toEqual({ runsPerMonth: 1200, agentModel: 'gpt-6.2-astra' });
 });

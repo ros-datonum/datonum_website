@@ -194,8 +194,12 @@ function sanitizedOf(raw: unknown, n8nId: string): N8nWorkflow | null {
   return sanitizeWorkflow({ ...(raw as N8nWorkflow), id: n8nId });
 }
 
-/** Prefixed so a synced workflow never takes the content key of an uploaded export of it (both rows stay; the list marks the upload as the same workflow). */
-const n8nKey = (wf: N8nWorkflow) => `n8n:${workflowKey(wf)}`;
+/**
+ * The content key of a synced workflow: prefixed, so it never takes the key of an uploaded export of it (both rows stay;
+ * the list marks the upload as the same workflow), and bound to the instance (QA41), so the same id and content on another
+ * n8n is another row. `keyHash` (after the last colon) stays the content hash.
+ */
+const n8nKey = (origin: string, wf: N8nWorkflow) => `n8n:${sha256Hex(`origin:${origin}`).slice(0, 12)}:${workflowKey(wf)}`;
 const nameOf = (wf: N8nWorkflow, n8nId: string) => (typeof wf.name === 'string' && wf.name.trim().slice(0, 200)) || n8nId;
 
 /** Class-A facts of a stored n8n workflow (none for an account that objected); never fails the caller. */
@@ -225,12 +229,13 @@ async function n8nFacts(env: Env, raw: Record<string, unknown>, wf: N8nWorkflow,
  * rescanFromN8n); when it matches again, the mark goes. New: sanitized and scanned; no AI nodes → counted, not stored; else
  * the file, then the row in one short transaction (cap checked there), then its scan facts.
  */
-async function storeWorkflow(env: Env, userId: string, n8nId: string, raw: unknown): Promise<Stored> {
+async function storeWorkflow(env: Env, userId: string, origin: string, n8nId: string, raw: unknown): Promise<Stored> {
   const wf = sanitizedOf(raw, n8nId);
-  const before = await env.DB.prepare('select id, key, n8n_changed_at as "changedAt" from workflows where user_id = ? and n8n_id = ?')
-    .bind(userId, n8nId).first<{ id: string; key: string; changedAt: number | null }>();
+  // Bound to the instance (QA41): the same id on another n8n is another workflow.
+  const before = await env.DB.prepare('select id, key, n8n_changed_at as "changedAt" from workflows where user_id = ? and n8n_id = ? and n8n_origin = ?')
+    .bind(userId, n8nId, origin).first<{ id: string; key: string; changedAt: number | null }>();
   if (before) {
-    if (wf && n8nKey(wf) === before.key) {
+    if (wf && n8nKey(origin, wf) === before.key) {
       if (before.changedAt !== null) await env.DB.prepare('update workflows set n8n_changed_at = null where id = ?').bind(before.id).run();
       return 'same';
     }
@@ -240,7 +245,7 @@ async function storeWorkflow(env: Env, userId: string, n8nId: string, raw: unkno
   if (!wf) return 'noAi';
   const result = scanWorkflow(wf);
   if (result.size === null) return 'noAi';
-  const key = n8nKey(wf);
+  const key = n8nKey(origin, wf);
   const name = nameOf(wf, n8nId);
   const fileKey = `u/${userId}/workflows/${randomId()}.json`;
   await env.FILES.put(fileKey, JSON.stringify(wf), { httpMetadata: { contentType: 'application/json' } });
@@ -253,9 +258,9 @@ async function storeWorkflow(env: Env, userId: string, n8nId: string, raw: unkno
       const id = randomId();
       // A sync running beside this one may have inserted it meanwhile (the unique index on (user_id, n8n_id)): no second row.
       const ins = await db.prepare(
-        `insert into workflows (id, user_id, key, name, source, file_name, nodes, ai_nodes, size, hotspots, result_json, r2_key, scanned_at, created_at, n8n_id)
-         values (?, ?, ?, ?, 'n8n', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict do nothing returning id`,
-      ).bind(id, userId, key, name, name, wf.nodes.length, result.sizePoints, result.size, result.hotspots.length, JSON.stringify(result), fileKey, now, now, n8nId)
+        `insert into workflows (id, user_id, key, name, source, file_name, nodes, ai_nodes, size, hotspots, result_json, r2_key, scanned_at, created_at, n8n_id, n8n_origin)
+         values (?, ?, ?, ?, 'n8n', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict do nothing returning id`,
+      ).bind(id, userId, key, name, name, wf.nodes.length, result.sizePoints, result.size, result.hotspots.length, JSON.stringify(result), fileKey, now, now, n8nId, origin)
         .first<{ id: string }>();
       return ins ? { kind: 'added' as const, id } : { kind: 'same' as const };
     });
@@ -274,7 +279,7 @@ async function storeWorkflow(env: Env, userId: string, n8nId: string, raw: unkno
 /** "Scan again" on a synced workflow that n8n changed: why it could not be done. */
 export class RescanError extends Error {
   override name = 'RescanError';
-  constructor(readonly code: 'not_connected' | 'unavailable' | 'conflict') {
+  constructor(readonly code: 'not_connected' | 'unavailable' | 'conflict' | 'other_instance') {
     super(code);
   }
 }
@@ -285,9 +290,11 @@ export class RescanError extends Error {
  * always match. The old file goes after the row points at the new one. Records its scan facts. Throws RescanError, or the
  * guard's error for the caller to answer.
  */
-export async function rescanFromN8n(env: Env, userId: string, row: { id: string; n8nId: string; r2Key: string | null }): Promise<ScanResult> {
+export async function rescanFromN8n(env: Env, userId: string, row: { id: string; n8nId: string; n8nOrigin: string; r2Key: string | null }): Promise<ScanResult> {
   const c = await loadConnection(env.DB, userId);
   if (!usable(c)) throw new RescanError('not_connected');
+  // A row synced from another instance is not linked to this connection (QA41): the caller scans its stored copy instead.
+  if (c.baseUrl !== row.n8nOrigin) throw new RescanError('other_instance');
   let apiKey: string;
   try {
     if (!env.N8N_KEY_SECRET) throw new KeyOpenError('no secret');
@@ -309,7 +316,7 @@ export async function rescanFromN8n(env: Env, userId: string, row: { id: string;
     changes = (await env.DB.prepare(
       `update workflows set key = ?, name = ?, file_name = ?, nodes = ?, ai_nodes = ?, size = ?, hotspots = ?, result_json = ?, r2_key = ?,
          scanned_at = ?, n8n_changed_at = null where id = ? and user_id = ? and r2_key is not distinct from ?`,
-    ).bind(n8nKey(wf), name, name, wf.nodes.length, result.sizePoints, result.size, result.hotspots.length, JSON.stringify(result), fileKey, now, row.id, userId, row.r2Key)
+    ).bind(n8nKey(row.n8nOrigin, wf), name, name, wf.nodes.length, result.sizePoints, result.size, result.hotspots.length, JSON.stringify(result), fileKey, now, row.id, userId, row.r2Key)
       .run()).meta.changes;
   } catch (err) {
     await env.FILES.delete(fileKey).catch(() => undefined);
@@ -325,13 +332,12 @@ export async function rescanFromN8n(env: Env, userId: string, row: { id: string;
 }
 
 /** Executions of `n8nId` started since `since`, paging newest first; at MAX_RUNS_COUNTED it stops with `capped`. */
-async function countRuns(env: Env, baseUrl: string, apiKey: string, n8nId: string, since: number, check: () => void): Promise<{ runs: number; capped: boolean }> {
+async function countRuns(get: (path: string) => Promise<unknown>, n8nId: string, since: number): Promise<{ runs: number; capped: boolean }> {
   let cursor: string | null = null;
   let runs = 0;
   for (;;) {
-    check();
     const path = `/api/v1/executions?workflowId=${encodeURIComponent(n8nId)}&limit=${EXECUTIONS_PAGE}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
-    const page = readPage(await guardedGet(env, baseUrl, path, apiKey));
+    const page = readPage(await get(path));
     let older = false;
     for (const e of page.data) {
       const t = isObj(e) && typeof e.startedAt === 'string' ? Date.parse(e.startedAt) : NaN;
@@ -348,10 +354,19 @@ async function countRuns(env: Env, baseUrl: string, apiKey: string, n8nId: strin
   }
 }
 
-/** The `n8n-sync` job: see the file comment. Never throws for an n8n failure (it is recorded); a database error is retried. */
-export async function runSync(env: Env, userId: string, syncId: string): Promise<void> {
+/** The same connection as `c`: same URL, same sealed key, same connect time (a reconnect makes a new one). */
+const sameConnection = (a: Connection, b: Connection) => a.baseUrl === b.baseUrl && a.keySealed === b.keySealed && a.connectedAt === b.connectedAt;
+
+/**
+ * The `n8n-sync` job: see the file comment. Never throws for an n8n failure (it is recorded); a database error is retried.
+ * `connectedAt` is the connection the job was queued for: a job queued before a reconnect does nothing (the reconnect
+ * queued its own). Before every request to n8n the connection is read again (QA41): gone or disconnecting → the sync stops
+ * at once with `failed: disconnected`; replaced by a reconnect → it stops without a word (the new connection's sync runs).
+ */
+export async function runSync(env: Env, userId: string, syncId: string, connectedAt: number | null = null): Promise<void> {
   const c = await loadConnection(env.DB, userId);
   if (!usable(c)) return;
+  if (connectedAt !== null && c.connectedAt !== connectedAt) return;
   const started = Date.now();
   const stats = { total: 0, added: 0, changed: 0, noAi: 0 };
   let runsCapped = 0;
@@ -363,7 +378,9 @@ export async function runSync(env: Env, userId: string, syncId: string): Promise
     const last: LastSync = {
       at, syncId, ...stats, failed, ...(reason ? { reason } : {}), ...(runsCapped ? { runsCapped } : {}), ...(listCapped ? { listCapped } : {}),
     };
-    await env.DB.prepare('update n8n_connections set last_sync = ?::jsonb, last_sync_at = ? where user_id = ?').bind(JSON.stringify(last), at, userId).run();
+    // Only onto the connection this sync ran for, never onto one made since.
+    await env.DB.prepare('update n8n_connections set last_sync = ?::jsonb, last_sync_at = ? where user_id = ? and connected_at = ? and base_url = ?')
+      .bind(JSON.stringify(last), at, userId, c.connectedAt, c.baseUrl).run();
     publish(userId, failed ? { type: 'n8n', phase: 'failed', reason: reason ?? 'error' } : { type: 'n8n', phase: 'done', ...stats });
     if (wrote) {
       const n = await env.DB.prepare('select count(*)::int as n from workflows where user_id = ?').bind(userId).first<{ n: number }>();
@@ -381,19 +398,24 @@ export async function runSync(env: Env, userId: string, syncId: string): Promise
     return finish(true, 'unavailable');
   }
   const base = c.baseUrl;
-  const check = () => {
+  /**
+   * Every request to n8n goes through here: the time budget, then the connection read again (QA41), then guardedGet. A
+   * disconnect (row gone, or a disconnect asked for) or a reconnect stops the sync before the next request.
+   */
+  const get = async (path: string): Promise<unknown> => {
     if (Date.now() - started > SYNC_BUDGET_MS) throw new SyncStop('timeout');
+    const now = await loadConnection(env.DB, userId);
+    if (!usable(now)) throw new SyncStop('disconnected');
+    if (!sameConnection(now, c)) throw new SyncStop('reconnected');
+    return guardedGet(env, base, path, apiKey);
   };
-  /** A disconnect while the sync runs stops it: nothing more is read with the key. */
-  const stillConnected = async () => usable(await loadConnection(env.DB, userId));
   publish(userId, { type: 'n8n', phase: 'started' });
 
   try {
     const ids: string[] = [];
     let cursor: string | null = null;
     do {
-      check();
-      const page = readPage(await guardedGet(env, base, `/api/v1/workflows?limit=${LIST_PAGE}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, apiKey));
+      const page = readPage(await get(`/api/v1/workflows?limit=${LIST_PAGE}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`));
       for (const w of page.data) {
         const id = isObj(w) ? idOf(w.id) : null;
         if (id && !ids.includes(id)) ids.push(id);
@@ -410,9 +432,8 @@ export async function runSync(env: Env, userId: string, syncId: string): Promise
     const ai: string[] = [];
     let done = 0;
     for (const id of ids) {
-      check();
-      const raw = await guardedGet(env, base, `/api/v1/workflows/${encodeURIComponent(id)}`, apiKey);
-      const r = await storeWorkflow(env, userId, id, raw);
+      const raw = await get(`/api/v1/workflows/${encodeURIComponent(id)}`);
+      const r = await storeWorkflow(env, userId, base, id, raw);
       if (r === 'full') throw new SyncStop('too_many_workflows');
       if (r === 'noAi') stats.noAi += 1;
       else {
@@ -421,21 +442,26 @@ export async function runSync(env: Env, userId: string, syncId: string): Promise
         if (r === 'changed') (stats.changed += 1), (wrote = true);
       }
       done += 1;
-      if (done % PROGRESS_EVERY === 0 && done < ids.length) {
-        if (!(await stillConnected())) return;
-        publish(userId, { type: 'n8n', phase: 'progress', done, total: ids.length });
-      }
+      if (done % PROGRESS_EVERY === 0 && done < ids.length) publish(userId, { type: 'n8n', phase: 'progress', done, total: ids.length });
     }
 
-    if (ai.length && !(await stillConnected())) return;
     const since = Date.now() - RUNS_WINDOW_MS;
     for (const id of ai) {
-      const { runs, capped } = await countRuns(env, base, apiKey, id, since, check);
+      const { runs, capped } = await countRuns(get, id, since);
       if (capped) runsCapped += 1;
-      await env.DB.prepare('update workflows set n8n_runs_per_month = ?, n8n_runs_at = ? where user_id = ? and n8n_id = ?').bind(runs, Date.now(), userId, id).run();
+      await env.DB.prepare('update workflows set n8n_runs_per_month = ?, n8n_runs_at = ? where user_id = ? and n8n_id = ? and n8n_origin = ?')
+        .bind(runs, Date.now(), userId, id, base).run();
       wrote = true;
     }
   } catch (err) {
+    // A reconnect: the new connection's own sync takes over; nothing is recorded or published for this one.
+    if (err instanceof SyncStop && err.reason === 'reconnected') {
+      if (wrote) {
+        const n = await env.DB.prepare('select count(*)::int as n from workflows where user_id = ?').bind(userId).first<{ n: number }>();
+        publish(userId, { type: 'workflows', change: 'saved', count: n?.n ?? 0 });
+      }
+      return;
+    }
     if (err instanceof SyncStop) return finish(true, err.reason);
     const reason = failureReason(err);
     if (reason) return finish(true, reason);
@@ -446,4 +472,5 @@ export async function runSync(env: Env, userId: string, syncId: string): Promise
   return finish(false);
 }
 
-registerJob('n8n-sync', (env, payload) => runSync(env, String(payload.userId ?? ''), String(payload.syncId ?? '')));
+registerJob('n8n-sync', (env, payload) =>
+  runSync(env, String(payload.userId ?? ''), String(payload.syncId ?? ''), typeof payload.connectedAt === 'number' ? payload.connectedAt : null));

@@ -17,7 +17,7 @@ import { PRICES, priceOf } from '../lib/scanner/prices';
 import type { N8nWorkflow, ScanResult } from '../lib/scanner/scan';
 import { DELIVERY_DAYS } from '../config/pricing';
 import { formatPrice, guaranteeCovered, guaranteeIfLine } from '../lib/quoteView';
-import { readFromN8n, reportRuns } from '../lib/n8nView';
+import { readFromN8n, reportRuns, runsToSave } from '../lib/n8nView';
 import { ESTIMATE_CAVEAT, REPORT, dollarRows, dollarsText, reportConnectN8n, reportOrderLink, longDate, parseRuns, paybackSentence, usd, withAgentModel } from '../lib/portalView';
 
 const LOAD_FAILED = 'We couldn’t load this report. Try again in a minute.';
@@ -30,7 +30,8 @@ const NO_FIGURE = 'No dollar figure for this one yet.';
 const NO_SAVING = 'At this run count the fixes save nothing, so there is no payback.';
 const NO_FIGURE_YET = 'We have no dollar figure for these hotspots yet.';
 
-type Draft = { runs: string; model: string; error: { field: 'runs' | 'model'; text: string } | null };
+/** `runsEdited`: the client typed in the runs field (a figure read from n8n is saved only then, QA41). */
+type Draft = { runs: string; runsEdited: boolean; model: string; error: { field: 'runs' | 'model'; text: string } | null };
 
 class ReportView extends HTMLElement {
   private detail: WorkflowDetail | null = null;
@@ -56,7 +57,8 @@ class ReportView extends HTMLElement {
     this.addEventListener('input', (e) => {
       const t = e.target as HTMLInputElement;
       if (!this.draft || !t.dataset.rField) return;
-      this.draft[t.dataset.rField === 'runs' ? 'runs' : 'model'] = t.value;
+      if (t.dataset.rField === 'runs') (this.draft.runs = t.value), (this.draft.runsEdited = true);
+      else this.draft.model = t.value;
     });
     void initCurrency();
     onCurrencyChange(() => this.render());
@@ -226,7 +228,7 @@ class ReportView extends HTMLElement {
   private form(): string {
     const d = this.detail!;
     const runs = reportRuns(d);
-    const dr = (this.draft ??= { runs: runs.runs === null ? '' : runs.runs.toLocaleString('en-US'), model: d.agentModel ?? '', error: null });
+    const dr = (this.draft ??= { runs: runs.runs === null ? '' : runs.runs.toLocaleString('en-US'), runsEdited: false, model: d.agentModel ?? '', error: null });
     const err = (f: 'runs' | 'model') => (dr.error?.field === f ? `<span class="f-err" id="r-${f}-err" role="alert">${esc(dr.error.text)}</span>` : '');
     const bad = (f: 'runs' | 'model') => (dr.error?.field === f ? ` aria-invalid="true" aria-describedby="r-${f}-err"` : '');
     return `<form class="est-form" data-r-form novalidate>
@@ -308,8 +310,8 @@ class ReportView extends HTMLElement {
     const d = this.detail;
     const dr = this.draft;
     if (!d || !dr || this.busy) return;
-    const runs = parseRuns(dr.runs);
-    if (runs === null) {
+    const runs = runsToSave(parseRuns(dr.runs), dr.runsEdited, reportRuns(d).from);
+    if ('invalid' in runs) {
       dr.error = { field: 'runs', text: BAD_RUNS };
       this.render();
       this.$<HTMLElement>('[data-r-field="runs"]')?.focus();
@@ -326,7 +328,7 @@ class ReportView extends HTMLElement {
     dr.error = null;
     this.setStatus('');
     try {
-      const saved = await saveEstimateInputs(d.id, { runsPerMonth: runs, agentModel: model ? priceOf(model)!.key : null });
+      const saved = await saveEstimateInputs(d.id, { ...(runs.send ? { runsPerMonth: runs.runs } : {}), agentModel: model ? priceOf(model)!.key : null });
       d.runsPerMonth = saved.runsPerMonth;
       d.agentModel = saved.agentModel;
       this.draft = null;

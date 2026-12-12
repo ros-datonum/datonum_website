@@ -198,17 +198,32 @@ describe('0002 constraints', () => {
     expect(await count(db, 'n8n_connections')).toBe(0);
   });
 
-  it('one workflow row per n8n workflow per account; rows without an n8n id do not conflict (QA3)', async () => {
+  it('one workflow row per n8n workflow per instance per account; rows without an n8n id do not conflict (QA3, QA41)', async () => {
     await insertUser(db, 'u10');
     await insertUser(db, 'u11');
-    const wf = (id: string, user: string, key: string, n8nId: string | null) =>
-      db.prepare('insert into workflows (id, user_id, key, name, created_at, n8n_id) values (?, ?, ?, ?, 1, ?)').bind(id, user, key, 'n', n8nId).run();
+    const A = 'https://n8n.acme.io';
+    const wf = (id: string, user: string, key: string, n8nId: string | null, origin: string | null = n8nId ? A : null) =>
+      db.prepare('insert into workflows (id, user_id, key, name, created_at, n8n_id, n8n_origin) values (?, ?, ?, ?, 1, ?, ?)').bind(id, user, key, 'n', n8nId, origin).run();
     await wf('w10a', 'u10', 'k1', 'n8n-1');
     expect(isUniqueViolation(await fails(wf('w10b', 'u10', 'k2', 'n8n-1')))).toBe(true);
+    // The same id on another instance is another workflow.
+    await wf('w10e', 'u10', 'k5', 'n8n-1', 'https://n8n.other.io');
     await wf('w11a', 'u11', 'k1', 'n8n-1');
     await wf('w10c', 'u10', 'k3', null);
     await wf('w10d', 'u10', 'k4', null);
-    expect(await count(db, "workflows where user_id = 'u10'")).toBe(3);
+    expect(await count(db, "workflows where user_id = 'u10'")).toBe(4);
+  });
+
+  it('an n8n execution is stored once per order (QA41)', async () => {
+    await insertUser(db, 'u12');
+    await insertOrder(db, 'o12', 'u12', { status: 'data_requested' });
+    const file = (id: string, exec: string | null) =>
+      db.prepare("insert into order_files (id, order_id, kind, name, file_key, size, created_at, n8n_execution_id) values (?, 'o12', 'input', 'f', 'k', 1, 1, ?)").bind(id, exec).run();
+    await file('f1', '48211');
+    expect(isUniqueViolation(await fails(file('f2', '48211')))).toBe(true);
+    await file('f3', null);
+    await file('f4', null);
+    expect(await count(db, "order_files where order_id = 'o12'")).toBe(3);
   });
 
   it('order children cascade with the order; a deleted workflow leaves its order line', async () => {

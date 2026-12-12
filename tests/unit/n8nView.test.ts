@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   CHANGED_COPY, GUARD_COPY, KEY_REFUSED, N8N_COPY, PICK_COPY, SYNC_TOO_MANY, dayTime, executionLabel, executionWarning, lastSyncLine, n8nErrorText, pickReady,
-  progressLine, readFromN8n, recentExecutions, reportRuns, selectedLine, syncFailedText,
+  progressLine, readFromN8n, recentExecutions, reportRuns, runsToSave, selectedLine, syncFailedText,
 } from '../../src/lib/n8nView';
 import { rowsFor } from '../../src/lib/portalView';
 import { personalDataHints } from '../../src/lib/orderView';
@@ -87,6 +87,17 @@ describe('runs read from n8n executions (board Portal-Report-Dollars)', () => {
     expect(reportRuns({ runsPerMonth: null, n8nRunsPerMonth: 0, n8nRunsAt: at })).toEqual({ runs: null, from: null, at: null });
     expect(reportRuns({ runsPerMonth: null })).toEqual({ runs: null, from: null, at: null });
     expect(readFromN8n(at, 'UTC')).toBe('Read from n8n executions, 5 Dec');
+  });
+});
+
+describe('the report saves the runs field only when the client edited it (QA41)', () => {
+  it('a figure read from n8n and left alone is never sent as the client’s own runs', () => {
+    expect(runsToSave(43200, false, 'n8n')).toEqual({ send: false });
+    expect(runsToSave(null, false, 'n8n')).toEqual({ send: false });
+    expect(runsToSave(500, true, 'n8n')).toEqual({ send: true, runs: 500 });
+    expect(runsToSave(null, true, 'n8n')).toEqual({ invalid: true });
+    expect(runsToSave(100, false, 'client')).toEqual({ send: true, runs: 100 });
+    expect(runsToSave(null, false, null)).toEqual({ invalid: true });
   });
 });
 

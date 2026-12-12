@@ -190,6 +190,15 @@ export function reportRuns(d: { runsPerMonth: number | null; n8nRunsPerMonth?: n
   return { runs: null, from: null, at: null };
 }
 
+/**
+ * Whether the report's save sends the runs field (QA41): a figure read from n8n that the client did not edit is never sent,
+ * so it never becomes the client's own runs_per_month. `parsed` is the field as parseRuns reads it (null: not a valid count).
+ */
+export function runsToSave(parsed: number | null, edited: boolean, from: 'client' | 'n8n' | null): { send: false } | { send: true; runs: number } | { invalid: true } {
+  if (from === 'n8n' && !edited) return { send: false };
+  return parsed === null ? { invalid: true } : { send: true, runs: parsed };
+}
+
 /** "Read from n8n executions, 5 Dec" (board). */
 export const readFromN8n = (at: number | null, timeZone?: string): string =>
   at === null ? 'Read from n8n executions' : `Read from n8n executions, ${dayOnly(at, timeZone)}`;

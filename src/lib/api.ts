@@ -119,8 +119,8 @@ export async function getWorkflow(id: string): Promise<WorkflowDetail> {
   return fail(status, body);
 }
 
-/** Saves the dollar inputs of one workflow. `null` clears a value. */
-export async function saveEstimateInputs(id: string, inputs: { runsPerMonth: number | null; agentModel: string | null }): Promise<{ runsPerMonth: number | null; agentModel: string | null }> {
+/** Saves the dollar inputs of one workflow. `null` clears a value; a field left out is not changed. */
+export async function saveEstimateInputs(id: string, inputs: { runsPerMonth?: number | null; agentModel: string | null }): Promise<{ runsPerMonth: number | null; agentModel: string | null }> {
   const { status, body } = await call<{ runsPerMonth?: number | null; agentModel?: string | null; error?: string }>(`/api/workflows/${encodeURIComponent(id)}`, {
     method: 'PATCH',
     headers: { 'content-type': 'application/json' },

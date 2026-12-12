@@ -16,8 +16,9 @@ import { randomId } from '../lib/ids';
 import { MailError, mailerFor } from '../lib/mailer';
 import { requireUser } from '../lib/session';
 import { MAX_WORKFLOWS } from '../lib/workflowLimits';
-import { RescanError, rescanFromN8n } from '../lib/n8n';
-import { n8nFailure } from './n8n';
+import { RescanError, loadConnection, rescanFromN8n, usable } from '../lib/n8n';
+import { reserveKeySlot } from '../lib/codes';
+import { N8N_LIMIT, n8nFailure } from './n8n';
 
 export const workflows = new Hono<AppEnv>();
 
@@ -303,9 +304,9 @@ workflows.patch('/:id', requireUser(), async (c) => {
   return json(c, { id: row.id, runsPerMonth: d!.runsPerMonth, agentModel: d!.agentModel });
 });
 
-type Owned = { id: string; r2Key: string | null; source: string | null; n8nId: string | null; n8nChangedAt: number | null };
+type Owned = { id: string; r2Key: string | null; source: string | null; n8nId: string | null; n8nChangedAt: number | null; n8nOrigin: string | null };
 const owned = (c: { env: AppEnv['Bindings'] }, userId: string, id: string) =>
-  c.env.DB.prepare('select id, r2_key as "r2Key", source, n8n_id as "n8nId", n8n_changed_at as "n8nChangedAt" from workflows where id = ? and user_id = ?')
+  c.env.DB.prepare('select id, r2_key as "r2Key", source, n8n_id as "n8nId", n8n_changed_at as "n8nChangedAt", n8n_origin as "n8nOrigin" from workflows where id = ? and user_id = ?')
     .bind(id, userId).first<Owned>();
 
 /** DELETE /api/workflows/:id: the row and its stored copy. Another account's id is a 404. */
@@ -329,13 +330,26 @@ workflows.delete('/:id', requireUser(), async (c) => {
 workflows.post('/:id/rescan', requireUser(), async (c) => {
   const user = c.get('user')!;
   const row = await owned(c, user.id, c.req.param('id'));
+  // A row synced from another instance than the connected one is not n8n-linked (QA41): its stored copy is scanned below,
+  // and the mark goes (the change cannot be fetched from here).
+  let otherInstance = false;
   if (row && row.n8nId && row.n8nChangedAt !== null) {
+    const conn = c.env.FEATURES?.n8n ? await loadConnection(c.env.DB, user.id) : null;
+    if (!usable(conn)) return fail(c, 409, 'not_connected');
+    otherInstance = conn.baseUrl !== row.n8nOrigin;
+  }
+  if (row && row.n8nId && row.n8nChangedAt !== null && !otherInstance) {
+    // Fetching from n8n takes a slot of the shared connect and sync limit (10 per hour).
+    const slot = await reserveKeySlot(c.env, `n8n:${user.id}`, N8N_LIMIT, 3_600_000);
+    if (!slot.ok) {
+      c.header('Retry-After', String(slot.retryAfter));
+      return json(c, { error: 'too_many', retryAfter: slot.retryAfter }, 429);
+    }
     let result: ScanResult;
     try {
-      if (!c.env.FEATURES?.n8n) throw new RescanError('not_connected');
-      result = await rescanFromN8n(c.env, user.id, { id: row.id, n8nId: row.n8nId, r2Key: row.r2Key });
+      result = await rescanFromN8n(c.env, user.id, { id: row.id, n8nId: row.n8nId, n8nOrigin: row.n8nOrigin ?? '', r2Key: row.r2Key });
     } catch (err) {
-      if (err instanceof RescanError) return err.code === 'unavailable' ? fail(c, 503, 'unavailable') : fail(c, 409, err.code);
+      if (err instanceof RescanError) return err.code === 'unavailable' ? fail(c, 503, 'unavailable') : fail(c, 409, err.code === 'other_instance' ? 'not_connected' : err.code);
       return n8nFailure(c, err);
     }
     if (!(await isObjected(c.env, user.id))) {
@@ -357,7 +371,7 @@ workflows.post('/:id/rescan', requireUser(), async (c) => {
   } catch {
     return fail(c, 404, 'not_found');
   }
-  await c.env.DB.prepare('update workflows set nodes = ?, ai_nodes = ?, size = ?, hotspots = ?, result_json = ?, scanned_at = ? where id = ? and user_id = ?')
+  await c.env.DB.prepare(`update workflows set nodes = ?, ai_nodes = ?, size = ?, hotspots = ?, result_json = ?, scanned_at = ?${otherInstance ? ', n8n_changed_at = null' : ''} where id = ? and user_id = ?`)
     .bind(nodes, result.sizePoints, result.size, result.hotspots.length, JSON.stringify(result), Date.now(), row.id, user.id)
     .run();
   if (!(await isObjected(c.env, user.id))) {

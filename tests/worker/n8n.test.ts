@@ -16,11 +16,21 @@ const fake = vi.hoisted(() => {
     /** Throws this guard reason for a path matching `failOn` (a failure halfway through a sync). */
     failOn: null as null | { match: RegExp; reason: string; status?: number },
     privateHosts: new Set(['private.acme.io']),
+    /** A second n8n instance (host n8n.other.io), for workflow ids that collide across instances (QA41). */
+    other: { workflows: new Map<string, Wf>(), executions: new Map<string, Exec[]>() },
+    /** Runs after a call is recorded and before it is answered (a disconnect or a reconnect in the middle of a sync). */
+    onCall: null as null | ((path: string) => Promise<void>),
+    /** Each answer waits this long (the from-n8n time bound). */
+    delayMs: 0,
     reset() {
       this.workflows.clear();
       this.executions.clear();
+      this.other.workflows.clear();
+      this.other.executions.clear();
       this.calls.length = 0;
       this.failOn = null;
+      this.onCall = null;
+      this.delayMs = 0;
     },
   };
   return state;
@@ -39,27 +49,30 @@ vi.mock('../../worker/lib/n8nGuard', async (importOriginal) => {
     if (!u.ok) throw new actual.N8nGuardError(u.reason);
     if (fake.privateHosts.has(u.host)) throw new actual.N8nGuardError('private-address');
     fake.calls.push({ base: baseUrl, path });
+    const st = u.host === 'n8n.other.io' ? fake.other : fake;
+    if (fake.onCall) await fake.onCall(path);
+    if (fake.delayMs) await new Promise((r) => setTimeout(r, fake.delayMs));
     if (apiKey !== fake.key) throw new actual.N8nGuardError('bad-response', { status: 401 });
     if (fake.failOn && fake.failOn.match.test(path)) throw new actual.N8nGuardError(fake.failOn.reason as never, fake.failOn.status ? { status: fake.failOn.status } : {});
     const url = new URL(`https://x${path}`);
     let m: RegExpExecArray | null;
     if (url.pathname === '/api/v1/workflows') {
-      const all = [...fake.workflows.values()];
+      const all = [...st.workflows.values()];
       return page(all, url, 250);
     }
     if ((m = /^\/api\/v1\/workflows\/([^/]+)$/.exec(url.pathname))) {
-      const wf = fake.workflows.get(decodeURIComponent(m[1]!));
+      const wf = st.workflows.get(decodeURIComponent(m[1]!));
       if (!wf) throw new actual.N8nGuardError('bad-response', { status: 404 });
       return wf;
     }
     if (url.pathname === '/api/v1/executions') {
       const wid = url.searchParams.get('workflowId')!;
-      const list = (fake.executions.get(wid) ?? []).map((e) => ({ id: e.id, workflowId: wid, startedAt: e.startedAt, finished: true, mode: 'trigger', status: 'success' }));
+      const list = (st.executions.get(wid) ?? []).map((e) => ({ id: e.id, workflowId: wid, startedAt: e.startedAt, finished: true, mode: 'trigger', status: 'success' }));
       return page(list, url, 250);
     }
     if ((m = /^\/api\/v1\/executions\/([^/]+)$/.exec(url.pathname))) {
       const id = decodeURIComponent(m[1]!);
-      for (const [wid, list] of fake.executions) {
+      for (const [wid, list] of st.executions) {
         const e = list.find((x) => x.id === id);
         if (e) return { id: e.id, workflowId: wid, startedAt: e.startedAt, finished: true, mode: 'trigger', status: 'success', data: e.data ?? null };
       }
@@ -72,12 +85,13 @@ vi.mock('../../worker/lib/n8nGuard', async (importOriginal) => {
 
 import { call as raw, env } from './env';
 import { call, signIn } from './helpers';
-import { account, startCheckout, stripe, useFakes, userIdOf, type Body } from './orderSetup';
+import { account, startCheckout, stripe, useFakes, userIdOf, withOrder, type Body } from './orderSetup';
 import { guardedGet } from '../../worker/lib/n8nGuard';
 import { openBus, subscribe, type LiveEvent } from '../../worker/lib/bus';
 import { runDueJobs } from '../../worker/lib/jobs';
 import { markPaid, transition } from '../../worker/lib/orders';
-import { hmacHex } from '../../worker/lib/codes';
+import { hmacHex, reserveKeySlot } from '../../worker/lib/codes';
+import { PICK_DEADLINE } from '../../worker/routes/n8n';
 import { MAX_RUNS_COUNTED, openKey, sealKey } from '../../worker/lib/n8n';
 import { GUARD_COPY, KEY_REFUSED, n8nErrorText } from '../../src/lib/n8nView';
 
@@ -174,7 +188,7 @@ describe('PUT /api/n8n (connect)', () => {
     expect(JSON.stringify(got)).not.toContain(row.key_sealed);
     const jobs = (await env.DB.prepare("select payload, dedupe_key as k from jobs where kind = 'n8n-sync' and status = 'queued'").all<Body>()).results;
     expect(jobs).toHaveLength(1);
-    expect(jobs[0]!.k).toBe(`n8n-sync:${s.userId}`);
+    expect(jobs[0]!.k).toMatch(new RegExp(`^n8n-sync:${s.userId}:\\d+$`));
     expect(JSON.stringify(jobs[0]!.payload)).not.toContain(fake.key);
     await runDueJobs(env);
     for (const c of [...errors.mock.calls, ...logs.mock.calls]) expect(JSON.stringify(c)).not.toContain(fake.key);
@@ -494,7 +508,7 @@ describe('the n8n-sync job', () => {
     const s = await connected();
     expect((await call('DELETE', '/api/n8n', undefined, s.cookie)).status).toBe(200);
     // The sync queued at connect time runs after the disconnect (DELETE cancelled it; put it back as if it raced).
-    await env.DB.prepare("update jobs set status = 'queued' where dedupe_key = ?").bind(`n8n-sync:${s.userId}`).run();
+    await env.DB.prepare("update jobs set status = 'queued' where dedupe_key like ?").bind(`n8n-sync:${s.userId}:%`).run();
     fake.calls.length = 0;
     await runDueJobs(env);
     expect(fake.calls).toHaveLength(0);
@@ -718,6 +732,48 @@ describe('inputs from n8n executions', () => {
     expect((await check(other.cookie, o.orderId, { executionIds: ok })).status).toBe(404);
   });
 
+  it('a retry never stores or counts an execution twice: ids already stored on the order are skipped (QA41)', async () => {
+    const o = await n8nOrder();
+    await o.pay();
+    const first = ids('wf-a', 10);
+    expect((await send(o.cookie, o.orderId, { executionIds: first, confirmNoPersonalData: true })).status).toBe(200);
+    const again = (await (await send(o.cookie, o.orderId, { executionIds: first, confirmNoPersonalData: true })).json()) as Body;
+    expect(again).toEqual({ files: [], items: 0, skipped: first });
+    const overlap = [...ids('wf-a', 5, 5), ...ids('wf-a', 5, 10)];
+    const third = (await (await send(o.cookie, o.orderId, { executionIds: overlap, confirmNoPersonalData: true })).json()) as Body;
+    expect(third.files.map((f: Body) => f.execution)).toEqual(ids('wf-a', 5, 10));
+    expect(third.skipped).toEqual(ids('wf-a', 5, 5));
+    const rows = (await env.DB.prepare("select n8n_execution_id as e from order_files where order_id = ? and kind = 'input' order by e").bind(o.orderId).all<Body>()).results;
+    expect(rows.map((r) => r.e)).toEqual([...first, ...ids('wf-a', 5, 10)].sort());
+    const ev = (await env.DB.prepare("select props from funnel_events where kind = 'inputs_sent' and order_id = ? order by id").bind(o.orderId).all<Body>()).results;
+    expect(ev.map((e) => e.props.files)).toEqual([10, 5]);
+  });
+
+  it('reading executions is bounded: past the deadline 504 with the timeout words, nothing stored, no further request', async () => {
+    const o = await n8nOrder();
+    await o.pay();
+    const saved = PICK_DEADLINE.ms;
+    PICK_DEADLINE.ms = 150;
+    fake.delayMs = 60;
+    try {
+      const res = await send(o.cookie, o.orderId, { executionIds: ids('wf-a', 10), confirmNoPersonalData: true });
+      expect(res.status).toBe(504);
+      const b = (await res.json()) as Body;
+      expect(b).toEqual({ error: 'n8n_unreachable', reason: 'timeout' });
+      expect(n8nErrorText(b.error, b.reason)).toBe('Your n8n didn’t answer in time. Try again in a minute.');
+      await new Promise((r) => setTimeout(r, 100));
+      const settled = fake.calls.length;
+      await new Promise((r) => setTimeout(r, 300));
+      expect(fake.calls.length).toBe(settled);
+      expect(await env.DB.prepare('select count(*)::int as n from order_files where order_id = ?').bind(o.orderId).first('n')).toBe(0);
+      expect((await env.FILES.list({ prefix: `u/${o.userId}/orders/${o.orderId}/` })).objects).toHaveLength(0);
+      expect((await check(o.cookie, o.orderId, { executionIds: ids('wf-a', 10) })).status).toBe(504);
+    } finally {
+      PICK_DEADLINE.ms = saved;
+      fake.delayMs = 0;
+    }
+  });
+
   it('every execution must belong to a workflow on the order (checked on the server): an id from another order’s workflow → 400 on check and send, nothing written', async () => {
     const o = await n8nOrder();
     await o.pay();
@@ -760,6 +816,130 @@ describe('inputs from n8n executions', () => {
     const res = await send(o.cookie, o.orderId, { executionIds: ids('wf-a', 10), confirmNoPersonalData: true });
     expect(res.status).toBe(413);
     expect(await env.DB.prepare('select count(*)::int as n from order_files where order_id = ?').bind(o.orderId).first('n')).toBe(0);
+  });
+});
+
+describe('QA41: the sync stops on disconnect; rows bound to the instance; executions stored once', () => {
+  it('a DELETE during the runs phase: no further request to n8n, the sync ends failed: disconnected', async () => {
+    const s = await connected([['wf-a', 'demo-1-before'], ['wf-b', 'demo-2-before']]);
+    executions('wf-a', 600);
+    executions('wf-b', 600);
+    let at = -1;
+    fake.onCall = async (path) => {
+      if (at === -1 && path.startsWith('/api/v1/executions?workflowId=wf-a')) {
+        at = fake.calls.length;
+        expect((await call('DELETE', '/api/n8n', undefined, s.cookie)).status).toBe(200);
+      }
+    };
+    const live = listen(s.userId);
+    await runDueJobs(env);
+    live.stop();
+    expect(at).toBeGreaterThan(0);
+    expect(fake.calls.slice(at)).toEqual([]);
+    expect(live.events).toContainEqual({ type: 'n8n', phase: 'failed', reason: 'disconnected' });
+    expect(await conn(s.userId)).toBeNull();
+  });
+
+  it('a disconnect during the item phase (key kept for an n8n order): no further request, failed: disconnected on the row', async () => {
+    // An active order that uses n8n data keeps the row (disconnect_requested_at) instead of deleting it.
+    const s = await withOrder();
+    const sid = await startCheckout(s.cookie, s.orderId);
+    stripe.pay(sid);
+    expect(await markPaid(env, { orderId: s.orderId, sessionId: sid, paymentIntent: 'pi', via: 'webhook' })).toBe('paid');
+    await env.DB.prepare('update orders set uses_n8n = true where id = ?').bind(s.orderId).run();
+    for (let i = 0; i < 6; i++) n8nWorkflow(`i-${i}`, 'demo-1-before');
+    expect((await connect(s.cookie)).status).toBe(200);
+    let at = -1;
+    fake.onCall = async (path) => {
+      if (at === -1 && path === '/api/v1/workflows/i-2') {
+        at = fake.calls.length;
+        expect(await (await call('DELETE', '/api/n8n', undefined, s.cookie)).json()).toEqual({ deleted: false });
+      }
+    };
+    await runDueJobs(env);
+    expect(fake.calls.slice(at)).toEqual([]);
+    expect((await wfRows(s.userId)).filter((r) => r.n8n_id).map((r) => r.n8n_id)).toEqual(['i-0', 'i-1', 'i-2']);
+    expect((await conn(s.userId))!.last_sync).toMatchObject({ failed: true, reason: 'disconnected' });
+  });
+
+  it('a PUT during a running sync gets a fresh sync for the new connection; the old one stops before its next request', async () => {
+    const s = await connected([['wf-a', 'demo-1-before'], ['wf-b', 'demo-2-before'], ['wf-c', 'demo-1-before']]);
+    fake.other.workflows.set('o-1', { ...fixture('demo-2-before'), id: 'o-1', name: 'other' });
+    const first = ((await state(s.cookie)) as Body);
+    expect(first.syncing).toBe(true);
+    let at = -1;
+    let put: Body | null = null;
+    fake.onCall = async (path) => {
+      if (at === -1 && path === '/api/v1/workflows/wf-b') {
+        at = fake.calls.length;
+        put = (await (await connect(s.cookie, { url: 'https://n8n.other.io', apiKey: fake.key })).json()) as Body;
+      }
+    };
+    const firstJob = (await env.DB.prepare("select payload->>'syncId' as id from jobs where kind = 'n8n-sync' and status = 'queued' and dedupe_key like ?").bind(`n8n-sync:${s.userId}:%`).first<Body>())!.id;
+    await runDueJobs(env);
+    expect(put!.syncId).not.toBe(firstJob);
+    // After the PUT's own key test, nothing more went to the old instance.
+    const after = fake.calls.slice(at);
+    expect(after[0]).toEqual({ base: 'https://n8n.other.io', path: '/api/v1/workflows?limit=1' });
+    expect(after.filter((c) => c.base === URL_OK)).toEqual([]);
+    expect(after.some((c) => c.path === '/api/v1/workflows/o-1')).toBe(true);
+    const row = (await conn(s.userId))!;
+    expect(row.base_url).toBe('https://n8n.other.io');
+    expect(row.last_sync).toMatchObject({ syncId: put!.syncId, failed: false, total: 1, added: 1 });
+  });
+
+  it('reconnecting to another instance where an id collides: the old row is neither marked nor replaced, and its executions are refused', async () => {
+    const s = await account();
+    n8nWorkflow('wf-a', 'demo-1-before');
+    expect((await connect(s.cookie)).status).toBe(200);
+    await runDueJobs(env);
+    const [a] = await wfRows(s.userId);
+    expect(a!.n8n_origin).toBe(URL_OK);
+    const made = await call('POST', '/api/orders', { workflowIds: [a!.id], currency: 'USD', acceptTerms: true }, s.cookie);
+    const { orderId } = (await made.json()) as Body;
+    const sid = await startCheckout(s.cookie, orderId);
+    stripe.pay(sid);
+    await markPaid(env, { orderId, sessionId: sid, paymentIntent: 'pi', via: 'webhook' });
+    // Another n8n: the same id, other content.
+    fake.other.workflows.set('wf-a', { ...fixture('demo-2-before'), id: 'wf-a', name: 'someone else' });
+    fake.other.executions.set('wf-a', Array.from({ length: 12 }, (_, i) => ({ id: `ox-${i}`, startedAt: new Date().toISOString(), data: null })));
+    expect((await connect(s.cookie, { url: 'https://n8n.other.io', apiKey: fake.key })).status).toBe(200);
+    await runDueJobs(env);
+    const rows = await wfRows(s.userId);
+    const old = rows.find((r) => r.id === a!.id)!;
+    for (const col of ['key', 'r2_key', 'result_json', 'scanned_at', 'n8n_origin']) expect(old[col], col).toEqual(a![col]);
+    expect(old.n8n_changed_at).toBeNull();
+    const fresh = rows.find((r) => r.id !== a!.id)!;
+    expect(fresh).toMatchObject({ n8n_id: 'wf-a', n8n_origin: 'https://n8n.other.io' });
+    // The order's workflow is not linked to this instance: its executions list and picks are refused.
+    expect((await call('GET', `/api/n8n/executions?workflowId=${a!.id}`, undefined, s.cookie)).status).toBe(404);
+    const ids = Array.from({ length: 10 }, (_, i) => `ox-${i}`);
+    for (const path of [`/api/orders/${orderId}/inputs/from-n8n/check`, `/api/orders/${orderId}/inputs/from-n8n`]) {
+      const res = await call('POST', path, { executionIds: ids, confirmNoPersonalData: true }, s.cookie);
+      expect(res.status, path).toBe(409);
+      expect(await res.json()).toEqual({ error: 'not_n8n' });
+    }
+    expect(await env.DB.prepare('select count(*)::int as n from order_files where order_id = ?').bind(orderId).first('n')).toBe(0);
+    const detail = (await (await call('GET', `/api/orders/${orderId}`, undefined, s.cookie)).json()) as Body;
+    expect(detail.lines[0].n8n).toBe(false);
+    // Scan again on the old row: not fetched from the other instance; its stored copy is scanned and the mark goes.
+    await env.DB.prepare('update workflows set n8n_changed_at = 1 where id = ?').bind(a!.id).run();
+    fake.calls.length = 0;
+    expect((await call('POST', `/api/workflows/${a!.id}/rescan`, {}, s.cookie)).status).toBe(200);
+    expect(fake.calls).toEqual([]);
+    const re = (await env.DB.prepare('select r2_key as k, n8n_changed_at as c from workflows where id = ?').bind(a!.id).first<Body>())!;
+    expect(re).toEqual({ k: a!.r2_key, c: null });
+  });
+
+  it('Scan again on an n8n workflow takes a slot of the shared 10-per-hour connect and sync limit', async () => {
+    const s = await connected();
+    await runDueJobs(env);
+    const [a] = await wfRows(s.userId);
+    await env.DB.prepare('update workflows set n8n_changed_at = 1 where id = ?').bind(a!.id).run();
+    for (let i = 0; i < 9; i++) expect((await reserveKeySlot(env, `n8n:${s.userId}`, 10, 3_600_000)).ok).toBe(true);
+    const res = await call('POST', `/api/workflows/${a!.id}/rescan`, {}, s.cookie);
+    expect(res.status).toBe(429);
+    expect((await env.DB.prepare('select n8n_changed_at as c from workflows where id = ?').bind(a!.id).first<Body>())!.c).toBe(1);
   });
 });
 

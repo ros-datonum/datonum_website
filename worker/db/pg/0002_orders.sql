@@ -120,9 +120,12 @@ create table order_files (
   -- Set when retention removes the file; the row stays.
   deleted_at bigint,
   -- Set when the file was counted in an `inputs_sent` funnel event, so a repeated "done" never counts it twice.
-  counted_at bigint
+  counted_at bigint,
+  -- An input read from an n8n execution (Task 15, QA41): that execution's id, so a retry never stores it twice.
+  n8n_execution_id text
 );
 create index order_files_order_idx on order_files (order_id, kind);
+create unique index order_files_execution_idx on order_files (order_id, n8n_execution_id) where n8n_execution_id is not null;
 
 create table measurements (
   order_id text primary key references orders (id) on delete cascade,
@@ -221,7 +224,7 @@ create table n8n_connections (
   key_sealed text,
   connected_at bigint not null,
   last_sync_at bigint,
-  -- The last sync's result: { at, added, changed, noAi, failed, reason? } (P18).
+  -- The last sync's result (P18): { at, syncId, total, added, changed, noAi, failed, reason?, runsCapped?, listCapped? }.
   last_sync jsonb,
   disconnect_requested_at bigint
 );
@@ -231,8 +234,10 @@ create table n8n_connections (
 alter table workflows add column n8n_id text, add column n8n_changed_at bigint, add column n8n_runs_per_month integer;
 -- When n8n_runs_per_month was last read from the executions (the report's "Read from n8n executions, 5 Dec", Task 15).
 alter table workflows add column n8n_runs_at bigint;
--- One row per n8n workflow per account (QA3); rows without an n8n id (uploads) are not constrained.
-create unique index workflows_n8n_idx on workflows (user_id, n8n_id) where n8n_id is not null;
+-- The n8n instance (the connection's normalized URL) a synced row came from (QA41): ids match only within one instance.
+alter table workflows add column n8n_origin text;
+-- One row per n8n workflow per instance per account (QA3, QA41); rows without an n8n id (uploads) are not constrained.
+create unique index workflows_n8n_idx on workflows (user_id, n8n_origin, n8n_id) where n8n_id is not null;
 
 -- Data catalogue section F (class B): delivery outcomes. The order link goes to null when the order goes (and on
 -- account deletion or objection); the facts stay.
