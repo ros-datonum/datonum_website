@@ -416,14 +416,19 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
       });
       await until(() => release !== undefined, 'row held');
       r.wake();
-      await new Promise((res) => setTimeout(res, 1500));
+      // Conditions, not a fixed sleep (fix round 1): the woken run has started and its claim is waiting on the row lock.
+      await until(() => w.tries === 2, 'the woken run started');
+      await until(async () => (await count(`pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query ilike 'update jobs set locked_until%'`)) === 1, 'the claim waits on the held row');
+      // While it waits nothing is run and no further run is tried (a claim retry or polling would add tries).
+      await new Promise((res) => setTimeout(res, 500));
       expect(handled).toEqual([]);
       expect(w.tries).toBe(2);
       const t0 = Date.now();
       release();
       await holder;
       await until(() => handled.length === 1, 'job run after the holder commits');
-      expect(Date.now() - t0).toBeLessThan(1000);
+      // Right after the commit, from the waiting claim: well under the 60 s retry a failed claim would wait for.
+      expect(Date.now() - t0).toBeLessThan(5000);
       await new Promise((res) => setTimeout(res, 300));
       expect(w.tries).toBe(2);
       expect(await target.DB.prepare('select status from jobs where id = ?').bind(id).first('status')).toBe('done');
@@ -583,6 +588,13 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
         await done;
         await sleep(50);
       }
+      // Warm both connections first (fix round 1): a first request on a reconnected connection may still meet the
+      // killed backend's stale error (the deferred 57P01 note in progress.md), and connection setup is not what is timed.
+      // A lost connection still shows below: two 0.3 s queries on one connection take 0.6 s.
+      for (let i = 0; i < 5; i++) {
+        const warm = await Promise.allSettled([0, 1].map(() => db.prepare('select pg_sleep(0.05)').run()));
+        if (warm.every((w) => w.status === 'fulfilled')) break;
+      }
       const started = Date.now();
       const both = Promise.all([0, 1].map(() => db.prepare('select pg_sleep(0.3)').run()));
       const r = await Promise.race([both.then(() => 'ok'), sleep(3000).then(() => 'hung')]);
@@ -684,9 +696,12 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
 
     /** A signed-in account with a pending_payment order whose current Checkout Session is paid. */
     async function paidCheckout() {
-      n += 1;
-      const email = `race-${n}-${Date.now()}@acme.io`;
-      const ip = `192.0.2.${100 + n}`;
+      // Fixed for this order when it is made: the confirm and webhook closures below never read the shared counter later.
+      const k = ++n;
+      const eventId = `evt_race_${k}`;
+      const paymentIntent = `pi_race_${k}`;
+      const email = `race-${k}-${Date.now()}@acme.io`;
+      const ip = `192.0.2.${100 + k}`;
       await post('/api/auth/code', { email, purpose: 'sign-in' }, ip);
       const m = /(\d{3}) (\d{3})/.exec(testMailer.sent.at(-1)!.text)!;
       const v = await post('/api/auth/verify', { email, code: m[1]! + m[2]! }, ip);
@@ -695,7 +710,7 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
       await target.DB.prepare(`insert into billing (user_id, company_name, billing_email, country, address_line1, city, postcode, currency, updated_at)
         values (?, 'Acme Ltd', 'ap@acme.example', 'US', '1 Street', 'Town', '1000', 'USD', 1)`).bind(userId).run();
       const as = authed(cookie);
-      const saved = await as('/api/workflows', { items: [{ fileName: 'a.json', workflow: { ...wf, id: `race-${n}` } }], source: 'upload' });
+      const saved = await as('/api/workflows', { items: [{ fileName: 'a.json', workflow: { ...wf, id: `race-${k}` } }], source: 'upload' });
       const wfId = ((await saved.json()) as { saved: { id: string }[] }).saved[0]!.id;
       const made = await as('/api/orders', { workflowIds: [wfId], currency: 'USD', acceptTerms: true });
       const { orderId } = (await made.json()) as { orderId: string };
@@ -708,10 +723,10 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
         expect(await res.json()).toEqual({ status: 'paid' });
       };
       const webhook = async () => {
-        const r = await markPaid(target, { orderId, sessionId, paymentIntent: `pi_${n}`, via: 'webhook', stripeEvent: { id: `evt_race_${n}`, type: 'checkout.session.completed' } });
+        const r = await markPaid(target, { orderId, sessionId, paymentIntent, via: 'webhook', stripeEvent: { id: eventId, type: 'checkout.session.completed' } });
         expect(['paid', 'already', 'duplicate_event']).toContain(r);
       };
-      return { orderId, confirm, webhook };
+      return { orderId, eventId, confirm, webhook };
     }
 
     async function expectOnce(orderId: string, label: string) {
@@ -729,17 +744,18 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
       await a.confirm();
       await a.webhook();
       await expectOnce(a.orderId, `confirm then webhook, round ${round}`);
-      expect(await count('stripe_events where id = ?', `evt_race_${n}`)).toBe(1);
+      expect(await count('stripe_events where id = ?', a.eventId)).toBe(1);
 
       const b = await paidCheckout();
       await b.webhook();
       await b.confirm();
       await expectOnce(b.orderId, `webhook then confirm, round ${round}`);
+      expect(await count('stripe_events where id = ?', b.eventId)).toBe(1);
 
       const c = await paidCheckout();
       await Promise.all([c.confirm(), c.webhook(), c.confirm(), c.webhook()]);
       await expectOnce(c.orderId, `parallel, round ${round}`);
-      expect(await count('stripe_events where id = ?', `evt_race_${n}`)).toBe(1);
+      expect(await count('stripe_events where id = ?', c.eventId)).toBe(1);
     }
   });
 });

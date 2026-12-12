@@ -9,7 +9,7 @@ import { call, signIn } from './helpers';
 import { subscribe, type LiveEvent } from '../../worker/lib/bus';
 import { reserveKeySlot, reserveNetworkSlot } from '../../worker/lib/codes';
 import { loadOwnOrder, markPaid } from '../../worker/lib/orders';
-import { sessionMatches } from '../../worker/lib/stripe';
+import { sessionMatches, sessionTotalMatches, STRIPE_TIMEOUT_MS } from '../../worker/lib/stripe';
 import { currencyFor } from '../../src/lib/currency';
 import { createStripeFake } from '../portal/stubs.mjs';
 
@@ -233,6 +233,83 @@ describe('POST /api/orders/:id/checkout', () => {
   });
 });
 
+describe("Stripe's total must equal the frozen total before the client is sent to pay (QA25)", () => {
+  const withRate = async (rate: number | { percentage: number; inclusive: true }, fn: () => Promise<void>) => {
+    const saved = fake.taxRates.txr_test_es;
+    fake.taxRates.txr_test_es = rate;
+    try {
+      await fn();
+    } finally {
+      fake.taxRates.txr_test_es = saved;
+    }
+  };
+
+  for (const [label, rate] of [['a 20% exclusive rate', 20], ['an inclusive 21% rate', { percentage: 21, inclusive: true }]] as const) {
+    it(`${label}: 502 stripe_mismatch with no URL; the session is expired; the attempt is kept so the fixed rate gets a new key`, async () => {
+      const o = await withOrder('ES', 2);
+      const errors = quietErrors();
+      await withRate(rate, async () => {
+        const res = await checkout(o.cookie, o.orderId);
+        expect(res.status).toBe(502);
+        expect(await res.json()).toEqual({ error: 'stripe_mismatch' });
+      });
+      const [bad] = creates();
+      const badId = [...fake.sessions.keys()].at(-1)!;
+      expect(fake.sessions.get(badId)!.amount_total).not.toBe((await orderRow(o.orderId))!.total_minor);
+      expect(fake.sessions.get(badId)!.status).toBe('expired');
+      expect(bad!.idempotencyKey).toBe(`checkout:${o.orderId}:1`);
+      expect((await orderRow(o.orderId))!).toMatchObject({ stripe_session_id: badId, checkout_attempts: 1, status: 'pending_payment' });
+      expect(await env.DB.prepare("select count(*) as n from funnel_events where kind = 'checkout_started' and order_id = ?").bind(o.orderId).first<number>('n')).toBe(0);
+      // Ids only in the log: no amount, no currency, no email, no rate.
+      expect(errors.mock.calls.map((c) => c.join(' '))).toEqual([`stripe checkout total mismatch order ${o.orderId} session ${badId}`]);
+      const total = String((await orderRow(o.orderId))!.total_minor);
+      for (const c of errors.mock.calls.flat().map(String)) for (const leak of [total, String(fake.sessions.get(badId)!.amount_total), 'eur', 'ap@acme', 'txr_']) expect(c.toLowerCase()).not.toContain(leak);
+
+      // Rate fixed: the next try sends a new key and gets a session Stripe charges at the frozen total.
+      const sid = await startCheckout(o.cookie, o.orderId);
+      expect(creates().at(-1)!.idempotencyKey).toBe(`checkout:${o.orderId}:2`);
+      expect(fake.sessions.get(sid)!.amount_total).toBe((await orderRow(o.orderId))!.total_minor);
+      expect((await orderRow(o.orderId))!).toMatchObject({ stripe_session_id: sid, checkout_attempts: 2 });
+    });
+  }
+
+  it('sessionTotalMatches compares the amount and the currency', () => {
+    const order = { totalMinor: 83490, currency: 'EUR' as const };
+    expect(sessionTotalMatches(order, { amount_total: 83490, currency: 'eur' })).toBe(true);
+    expect(sessionTotalMatches(order, { amount_total: 83489, currency: 'eur' })).toBe(false);
+    expect(sessionTotalMatches(order, { amount_total: 83490, currency: 'usd' })).toBe(false);
+    expect(sessionTotalMatches(order, { amount_total: null, currency: 'eur' })).toBe(false);
+  });
+
+  it('the Stripe client times out after 8 s', () => {
+    expect(STRIPE_TIMEOUT_MS).toBe(8_000);
+  });
+});
+
+describe('already_paid', () => {
+  it('the stored session completed: 409 already_paid, no new session', async () => {
+    const o = await withOrder();
+    const sid = await startCheckout(o.cookie, o.orderId);
+    fake.pay(sid);
+    const res = await checkout(o.cookie, o.orderId);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'already_paid' });
+    expect(creates()).toHaveLength(1);
+    expect((await orderRow(o.orderId))!).toMatchObject({ stripe_session_id: sid, checkout_attempts: 1 });
+  });
+
+  it('the session completes between retrieve and expire: the failed expire is 409 already_paid, not 502', async () => {
+    const o = await withOrder();
+    const sid = await startCheckout(o.cookie, o.orderId);
+    fake.before('expire', () => fake.pay(sid));
+    const res = await checkout(o.cookie, o.orderId);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'already_paid' });
+    expect(fake.requests.map((r: Body) => r.kind)).toEqual(['create', 'retrieve', 'expire', 'retrieve']);
+    expect((await orderRow(o.orderId))!).toMatchObject({ stripe_session_id: sid, checkout_attempts: 1 });
+  });
+});
+
 describe('sessionMatches', () => {
   const order = { id: 'o1', stripeSessionId: 'cs_1', totalMinor: 69000, currency: 'USD' as const };
   const ok = { id: 'cs_1', client_reference_id: 'o1', metadata: { orderId: 'o1' }, amount_total: 69000, currency: 'usd' };
@@ -301,6 +378,16 @@ describe('confirm checks the session', () => {
     expect(await statusOf(o.orderId)).toBe('pending_payment');
     expect(await statusOf(mine.orderId)).toBe('pending_payment');
     expect(await env.DB.prepare('select count(*) as n from paid_sessions where order_id in (?, ?)').bind(o.orderId, mine.orderId).first<number>('n')).toBe(0);
+  });
+
+  it('a paid, matching session for an order that was cancelled meanwhile: not_paid, the order stays cancelled, no row kept', async () => {
+    const o = await withOrder();
+    const sid = await startCheckout(o.cookie, o.orderId);
+    fake.pay(sid);
+    await env.DB.prepare("update orders set status = 'cancelled' where id = ?").bind(o.orderId).run();
+    expect(await (await confirm(o.cookie, o.orderId, sid)).json()).toEqual({ status: 'not_paid' });
+    expect(await statusOf(o.orderId)).toBe('cancelled');
+    expect(await env.DB.prepare('select count(*) as n from paid_sessions where session_id = ?').bind(sid).first<number>('n')).toBe(0);
   });
 
   it('an unpaid open session is pending; an expired unpaid one is not_paid; neither moves the order', async () => {
@@ -398,11 +485,30 @@ describe('markPaid', () => {
     expect(await markPaid(env, { orderId: o.orderId, sessionId: o.sid, paymentIntent: null, via: 'return' })).toBe('paid');
     expect(await markPaid(env, { orderId: o.orderId, sessionId: o.sid, paymentIntent: null, via: 'webhook', stripeEvent: ev })).toBe('already');
     expect(await markPaid(env, { orderId: o.orderId, sessionId: o.sid, paymentIntent: null, via: 'webhook', stripeEvent: ev })).toBe('duplicate_event');
-    // Another session for an order that is no longer pending_payment changes nothing.
-    expect(await markPaid(env, { orderId: o.orderId, sessionId: 'cs_other', paymentIntent: null, via: 'webhook' })).toBe('already');
+    // Another session for an order that is no longer pending_payment changes nothing (and is not_pending, below).
+    expect(await markPaid(env, { orderId: o.orderId, sessionId: 'cs_other', paymentIntent: null, via: 'webhook' })).toBe('not_pending');
     expect(await env.DB.prepare("select count(*) as n from order_events where order_id = ? and to_status = 'paid'").bind(o.orderId).first<number>('n')).toBe(1);
     expect(await env.DB.prepare("select count(*) as n from jobs where kind = 'holded-invoice' and payload->>'orderId' = ?").bind(o.orderId).first<number>('n')).toBe(1);
     expect(await env.DB.prepare("select count(*) as n from funnel_events where kind = 'paid' and order_id = ?").bind(o.orderId).first<number>('n')).toBe(1);
+  });
+
+  it("not_pending: a NEW session paying an order that moved on changes nothing, keeps no paid_sessions row (so the webhook still sees not_pending), keeps the event row", async () => {
+    const o = await pendingOrder();
+    expect(await markPaid(env, { orderId: o.orderId, sessionId: o.sid, paymentIntent: null, via: 'webhook' })).toBe('paid');
+    const before = (await orderRow(o.orderId))!;
+    // The return page gets there first with a second paid session: not_pending, and no row left behind…
+    expect(await markPaid(env, { orderId: o.orderId, sessionId: 'cs_second', paymentIntent: null, via: 'return' })).toBe('not_pending');
+    expect(await env.DB.prepare('select count(*) as n from paid_sessions where session_id = ?').bind('cs_second').first<number>('n')).toBe(0);
+    // …so the webhook for the same session is not_pending too (Task 7 alerts on that), once per Stripe event.
+    const ev = { id: 'evt_second', type: 'checkout.session.completed' };
+    expect(await markPaid(env, { orderId: o.orderId, sessionId: 'cs_second', paymentIntent: null, via: 'webhook', stripeEvent: ev })).toBe('not_pending');
+    expect(await env.DB.prepare('select count(*) as n from stripe_events where id = ?').bind('evt_second').first<number>('n')).toBe(1);
+    expect(await markPaid(env, { orderId: o.orderId, sessionId: 'cs_second', paymentIntent: null, via: 'webhook', stripeEvent: ev })).toBe('duplicate_event');
+    // The recorded session stays `already`.
+    expect(await markPaid(env, { orderId: o.orderId, sessionId: o.sid, paymentIntent: null, via: 'webhook' })).toBe('already');
+    const after = (await orderRow(o.orderId))!;
+    expect(after).toMatchObject({ status: before.status, paid_at: before.paid_at, stripe_payment_intent: before.stripe_payment_intent });
+    expect(await env.DB.prepare("select count(*) as n from order_events where order_id = ? and to_status = 'paid'").bind(o.orderId).first<number>('n')).toBe(1);
   });
 
   it('a throw after the stripe_events insert rolls everything back, the event row included; the redelivery then succeeds', async () => {

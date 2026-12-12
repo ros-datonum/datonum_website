@@ -7,10 +7,10 @@
 .pay-head h2{margin:0;font-size:24px;font-weight:600;letter-spacing:-.02em}
 .pay-head h2:focus{outline:none}
 .pay-head p{margin:6px 0 0;font-size:15px;line-height:1.55;color:var(--tx2)}
-.pay-ico{width:44px;height:44px;border-radius:12px;flex-shrink:0;display:flex;align-items:center;justify-content:center;color:var(--tx3);background:var(--bg2)}
+.pay-ico{width:44px;height:44px;border-radius:var(--r-lg);flex-shrink:0;display:flex;align-items:center;justify-content:center;color:var(--tx3);background:var(--bg2)}
 .pay-ok .pay-ico{color:var(--acx);background:var(--scan)}
 .pay-warn .pay-ico{color:var(--err);background:var(--errBg)}
-.pay-need{padding:18px 20px;border-radius:12px;background:var(--bg2);display:flex;flex-direction:column;gap:10px}
+.pay-need{padding:18px 20px;border-radius:var(--r-lg);background:var(--bg2);display:flex;flex-direction:column;gap:10px}
 .pay-need p{margin:0;font-size:14.5px;line-height:1.55;color:var(--tx2)}
 .pay-need .pay-nt{font-size:15px;font-weight:600;color:var(--tx)}
 .pay-need .btn{align-self:flex-start;margin-top:4px}

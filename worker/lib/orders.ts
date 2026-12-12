@@ -174,13 +174,19 @@ export type MarkPaidInput = {
 /**
  * Records a Checkout Session payment, from the webhook or from the return page's confirm-payment (R25), in one
  * transaction: the stripe_events row first when an event is given (none inserted: `'duplicate_event'`, P3), then the
- * paid_sessions row (none inserted: `'already'`), then the order row lock. Only an order in `pending_payment` moves:
+ * paid_sessions row (none inserted, the session is already recorded: `'already'`), then the order row lock.
+ * A NEW session paying for an order that is no longer `pending_payment` (paid by another session, cancelled, refunded) is
+ * `'not_pending'`: nothing moves and its paid_sessions row is removed again in the same transaction, so whichever comes
+ * first (confirm or webhook), the webhook still sees `'not_pending'` and alerts the admin (Task 7); the stripe_events row
+ * stays, so one Stripe event alerts once. Only an order in `pending_payment` moves:
  * `paid` (paid_at), `stripe_payment_intent`, `data_requested` (inputs_requested_at; onTransition enqueues the payment
  * timers), the `holded-invoice` job and the `paid` funnel event (P5). Any throw rolls all of it back, the event row
  * included, so Stripe's redelivery runs it again. Callers check `sessionMatches` first. After commit: the order's new
  * status to its owner and `order_paid` to the admin sessions.
  */
-export async function markPaid(env: Env, p: MarkPaidInput): Promise<'paid' | 'already' | 'duplicate_event'> {
+export type MarkPaidResult = 'paid' | 'already' | 'not_pending' | 'duplicate_event';
+
+export async function markPaid(env: Env, p: MarkPaidInput): Promise<MarkPaidResult> {
   const r = await env.DB.tx(async (db) => {
     const now = Date.now();
     if (p.stripeEvent) {
@@ -193,7 +199,10 @@ export async function markPaid(env: Env, p: MarkPaidInput): Promise<'paid' | 'al
     if (!ps) return { result: 'already' as const };
     const order = await db.prepare(`select ${ORDER_COLUMNS} from orders where id = ? for update`).bind(p.orderId).first<Order>();
     if (!order) throw new OrderNotFoundError(p.orderId);
-    if (order.status !== 'pending_payment') return { result: 'already' as const };
+    if (order.status !== 'pending_payment') {
+      await db.prepare('delete from paid_sessions where session_id = ?').bind(p.sessionId).run();
+      return { result: 'not_pending' as const, status: order.status };
+    }
     await transition(db, order.id, 'paid', 'stripe');
     await db.prepare('update orders set stripe_payment_intent = ? where id = ?').bind(p.paymentIntent, order.id).run();
     const after = await transition(db, order.id, 'data_requested', 'system');

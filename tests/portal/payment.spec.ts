@@ -157,3 +157,32 @@ test('cancelled on the Stripe page: "Payment cancelled" with the quote; Continue
   await expect(page).toHaveURL(STRIPE_PAGE);
   expect(page.url()).not.toContain(sessionId);
 });
+
+test('already paid: "Continue to payment" on a session Stripe completed shows "Payment received" with the order link, not "try again"', async ({ page, playwright }) => {
+  const ids = await setup(page, 1);
+  const { orderId, sessionId, stub } = await orderWithSession(page, ids);
+  await page.goto(`/account/orders?cancelled=${orderId}`);
+  await expect(banner(page).getByRole('heading', { name: 'Payment cancelled' })).toBeVisible();
+  // Paid in another tab meanwhile; the webhook has not arrived yet.
+  const outside = await playwright.request.newContext();
+  expect((await outside.get(`${stub}/__pay/${sessionId}`, { maxRedirects: 0 })).status()).toBe(303);
+  await outside.dispose();
+  const seen = apiLog(page);
+  await banner(page).getByRole('button', { name: 'Continue to payment' }).click();
+  await expect(banner(page).getByRole('heading', { name: 'Payment received' })).toBeVisible();
+  await expect(banner(page).getByRole('link', { name: 'See the order' })).toHaveAttribute('href', `#order-${orderId}`);
+  await expect(banner(page).getByText('We couldn’t open the payment page just now. Try again in a minute.')).toHaveCount(0);
+  expect(seen.filter((s) => s.path.endsWith('/checkout'))).toHaveLength(1);
+  await expect(page).toHaveURL(/\/account\/orders$/);
+});
+
+test('pending, then the order is cancelled (not paid): the stream never turns it into "Payment received"', async ({ page }) => {
+  const ids = await setup(page, 1);
+  const { orderId, sessionId } = await orderWithSession(page, ids);
+  await page.goto(`/account/orders?paid=${orderId}&session_id=${sessionId}`);
+  await expect(banner(page).getByRole('heading', { name: 'We’re confirming your payment' })).toBeVisible();
+  // A server-side status change the stream reports as `cancelled` (Task 11's cancel will send the same event).
+  await page.evaluate((id) => window.dispatchEvent(new CustomEvent('datonum:live', { detail: { type: 'order', orderId: id, status: 'cancelled', change: 'status' } })), orderId);
+  await expect(banner(page).getByRole('heading', { name: 'The payment didn’t go through' })).toBeVisible();
+  await expect(banner(page).getByRole('heading', { name: 'Payment received' })).toHaveCount(0);
+});

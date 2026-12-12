@@ -1,6 +1,6 @@
 // The order dialog's view (board Portal-Dialogs #2), pure: amounts through formatMinor, "[n]" from DELIVERY_DAYS, the guarantee per line.
 import { describe, expect, test } from 'vitest';
-import { MAX_STATED_SPEND, ORDER_COPY, PAYMENT_COPY, paymentView, readPaymentReturn, type OrderDetail, parseSpend, deliveryDaysText, orderDialogView, orderTitle, quoteErrorText, type ServerQuote } from '../../src/lib/orderView';
+import { MAX_STATED_SPEND, ORDER_COPY, PAYMENT_COPY, orderHref, paymentStateFor, paymentView, readPaymentReturn, type OrderDetail, parseSpend, deliveryDaysText, orderDialogView, orderTitle, quoteErrorText, type ServerQuote } from '../../src/lib/orderView';
 
 type Line = ServerQuote['lines'][number];
 const line = (o: Partial<Line> & Pick<Line, 'workflowId' | 'size' | 'unitMinor'>): Line => ({
@@ -212,6 +212,15 @@ describe('the return from Stripe (board Portal-Payment)', () => {
         expect(words).not.toMatch(/\[[^\]]*\]/);
       }
     }
+  });
+
+  test('paymentStateFor: paid for paid and every later active status; never for cancelled or refunded', () => {
+    for (const st of ['paid', 'data_requested', 'in_progress', 'delivered', 'measuring', 'done'] as const) expect(paymentStateFor(st)).toBe('paid');
+    expect(paymentStateFor('cancelled')).toBe('not_paid');
+    expect(paymentStateFor('refunded')).toBe('not_paid');
+    expect(paymentStateFor('pending_payment')).toBeNull();
+    expect(PAYMENT_COPY.alreadyPaid).toBe('This order is already paid.');
+    expect(orderHref('ord1')).toBe('/account/orders#order-ord1');
   });
 
   test('readPaymentReturn reads ?paid=&session_id= or ?cancelled=, and nothing else', () => {

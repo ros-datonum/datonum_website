@@ -11,7 +11,7 @@
 import { ApiError, confirmPayment, getOrder, startCheckout } from '../lib/api';
 import { iconSvg } from '../lib/icons';
 import { onLive } from '../lib/live';
-import { PAYMENT_COPY, paymentView, readPaymentReturn, type OrderDetail, type PaymentState } from '../lib/orderView';
+import { PAYMENT_COPY, paymentStateFor, paymentView, readPaymentReturn, type OrderDetail, type PaymentState } from '../lib/orderView';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
@@ -31,9 +31,11 @@ class PaymentReturn extends HTMLElement {
     });
     onLive((sig) => {
       const ret = this.ret!;
-      if (sig.type === 'order' && sig.orderId === ret.orderId && sig.status !== 'pending_payment') {
-        // The payment went through (the webhook, or another tab's confirm): show it; the order line is already known.
-        if (this.state === 'pending' || this.state === 'error' || (this.state === null && ret.kind === 'paid')) this.show('paid');
+      if (sig.type === 'order' && sig.orderId === ret.orderId) {
+        // The order moved: paid (the webhook, or another tab's confirm) shows "Payment received"; cancelled or refunded never
+        // does (the declined state instead). The order line is already known.
+        const next = paymentStateFor(sig.status);
+        if (next && (this.state === 'pending' || this.state === 'error' || (this.state === null && ret.kind === 'paid'))) this.show(next);
         return;
       }
       if (sig.type !== 'reconnect') return;
@@ -69,7 +71,8 @@ class PaymentReturn extends HTMLElement {
     try {
       const o = await getOrder(this.ret!.orderId);
       this.order = o;
-      if (o.status !== 'pending_payment' && this.state !== 'paid') this.show('paid');
+      const next = paymentStateFor(o.status);
+      if (next && next !== this.state) this.show(next);
     } catch {
       // Stay as is; the next event or reconnect tries again.
     }
@@ -87,8 +90,10 @@ class PaymentReturn extends HTMLElement {
     try {
       const { url } = await startCheckout(this.ret!.orderId);
       location.assign(url);
-    } catch {
+    } catch (err) {
       this.paying = false;
+      // Stripe already has a completed payment for this order: say so (with the link to the order), not "try again".
+      if (err instanceof ApiError && err.code === 'already_paid') return this.show('paid');
       this.status = PAYMENT_COPY.payFailed;
       this.draw();
     }
@@ -96,6 +101,7 @@ class PaymentReturn extends HTMLElement {
 
   private show(state: PaymentState): void {
     this.state = state;
+    this.status = '';
     // The page's empty state ("No orders yet") would contradict the banner.
     const empty = document.querySelector<HTMLElement>('[data-orders-empty]');
     if (empty) empty.hidden = true;

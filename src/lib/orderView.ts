@@ -199,7 +199,22 @@ export const PAYMENT_COPY = {
   error: 'We couldn’t check this payment',
   errorText: 'If you paid, this page updates as soon as Stripe confirms it.',
   payFailed: 'We couldn’t open the payment page just now. Try again in a minute.',
+  /** Checkout answered 409 already_paid: Stripe has a completed payment for this order. */
+  alreadyPaid: 'This order is already paid.',
 } as const;
+
+/** Statuses that mean the order is paid ("Payment received"); `cancelled` and `refunded` never do. */
+export const PAID_STATUSES: readonly OrderStatusName[] = ['paid', 'data_requested', 'in_progress', 'delivered', 'measuring', 'done'];
+
+/** What a status the stream (or a reread) reports means for the return banner: paid, not paid, or still waiting. */
+export function paymentStateFor(status: OrderStatusName): PaymentState | null {
+  if (PAID_STATUSES.includes(status)) return 'paid';
+  if (status === 'cancelled' || status === 'refunded') return 'not_paid';
+  return null;
+}
+
+/** Where "See the order" goes from outside the Orders page (the dialog). */
+export const orderHref = (orderId: string): string => `/account/orders#order-${orderId}`;
 
 const fixes = (n: number) => `${n} ${n === 1 ? 'fix' : 'fixes'}`;
 

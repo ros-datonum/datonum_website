@@ -3,16 +3,22 @@
 //
 // Every call goes through env.OUTBOUND.fetch (P43). The test-only STRIPE_API_URL (honoured only with TEST_HOOKS=1, see
 // outbound.ts) moves host, port and protocol, and its path, if any, is put in front of Stripe's own (`/stripe` on the e2e
-// stub server). Requests time out after 10 s and are not retried by the SDK: a checkout makes its Stripe calls while it
-// holds the order row (one open session per order, P4), so that lock is never held for long.
+// stub server). Requests time out after 8 s and are not retried by the SDK: a checkout makes its Stripe calls while it
+// holds the order row (one open session per order, P4), so that lock is never held for long. The usual path is at most
+// three calls (retrieve, expire, create: under 24 s even at the timeout, inside the 30 s idle-in-transaction limit); if a
+// rarer path ever runs past that limit, Postgres ends the transaction, it rolls back and the client gets an error.
+//
+// Before a client is sent to Stripe, the session's total and currency must equal the order's frozen ones (QA25): Spanish
+// IVA depends on STRIPE_TAX_RATE_ES being an exclusive 21% rate, which Stripe rounds per line as tax.ts does. Any other
+// setup is refused with 502 `stripe_mismatch` and nothing is charged.
 import Stripe from 'stripe';
 import type { Db, Env } from '../env';
 import { recordEvent } from './facts';
 import { HttpError } from './http';
 import { ORDER_COLUMNS, orderLines, sizeCounts, type Order, type OrderLine } from './orders';
 
-/** Per Stripe request; with no SDK retries a checkout holds the order row for at most three of these. */
-export const STRIPE_TIMEOUT_MS = 10_000;
+/** Per Stripe request (QA25: 8 s); with no SDK retries a checkout holds the order row for a few of these at most. */
+export const STRIPE_TIMEOUT_MS = 8_000;
 
 /** A Stripe call failed (network, timeout, Stripe error): 502 `stripe_unavailable`. Nothing of the failed call is kept. */
 export class StripeUnavailableError extends HttpError {
@@ -112,6 +118,18 @@ export function checkoutParams(env: Pick<Env, 'SITE_URL' | 'STRIPE_TAX_RATE_ES'>
   };
 }
 
+/** Stripe's session total and currency differ from the order's frozen ones (QA25): 502 `stripe_mismatch`, no URL. */
+export class StripeMismatchError extends HttpError {
+  override name = 'StripeMismatchError';
+  constructor() {
+    super(502, 'stripe_mismatch');
+  }
+}
+
+/** Whether Stripe will charge exactly the order's frozen total in its currency. */
+export const sessionTotalMatches = (order: Pick<Order, 'totalMinor' | 'currency'>, s: Pick<Stripe.Checkout.Session, 'amount_total' | 'currency'>): boolean =>
+  s.amount_total === order.totalMinor && typeof s.currency === 'string' && s.currency.toLowerCase() === order.currency.toLowerCase();
+
 /** Postgres lock_timeout: another checkout of this order holds the row. */
 const isLockTimeout = (err: unknown) => (err as { code?: string } | null)?.code === '55P03';
 
@@ -121,19 +139,42 @@ const isLockTimeout = (err: unknown) => (err as { code?: string } | null)?.code 
  * `checkout_started`. Only the Stripe calls and the update run under the lock, and no jobs row is touched. A failed Stripe
  * call rolls everything back (502), so `checkout_attempts` does not advance and the next try sends the same key with the
  * same parameters: Stripe then answers with the session it may already have created.
- * Errors: 404 not_found (not the caller's), 409 not_payable | already_paid | busy, 502 stripe_unavailable, 503 unavailable.
+ * A session whose total or currency is not the order's (a wrong STRIPE_TAX_RATE_ES, QA25) is expired at once (best effort),
+ * logged by ids only and answered with 502 `stripe_mismatch`. That transaction commits the advanced `checkout_attempts`
+ * and the refused session's id (no `checkout_started`): the next try then uses a new idempotency key, so once the rate is
+ * fixed it creates a fresh session, where the old key, reused with the new rate, would be refused by Stripe for 24 h.
+ * Errors: 404 not_found (not the caller's), 409 not_payable | already_paid | busy, 502 stripe_unavailable | stripe_mismatch,
+ * 503 unavailable.
  */
 export async function startCheckout(env: Env, userId: string, orderId: string): Promise<{ url: string }> {
   const stripe = stripeFor(env);
+  let r: { url: string } | { mismatch: true };
   try {
-    return await env.DB.tx((db) => checkoutLocked(env, db, stripe, userId, orderId));
+    r = await env.DB.tx((db) => checkoutLocked(env, db, stripe, userId, orderId));
   } catch (err) {
     if (isLockTimeout(err)) throw new HttpError(409, 'busy');
     throw err;
   }
+  if ('mismatch' in r) throw new StripeMismatchError();
+  return r;
 }
 
-async function checkoutLocked(env: Env, db: Db, stripe: Stripe, userId: string, orderId: string): Promise<{ url: string }> {
+/** Expires `id` if Stripe still has it open. A failure because it just completed (paid meanwhile) is 409 already_paid. */
+async function expireOpen(stripe: Stripe, id: string): Promise<void> {
+  try {
+    await stripe.checkout.sessions.expire(id);
+    return;
+  } catch (err) {
+    const again = await stripeCall('retrieve', () => stripe.checkout.sessions.retrieve(id)).catch(() => null);
+    if (again?.status === 'complete') throw new HttpError(409, 'already_paid');
+    if (again && again.status !== 'open') return;
+    const e = err as { name?: string; type?: string; code?: string; statusCode?: number };
+    console.error('stripe expire failed', e?.name ?? 'error', e?.type ?? '', e?.code ?? '', e?.statusCode ?? '');
+    throw new StripeUnavailableError();
+  }
+}
+
+async function checkoutLocked(env: Env, db: Db, stripe: Stripe, userId: string, orderId: string): Promise<{ url: string } | { mismatch: true }> {
   const order = await db.prepare(`select ${ORDER_COLUMNS} from orders where id = ? and user_id = ? for update`).bind(orderId, userId).first<Order>();
   if (!order) throw new HttpError(404, 'not_found');
   if (order.status !== 'pending_payment') throw new HttpError(409, 'not_payable');
@@ -152,16 +193,29 @@ async function checkoutLocked(env: Env, db: Db, stripe: Stripe, userId: string, 
     });
     // A completed session means the payment went through and the webhook will mark the order paid: no second session.
     if (prev?.status === 'complete') throw new HttpError(409, 'already_paid');
-    if (prev?.status === 'open') await stripeCall('expire', () => stripe.checkout.sessions.expire(previous));
+    if (prev?.status === 'open') await expireOpen(stripe, previous);
   }
 
   const attempt = order.checkoutAttempts + 1;
   const session = await stripeCall('create', () =>
     stripe.checkout.sessions.create(checkoutParams(env, order, lines), { idempotencyKey: `checkout:${order.id}:${attempt}` }));
+  const store = () => db.prepare('update orders set stripe_session_id = ?, checkout_attempts = ? where id = ? and checkout_attempts = ?')
+    .bind(session.id, attempt, order.id, order.checkoutAttempts).run();
+
+  if (!sessionTotalMatches(order, session)) {
+    // Never send the client to a page that charges another amount. Ids only in the log: no amounts, no rate, no email.
+    console.error('stripe checkout total mismatch', `order ${order.id}`, `session ${session.id}`);
+    try {
+      await stripe.checkout.sessions.expire(session.id);
+    } catch (err) {
+      console.error('stripe expire of mismatched session failed', (err as { type?: string })?.type ?? 'error', `session ${session.id}`);
+    }
+    await store();
+    return { mismatch: true };
+  }
   if (!session.url) throw new StripeUnavailableError();
 
-  await db.prepare('update orders set stripe_session_id = ?, checkout_attempts = ? where id = ? and checkout_attempts = ?')
-    .bind(session.id, attempt, order.id, order.checkoutAttempts).run();
+  await store();
   await recordEvent(env, {
     kind: 'checkout_started', userId, orderId: order.id,
     props: { orderId: order.id, lines: lines.length, ...sizeCounts(lines), netMinor: order.netMinor, currency: order.currency, discountPct: order.discountPct },

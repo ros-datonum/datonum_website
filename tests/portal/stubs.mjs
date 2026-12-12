@@ -66,16 +66,19 @@ const stripeError = (status, type, code, message) => stripeJson(status, { error:
 /**
  * An in-memory Stripe for the Checkout Session calls. `fetch(url, init)` answers like api.stripe.com (any origin; paths from
  * /v1/); `publicBase` is where the fake checkout page lives (its `url`). Tax: each line's tax rates must be in `taxRates`
- * (id → exclusive percent); the tax is rounded per line, as Stripe does, so `amount_total` = Σ (amount + round(amount × rate)).
+ * (id → exclusive percent, or `{ percentage, inclusive: true }`); exclusive tax is rounded per line, as Stripe does, so
+ * `amount_total` = Σ (amount + round(amount × rate)); inclusive tax is already in the amount, so it adds nothing.
  * Idempotency keys are honoured as Stripe does: the same key with the same parameters replays the first answer, the same key
  * with other parameters is a 400 idempotency_error. `requests` logs every call; `failNext(kind)` makes the next call of that
  * kind ('create' | 'retrieve' | 'expire') answer 500.
  */
+/** @param {{ publicBase?: string, taxRates?: Record<string, number | { percentage: number, inclusive: true }> }} [options] */
 export function createStripeFake({ publicBase = 'https://checkout.stripe.test', taxRates = { txr_test_es: 21 } } = {}) {
   const sessions = new Map();
   const idem = new Map();
   const requests = [];
   const failing = new Set();
+  const hooks = new Map();
   let n = 0;
 
   function createSession(params) {
@@ -92,7 +95,8 @@ export function createStripeFake({ publicBase = 'https://checkout.stripe.test', 
       let tax = 0;
       for (const id of l.tax_rates ?? []) {
         if (!(id in taxRates)) return stripeError(400, 'invalid_request_error', 'resource_missing', 'No such tax rate');
-        tax += Math.round((amount * taxRates[id]) / 100);
+        const rate = taxRates[id];
+        if (typeof rate === 'number') tax += Math.round((amount * rate) / 100);
       }
       subtotal += amount;
       total += amount + tax;
@@ -134,6 +138,11 @@ export function createStripeFake({ publicBase = 'https://checkout.stripe.test', 
       : req.method === 'POST' && /^\/v1\/checkout\/sessions\/[^/]+\/expire$/.test(path) ? 'expire' : 'other';
     requests.push({ method: req.method, path, kind, idempotencyKey: kind === 'create' ? key : null, params });
     if (!/^Bearer sk_/.test(auth)) return stripeError(401, 'invalid_request_error', null, 'Invalid API Key provided');
+    const hook = hooks.get(kind);
+    if (hook) {
+      hooks.delete(kind);
+      hook(params, path);
+    }
     if (failing.has(kind)) {
       failing.delete(kind);
       return stripeError(500, 'api_error', null, 'Something went wrong');
@@ -169,6 +178,10 @@ export function createStripeFake({ publicBase = 'https://checkout.stripe.test', 
     failNext(kind) {
       failing.add(kind);
     },
+    /** Runs `fn` once, just before the next call of this kind is handled (a race in Stripe's own state). */
+    before(kind, fn) {
+      hooks.set(kind, fn);
+    },
     /** Pays an open session (as the customer finishing the checkout page would). */
     pay(id) {
       const s = sessions.get(id);
@@ -194,6 +207,7 @@ export function createStripeFake({ publicBase = 'https://checkout.stripe.test', 
       idem.clear();
       requests.length = 0;
       failing.clear();
+      hooks.clear();
     },
   };
 }

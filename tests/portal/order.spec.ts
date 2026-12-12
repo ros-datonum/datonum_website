@@ -327,3 +327,14 @@ test('the payment page cannot be opened: the order is kept and Try again asks on
   expect(seen.filter((s) => s.path === '/api/orders')).toHaveLength(1);
   expect(seen.filter((s) => s.path.endsWith('/checkout'))).toHaveLength(2);
 });
+
+test('already paid when the dialog asks for the payment page: it says so and links to the order, no "Try again"', async ({ page }) => {
+  const dialog = await openOne(page);
+  await page.route('**/api/orders/*/checkout', (route) => route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'already_paid' }) }));
+  await dialog.getByRole('checkbox', { name: /I agree to the Terms/ }).check();
+  await dialog.getByRole('button', { name: 'Continue to payment' }).click();
+  await expect(dialog.getByText('This order is already paid.')).toBeVisible();
+  await expect(dialog.getByRole('link', { name: 'See the order' })).toHaveAttribute('href', /^\/account\/orders#order-[A-Za-z0-9_-]+$/);
+  await expect(dialog.getByRole('button', { name: 'Try again' })).toHaveCount(0);
+  await expect(dialog.locator('.bp')).toHaveCount(1);
+});

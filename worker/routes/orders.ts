@@ -87,8 +87,11 @@ orders.post('/:id/confirm-payment', requireUser(), async (c) => {
   if (!session || !sessionMatches(order, session)) return fail(c, 400, 'session_mismatch');
   let status: ConfirmStatus = 'not_paid';
   if (session.payment_status === 'paid') {
-    await markPaid(c.env, { orderId, sessionId: session.id, paymentIntent: paymentIntentOf(session), via: 'return' });
-    status = 'paid';
+    const r = await markPaid(c.env, { orderId, sessionId: session.id, paymentIntent: paymentIntentOf(session), via: 'return' });
+    // `not_pending`: this session paid an order that has moved on. Paid if the order is active (paid by an earlier
+    // session); a cancelled or refunded order is not paid (the admin settles the money; Task 7 alerts on the webhook).
+    const now = r === 'not_pending' ? (await loadOwnOrder(c.env, c.get('user')!.id, orderId))?.status : null;
+    status = now === 'cancelled' || now === 'refunded' ? 'not_paid' : 'paid';
   } else if (session.status === 'open' && session.payment_status === 'unpaid') status = 'pending';
   return json(c, { status });
 });

@@ -17,13 +17,13 @@
 import { ApiError, createOrder, getBilling, quoteOrder, sendEvent, startCheckout, type Billing } from '../lib/api';
 import { currencyFor } from '../lib/currency';
 import { iconSvg } from '../lib/icons';
-import { ORDER_COPY, PAYMENT_COPY, orderDialogView, orderTitle, parseSpend, quoteErrorText, type DialogRow, type OrderDialogView, type ServerQuote } from '../lib/orderView';
+import { ORDER_COPY, PAYMENT_COPY, orderDialogView, orderHref, orderTitle, parseSpend, quoteErrorText, type DialogRow, type OrderDialogView, type ServerQuote } from '../lib/orderView';
 import type { Currency } from '../lib/scanner/summary';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const BAD_SPEND = 'Enter an amount, like 1,200.';
 
-type Phase = 'loading' | 'ready' | 'billing' | 'error' | 'creating' | 'payment_error';
+type Phase = 'loading' | 'ready' | 'billing' | 'error' | 'creating' | 'payment_error' | 'already_paid';
 
 class OrderDialog {
   private readonly el: HTMLDialogElement;
@@ -191,8 +191,14 @@ class OrderDialog {
     try {
       const { url } = await startCheckout(this.orderId);
       if (!this.closed) location.assign(url);
-    } catch {
+    } catch (err) {
       if (this.closed) return;
+      if (err instanceof ApiError && err.code === 'already_paid') {
+        // Stripe already has a completed payment for this order: say so and link to it, no "Try again".
+        this.phase = 'already_paid';
+        this.setStatus('');
+        return this.render();
+      }
       this.phase = 'payment_error';
       this.error = PAYMENT_COPY.payFailed;
       this.setStatus('');
@@ -305,6 +311,10 @@ class OrderDialog {
     if (this.phase === 'billing') {
       return `<div class="odlg-in">${head}<p class="odlg-msg" role="alert">${esc(quoteErrorText('billing_required'))}</p>
         <div class="odlg-foot end"><div class="acts">${cancel}<a class="btn bp" href="/account/billing">${esc(ORDER_COPY.addBilling)}</a></div></div></div>`;
+    }
+    if (this.phase === 'already_paid' && this.orderId) {
+      return `<div class="odlg-in">${head}<p class="odlg-msg" role="status">${esc(PAYMENT_COPY.alreadyPaid)}</p>
+        <div class="odlg-foot end"><div class="acts">${cancel}<a class="btn bp" href="${esc(orderHref(this.orderId))}" data-focus-key="see">${esc(PAYMENT_COPY.seeOrder)}</a></div></div></div>`;
     }
     if (this.phase === 'payment_error') {
       return `<div class="odlg-in">${head}<p class="odlg-msg err" role="alert">${esc(this.error)} <button type="button" class="linkbtn" data-o-retry data-focus-key="retry">${esc(ORDER_COPY.retry)}</button></p>
