@@ -2,9 +2,11 @@
 // passes isAdminEmail; anyone else (signed out, a client, a lookalike address) gets 404, never 401 or 403. No admin screen
 // yet (plan 4): these are one-shot reads and writes; the screens refresh from stream events, never on a timer.
 //   GET   /orders?status=                list, newest first (200 at most)
-//   GET   /orders/:id                    the whole order: lines, events, every file, testing, measurement, outcome rows
+//   GET   /orders/:id                    the whole order: lines, events, every file, testing, measurement, outcome rows, refunds, claims
 //   GET   /orders/:id/files/:fileId      any stored file of the order, streamed
-//   POST  /orders/:id/status             { to: 'in_progress' | 'delivered' | 'done', note? } (refunds and cancels: Task 11)
+//   POST  /orders/:id/status             { to: 'in_progress' | 'delivered' | 'done', note? } (refunds and cancels: below and Task 11)
+//   POST  /orders/:id/refund             { amountMinor?, reason: 'guarantee' | 'partial' | 'cancelled' | 'no_inputs' | 'other', note? }
+//                                        -> { refundId, amountMinor } (Task 11, P30: default = what is left of the total, VAT included)
 //   POST  /orders/:id/deliverables       multipart: kind=fixed (.json) | report (.pdf) + one file, 8 MiB at most
 //   POST  /orders/:id/testing            { testedOn, equalOn }
 //   POST  /orders/:id/measurement        { weekBeforeMinor, runsBefore, weeks: [{ costMinor, runs }] }
@@ -17,7 +19,8 @@
 // transaction and publishes the owner's `order` event after commit. The entries write the section F outcome rows after the
 // request's own writes (worker/lib/outcomes.ts), never failing the request and never for an account that objected.
 // Errors: 400 bad_request | note_required, 404 not_found, 409 invalid_transition | invalid_status | missing_deliverables |
-// missing_testing | results_differ | no_measurement | too_early | not_accepting_files | not_waiting | no_account, 413 too_large.
+// missing_testing | results_differ | no_measurement | too_early | not_accepting_files | not_waiting | no_account | not_paid |
+// nothing_to_refund | exceeds_remaining, 413 too_large.
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import type { AppEnv, Env } from '../env';
 import { isAdminEmail } from '../lib/admin';
@@ -31,6 +34,8 @@ import { loadMeasurement } from '../lib/orderEmails';
 import { ALLOWED, ORDER_COLUMNS, OrderNotFoundError, orderLines, sizeCounts, transition, TransitionError, type Order } from '../lib/orders';
 import { ORDER_STATUSES, type OrderStatus } from '../lib/orderStatus';
 import { replaceFixes, spendBand, upsertOutcome, type FixEntry } from '../lib/outcomes';
+import { queueRefund, refundedSoFar, REFUND_REASONS } from '../lib/refund';
+import type { RefundReason } from '../lib/emails';
 import { downloadFile, readUpload, sniffJson, sniffProof } from '../lib/uploads';
 import { RULES } from '../../src/lib/scanner/features';
 import { FIX_CODES, SPEND_PROVIDERS, savingView, type MeasurementInput, type FixCode, type SpendProvider } from '../../src/lib/orderView';
@@ -128,9 +133,14 @@ admin.get('/orders/:id', async (c) => {
   ).bind(o.id).first<Record<string, unknown>>();
   const fixes = (await c.env.DB.prepare('select rule_id as "ruleId", fix_code as "fixCode", applied from fix_outcomes where order_id = ? order by id').bind(o.id).all()).results;
   const m = await loadMeasurement(c.env, o.id);
+  const refunds = (await c.env.DB.prepare(
+    `select id, amount_minor as "amountMinor", reason, note, steps, stripe_refund_id as "stripeRefundId", holded_credit_note_id as "holdedCreditNoteId",
+       created_at as "createdAt", finished_at as "finishedAt" from refunds where order_id = ? order by created_at, id`,
+  ).bind(o.id).all()).results;
+  const claims = (await c.env.DB.prepare('select id, at, message, status from claims where order_id = ? order by at, id').bind(o.id).all()).results;
   return json(c, {
     ...rest, email: user?.email ?? null, companyName: billingSnapshot.companyName, billingEmail: billingSnapshot.billingEmail, country: billingSnapshot.country,
-    lines: await orderLines(c.env.DB, o.id), events, files, measurement, saving: m ? savingView(m, o.netMinor) : null, outcome, fixes,
+    lines: await orderLines(c.env.DB, o.id), events, files, measurement, saving: m ? savingView(m, o.netMinor) : null, outcome, fixes, refunds, claims,
   });
 });
 
@@ -356,4 +366,35 @@ admin.patch('/orders/:id', async (c) => {
   if (hasDue && o.userId) publish(o.userId, { type: 'order', orderId: o.id, status: o.status, change: 'due' });
   touched(o.id);
   return json(c, { dueDate, note });
+});
+
+/* ---------- refunds (Task 11, P30) ---------- */
+
+// A refund of a paid order: the row and its `refund` job in one transaction with the order locked, so two refunds at once
+// (two tabs, a client's cancel) never pass the total: 0 < amount ≤ total − the refunds not failed. Without an amount, the
+// rest of the total, VAT included. A guarantee refund of an order that mixes S/M and L lines needs the amount (P30): the
+// admin enters it. The runner (worker/lib/refund.ts) does Stripe, the credit note, the status and email 8.
+admin.post('/orders/:id/refund', async (c) => {
+  const b = await body(c);
+  if (typeof b.reason !== 'string' || !(REFUND_REASONS as readonly string[]).includes(b.reason)) return fail(c, 400, 'bad_request');
+  if (b.amountMinor !== undefined && !wholeNumber(b.amountMinor, 1, 1e12)) return fail(c, 400, 'bad_request');
+  if (b.note !== undefined && (typeof b.note !== 'string' || b.note.length > MAX_NOTE)) return fail(c, 400, 'bad_request');
+  const reason = b.reason as RefundReason;
+  const note = typeof b.note === 'string' && b.note.trim() ? b.note.trim() : null;
+  const orderId = c.req.param('id')!;
+  if (!(await loadOrder(c.env, orderId))) return notFound(c);
+  const r = await c.env.DB.tx(async (db) => {
+    const o = await db.prepare(`select ${ORDER_COLUMNS} from orders where id = ? for update`).bind(orderId).first<Order>();
+    if (!o) return 'gone' as const;
+    if (o.paidAt === null || o.status === 'pending_payment') return 'not_paid' as const;
+    const left = o.totalMinor - (await refundedSoFar(db, orderId));
+    if (left <= 0) return 'nothing_to_refund' as const;
+    const amount = (b.amountMinor as number | undefined) ?? left;
+    if (amount > left) return 'exceeds_remaining' as const;
+    return { refundId: await queueRefund(db, orderId, amount, reason, note), amountMinor: amount };
+  });
+  if (r === 'gone') return notFound(c);
+  if (typeof r === 'string') return fail(c, 409, r);
+  touched(orderId);
+  return json(c, r);
 });

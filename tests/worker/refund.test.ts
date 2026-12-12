@@ -1,0 +1,514 @@
+// Plan 3, Task 11: the guarantee claim (terms §9, P29), cancelling before inputs (terms §10, P14), the admin refund (P30) and
+// the refund runner (worker/lib/refund.ts). Stripe and Holded are the in-memory fakes of tests/portal/stubs.mjs.
+// Money: never refunded twice (Stripe idempotency key `refund:{refundId}`, the steps recorded before the next one), never
+// more than the order's total (checked under the order lock), a credit note never created twice (the marker), and a partial
+// refund leaves the status where it was.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { env } from './env';
+import { call, signIn } from './helpers';
+import { admin, count, deliver, paidOrder, postMultipart, stripe, holded, stripeEvent, useFakes, type Body } from './orderSetup';
+import { openBus, subscribe, type LiveEvent } from '../../worker/lib/bus';
+import { runDueJobs } from '../../worker/lib/jobs';
+import { testMailer } from '../../worker/lib/mailer';
+import { markPaid } from '../../worker/lib/orders';
+import { REFUND_DAYS } from '../../src/config/pricing';
+
+const DAY = 86_400_000;
+const MIN = 60_000;
+
+beforeEach(async () => {
+  useFakes();
+  openBus();
+  testMailer.reset();
+  // The database is per file: a job an earlier test left queued must not run against this test's fresh fakes.
+  await env.DB.prepare("update jobs set status = 'cancelled' where status = 'queued'").run();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+const one = <T = Body>(q: string, ...args: unknown[]) => env.DB.prepare(q).bind(...args).first<T>();
+const rows = <T = Body>(q: string, ...args: unknown[]) => env.DB.prepare(q).bind(...args).all<T>().then((r) => r.results);
+const asAdmin = async (method: string, path: string, body?: unknown) => call(method, path, body, (await admin()).cookie);
+const refundsOf = (orderId: string) => rows('select * from refunds where order_id = ? order by created_at, id', orderId);
+/** Stripe refund calls, of one refund when given (the database is per file: an earlier test's queued job may run too). */
+const stripeRefundCalls = (refundId?: string) => stripe.requests.filter((r) => r.kind === 'refund' && (!refundId || r.idempotencyKey === `refund:${refundId}`));
+/** Every job due now and the retries that come due within `minutes` (the runner's backoff is 1, 5, 30, 120 minutes). */
+const runJobs = async (minutes = 0) => runDueJobs(env, () => Date.now() + minutes * MIN);
+
+/** A paid order (data_requested) with its Holded invoice and email 3 done, as the webhook and the invoice job leave it. */
+async function requested(country = 'US', n = 1, o: { vat?: string } = {}) {
+  const p = await paidOrder(country, n, o);
+  const pi = stripe.sessions.get(p.sid).payment_intent as string;
+  expect(await markPaid(env, { orderId: p.orderId, sessionId: p.sid, paymentIntent: pi, via: 'webhook' })).toBe('paid');
+  await runJobs();
+  const order = (await one('select * from orders where id = ?', p.orderId))!;
+  expect(order.holded_invoice_number).toBeTruthy();
+  testMailer.reset();
+  return { ...p, pi, total: Number(order.total_minor), net: Number(order.net_minor), number: Number(order.number) };
+}
+
+/**
+ * A done order on day `day` after going live, as the admin leaves it: the M line carries the guarantee, the spend proof is
+ * checked at `monthly` (minor units), and the measurement saved `saved` over the weeks (one week, 100 runs each side).
+ */
+async function doneOrder(o: { day?: number; monthly?: number | null; checked?: boolean | null; saved?: number; offered?: boolean; country?: string; void?: string | null } = {}) {
+  const r = await requested(o.country ?? 'US');
+  const now = Date.now();
+  const liveAt = now - (o.day ?? 91) * DAY;
+  await env.DB.prepare('update order_lines set guarantee_offered = ? where order_id = ?').bind(o.offered ?? true, r.orderId).run();
+  await env.DB.prepare(
+    `update orders set status = 'done', inputs_received_at = ?, delivered_at = ?, live_at = ?, measure_until = ?, done_at = ?, guarantee_void = ?,
+       spend_proof_checked = ?, spend_proof_monthly_minor = ? where id = ?`,
+  ).bind(liveAt - 5 * DAY, liveAt - DAY, liveAt, liveAt + 7 * DAY, liveAt + 8 * DAY, o.void ?? null, o.checked === undefined ? true : o.checked,
+    o.monthly === undefined ? 100_000 : o.monthly, r.orderId).run();
+  const saved = o.saved ?? 14_280;
+  // Cost per run before 100 → after (100 − saved/100): the §9 sum is exactly `saved`.
+  await env.DB.prepare('insert into measurements (order_id, week_before_minor, runs_before, weeks, entered_at) values (?, ?, ?, ?::jsonb, ?)')
+    .bind(r.orderId, 1_000_000, 100, JSON.stringify([{ costMinor: 1_000_000 - saved, runs: 100 }]), now).run();
+  return r;
+}
+
+async function listen(userId: string, fn: () => Promise<void>) {
+  const own: LiveEvent[] = [];
+  const admins: LiveEvent[] = [];
+  const offs = [
+    subscribe({ userId, sessionHash: 's', isAdmin: false }, (e) => own.push(e)),
+    subscribe({ userId: 'admin', sessionHash: 'a', isAdmin: true }, (e) => admins.push(e)),
+  ];
+  try {
+    await fn();
+  } finally {
+    offs.forEach((off) => off());
+  }
+  return { own, admins };
+}
+
+/** Nothing a stream event carries may be a name, an email address or an amount. */
+function idsOnly(events: LiveEvent[]) {
+  for (const e of events) {
+    const keys = Object.keys(e).sort();
+    expect(keys.every((k) => ['type', 'orderId', 'status', 'change', 'jobId'].includes(k)), JSON.stringify(e)).toBe(true);
+  }
+}
+
+/* ---------- the guarantee claim ---------- */
+
+describe('POST /api/orders/:id/claim (terms §9, P29)', () => {
+  it('eligible: the claim row, the admin email, the admin `claim_filed` event, the funnel event and the outcome; ids only on the stream', async () => {
+    const o = await doneOrder();
+    let res!: Response;
+    const ev = await listen(o.userId, async () => {
+      res = await call('POST', `/api/orders/${o.orderId}/claim`, { message: 'Volume went up in week 6.' }, o.cookie);
+    });
+    expect(res.status).toBe(200);
+    const { claimId } = (await res.json()) as { claimId: string };
+    const claim = (await one('select * from claims where id = ?', claimId))!;
+    expect(claim).toMatchObject({ order_id: o.orderId, status: 'open', message: 'Volume went up in week 6.' });
+    expect(ev.own).toEqual([{ type: 'order', orderId: o.orderId, status: 'done', change: 'claim' }]);
+    expect(ev.admins).toContainEqual({ type: 'admin', change: 'claim_filed', orderId: o.orderId });
+    idsOnly([...ev.own, ...ev.admins]);
+    expect(await count("funnel_events where kind = 'claim_filed' and order_id = ?", o.orderId)).toBe(1);
+    const fe = (await one<{ props: Body }>("select props from funnel_events where kind = 'claim_filed' and order_id = ?", o.orderId))!;
+    expect(Object.keys(fe.props).sort()).toEqual(['currency', 'discountPct', 'guaranteeOffered', 'l', 'lines', 'm', 'netMinor', 'orderId', 's']);
+    expect((await one('select claimed from order_outcomes where order_id = ?', o.orderId))!.claimed).toBe(true);
+    await runJobs();
+    const mail = testMailer.sent.find((m) => m.to === 'hello@datonum.com' && /claim/i.test(m.subject))!;
+    expect(mail.subject).toBe(`Guarantee claim: order #${o.number}`);
+    expect(mail.text).toContain('Volume went up in week 6.');
+    expect(mail.text).toContain(o.orderId);
+    // The order shows the open claim.
+    const detail = (await (await call('GET', `/api/orders/${o.orderId}`, undefined, o.cookie)).json()) as Body;
+    expect(detail.claim).toMatchObject({ status: 'open' });
+    expect(detail).toMatchObject({ guaranteeVoid: null, spendProofChecked: true, spendProofMonthlyMinor: 100_000, savedMinor: 14_280, refundedMinor: 0 });
+  });
+
+  it('a second claim while one is open: 409 claim_open, no second row, no second email', async () => {
+    const o = await doneOrder();
+    expect((await call('POST', `/api/orders/${o.orderId}/claim`, {}, o.cookie)).status).toBe(200);
+    const again = await call('POST', `/api/orders/${o.orderId}/claim`, { message: 'again' }, o.cookie);
+    expect(again.status).toBe(409);
+    expect(await again.json()).toEqual({ error: 'claim_open' });
+    expect(await count('claims where order_id = ?', o.orderId)).toBe(1);
+    expect(await count("jobs where kind = 'email' and payload->>'template' = 'claim-filed'")).toBeGreaterThanOrEqual(1);
+    expect(await count("jobs where kind = 'email' and payload->>'template' = 'claim-filed' and payload->>'orderId' = ?", o.orderId)).toBe(1);
+  });
+
+  it.each([
+    ['too-early', { day: 89 }],
+    ['window-closed', { day: 121 }],
+    ['spend-unchecked', { checked: null }],
+    ['spend-below', { monthly: 99_900 }],
+    ['not-offered', { offered: false }],
+    ['late-go-live', { void: 'late_go_live' }],
+    ['saved-enough', { saved: 69_000 }],
+  ] as const)('ineligible (%s): 409 not_eligible with the reasons, nothing written', async (reason, setup) => {
+    const o = await doneOrder(setup);
+    const res = await call('POST', `/api/orders/${o.orderId}/claim`, {}, o.cookie);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'not_eligible', reasons: [reason] });
+    expect(await count('claims where order_id = ?', o.orderId)).toBe(0);
+    expect(await count("jobs where kind = 'email' and payload->>'template' = 'claim-filed' and payload->>'orderId' = ?", o.orderId)).toBe(0);
+  });
+
+  it('the server re-checks: an order still in data_requested is never-live; another user\'s order is 404; a long message is 400', async () => {
+    const r = await requested();
+    const res = await call('POST', `/api/orders/${r.orderId}/claim`, {}, r.cookie);
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as Body).reasons).toContain('never-live');
+    const o = await doneOrder();
+    const other = await signIn();
+    expect((await call('POST', `/api/orders/${o.orderId}/claim`, {}, other.cookie)).status).toBe(404);
+    expect((await call('POST', `/api/orders/${o.orderId}/claim`, { message: 'x'.repeat(2001) }, o.cookie)).status).toBe(400);
+    expect((await call('POST', `/api/orders/${o.orderId}/claim`, { message: 'x'.repeat(2000) }, o.cookie)).status).toBe(200);
+  });
+
+  it('an objected account files the claim (service data) but gets no funnel event and no outcome row', async () => {
+    const o = await doneOrder();
+    await env.DB.prepare('update users set analytics_objected = true where id = ?').bind(o.userId).run();
+    expect((await call('POST', `/api/orders/${o.orderId}/claim`, {}, o.cookie)).status).toBe(200);
+    expect(await count('claims where order_id = ?', o.orderId)).toBe(1);
+    expect(await count("funnel_events where kind = 'claim_filed' and order_id = ?", o.orderId)).toBe(0);
+    expect(await count('order_outcomes where order_id = ?', o.orderId)).toBe(0);
+  });
+});
+
+/* ---------- cancelling before inputs ---------- */
+
+describe('POST /api/orders/:id/cancel (terms §10, P14)', () => {
+  it('before inputs: cancelled at once, the refund row and job in the same transaction; the refund ends without changing the status', async () => {
+    const o = await requested();
+    let res!: Response;
+    const ev = await listen(o.userId, async () => {
+      res = await call('POST', `/api/orders/${o.orderId}/cancel`, {}, o.cookie);
+    });
+    expect(res.status).toBe(200);
+    const { refundId } = (await res.json()) as { refundId: string; status: string };
+    expect((await one('select status, cancelled_at from orders where id = ?', o.orderId))!.status).toBe('cancelled');
+    expect(await refundsOf(o.orderId)).toMatchObject([{ id: refundId, amount_minor: o.total, reason: 'cancelled', finished_at: null }]);
+    expect(await count("jobs where kind = 'refund' and payload->>'refundId' = ? and status = 'queued'", refundId)).toBe(1);
+    expect(await count("order_events where order_id = ? and to_status = 'cancelled' and actor = 'client'", o.orderId)).toBe(1);
+    // The inputs reminder and day-60 notice no longer apply.
+    expect(await count("jobs where dedupe_key like ? and status = 'queued'", `inputs:${o.orderId}:%`)).toBe(0);
+    expect(ev.own).toEqual([{ type: 'order', orderId: o.orderId, status: 'cancelled', change: 'status' }]);
+
+    const after = await listen(o.userId, async () => {
+      await runJobs();
+    });
+    const refund = (await one('select * from refunds where id = ?', refundId))!;
+    expect(refund.stripe_refund_id).toMatch(/^re_test_/);
+    expect(refund.holded_credit_note_id).toBeTruthy();
+    expect(refund.finished_at).not.toBeNull();
+    expect(Object.keys(refund.steps).sort()).toEqual(expect.arrayContaining(['stripe', 'creditNote', 'status', 'email']));
+    expect((await one('select status from orders where id = ?', o.orderId))!.status).toBe('cancelled');
+    expect(await count("order_events where order_id = ? and to_status = 'refunded'", o.orderId)).toBe(0);
+    expect(stripeRefundCalls()).toHaveLength(1);
+    expect(stripeRefundCalls()[0]!.idempotencyKey).toBe(`refund:${refundId}`);
+    expect(stripeRefundCalls()[0]!.params).toMatchObject({ payment_intent: o.pi, amount: String(o.total) });
+    expect(after.own).toContainEqual({ type: 'order', orderId: o.orderId, status: 'cancelled', change: 'refund' });
+    idsOnly([...ev.own, ...after.own, ...after.admins]);
+    // Email 8: the cancel copy, the credit note attached, the billing address copied.
+    const mail = testMailer.sent.find((m) => m.to === o.email)!;
+    expect(mail.subject).toBe(`Refund for order #${o.number} sent`);
+    expect(mail.text).toContain('We’ve refunded $690 to the card you paid with. Banks usually show it within 5–10 working days.');
+    expect(mail.text).toContain('You cancelled the order before sending inputs, so we refunded it in full.');
+    expect(mail.text).not.toContain('guarantee applied');
+    expect(mail.cc).toEqual(['ap@acme.example']);
+    expect(mail.attachments).toHaveLength(1);
+    expect(mail.attachments![0]!.name).toMatch(/^credit-note-R26\d{4}\.pdf$/);
+    expect(Buffer.from(mail.attachments![0]!.contentBase64, 'base64').toString()).toContain('fake creditnote');
+    // The funnel event: the refunded amount, currency and reason only.
+    const fe = (await one<{ props: Body }>("select props from funnel_events where kind = 'refunded' and order_id = ?", o.orderId))!;
+    expect(fe.props).toEqual({ orderId: o.orderId, netMinor: o.total, currency: 'USD', reason: 'cancelled' });
+    expect((await one('select refunded from order_outcomes where order_id = ?', o.orderId))!.refunded).toBe(true);
+  });
+
+  it('after inputs: 409 inputs_received, nothing changes', async () => {
+    const o = await requested();
+    const up = await postMultipart(`/api/orders/${o.orderId}/inputs`, o.cookie, [
+      { name: 'confirmNoPersonalData', data: 'true' }, { name: 'file', filename: 'in.json', data: '[{"a":1},{"a":2}]' },
+    ]);
+    expect(up.status).toBe(200);
+    const res = await call('POST', `/api/orders/${o.orderId}/cancel`, {}, o.cookie);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'inputs_received' });
+    expect((await one('select status from orders where id = ?', o.orderId))!.status).toBe('data_requested');
+    expect(await refundsOf(o.orderId)).toEqual([]);
+  });
+
+  it('an upload after the cancel: 409 not_accepting_inputs (Task 8 refuses a cancelled order)', async () => {
+    const o = await requested();
+    expect((await call('POST', `/api/orders/${o.orderId}/cancel`, {}, o.cookie)).status).toBe(200);
+    const up = await postMultipart(`/api/orders/${o.orderId}/inputs`, o.cookie, [
+      { name: 'confirmNoPersonalData', data: 'true' }, { name: 'file', filename: 'in.json', data: '[{"a":1}]' },
+    ]);
+    expect(up.status).toBe(409);
+    expect(await up.json()).toEqual({ error: 'not_accepting_inputs' });
+  });
+
+  it('not paid, already cancelled or past inputs: 409 not_cancellable; another user\'s order: 404', async () => {
+    const r = await paidOrder();
+    expect((await call('POST', `/api/orders/${r.orderId}/cancel`, {}, r.cookie)).status).toBe(409);
+    const o = await requested();
+    expect((await call('POST', `/api/orders/${o.orderId}/cancel`, {}, o.cookie)).status).toBe(200);
+    const again = await call('POST', `/api/orders/${o.orderId}/cancel`, {}, o.cookie);
+    expect(again.status).toBe(409);
+    expect(await again.json()).toEqual({ error: 'not_cancellable' });
+    expect(await refundsOf(o.orderId)).toHaveLength(1);
+    const p = await requested();
+    const other = await signIn();
+    expect((await call('POST', `/api/orders/${p.orderId}/cancel`, {}, other.cookie)).status).toBe(404);
+  });
+});
+
+/* ---------- the admin refund ---------- */
+
+describe('POST /api/admin/orders/:id/refund (P30)', () => {
+  const refund = (orderId: string, body: Body) => asAdmin('POST', `/api/admin/orders/${orderId}/refund`, body);
+
+  it('the default amount is what is left to refund, VAT included (Spanish IVA)', async () => {
+    const o = await requested('ES');
+    expect(o.total).toBe(Math.round(o.net * 1.21));
+    const res = await refund(o.orderId, { reason: 'other', note: 'Goodwill' });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ amountMinor: o.total });
+    expect(await refundsOf(o.orderId)).toMatchObject([{ amount_minor: o.total, reason: 'other', note: 'Goodwill' }]);
+    await runJobs();
+    // The admin read lists it with its steps.
+    const read = (await (await asAdmin('GET', `/api/admin/orders/${o.orderId}`)).json()) as Body;
+    expect(read.refunds).toMatchObject([{ amountMinor: o.total, reason: 'other', note: 'Goodwill', finishedAt: expect.any(Number) }]);
+    expect(read.claims).toEqual([]);
+    expect((await one('select status from orders where id = ?', o.orderId))!.status).toBe('refunded');
+    // The credit note: the net at the order's rate, Holded adds the 21% per line; series and the invoice it corrects named.
+    const cn = holded.list('creditnote');
+    expect(cn).toHaveLength(1);
+    expect(cn[0]!.total).toBe(o.total);
+    expect(cn[0]!.description).toContain(`order #${o.number}`);
+    expect(cn[0]!.notes).toMatch(/invoice F26\d{4}/);
+  });
+
+  it('a partial refund leaves the status and writes an order_events note; amounts beyond what is left are refused; the last one refunds the order', async () => {
+    const o = await requested();
+    const first = await refund(o.orderId, { amountMinor: 10_000, reason: 'partial' });
+    expect(first.status).toBe(200);
+    await runJobs();
+    expect((await one('select status from orders where id = ?', o.orderId))!.status).toBe('data_requested');
+    const notes = await rows("select from_status, to_status, note, actor from order_events where order_id = ? and note like 'Partial refund%'", o.orderId);
+    expect(notes).toEqual([{ from_status: 'data_requested', to_status: 'data_requested', note: 'Partial refund of $100', actor: 'system' }]);
+    const mail = testMailer.sent.find((m) => m.to === o.email)!;
+    expect(mail.text).toContain('We’ve refunded $100 to the card you paid with.');
+
+    for (const amountMinor of [0, -5, 1.5, o.total - 10_000 + 1]) {
+      const bad = await refund(o.orderId, { amountMinor, reason: 'partial' });
+      expect(bad.status, String(amountMinor)).toBe(amountMinor > 0 && Number.isInteger(amountMinor) ? 409 : 400);
+    }
+    expect(await refundsOf(o.orderId)).toHaveLength(1);
+    const rest = await refund(o.orderId, { reason: 'partial' });
+    expect(await rest.json()).toMatchObject({ amountMinor: o.total - 10_000 });
+    await runJobs();
+    expect((await one('select status from orders where id = ?', o.orderId))!.status).toBe('refunded');
+    expect([...stripe.refunds.values()].reduce((a, r) => a + r.amount, 0)).toBe(o.total);
+    const none = await refund(o.orderId, { reason: 'other' });
+    expect(none.status).toBe(409);
+    expect(await none.json()).toEqual({ error: 'nothing_to_refund' });
+  });
+
+  it('a guarantee refund closes the open claim and email 8 says the guarantee applied', async () => {
+    const o = await doneOrder();
+    expect((await call('POST', `/api/orders/${o.orderId}/claim`, {}, o.cookie)).status).toBe(200);
+    await runJobs();
+    testMailer.reset();
+    expect((await refund(o.orderId, { reason: 'guarantee' })).status).toBe(200);
+    await runJobs();
+    expect((await one('select status from claims where order_id = ?', o.orderId))!.status).toBe('refunded');
+    expect((await one('select status from orders where id = ?', o.orderId))!.status).toBe('refunded');
+    const mail = testMailer.sent.find((m) => m.to === o.email)!;
+    expect(mail.text).toContain('The fix saved less than its price within 90 days, so the guarantee applied. You keep the fixed workflow. The corrective invoice is attached.');
+    expect(mail.text).toContain('If you tell us what changed in how the workflow runs, it helps us get the next estimate closer.');
+    expect(await one('select claimed, refunded from order_outcomes where order_id = ?', o.orderId)).toEqual({ claimed: true, refunded: true });
+  });
+
+  it('unpaid order: 409 not_paid; a bad reason or note: 400; a client: 404', async () => {
+    const p = await paidOrder();
+    expect((await refund(p.orderId, { reason: 'other' })).status).toBe(409);
+    const o = await requested();
+    expect((await refund(o.orderId, { reason: 'because' })).status).toBe(400);
+    expect((await refund(o.orderId, { reason: 'other', note: 'x'.repeat(501) })).status).toBe(400);
+    expect((await call('POST', `/api/admin/orders/${o.orderId}/refund`, { reason: 'other' }, o.cookie)).status).toBe(404);
+    expect(await refundsOf(o.orderId)).toEqual([]);
+  });
+});
+
+/* ---------- the runner: resuming, never twice ---------- */
+
+describe('runRefund resumes and never refunds or credits twice', () => {
+  it('refund resumes: Holded fails after the Stripe refund → no second Stripe refund on retry, the credit note on retry, one email 8 with its PDF', async () => {
+    const o = await requested();
+    const { refundId } = (await (await call('POST', `/api/orders/${o.orderId}/cancel`, {}, o.cookie)).json()) as { refundId: string };
+    holded.failNext('invoice-get', { status: 503 });
+    await runJobs();
+    let row = (await one('select * from refunds where id = ?', refundId))!;
+    expect(row.stripe_refund_id).toMatch(/^re_/);
+    expect(row.holded_credit_note_id).toBeNull();
+    expect(row.finished_at).toBeNull();
+    expect(stripe.refunds.size).toBe(1);
+    expect(holded.list('creditnote')).toHaveLength(0);
+    await runJobs(2);
+    row = (await one('select * from refunds where id = ?', refundId))!;
+    expect(row.finished_at).not.toBeNull();
+    expect(stripeRefundCalls()).toHaveLength(1);
+    expect(stripe.refunds.size).toBe(1);
+    expect(holded.list('creditnote')).toHaveLength(1);
+    await runJobs(10);
+    const mails = testMailer.sent.filter((m) => m.to === o.email && m.subject.startsWith('Refund for order'));
+    expect(mails).toHaveLength(1);
+    expect(mails[0]!.attachments!.map((a) => a.name)).toEqual([`credit-note-${holded.list('creditnote')[0]!.number}.pdf`]);
+  });
+
+  it('a lost Stripe answer: the retry sends the same idempotency key and Stripe replays it (one refund)', async () => {
+    const o = await requested();
+    const { refundId } = (await (await call('POST', `/api/orders/${o.orderId}/cancel`, {}, o.cookie)).json()) as { refundId: string };
+    stripe.loseNext('refund');
+    await runJobs();
+    expect((await one('select stripe_refund_id from refunds where id = ?', refundId))!.stripe_refund_id).toBeNull();
+    expect(stripe.refunds.size).toBe(1);
+    await runJobs(2);
+    expect(stripeRefundCalls()).toHaveLength(2);
+    expect(new Set(stripeRefundCalls().map((r) => r.idempotencyKey))).toEqual(new Set([`refund:${refundId}`]));
+    expect(stripe.refunds.size).toBe(1);
+    expect((await one('select finished_at from refunds where id = ?', refundId))!.finished_at).not.toBeNull();
+  });
+
+  it('a credit note posted whose answer was lost: the marker stops the job at once with the attention email; never a second credit note', async () => {
+    const o = await requested();
+    const { refundId } = (await (await call('POST', `/api/orders/${o.orderId}/cancel`, {}, o.cookie)).json()) as { refundId: string };
+    holded.failNext('creditnote-create', { status: 500, after: true });
+    await runJobs();
+    expect(holded.list('creditnote')).toHaveLength(1);
+    await runJobs(2);
+    expect(holded.list('creditnote')).toHaveLength(1);
+    const job = (await one("select status, last_error from jobs where kind = 'refund' and payload->>'refundId' = ?", refundId))!;
+    expect(job).toEqual({ status: 'failed', last_error: 'RefundNeedsAttention' });
+    await runJobs();
+    const notice = testMailer.sent.filter((m) => m.to === 'hello@datonum.com' && m.subject === `Refund needs attention: order #${o.number}`);
+    expect(notice).toHaveLength(1);
+    expect(notice[0]!.text).toContain(refundId);
+    // The money went back; the client gets no email 8 until a person finishes the credit note.
+    expect(stripe.refunds.size).toBe(1);
+    expect(testMailer.sent.filter((m) => m.to === o.email)).toHaveLength(0);
+  });
+
+  it('Holded refuses the credit note (4xx): nothing was created, the marker is cleared and the retry creates it', async () => {
+    const o = await requested();
+    const { refundId } = (await (await call('POST', `/api/orders/${o.orderId}/cancel`, {}, o.cookie)).json()) as { refundId: string };
+    holded.failNext('creditnote-create', { status: 422 });
+    await runJobs();
+    await runJobs(2);
+    expect(holded.list('creditnote')).toHaveLength(1);
+    expect((await one('select finished_at from refunds where id = ?', refundId))!.finished_at).not.toBeNull();
+  });
+
+  it('approving the credit note fails: its id is kept and the retry approves the same one', async () => {
+    const o = await requested();
+    const { refundId } = (await (await call('POST', `/api/orders/${o.orderId}/cancel`, {}, o.cookie)).json()) as { refundId: string };
+    holded.failNext('creditnote-approve', { status: 500 });
+    await runJobs();
+    expect((await one('select holded_credit_note_id from refunds where id = ?', refundId))!.holded_credit_note_id).toBeTruthy();
+    await runJobs(2);
+    expect(holded.list('creditnote')).toHaveLength(1);
+    expect(holded.list('creditnote')[0]!.draft).toBe(false);
+    expect((await one('select finished_at from refunds where id = ?', refundId))!.finished_at).not.toBeNull();
+  });
+
+  it('Stripe refuses the refund for good: the row is marked failed (not counted against the total) with the attention email; nothing else runs', async () => {
+    const o = await requested();
+    await stripe.refundOutside(o.pi, o.total);
+    const { refundId } = (await (await asAdmin('POST', `/api/admin/orders/${o.orderId}/refund`, { reason: 'other' })).json()) as { refundId: string };
+    await runJobs();
+    const row = (await one('select * from refunds where id = ?', refundId))!;
+    expect(row.steps.failed).toBeTruthy();
+    expect(row.stripe_refund_id).toBeNull();
+    expect(holded.list('creditnote')).toHaveLength(0);
+    expect((await one("select status from jobs where kind = 'refund' and payload->>'refundId' = ?", refundId))!.status).toBe('failed');
+    await runJobs();
+    expect(testMailer.sent.some((m) => m.to === 'hello@datonum.com' && m.subject === `Refund needs attention: order #${o.number}`)).toBe(true);
+    // A failed row frees its amount: a new refund for the remaining total is accepted.
+    expect((await asAdmin('POST', `/api/admin/orders/${o.orderId}/refund`, { reason: 'other' })).status).toBe(200);
+  });
+
+  it('a refund job run twice (at-least-once delivery) changes nothing the second time', async () => {
+    const o = await requested();
+    const { refundId } = (await (await call('POST', `/api/orders/${o.orderId}/cancel`, {}, o.cookie)).json()) as { refundId: string };
+    await runJobs();
+    const { runRefund } = await import('../../worker/lib/refund');
+    await runRefund(env, refundId);
+    expect(stripeRefundCalls(refundId)).toHaveLength(1);
+    expect(holded.list('creditnote')).toHaveLength(1);
+    expect(await count("jobs where kind = 'email' and payload->>'template' = 'refund-sent' and payload->>'refundId' = ?", refundId)).toBe(1);
+    expect(await count("funnel_events where kind = 'refunded' and order_id = ?", o.orderId)).toBe(1);
+  });
+});
+
+/* ---------- charge.refunded ---------- */
+
+describe('charge.refunded (Stripe webhook)', () => {
+  it('for a refund we started: a no-op (the event is recorded, no notice, nothing moves)', async () => {
+    const o = await requested();
+    expect((await call('POST', `/api/orders/${o.orderId}/cancel`, {}, o.cookie)).status).toBe(200);
+    await runJobs();
+    testMailer.reset();
+    const ev = stripeEvent('charge.refunded', stripe.charge(o.pi));
+    const res = await deliver(ev);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ received: true });
+    expect(await count('stripe_events where id = ?', ev.id)).toBe(1);
+    await runJobs();
+    expect(testMailer.sent).toHaveLength(0);
+    expect((await one('select status from orders where id = ?', o.orderId))!.status).toBe('cancelled');
+    expect(await refundsOf(o.orderId)).toHaveLength(1);
+  });
+
+  it('a refund made in the Stripe dashboard: the admin event and an attention email naming it; the status is left to a person', async () => {
+    const o = await requested();
+    await stripe.refundOutside(o.pi, 5_000);
+    const ev = stripeEvent('charge.refunded', stripe.charge(o.pi));
+    let res!: Response;
+    const seen = await listen(o.userId, async () => {
+      res = await deliver(ev);
+    });
+    expect(res.status).toBe(200);
+    expect(seen.admins).toContainEqual({ type: 'admin', change: 'order', orderId: o.orderId });
+    expect(seen.own).toEqual([]);
+    await runJobs();
+    const mail = testMailer.sent.find((m) => m.to === 'hello@datonum.com')!;
+    expect(mail.subject).toBe(`Refund made in Stripe: order #${o.number}`);
+    expect(mail.text).toContain('$50');
+    expect(mail.text).toContain(`ch_${o.pi.slice(3)}`);
+    expect((await one('select status from orders where id = ?', o.orderId))!.status).toBe('data_requested');
+    // Redelivery: the same event once.
+    expect(await (await deliver(ev)).json()).toEqual({ duplicate: true });
+    await runJobs();
+    expect(testMailer.sent.filter((m) => m.to === 'hello@datonum.com')).toHaveLength(1);
+  });
+});
+
+/* ---------- the return page on a cancelled or refunded order (Task 6 carry-over) ---------- */
+
+describe('confirm-payment on an order that was cancelled or refunded', () => {
+  it('answers the real state, never "paid"', async () => {
+    const o = await requested();
+    expect((await call('POST', `/api/orders/${o.orderId}/cancel`, {}, o.cookie)).status).toBe(200);
+    const res = await call('POST', `/api/orders/${o.orderId}/confirm-payment`, { sessionId: o.sid }, o.cookie);
+    expect(await res.json()).toEqual({ status: 'cancelled' });
+    const r = await requested();
+    expect((await asAdmin('POST', `/api/admin/orders/${r.orderId}/refund`, { reason: 'other' })).status).toBe(200);
+    await runJobs();
+    const res2 = await call('POST', `/api/orders/${r.orderId}/confirm-payment`, { sessionId: r.sid }, r.cookie);
+    expect(await res2.json()).toEqual({ status: 'refunded' });
+  });
+});
+
+it('REFUND_DAYS is the board’s "[5] working days"', () => {
+  expect(REFUND_DAYS).toBe(5);
+});

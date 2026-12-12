@@ -2,9 +2,9 @@
 // join it in Tasks 8 and 10. No DOM, no import.meta, never config/features or portalView (P10): the API may import it.
 // Every order amount goes through formatMinor (P23); "[n]" comes from DELIVERY_DAYS and "[Exact terms to confirm]" from the
 // guarantee copy in quoteView.ts.
-import { DELIVERY_DAYS, DISCOUNTS } from '../config/pricing';
+import { DELIVERY_DAYS, DISCOUNTS, REFUND_DAYS } from '../config/pricing';
 import { hotspotLabel } from './scanView';
-import { GUARANTEE, formatMinor, guaranteeIfLine, type Size } from './quoteView';
+import { GUARANTEE, formatMinor, formatPrice, guaranteeCovered, guaranteeIfLine, guaranteeMinSpend, type Size } from './quoteView';
 import type { Currency } from './scanner/summary';
 
 export type TaxKind = 'not-subject' | 'reverse-charge' | 'spanish-vat';
@@ -168,10 +168,26 @@ export type OrderDetail = {
   testedOn: number | null;
   /** The measurement behind the result, once the order is done; null before, and for an order closed without one. */
   result: MeasurementInput | null;
+  /** The payback guarantee (Task 11): why it no longer applies ('never_live' | 'late_go_live'), or null. */
+  guaranteeVoid: string | null;
+  /** The spend proof as the admin checked it: confirmed (true), not confirmed (false) or not looked at yet (null). */
+  spendProofChecked: boolean | null;
+  /** The monthly model spend the checked proof shows, in minor units of the order's currency. */
+  spendProofMonthlyMinor: number | null;
+  /** The terms §9 sum over the weeks measured so far, while measuring or done; null without a measurement. */
+  savedMinor: number | null;
+  /** Refunded or being refunded so far (refunds not failed), VAT included. */
+  refundedMinor: number;
+  /** The latest guarantee claim, if any. */
+  claim: { status: 'open' | 'refunded' | 'rejected'; at: number } | null;
 };
 
-/** What the Orders page shows after Stripe sends the client back. `error`: the payment could not be checked. */
-export type PaymentState = 'paid' | 'pending' | 'not_paid' | 'cancelled' | 'error';
+/**
+ * What the Orders page shows after Stripe sends the client back. `error`: the payment could not be checked. `cancelled` is a
+ * payment cancelled on the Stripe page; `order_cancelled` and `order_refunded` are a paid order that was then cancelled or
+ * refunded (Task 11).
+ */
+export type PaymentState = 'paid' | 'pending' | 'not_paid' | 'cancelled' | 'error' | 'order_cancelled' | 'order_refunded';
 
 export interface PaymentView {
   state: PaymentState;
@@ -211,15 +227,20 @@ export const PAYMENT_COPY = {
   alreadyPaid: 'This order is already paid.',
   /** Not on the board: shown once the Holded invoice exists (the `invoice` stream event). */
   seeInvoice: 'See the invoice',
+  /** Not on the board (Task 11): a paid order that was cancelled or refunded since. */
+  orderCancelled: 'This order was cancelled',
+  orderCancelledText: 'We’re refunding your payment.',
+  orderRefunded: 'This order was refunded',
 } as const;
 
 /** Statuses that mean the order is paid ("Payment received"); `cancelled` and `refunded` never do. */
 export const PAID_STATUSES: readonly OrderStatusName[] = ['paid', 'data_requested', 'in_progress', 'delivered', 'measuring', 'done'];
 
-/** What a status the stream (or a reread) reports means for the return banner: paid, not paid, or still waiting. */
+/** What a status the stream (or a reread) reports means for the return banner: paid, cancelled, refunded, or still waiting. */
 export function paymentStateFor(status: OrderStatusName): PaymentState | null {
   if (PAID_STATUSES.includes(status)) return 'paid';
-  if (status === 'cancelled' || status === 'refunded') return 'not_paid';
+  if (status === 'cancelled') return 'order_cancelled';
+  if (status === 'refunded') return 'order_refunded';
   return null;
 }
 
@@ -263,6 +284,14 @@ export function paymentView(state: PaymentState, order: OrderDetail | null, invo
       ...base, state, tone: 'muted', title: PAYMENT_COPY.cancelled,
       text: order ? `Nothing was charged. Your quote for ${fixes(order.lines.length)}, ${total}, stays in your account.` : 'Nothing was charged.',
       actions: [{ label: PAYMENT_COPY.cont, pay: true }, back],
+    };
+  }
+  if (state === 'order_cancelled' || state === 'order_refunded') {
+    // A paid order cancelled or refunded since: the plain state and the order, never "Try again" (Task 6 carry-over).
+    const cancelled = state === 'order_cancelled';
+    return {
+      ...base, state, tone: 'muted', title: cancelled ? PAYMENT_COPY.orderCancelled : PAYMENT_COPY.orderRefunded,
+      text: cancelled ? PAYMENT_COPY.orderCancelledText : '', link: { label: PAYMENT_COPY.seeOrder, href: anchor },
     };
   }
   if (state === 'pending') return { ...base, state, tone: 'muted', title: PAYMENT_COPY.pending, text: PAYMENT_COPY.pendingText };
@@ -462,6 +491,12 @@ export interface OrderCard {
   /** The spend proof (P15, QA28): an S or M line that carries the guarantee, before delivery. */
   proof: { title: string; text: string; files: FileLink[]; action: string } | null;
   pay: { label: string } | null;
+  /** Cancelling before inputs (terms §10): paid or data requested and no input yet. `confirm` is the question asked first. */
+  cancel: { label: string; confirm: string; yes: string; no: string } | null;
+  /** "Ask for your money back" (board Portal-Delivery #3): the claim panel's opener, only while the claim is possible. */
+  claim: { label: string } | null;
+  /** A claim is open: the line that says we have it. */
+  claimSent: string | null;
 }
 
 /** Statuses that take past inputs (P25); every other one answers 409 `not_accepting_inputs`. */
@@ -481,7 +516,7 @@ function enteredAt(o: OrderDetail, status: OrderStatusName): number | null {
   return at[status] ?? null;
 }
 
-export function orderCardView(o: OrderDetail, opts: { n8n: boolean }): OrderCard {
+export function orderCardView(o: OrderDetail, opts: { n8n: boolean }, now = Date.now()): OrderCard {
   const one = o.lines.length === 1 ? o.lines[0]! : null;
   const net = formatMinor(o.netMinor, o.currency);
   const reached = new Set(TIMELINE.filter((s) => enteredAt(o, s.status) !== null).map((s) => s.status));
@@ -536,6 +571,18 @@ export function orderCardView(o: OrderDetail, opts: { n8n: boolean }): OrderCard
       ? { title: ORDERS_COPY.proofTitle, text: ORDERS_COPY.proofText, files: proofs.map((f) => ({ id: f.id, name: f.name, href: fileHref(o.id, f.id) })), action: ORDERS_COPY.proofAction }
       : null,
     pay: o.status === 'pending_payment' ? { label: PAYMENT_COPY.cont } : null,
+    cancel: cancellable(o)
+      ? {
+          label: CANCEL_COPY.label,
+          confirm: `Cancel order #${o.number}? We refund ${formatMinor(refundable(o), o.currency)} to the card you paid with, within ${REFUND_DAYS} working days.`,
+          yes: CANCEL_COPY.yes,
+          no: CANCEL_COPY.no,
+        }
+      : null,
+    claim: claimView(o, now) ? { label: CLAIM_COPY.open } : null,
+    claimSent: o.claim?.status === 'open'
+      ? `We got your refund request on ${dayOf(o.claim.at)}. We’ll email you when the refund is on its way.`
+      : null,
   };
 }
 
@@ -738,4 +785,177 @@ export function savingView(m: MeasurementInput, netMinor: number): SavingView {
   const savedMinor = Math.round(sum) + 0;
   const savedPerWeekMinor = n ? Math.round(sum / n) + 0 : 0;
   return { savedMinor, savedPerWeekMinor, paybackWeeks: savedPerWeekMinor > 0 ? Math.max(1, Math.ceil(netMinor / savedPerWeekMinor)) : null, weeksMeasured: n };
+}
+
+/* ---------- cancelling before inputs (terms §10) and the guarantee claim (terms §9, board Portal-Delivery #3), Task 11 ---------- */
+
+/** Not on the board: the card's cancel control and its question. */
+export const CANCEL_COPY = {
+  label: 'Cancel order',
+  yes: 'Cancel and refund',
+  no: 'Keep the order',
+  failed: 'We couldn’t cancel the order just now. Try again in a minute.',
+  /** 409 inputs_received: the inputs arrived meanwhile (terms §10: no cancel after that). */
+  tooLate: 'Your inputs have arrived, so this order can no longer be cancelled.',
+} as const;
+
+/** Statuses an order can be cancelled from, before any input arrives (P14). */
+export const CANCEL_STATUSES: readonly OrderStatusName[] = ['paid', 'data_requested'];
+
+/** The client may cancel: paid or data requested, and no input sent yet (terms §10). The server checks again under the lock. */
+export const cancellable = (o: Pick<OrderDetail, 'status' | 'inputsReceivedAt' | 'files'>): boolean =>
+  CANCEL_STATUSES.includes(o.status) && o.inputsReceivedAt === null && !o.files.some((f) => f.kind === 'input');
+
+/** What is left to refund, VAT included: the total less the refunds already made or under way. */
+export const refundable = (o: Pick<OrderDetail, 'totalMinor' | 'refundedMinor'>): number => Math.max(0, o.totalMinor - (o.refundedMinor ?? 0));
+
+export type ClaimReason = 'not-s-or-m' | 'not-offered' | 'spend-unchecked' | 'spend-below' | 'late-go-live' | 'never-live' | 'too-early' | 'window-closed' | 'saved-enough';
+
+/** What claimEligibility reads of an order: the row, plus the §9 sum of its measurement (savingView's savedMinor) or null. */
+export type ClaimOrder = {
+  status: OrderStatusName; liveAt: number | null; guaranteeVoid: string | null; spendProofChecked: boolean | null; spendProofMonthlyMinor: number | null;
+  savedMinor: number | null;
+};
+/** What claimEligibility reads of a line. `amountMinor` is the line's price after discount, ex. VAT. */
+export type ClaimLine = { size: string; amountMinor: number; taxMinor: number; guaranteeOffered: boolean };
+
+const DAY_MS = 86_400_000;
+/** Terms §9: the saving is measured over 90 days from going live; the refund is asked for within 30 days after day 90. */
+export const CLAIM_OPENS_DAYS = 90;
+export const CLAIM_CLOSES_DAYS = 120;
+
+const isSM = (size: string) => size === 'S' || size === 'M';
+
+/**
+ * The lines the guarantee covers (terms §9): S or M, the guarantee offered when ordered, and the monthly spend the checked
+ * provider invoice shows at or above that size's threshold (guaranteeCovered, the helper and threshold the UI used). Without a
+ * confirmed spend none are covered.
+ */
+export function coveredLines<L extends ClaimLine>(o: Pick<ClaimOrder, 'spendProofChecked' | 'spendProofMonthlyMinor'>, lines: readonly L[]): L[] {
+  if (o.spendProofChecked !== true || o.spendProofMonthlyMinor === null) return [];
+  return lines.filter((l) => isSM(l.size) && l.guaranteeOffered && guaranteeCovered(l.size, o.spendProofMonthlyMinor! / 100));
+}
+
+/**
+ * Terms §9, condition by condition. "If an S or M fix does not save its price within 90 days of going live, we refund the
+ * price of that fix. L fixes have no payback guarantee":
+ *   - not-s-or-m: the order has no S or M fix;
+ *   - not-offered: no S or M line carried the guarantee when ordered (the spend known then was below the threshold);
+ *   - spend-unchecked / spend-below: "your model spend, shown by a provider invoice when you ordered, was $300 or more a month
+ *     for an S fix, or $1,000 or more a month for an M fix": the admin has not confirmed the invoice, or the confirmed spend
+ *     is below the threshold of every offered line;
+ *   - never-live / late-go-live: "you put the fixed workflow live within 14 days of delivery and clicked 'It's live'";
+ *   - too-early / window-closed: "you ask for the refund within 30 days after day 90": from day 90 to day 120 after going live;
+ *   - saved-enough: the saving (the §9 sum: cost per run before minus cost per run in each week, times that week's runs,
+ *     added up) reached the price of the covered fixes, ex. VAT. No measurement yet counts as nothing saved.
+ * The conditions a page cannot check (the workflow left unchanged, the invoices sent) stay with the admin, who refunds by hand.
+ * Every reason that applies is listed. Only an order measuring or done can be eligible (refunded and cancelled never are).
+ */
+export function claimEligibility(o: ClaimOrder, lines: readonly ClaimLine[], now: number): { eligible: boolean; reasons: ClaimReason[] } {
+  const reasons: ClaimReason[] = [];
+  const sm = lines.filter((l) => isSM(l.size));
+  const offered = sm.filter((l) => l.guaranteeOffered);
+  if (!sm.length) reasons.push('not-s-or-m');
+  else if (!offered.length) reasons.push('not-offered');
+  const covered = coveredLines(o, offered);
+  if (offered.length) {
+    if (o.spendProofChecked !== true || o.spendProofMonthlyMinor === null) reasons.push('spend-unchecked');
+    else if (!covered.length) reasons.push('spend-below');
+  }
+  if (o.guaranteeVoid === 'late_go_live') reasons.push('late-go-live');
+  if (o.liveAt === null || o.guaranteeVoid === 'never_live') reasons.push('never-live');
+  if (o.liveAt !== null) {
+    if (now < o.liveAt + CLAIM_OPENS_DAYS * DAY_MS) reasons.push('too-early');
+    else if (now > o.liveAt + CLAIM_CLOSES_DAYS * DAY_MS) reasons.push('window-closed');
+  }
+  const priced = covered.length ? covered : offered;
+  if (priced.length) {
+    const price = priced.reduce((a, l) => a + l.amountMinor, 0);
+    if ((o.savedMinor ?? 0) >= price) reasons.push('saved-enough');
+  }
+  return { eligible: reasons.length === 0 && (o.status === 'measuring' || o.status === 'done'), reasons };
+}
+
+/** The claim inputs of an order as the Orders page has it. */
+export const claimInput = (o: OrderDetail): { order: ClaimOrder; lines: ClaimLine[] } => ({
+  order: {
+    status: o.status, liveAt: o.liveAt, guaranteeVoid: o.guaranteeVoid ?? null, spendProofChecked: o.spendProofChecked ?? null,
+    spendProofMonthlyMinor: o.spendProofMonthlyMinor ?? null, savedMinor: o.savedMinor ?? null,
+  },
+  lines: o.lines.map((l) => ({ size: l.size, amountMinor: l.amountMinor, taxMinor: l.taxMinor, guaranteeOffered: l.guarantee.offered })),
+});
+
+/** Board Portal-Delivery #3, verbatim where the board has the words. The board's "Example figures" tag is the mock's. */
+export const CLAIM_COPY = {
+  open: 'Ask for your money back',
+  days: 'Days since it went live',
+  saved: 'Saved so far, from your invoices',
+  price: 'Price of the fix',
+  /** Not on the board: several covered fixes. */
+  prices: 'Price of the fixes',
+  spend: 'Your monthly model spend',
+  message: 'Anything you want to tell us?',
+  optional: 'Optional',
+  cancel: 'Cancel',
+  submit: 'Request refund',
+  keep: 'You keep the fixed workflow.',
+  close: 'Close',
+  /** Not on the board. */
+  sending: 'Sending your request.',
+  failed: 'We couldn’t send your request just now. Try again in a minute.',
+  notEligible: 'The payback guarantee no longer applies to this order.',
+} as const;
+
+/** Longest message with a claim (the API refuses more). */
+export const MAX_CLAIM_MESSAGE = 2000;
+
+export interface ClaimView {
+  title: string;
+  sub: string;
+  rows: { label: string; value: string }[];
+  note: string;
+  /** The refund amount inside `note` (the board sets it in bold figures). */
+  refund: string;
+  message: string;
+  optional: string;
+  cancel: string;
+  submit: string;
+  keep: string;
+}
+
+/**
+ * The claim panel (board Portal-Delivery #3), or null when it is not shown: the order is not eligible (claimEligibility,
+ * computed from `now`, the page load or the order's event: never on a timer) or a claim is already open. The four figures:
+ * days since going live, the §9 sum so far, the price of the covered fixes (ex. VAT) and the size threshold the checked
+ * spend meets. The refund is what was paid for the covered fixes, VAT included, never more than is left to refund.
+ */
+export function claimView(o: OrderDetail, now: number): ClaimView | null {
+  if (o.claim?.status === 'open') return null;
+  const { order, lines } = claimInput(o);
+  if (!claimEligibility(order, lines, now).eligible) return null;
+  const covered = coveredLines(order, lines);
+  const price = covered.reduce((a, l) => a + l.amountMinor, 0);
+  const refund = Math.min(covered.reduce((a, l) => a + l.amountMinor + l.taxMinor, 0), refundable(o));
+  const threshold = Math.max(...covered.map((l) => guaranteeMinSpend(l.size) ?? 0));
+  const one = o.lines.length === 1 ? o.lines[0]! : null;
+  const net = formatMinor(o.netMinor, o.currency);
+  const what = one ? `${one.name.replace(/\.json$/i, '')} · Size ${one.size} · ${net}` : `${fixes(o.lines.length)} · ${net}`;
+  const days = Math.floor((now - o.liveAt!) / DAY_MS);
+  return {
+    title: CLAIM_COPY.open,
+    sub: `Order #${o.number} · ${what}. Paid ${dayOf(o.paidAt ?? o.createdAt)}, live ${dayOf(o.liveAt!)}.`,
+    rows: [
+      { label: CLAIM_COPY.days, value: `${days} of ${CLAIM_OPENS_DAYS}` },
+      { label: CLAIM_COPY.saved, value: formatMinor(Math.max(0, o.savedMinor ?? 0), o.currency) },
+      { label: covered.length === 1 ? CLAIM_COPY.price : CLAIM_COPY.prices, value: formatMinor(price, o.currency) },
+      { label: CLAIM_COPY.spend, value: `${formatPrice(threshold, o.currency)}+ · checked` },
+    ],
+    note: `The fix saved less than its price in ${CLAIM_OPENS_DAYS} days, so the guarantee applies. We refund ${formatMinor(refund, o.currency)} to the card you paid with, within ${REFUND_DAYS} working days.`,
+    refund: formatMinor(refund, o.currency),
+    message: CLAIM_COPY.message,
+    optional: CLAIM_COPY.optional,
+    cancel: CLAIM_COPY.cancel,
+    submit: CLAIM_COPY.submit,
+    keep: CLAIM_COPY.keep,
+  };
 }

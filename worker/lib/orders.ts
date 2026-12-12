@@ -11,7 +11,7 @@ import { publish, publishAdmin } from './bus';
 import { recordEvent } from './facts';
 import { HttpError } from './http';
 import { randomId } from './ids';
-import { enqueue } from './jobs';
+import { cancelJobs, enqueue } from './jobs';
 import type { OrderStatus } from './orderStatus';
 import { checkCurrency, loadBilling, orderableRows, quoteWith, QuoteError, type QuoteInput } from './pricing';
 import { checkVies, taxTreatment, type TaxTreatment } from './tax';
@@ -150,7 +150,8 @@ export const SPEND_PROOF_KEEP_MS = 150 * 24 * 60 * 60 * 1000;
  * The one place where timers that start or end with a status are enqueued (P22), inside the transition's transaction.
  * Task 6: entering `data_requested` (right after payment) starts the inputs reminder at paid_at + 3 days and the day-60
  * notice at paid_at + 60 days. Task 10: entering `measuring` ("It’s live") starts the spend-proof deletion at live_at + 150 days
- * (the claim window closes at 90 days; PF2: 30 days after that). Its handler is Task 12's. Task 12 adds the end-of-order
+ * (the claim window closes at 90 days; PF2: 30 days after that). Its handler is Task 12's. Task 11: entering `cancelled` or
+ * `refunded` stops the inputs reminder and the day-60 notice (nothing is waited for any more). Task 12 adds the end-of-order
  * timers, Task 15 the n8n key cleanup.
  */
 export async function onTransition(db: Db, order: Order, _from: OrderStatus, to: OrderStatus): Promise<void> {
@@ -159,6 +160,7 @@ export async function onTransition(db: Db, order: Order, _from: OrderStatus, to:
     await enqueue(db, 'order-timer', { action: 'inputs-reminder', orderId: order.id }, { runAt: paidAt + INPUTS_REMINDER_MS, dedupeKey: `inputs:${order.id}:reminder` });
     await enqueue(db, 'order-timer', { action: 'inputs-60-day', orderId: order.id }, { runAt: paidAt + INPUTS_60_DAY_MS, dedupeKey: `inputs:${order.id}:60` });
   }
+  if (to === 'cancelled' || to === 'refunded') await cancelJobs(db, `inputs:${order.id}:`);
   if (to === 'measuring') {
     const liveAt = order.liveAt ?? Date.now();
     await enqueue(db, 'order-timer', { action: 'delete-spend-proof', orderId: order.id }, { runAt: liveAt + SPEND_PROOF_KEEP_MS, dedupeKey: `proof:${order.id}:live` });

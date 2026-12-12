@@ -122,6 +122,8 @@ Service data that runs an order, not analytics: never part of classes A to C, ne
 - Past inputs (`input`, `.json`/`.csv`/`.txt`, uploaded by the client after confirming they hold no personal data, or read from n8n executions): to test the fixed copy against the original. Deleted 30 days after the order is done, refunded or cancelled.
 - Spend proof (`spend_proof`, `.pdf`/`.png`/`.jpg`): the model provider's invoice for the payback guarantee (terms §9); Ros checks the monthly spend on it (`orders.spend_proof_monthly_minor`, `orders.spend_provider`). At most 5 per order. Deleted 30 days after the claim window closes, 44 days after delivery if the order did not go live within 14 days, or 30 days after a refund or cancellation (R18, PF2); on an order never paid, deleted with the unpaid order (30 days after it was created).
 - Deliverables (`fixed`, `report`): the fixed workflow and its report, shown to the client only once the order is delivered. Kept until the account is deleted.
+- Guarantee claims (`claims`, Task 11): when the client asked for the payback guarantee refund (terms §9), the optional message they wrote (at most 2,000 characters) and its state (`open`, `refunded`, `rejected`). Purpose: decide and pay the refund. Kept with the order (6 years). The message is read only by us; it never goes into analytics or a stream event.
+- Refunds (`refunds`, Task 11): amount (minor units, VAT included), reason (`guarantee`, `partial`, `cancelled`, `no_inputs`, `other`), our internal note, the Stripe refund id, the Holded credit-note id and the progress of the refund's steps. Purpose: return the money once and issue the credit note once. Kept with the order and billing records (6 years).
 
 ## Rules for using the data
 

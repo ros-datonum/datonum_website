@@ -54,3 +54,20 @@ testHooks.post('/stripe-event', async (c) => {
   const r = await handleStripeWebhook(c.env, payload, signature);
   return json(c, { ...r.body, eventId: event.id }, r.status);
 });
+
+// Moves an order back in time by `days` (every *_at column the order has): lets the e2e suite reach day 90 of the payback
+// guarantee (Task 11) without a clock the server would have to trust.
+testHooks.post('/age-order', async (c) => {
+  let b: { orderId?: unknown; days?: unknown };
+  try {
+    b = (await c.req.json()) as typeof b;
+  } catch {
+    return fail(c, 400, 'bad_request');
+  }
+  if (typeof b.orderId !== 'string' || typeof b.days !== 'number' || !Number.isInteger(b.days) || b.days < 1 || b.days > 400) return fail(c, 400, 'bad_request');
+  const ms = b.days * 86_400_000;
+  const cols = ['created_at', 'paid_at', 'inputs_requested_at', 'inputs_received_at', 'delivered_at', 'live_at', 'measure_until', 'done_at'];
+  const r = await c.env.DB.prepare(`update orders set ${cols.map((col) => `${col} = ${col} - ?`).join(', ')} where id = ?`).bind(...cols.map(() => ms), b.orderId).run();
+  await c.env.DB.prepare('update order_events set at = at - ? where order_id = ?').bind(ms, b.orderId).run();
+  return r.meta.changes ? json(c, { aged: b.days }) : fail(c, 404, 'not_found');
+});

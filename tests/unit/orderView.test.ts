@@ -1,6 +1,6 @@
 // The order dialog's view (board Portal-Dialogs #2), pure: amounts through formatMinor, "[n]" from DELIVERY_DAYS, the guarantee per line.
 import { describe, expect, test } from 'vitest';
-import { dayText, resultFigures, writeToUsHref, orderCardView, pageActions, ORDERS_COPY, savingView, FIX_CODES, MAX_STATED_SPEND, ORDER_COPY, PAYMENT_COPY, orderHref, paymentStateFor, paymentView, readPaymentReturn, type OrderDetail, parseSpend, deliveryDaysText, orderDialogView, orderTitle, quoteErrorText, type ServerQuote } from '../../src/lib/orderView';
+import { CLAIM_COPY, claimEligibility, claimView, dayText, resultFigures, writeToUsHref, orderCardView, pageActions, ORDERS_COPY, savingView, FIX_CODES, MAX_STATED_SPEND, ORDER_COPY, PAYMENT_COPY, orderHref, paymentStateFor, paymentView, readPaymentReturn, type OrderDetail, parseSpend, deliveryDaysText, orderDialogView, orderTitle, quoteErrorText, type ServerQuote } from '../../src/lib/orderView';
 
 type Line = ServerQuote['lines'][number];
 const line = (o: Partial<Line> & Pick<Line, 'workflowId' | 'size' | 'unitMinor'>): Line => ({
@@ -211,8 +211,22 @@ describe('the return from Stripe (board Portal-Payment)', () => {
     expect(paymentView('error', null)).toMatchObject({ title: PAYMENT_COPY.error, actions: [] });
   });
 
+  test('a paid order that was cancelled or refunded: plain states with a link to the order, never "Try again"', () => {
+    const c = paymentView('order_cancelled', order(['M'], 69000));
+    expect([c.title, c.text]).toEqual(['This order was cancelled', 'We’re refunding your payment.']);
+    expect(c.link).toEqual({ label: 'See the order', href: '#order-ord1' });
+    expect(c.actions).toEqual([]);
+    expect(c.need).toBeNull();
+    expect(c.invoice).toBeNull();
+    const r = paymentView('order_refunded', order(['M'], 69000));
+    expect([r.title, r.text]).toEqual(['This order was refunded', '']);
+    expect(r.link).toEqual({ label: 'See the order', href: '#order-ord1' });
+    expect(r.actions).toEqual([]);
+    for (const v of [c, r]) expect(JSON.stringify(v)).not.toContain('Try again');
+  });
+
   test('no bracket placeholders, even without the order', () => {
-    for (const s of ['paid', 'pending', 'not_paid', 'cancelled', 'error'] as const) {
+    for (const s of ['paid', 'pending', 'not_paid', 'cancelled', 'error', 'order_cancelled', 'order_refunded'] as const) {
       for (const o of [null, order(['M'], 69000)]) {
         const v = paymentView(s, o);
         const words = [v.title, v.text, v.need?.title, v.need?.text, v.need?.action.label, v.foot, v.link?.label, ...v.actions.map((a) => a.label)].join(' ');
@@ -223,8 +237,9 @@ describe('the return from Stripe (board Portal-Payment)', () => {
 
   test('paymentStateFor: paid for paid and every later active status; never for cancelled or refunded', () => {
     for (const st of ['paid', 'data_requested', 'in_progress', 'delivered', 'measuring', 'done'] as const) expect(paymentStateFor(st)).toBe('paid');
-    expect(paymentStateFor('cancelled')).toBe('not_paid');
-    expect(paymentStateFor('refunded')).toBe('not_paid');
+    // Task 11 carry-over: a paid order that was then cancelled or refunded has its own plain state, never the declined one.
+    expect(paymentStateFor('cancelled')).toBe('order_cancelled');
+    expect(paymentStateFor('refunded')).toBe('order_refunded');
     expect(paymentStateFor('pending_payment')).toBeNull();
     expect(PAYMENT_COPY.alreadyPaid).toBe('This order is already paid.');
     expect(orderHref('ord1')).toBe('/account/orders#order-ord1');
@@ -433,5 +448,158 @@ describe('orderCardView, delivered, measuring and done', () => {
 
   test('copy constants', () => {
     expect(ORDERS_COPY.live).toBe('It’s live');
+  });
+});
+
+/* ---------- Task 11: the guarantee claim (terms §9, board Portal-Delivery #3) and cancelling before inputs ---------- */
+
+describe('claimEligibility (terms §9, word for word)', () => {
+  const DAY = 86_400_000;
+  const LIVE = Date.parse('2026-09-09T10:00:00Z');
+  type L = Parameters<typeof claimEligibility>[1][number];
+  const S = (o: Partial<L> = {}): L => ({ size: 'S', amountMinor: 19900, taxMinor: 0, guaranteeOffered: true, ...o });
+  const M = (o: Partial<L> = {}): L => ({ size: 'M', amountMinor: 69000, taxMinor: 0, guaranteeOffered: true, ...o });
+  const L_ = (o: Partial<L> = {}): L => ({ size: 'L', amountMinor: 169000, taxMinor: 0, guaranteeOffered: false, ...o });
+  type O = Parameters<typeof claimEligibility>[0];
+  const ord = (o: Partial<O> = {}): O => ({
+    status: 'done', liveAt: LIVE, guaranteeVoid: null, spendProofChecked: true, spendProofMonthlyMinor: 30000, savedMinor: 14280, ...o,
+  });
+  const at = (days: number) => LIVE + days * DAY;
+  const check = (o: Partial<O> = {}, lines: L[] = [S()], now = at(91)) => claimEligibility(ord(o), lines, now);
+
+  test('eligible: an S fix with the guarantee, spend checked at the threshold, live on time, day 91, saved less than its price', () => {
+    expect(check()).toEqual({ eligible: true, reasons: [] });
+    expect(check({ status: 'measuring' })).toEqual({ eligible: true, reasons: [] });
+  });
+
+  test('the window: from day 90 to day 120 after going live (asked within 30 days after day 90)', () => {
+    expect(check({}, [S()], at(90) - 1).reasons).toEqual(['too-early']);
+    expect(check({}, [S()], at(90)).eligible).toBe(true);
+    expect(check({}, [S()], at(120)).eligible).toBe(true);
+    expect(check({}, [S()], at(120) + 1).reasons).toEqual(['window-closed']);
+  });
+
+  test('L fixes have no payback guarantee: an L-only order is not-s-or-m', () => {
+    expect(check({}, [L_()]).reasons).toContain('not-s-or-m');
+    expect(check({}, [L_({ guaranteeOffered: true })]).reasons).toContain('not-s-or-m');
+  });
+
+  test('a line not offered at order time: not-offered (the spend shown later does not add it)', () => {
+    expect(check({}, [S({ guaranteeOffered: false })]).reasons).toEqual(['not-offered']);
+    expect(check({}, [S({ guaranteeOffered: false }), L_()]).reasons).toEqual(['not-offered']);
+  });
+
+  test('the spend proof: unchecked (or not confirmed) → spend-unchecked; checked below the size threshold → spend-below', () => {
+    expect(check({ spendProofChecked: null }).reasons).toEqual(['spend-unchecked']);
+    expect(check({ spendProofChecked: false }).reasons).toEqual(['spend-unchecked']);
+    expect(check({ spendProofMonthlyMinor: null }).reasons).toEqual(['spend-unchecked']);
+    expect(check({ spendProofMonthlyMinor: 29_900 }).reasons).toEqual(['spend-below']);
+    // M needs $1,000+ a month (guaranteeCovered compares whole units, as the UI did): $999 checked is below; S at $300 is enough on its own line.
+    expect(check({ spendProofMonthlyMinor: 99_900, savedMinor: 0 }, [M()]).reasons).toEqual(['spend-below']);
+    expect(check({ spendProofMonthlyMinor: 100_000, savedMinor: 0 }, [M()]).eligible).toBe(true);
+    expect(check({ spendProofMonthlyMinor: 50_000, savedMinor: 0 }, [S(), M()]).eligible).toBe(true);
+  });
+
+  test('go-live within 14 days: late-go-live; never put live: never-live', () => {
+    expect(check({ guaranteeVoid: 'late_go_live' }).reasons).toEqual(['late-go-live']);
+    expect(check({ guaranteeVoid: 'never_live' }).reasons).toContain('never-live');
+    expect(check({ liveAt: null, status: 'delivered' }).reasons).toEqual(['never-live']);
+  });
+
+  test('saved its price within 90 days: saved-enough (the §9 sum against the price of the fix, ex. VAT)', () => {
+    expect(check({ savedMinor: 19899 }).eligible).toBe(true);
+    expect(check({ savedMinor: 19900 }).reasons).toEqual(['saved-enough']);
+    expect(check({ savedMinor: null }).eligible).toBe(true);
+    // VAT is not part of the price the fix has to save.
+    expect(check({ savedMinor: 19900 }, [S({ taxMinor: 4179 })]).reasons).toEqual(['saved-enough']);
+    // The price is the covered fixes' own: with spend $500, only the S line (not the M) is covered.
+    expect(check({ spendProofMonthlyMinor: 50_000, savedMinor: 20_000 }, [S(), M()]).reasons).toEqual(['saved-enough']);
+  });
+
+  test('every reason that applies is listed; a refunded or cancelled order is never eligible', () => {
+    expect(check({ spendProofChecked: null, guaranteeVoid: 'late_go_live', savedMinor: 50_000 }, [S()], at(130)).reasons)
+      .toEqual(['spend-unchecked', 'late-go-live', 'window-closed', 'saved-enough']);
+    expect(check({ status: 'refunded' }).eligible).toBe(false);
+    expect(check({ status: 'cancelled' }).eligible).toBe(false);
+  });
+});
+
+describe('the claim panel (board Portal-Delivery #3) and cancelling before inputs', () => {
+  const DAY = 86_400_000;
+  const LIVE = Date.parse('2026-09-09T10:00:00Z');
+  const line = (o: Partial<OrderDetail['lines'][number]> = {}): OrderDetail['lines'][number] => ({
+    id: 1, workflowId: 'w', kind: 'fix', name: 'lead-router.json', size: 'S', unitMinor: 19900, discountPct: 0, amountMinor: 19900, taxMinor: 0,
+    guarantee: { offered: true, minMinor: 30000, basis: 'stated', monthlyMinor: 30000 }, ...o,
+  });
+  const order = (o: Partial<OrderDetail> = {}): OrderDetail => ({
+    id: 'o9', number: 1031, status: 'done', currency: 'USD', invoiceIssued: true, subtotalMinor: 19900, discountPct: 0, netMinor: 19900, taxKind: 'not-subject',
+    taxRatePct: 0, taxMinor: 0, totalMinor: 19900, companyName: 'Acme', billingEmail: 'ap@acme.io', createdAt: Date.parse('2026-09-01T10:00:00Z'),
+    paidAt: Date.parse('2026-09-02T10:00:00Z'), inputsRequestedAt: null, inputsReceivedAt: Date.parse('2026-09-03T10:00:00Z'), dueDate: null,
+    deliveredAt: Date.parse('2026-09-08T10:00:00Z'), liveAt: LIVE, measureUntil: LIVE + 7 * DAY, doneAt: LIVE + 8 * DAY, refundedAt: null, cancelledAt: null,
+    lines: [line()], events: [], files: [], testedOn: 16, result: null,
+    guaranteeVoid: null, spendProofChecked: true, spendProofMonthlyMinor: 30000, savedMinor: 14280, refundedMinor: 0, claim: null, ...o,
+  });
+  const at = (days: number) => LIVE + days * DAY;
+
+  test('eligible on day 91: the board panel with the four figures, "within 5 working days" from REFUND_DAYS', () => {
+    const v = claimView(order(), at(91))!;
+    expect(v).toEqual({
+      title: 'Ask for your money back',
+      sub: 'Order #1031 · lead-router · Size S · $199. Paid 2 Sep, live 9 Sep.',
+      rows: [
+        { label: 'Days since it went live', value: '91 of 90' },
+        { label: 'Saved so far, from your invoices', value: '$142.80' },
+        { label: 'Price of the fix', value: '$199' },
+        { label: 'Your monthly model spend', value: '$300+ · checked' },
+      ],
+      note: 'The fix saved less than its price in 90 days, so the guarantee applies. We refund $199 to the card you paid with, within 5 working days.',
+      refund: '$199',
+      message: 'Anything you want to tell us?',
+      optional: 'Optional',
+      cancel: 'Cancel',
+      submit: 'Request refund',
+      keep: 'You keep the fixed workflow.',
+    });
+    expect(CLAIM_COPY.open).toBe('Ask for your money back');
+  });
+
+  test('the refund is what was paid for the covered fix, VAT included, never more than is left to refund', () => {
+    const vat = order({ taxKind: 'spanish-vat', taxRatePct: 21, taxMinor: 4179, totalMinor: 24079, lines: [line({ taxMinor: 4179 })] });
+    expect(claimView(vat, at(95))!.note).toContain('We refund $240.79 to the card');
+    expect(claimView(vat, at(95))!.rows[2]).toEqual({ label: 'Price of the fix', value: '$199' });
+    expect(claimView({ ...vat, refundedMinor: 10000 }, at(95))!.note).toContain('We refund $140.79 to the card');
+  });
+
+  test('not shown before day 90, after day 120, when not eligible, or while a claim is open', () => {
+    expect(claimView(order(), at(89))).toBeNull();
+    expect(claimView(order(), at(121))).toBeNull();
+    expect(claimView(order({ savedMinor: 19900 }), at(95))).toBeNull();
+    expect(claimView(order({ spendProofChecked: null }), at(95))).toBeNull();
+    expect(claimView(order({ claim: { status: 'open', at: at(92) } }), at(95))).toBeNull();
+  });
+
+  test('the card: the claim button when eligible, "request sent" while a claim is open', () => {
+    const now = at(95);
+    expect(orderCardView(order(), { n8n: true }, now).claim).toEqual({ label: 'Ask for your money back' });
+    expect(orderCardView(order(), { n8n: true }, at(80)).claim).toBeNull();
+    const open = orderCardView(order({ claim: { status: 'open', at: at(92) } }), { n8n: true }, now);
+    expect(open.claim).toBeNull();
+    expect(open.claimSent).toBe('We got your refund request on 10 Dec. We’ll email you when the refund is on its way.');
+  });
+
+  test('cancel before inputs: offered while paid or data requested with no inputs, with the amount and REFUND_DAYS', () => {
+    const req = order({ status: 'data_requested', deliveredAt: null, liveAt: null, measureUntil: null, doneAt: null, inputsReceivedAt: null, files: [] });
+    const c = orderCardView(req, { n8n: true });
+    expect(c.cancel).toEqual({
+      label: 'Cancel order',
+      confirm: 'Cancel order #1031? We refund $199 to the card you paid with, within 5 working days.',
+      yes: 'Cancel and refund',
+      no: 'Keep the order',
+    });
+    expect(orderCardView({ ...req, status: 'paid' }, { n8n: true }).cancel).not.toBeNull();
+    const withInput = { ...req, files: [{ id: 'f', kind: 'input' as const, name: 'in.json', size: 1, items: 3, createdAt: 1 }] };
+    expect(orderCardView(withInput, { n8n: true }).cancel).toBeNull();
+    expect(orderCardView({ ...req, inputsReceivedAt: 1 }, { n8n: true }).cancel).toBeNull();
+    for (const status of ['pending_payment', 'in_progress', 'cancelled', 'refunded'] as const) expect(orderCardView({ ...req, status }, { n8n: true }).cancel).toBeNull();
   });
 });

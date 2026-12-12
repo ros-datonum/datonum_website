@@ -559,7 +559,8 @@ describe('failures, backoff and the lease', () => {
   });
 
   it('a job with no registered handler fails like a throwing one (retried, error class only)', async () => {
-    await env.DB.prepare("insert into jobs (kind, payload, run_at, created_at) values ('refund', '{}', ?, ?)").bind(T0, T0).run();
+    // A kind nobody registers (`refund` has its handler since Task 11).
+    await env.DB.prepare("insert into jobs (kind, payload, run_at, created_at) values ('no-such-kind', '{}', ?, ?)").bind(T0, T0).run();
     expect(await runDueJobs(env, T0)).toEqual({ done: 0, failed: 0 });
     expect((await jobs())[0]).toMatchObject({ status: 'queued', attempts: 1, run_at: T0 + MIN, last_error: 'NoHandlerError' });
   });

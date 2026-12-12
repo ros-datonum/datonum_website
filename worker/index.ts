@@ -21,6 +21,7 @@ import { testHooks } from './routes/test-hooks';
 import './lib/emailJob';
 import './lib/invoiceJob';
 import './lib/orderEmails';
+import './lib/refund';
 
 export type { AppEnv };
 

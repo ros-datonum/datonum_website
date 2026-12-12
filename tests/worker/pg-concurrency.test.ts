@@ -758,4 +758,64 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
       expect(await count('stripe_events where id = ?', c.eventId)).toBe(1);
     }
   });
+  it('refunds never pass the total (Task 11): parallel admin refunds and a cancel race under the order lock', async () => {
+    const fake = createStripeFake();
+    Object.assign(target, {
+      STRIPE_SECRET_KEY: 'sk_test_refund', STRIPE_TAX_RATE_ES: 'txr_test_es', FEATURES: { orders: true, billing: true, n8n: true },
+      OUTBOUND: { ...NO_NETWORK, fetch: (input: RequestInfo | URL, init?: RequestInit) => fake.fetch(input, init) },
+    });
+    const wf = JSON.parse(readFileSync(join(process.cwd(), 'tests/fixtures/demo-1-before.json'), 'utf8'));
+    let k = 0;
+    const session = async (email: string, ip: string) => {
+      await post('/api/auth/code', { email, purpose: 'sign-in' }, ip);
+      const m = /(\d{3}) (\d{3})/.exec(testMailer.sent.at(-1)!.text)!;
+      const v = await post('/api/auth/verify', { email, code: m[1]! + m[2]! }, ip);
+      const cookie = v.headers.get('set-cookie')!.split(';')[0]!;
+      return (path: string, body: unknown) =>
+        call(path, { method: 'POST', headers: { Origin: ORIGIN, 'content-type': 'application/json', 'CF-Connecting-IP': ip, cookie }, body: JSON.stringify(body) });
+    };
+    const admin = await session('hello@datonum.com', '192.0.2.200');
+    const sum = async (orderId: string) => Number((await target.DB.prepare("select coalesce(sum(amount_minor), 0) as n from refunds where order_id = ? and steps->'failed' is null").bind(orderId).first<number>('n')) ?? 0);
+
+    /** A paid order (data_requested) of its own account; returns the client's request function. */
+    async function paid() {
+      const n = ++k;
+      const email = `refund-race-${n}-${Date.now()}@acme.io`;
+      const as = await session(email, `192.0.2.${210 + n}`);
+      const userId = (await target.DB.prepare('select id from users where email = ?').bind(email).first<string>('id'))!;
+      await target.DB.prepare(`insert into billing (user_id, company_name, billing_email, country, address_line1, city, postcode, currency, updated_at)
+        values (?, 'Acme Ltd', 'ap@acme.example', 'US', '1 Street', 'Town', '1000', 'USD', 1)`).bind(userId).run();
+      const saved = await as('/api/workflows', { items: [{ fileName: 'a.json', workflow: { ...wf, id: `refund-race-${n}` } }], source: 'upload' });
+      const wfId = ((await saved.json()) as { saved: { id: string }[] }).saved[0]!.id;
+      const { orderId } = (await (await as('/api/orders', { workflowIds: [wfId], currency: 'USD', acceptTerms: true })).json()) as { orderId: string };
+      const { url } = (await (await as(`/api/orders/${orderId}/checkout`, {})).json()) as { url: string };
+      const sessionId = url.split('/').at(-1)!;
+      fake.pay(sessionId);
+      expect(await markPaid(target, { orderId, sessionId, paymentIntent: `pi_${sessionId.slice(3)}`, via: 'webhook' })).toBe('paid');
+      const total = Number((await target.DB.prepare('select total_minor as n from orders where id = ?').bind(orderId).first<number>('n'))!);
+      return { orderId, total, as };
+    }
+
+    for (let round = 0; round < ROUNDS; round++) {
+      // Four admins refunding the whole rest at once: one is accepted.
+      const a = await paid();
+      const answers = await Promise.all(Array.from({ length: 4 }, () => admin(`/api/admin/orders/${a.orderId}/refund`, { reason: 'other' })));
+      expect(answers.map((r) => r.status).sort(), `round ${round}`).toEqual([200, 409, 409, 409]);
+      expect(await sum(a.orderId)).toBe(a.total);
+
+      // Two partial refunds of 60% each at once: one is accepted, the other would pass the total.
+      const b = await paid();
+      const part = Math.ceil(b.total * 0.6);
+      const halves = await Promise.all([1, 2].map(() => admin(`/api/admin/orders/${b.orderId}/refund`, { reason: 'partial', amountMinor: part })));
+      expect(halves.map((r) => r.status).sort()).toEqual([200, 409]);
+      expect(await sum(b.orderId)).toBe(part);
+
+      // The client's cancel and an admin refund of the rest at once: the total is never passed.
+      const c = await paid();
+      const [cancel, refund] = await Promise.all([c.as(`/api/orders/${c.orderId}/cancel`, {}), admin(`/api/admin/orders/${c.orderId}/refund`, { reason: 'other' })]);
+      expect([cancel.status, refund.status]).toContain(200);
+      expect(await sum(c.orderId)).toBeLessThanOrEqual(c.total);
+      expect(await target.DB.prepare('select count(*) as n from refunds where order_id = ?').bind(c.orderId).first<number>('n')).toBe(1);
+    }
+  });
 });

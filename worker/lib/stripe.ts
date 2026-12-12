@@ -232,7 +232,8 @@ async function checkoutLocked(env: Env, db: Db, stripe: Stripe, userId: string, 
   return { url: session.url };
 }
 
-export type ConfirmStatus = 'paid' | 'pending' | 'not_paid';
+/** The return page's answer; `cancelled` and `refunded`: a paid order cancelled or refunded since (Task 11). */
+export type ConfirmStatus = 'paid' | 'pending' | 'not_paid' | 'cancelled' | 'refunded';
 
 /** Stripe's answer for one Checkout Session; null when Stripe has no such session. Network or Stripe errors → 502. */
 export async function retrieveSession(env: Env, sessionId: string): Promise<Stripe.Checkout.Session | null> {

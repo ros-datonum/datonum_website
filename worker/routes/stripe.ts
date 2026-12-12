@@ -12,8 +12,13 @@
 //     different amount, or an order no longer waiting for payment) moves nothing: the event row, an admin email naming the
 //     order and the session (Ros refunds by hand) and, after commit, the admin `other_paid_session` event (P4). The event row
 //     and the alert email always commit in one transaction, also when markPaid finds the order moved on (QA26).
-//   - checkout.session.expired (the order stays pending_payment), payment_intent.payment_failed and charge.refunded (Task 11
-//     adds its effect): recorded. Other types: 200, nothing written.
+//   - checkout.session.expired (the order stays pending_payment) and payment_intent.payment_failed: recorded.
+//   - charge.refunded (Task 11): the order is found by its payment intent. When Stripe's refunded total on the charge is no more
+//     than the site's own refunds (not failed), the refund is ours: recorded, nothing else (the runner did the rest). More
+//     than that is a refund made in the Stripe dashboard: in the same transaction as the event row an admin email naming the
+//     charge and the amounts, and after commit the admin `order` event. The status, the credit note and the client email
+//     are left to a person.
+//   Other types: 200, nothing written.
 // 503 `unavailable` while STRIPE_SECRET_KEY or STRIPE_WEBHOOK_SECRET is missing (Stripe retries).
 import { Hono } from 'hono';
 import type Stripe from 'stripe';
@@ -22,6 +27,7 @@ import { publishAdmin } from '../lib/bus';
 import { enqueue } from '../lib/jobs';
 import { fail, HttpError, json } from '../lib/http';
 import { markPaid, ORDER_COLUMNS, type Order } from '../lib/orders';
+import { refundedSoFar } from '../lib/refund';
 import { paymentIntentOf, sessionMatches, stripeFor } from '../lib/stripe';
 import type { Db } from '../platform/pg';
 
@@ -100,6 +106,29 @@ async function record(env: Env, ev: Stripe.Event, orderId: string | null): Promi
   return { status: 200, body: fresh ? { received: true } : { duplicate: true } };
 }
 
+/** charge.refunded: ours (a no-op beyond the event row) or one made in the Stripe dashboard (the admin is told). */
+async function chargeRefunded(env: Env, ev: Stripe.Event): Promise<WebhookAnswer> {
+  const charge = ev.data.object as Stripe.Charge;
+  const pi = typeof charge.payment_intent === 'string' ? charge.payment_intent : (charge.payment_intent?.id ?? null);
+  const order = pi ? await env.DB.prepare(`select ${ORDER_COLUMNS} from orders where stripe_payment_intent = ?`).bind(pi).first<Order>() : null;
+  const r = await env.DB.tx(async (db) => {
+    if (!(await recordEvent(db, ev, order?.id ?? null))) return 'duplicate' as const;
+    const ours = order ? await refundedSoFar(db, order.id) : 0;
+    const refunded = typeof charge.amount_refunded === 'number' ? charge.amount_refunded : 0;
+    if (refunded <= ours) return 'ours' as const;
+    await enqueue(db, 'email', {
+      template: 'stripe-refund-outside', orderId: order?.id ?? null, chargeId: charge.id, refundedMinor: refunded, oursMinor: ours, currency: charge.currency,
+    }, { dedupeKey: `email:stripe-refund-outside:${ev.id}` });
+    return 'outside' as const;
+  });
+  if (r === 'duplicate') return { status: 200, body: { duplicate: true } };
+  if (r === 'outside') {
+    console.error(`stripe charge ${charge.id} has a refund the site did not start (order ${order?.id ?? 'unknown'})`);
+    if (order) publishAdmin({ type: 'admin', change: 'order', orderId: order.id });
+  }
+  return { status: 200, body: { received: true } };
+}
+
 /**
  * Verifies and handles one delivery. `raw` is the exact request body, `signature` the Stripe-Signature header. Throws on a
  * handler error (the route answers 500); the test hook (POST /api/test/stripe-event) calls it too.
@@ -122,6 +151,7 @@ export async function handleStripeWebhook(env: Env, raw: string, signature: stri
   }
   if (!RECORDED.has(ev.type)) return { status: 200, body: { received: true } };
   if (ev.type === 'checkout.session.completed') return sessionCompleted(env, ev);
+  if (ev.type === 'charge.refunded') return chargeRefunded(env, ev);
   const obj = ev.data.object as { metadata?: Record<string, string> | null; client_reference_id?: string | null };
   const order = await namedOrder(env, obj);
   return record(env, ev, order?.id ?? null);

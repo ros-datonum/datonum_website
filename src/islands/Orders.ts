@@ -1,16 +1,19 @@
 // <orders-list>: the orders on the Orders page (board Portal, Orders): one card per order with the status, the timeline with
 // dates, the "We need 10–20 past inputs" card while data is requested, the inputs sent, the deliverables once delivered, the
 // provider invoice for the payback guarantee (P15), for a delivered order "Put it live" with "It’s live" (board Portal-Delivery
-// #1), for a done one the result (#2) and, for an unpaid order, "Continue to payment".
+// #1), for a done one the result (#2) and, for an unpaid order, "Continue to payment". Task 11: "Cancel order" (with its
+// question) while paid and no input has arrived, and "Ask for your money back" (board #3, src/islands/ClaimDialog.ts) while the
+// guarantee claim is possible: worked out each time the cards are drawn (the load and each event), never on a timer.
 // Loads once (GET /api/orders, every order with its details) on the portal shell's first live signal, then updates from the
 // stream: an `order` event reads that one order (GET /api/orders/:id; the `invoice` change needs nothing here), a `quotes` event
 // and a reconnect read the list again. Nothing runs on a timer. Each card has the id `order-{id}`, the target of the payment
 // banner's links and email 3. One primary button per page: the first card that waits for the client, unless the payment
 // banner shows its own. Pure view logic and copy: src/lib/orderView.ts.
-import { ApiError, getOrder, listOrders, markLive, startCheckout, uploadOrderFile } from '../lib/api';
+import { ApiError, cancelOrder, getOrder, listOrders, markLive, startCheckout, uploadOrderFile } from '../lib/api';
 import { iconSvg } from '../lib/icons';
 import { onLive } from '../lib/live';
-import { ORDERS_COPY, PAYMENT_BANNER_EVENT, PAYMENT_COPY, orderCardView, pageActions, uploadErrorText, type OrderCard, type OrderDetail } from '../lib/orderView';
+import { CANCEL_COPY, CLAIM_COPY, ORDERS_COPY, PAYMENT_BANNER_EVENT, PAYMENT_COPY, orderCardView, pageActions, uploadErrorText, type OrderCard, type OrderDetail } from '../lib/orderView';
+import { openClaimDialog } from './ClaimDialog';
 import { openInputsDialog } from './InputsDialog';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -25,6 +28,8 @@ class OrdersList extends HTMLElement {
   /** Per-card messages (a failed upload or payment page). */
   private notes = new Map<string, { text: string; err: boolean }>();
   private busy = new Set<string>();
+  /** Orders whose "Cancel order" question is open. */
+  private confirming = new Set<string>();
   /** Redrawn on every change; the picker below lives outside it, so an event while it is open loses no file. */
   private cards!: HTMLDivElement;
   /** One spend-proof picker for the page, kept across redraws; `proofFor` is the order it was opened for. */
@@ -102,7 +107,7 @@ class OrdersList extends HTMLElement {
   }
 
   private onClick(e: Event): void {
-    const t = (e.target as HTMLElement).closest<HTMLElement>('[data-inputs],[data-proof],[data-pay],[data-live],[data-retry]');
+    const t = (e.target as HTMLElement).closest<HTMLElement>('[data-inputs],[data-proof],[data-pay],[data-live],[data-retry],[data-cancel],[data-cancel-yes],[data-cancel-no],[data-claim]');
     if (!t) return;
     if (t.hasAttribute('data-retry')) {
       this.state = 'loading';
@@ -120,6 +125,49 @@ class OrdersList extends HTMLElement {
     }
     if (t.hasAttribute('data-pay')) void this.pay(o.id);
     if (t.hasAttribute('data-live')) void this.live(o.id);
+    if (t.hasAttribute('data-cancel')) return this.ask(o.id, true);
+    if (t.hasAttribute('data-cancel-no')) return this.ask(o.id, false);
+    if (t.hasAttribute('data-cancel-yes')) void this.cancel(o.id);
+    if (t.hasAttribute('data-claim')) openClaimDialog(o, (outcome) => this.afterClaim(o.id, outcome));
+  }
+
+  /** Opens or closes the "Cancel order" question; focus goes to its safe answer, or back to "Cancel order". */
+  private ask(id: string, open: boolean): void {
+    if (open) this.confirming.add(id);
+    else this.confirming.delete(id);
+    this.notes.delete(id);
+    this.draw();
+    const key = open ? `cancel-no-${id}` : `cancel-${id}`;
+    this.cards.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(key)}"]`)?.focus();
+  }
+
+  /** "Cancel and refund". The order's `status` event redraws the card as Cancelled; 409 means the inputs arrived meanwhile. */
+  private async cancel(id: string): Promise<void> {
+    if (this.busy.has(id)) return;
+    this.busy.add(id);
+    this.notes.delete(id);
+    this.draw();
+    try {
+      await cancelOrder(id);
+      this.confirming.delete(id);
+    } catch (err) {
+      this.confirming.delete(id);
+      if (err instanceof ApiError && (err.code === 'inputs_received' || err.code === 'not_cancellable')) {
+        this.notes.set(id, { text: CANCEL_COPY.tooLate, err: true });
+        void this.refresh(id);
+      } else this.notes.set(id, { text: CANCEL_COPY.failed, err: true });
+    }
+    this.busy.delete(id);
+    this.draw();
+  }
+
+  /** The claim panel closed: sent or refused, the order is read again (its event may already be on the way); focus on the card. */
+  private afterClaim(id: string, outcome: 'sent' | 'open' | 'stale' | null): void {
+    // `open`: a claim was already in (another tab); the reread shows it. `stale`: the guarantee no longer applies.
+    if (outcome === 'stale') this.notes.set(id, { text: CLAIM_COPY.notEligible, err: true });
+    if (outcome) void this.refresh(id);
+    const card = this.querySelector<HTMLElement>(`[data-order="${CSS.escape(id)}"]`);
+    (card?.querySelector<HTMLElement>(`[data-focus-key="claim-${CSS.escape(id)}"]`) ?? card)?.focus();
   }
 
   /** The inputs dialog closed (QA30): "Upload more" if the card shows it by now, else the button still there, else the card. */
@@ -262,6 +310,14 @@ class OrdersList extends HTMLElement {
         <div class="ord-livebar"><a class="lnk" href="${esc(c.live.help.href)}" data-focus-key="help-${esc(c.id)}">${esc(c.live.help.label)}</a>
           <button type="button" class="${cls(true)}" data-live data-focus-key="live-${esc(c.id)}" aria-disabled="${busy}">${esc(c.live.action)}</button></div></section>`);
     }
+    if (c.cancel) {
+      const asking = this.confirming.has(c.id);
+      parts.push(asking
+        ? `<div class="ord-cancel ord-ask" data-testid="cancel" role="group" aria-labelledby="${esc(c.anchor)}-cq"><p id="${esc(c.anchor)}-cq">${esc(c.cancel.confirm)}</p>
+            <div class="acts"><button type="button" class="btn btnq" data-cancel-no data-focus-key="cancel-no-${esc(c.id)}" aria-disabled="${busy}">${esc(c.cancel.no)}</button>
+            <button type="button" class="btn btnq" data-cancel-yes data-focus-key="cancel-yes-${esc(c.id)}" aria-disabled="${busy}">${esc(c.cancel.yes)}</button></div></div>`
+        : `<div class="ord-cancel" data-testid="cancel"><button type="button" class="linkbtn" data-cancel data-focus-key="cancel-${esc(c.id)}">${esc(c.cancel.label)}</button></div>`);
+    }
     if (c.result) {
       const r = c.result;
       parts.push(`<section class="ord-result" data-testid="result" aria-labelledby="${esc(c.anchor)}-result"><h3 id="${esc(c.anchor)}-result" class="ord-lt">${esc(r.title)}</h3>
@@ -270,6 +326,11 @@ class OrdersList extends HTMLElement {
         <p class="ord-meta">${esc(r.note)}</p>
         <div class="ord-act">${r.pdf ? `<a class="btn btnq" href="${esc(r.pdf.href)}" download data-focus-key="pdf-${esc(c.id)}">${iconSvg('download', 18, 1.5)}${esc(ORDERS_COPY.resultPdf)}</a>` : ''}
           <a class="btn btnq" href="${esc(r.scan.href)}" data-focus-key="scan-${esc(c.id)}">${esc(r.scan.label)}</a></div></section>`);
+    }
+    if (c.claim || c.claimSent) {
+      parts.push(`<div class="ord-claim" data-testid="claim">${c.claimSent
+        ? `<p class="ord-meta">${esc(c.claimSent)}</p>`
+        : `<button type="button" class="btn btnq" data-claim data-focus-key="claim-${esc(c.id)}">${iconSvg('shield', 18, 1.5)}${esc(c.claim!.label)}</button>`}</div>`);
     }
     return `<article class="card ord" id="${esc(c.anchor)}" data-order="${esc(c.id)}" data-focus-key="card-${esc(c.id)}" tabindex="-1" aria-labelledby="${esc(c.anchor)}-h">
       <div class="ord-head"><div class="ord-ht"><span class="mono ord-no">${esc(c.head)}</span><h2 id="${esc(c.anchor)}-h">${esc(c.title)}</h2>

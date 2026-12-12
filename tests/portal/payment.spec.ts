@@ -182,15 +182,32 @@ test('already paid: "Continue to payment" on a session Stripe completed shows "P
   await expect(page).toHaveURL(/\/account\/orders$/);
 });
 
-test('pending, then the order is cancelled (not paid): the stream never turns it into "Payment received"', async ({ page }) => {
+test('paid, then cancelled by the client: the open return page shows the cancelled state from the server, never "Try again"; a later return says the same', async ({ page, playwright }) => {
   const ids = await setup(page, 1);
-  const { orderId, sessionId } = await orderWithSession(page, ids);
+  const { orderId, sessionId, stub } = await orderWithSession(page, ids);
   await page.goto(`/account/orders?paid=${orderId}&session_id=${sessionId}`);
   await expect(banner(page).getByRole('heading', { name: 'We’re confirming your payment' })).toBeVisible();
-  // A server-side status change the stream reports as `cancelled` (Task 11's cancel will send the same event).
-  await page.evaluate((id) => window.dispatchEvent(new CustomEvent('datonum:live', { detail: { type: 'order', orderId: id, status: 'cancelled', change: 'status' } })), orderId);
-  await expect(banner(page).getByRole('heading', { name: 'The payment didn’t go through' })).toBeVisible();
-  await expect(banner(page).getByRole('heading', { name: 'Payment received' })).toHaveCount(0);
+
+  // The customer pays; Stripe calls the webhook; the banner turns to "Payment received" from the order's event.
+  const outside = await playwright.request.newContext();
+  expect((await outside.get(`${stub}/__pay/${sessionId}`, { maxRedirects: 0 })).status()).toBe(303);
+  await outside.dispose();
+  expect((await page.request.post('/api/test/stripe-event', { headers: { Origin: origin(page) }, data: { type: 'checkout.session.completed', sessionId } })).status()).toBe(200);
+  await expect(banner(page).getByRole('heading', { name: 'Payment received' })).toBeVisible();
+
+  // Cancelled before any input (Task 11): the server's status event moves the banner.
+  expect((await page.request.post(`/api/orders/${orderId}/cancel`, { headers: { Origin: origin(page) }, data: {} })).status()).toBe(200);
+  await expect(banner(page).getByRole('heading', { name: 'This order was cancelled' })).toBeVisible();
+  await expect(banner(page)).toContainText('We’re refunding your payment.');
+  await expect(banner(page).getByRole('link', { name: 'See the order' })).toHaveAttribute('href', `#order-${orderId}`);
+  await expect(banner(page).getByRole('button', { name: 'Try again' })).toHaveCount(0);
+  await expect(banner(page).getByRole('heading', { name: 'The payment didn’t go through' })).toHaveCount(0);
+
+  // Coming back from Stripe again (the same return URL): confirm-payment answers the order's real state.
+  await page.goto(`/account/orders?paid=${orderId}&session_id=${sessionId}`);
+  await expect(banner(page).getByRole('heading', { name: 'This order was cancelled' })).toBeVisible();
+  await expect(banner(page).getByRole('button', { name: 'Try again' })).toHaveCount(0);
+  await expect(page.locator(`#order-${orderId}`).getByTestId('order-status')).toHaveText('Cancelled');
 });
 
 test('the webhook confirms a pending return; "See the invoice" appears on the invoice event with no request; email 3 carries the PDF', async ({ page, playwright }) => {

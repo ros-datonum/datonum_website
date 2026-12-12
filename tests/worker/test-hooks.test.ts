@@ -33,3 +33,16 @@ describe('test-only last-code route', () => {
     expect(res.status).toBe(404);
   });
 });
+
+describe('test-only age-order route (Task 11)', () => {
+  const post = (body: unknown, hooks: string | undefined) =>
+    app.request('https://datonum.com/api/test/age-order', { method: 'POST', headers: { Origin: 'https://datonum.com', 'content-type': 'application/json' }, body: JSON.stringify(body) }, { ...env, TEST_HOOKS: hooks });
+
+  it('404s without TEST_HOOKS=1, and for an unknown order; refuses odd input', async () => {
+    expect((await post({ orderId: 'x', days: 1 }, undefined)).status).toBe(404);
+    expect((await post({ orderId: 'x', days: 1 }, '0')).status).toBe(404);
+    expect((await post({ orderId: 'nope', days: 1 }, '1')).status).toBe(404);
+    expect((await post({ orderId: 'x', days: 0 }, '1')).status).toBe(400);
+    expect((await post({ orderId: 'x', days: 1.5 }, '1')).status).toBe(400);
+  });
+});

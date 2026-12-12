@@ -108,8 +108,16 @@ export interface Holded {
   markPaid(docId: string, amountMinor: number, at: number, currency: Order['currency']): Promise<void>;
   /** The document's PDF (P31). Fetched on demand, never stored (R16). */
   pdf(docType: DocType, docId: string): Promise<Uint8Array>;
-  /** A credit note for a refund of `amountMinor` (VAT included) of the order; approved. Task 11 runs it. */
+  /**
+   * A credit note for a refund of `amountMinor` (VAT included) of the order, approved (Task 11). Holded API v2 (checked
+   * December 2026): `POST /api/v2/credit-notes` has no field that links the credit note to the invoice it corrects, so the
+   * invoice number goes into `description` and `notes`; `number_line_id` is left out, so Holded numbers it in the account's
+   * default credit-note series, not the invoice series (launch check, docs/launch.md). Posting succeeded but approving or
+   * reading the number failed: InvoiceCreatedError with the id, so the caller finishes that one (finishCreditNote).
+   */
   creditNote(order: Order, refund: { amountMinor: number; at: number }): Promise<{ docId: string; number: string }>;
+  /** Approves the credit note if it is still a draft and returns its number. */
+  finishCreditNote(docId: string): Promise<{ docId: string; number: string }>;
 }
 
 /** The Holded client for this env; 503 `unavailable` while HOLDED_API_KEY, HOLDED_SERIES_ID or HOLDED_TREASURY_ID is unset. */
@@ -288,9 +296,13 @@ export function holdedFor(env: Pick<Env, 'HOLDED_API_KEY' | 'HOLDED_SERIES_ID' |
         currency: order.currency,
         language: 'en',
         description: `Refund, order #${order.number}${order.holdedInvoiceNumber ? `, invoice ${order.holdedInvoiceNumber}` : ''}`,
+        // The invoice this corrects (no API field links them, see the interface).
+        notes: order.holdedInvoiceNumber ? `Corrects invoice ${order.holdedInvoiceNumber}.` : null,
         body: tax.note,
         items: [{ name: `Refund · order #${order.number}`, units: 1, price: decimal(net), taxes: TAX_KEYS[tax.kind] }],
       });
     },
+
+    finishCreditNote: (docId) => finish('creditnote', docId),
   };
 }

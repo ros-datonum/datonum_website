@@ -2,7 +2,8 @@
 //   ?paid={orderId}&session_id={id}  -> one GET /api/orders/:id (number, lines, total, email) and one
 //                                       POST /api/orders/:id/confirm-payment; paid → "Payment received", pending → "We’re
 //                                       confirming your payment" until the stream's `order` event for this order says it moved;
-//                                       not_paid → the declined state.
+//                                       not_paid → the declined state; a paid order cancelled or refunded since →
+//                                       "This order was cancelled" / "This order was refunded" with a link to it (Task 11).
 //   ?cancelled={orderId}             -> one GET /api/orders/:id → "Payment cancelled".
 // "See the invoice" goes to the order's entry in the invoices table (Invoices and billing, Task 8).
 // When the order's `invoice` event arrives (the Holded invoice exists, Task 7), a paid banner adds "See the invoice"; no
@@ -41,10 +42,13 @@ class PaymentReturn extends HTMLElement {
         return;
       }
       if (sig.type === 'order' && sig.orderId === ret.orderId) {
-        // The order moved: paid (the webhook, or another tab's confirm) shows "Payment received"; cancelled or refunded never
-        // does (the declined state instead). The order line is already known.
+        // The order moved: paid (the webhook, or another tab's confirm) shows "Payment received"; a cancelled or refunded order
+        // says so, whatever the banner showed (Task 11), and never "Try again". The order line is already known.
         const next = paymentStateFor(sig.status);
-        if (next && (this.state === 'pending' || this.state === 'error' || (this.state === null && ret.kind === 'paid'))) this.show(next);
+        const ended = next === 'order_cancelled' || next === 'order_refunded';
+        // Focus stays where the client is working (the cancel on the order's card, say); the banner is a polite live region.
+        const away = !!document.activeElement?.closest('orders-list, dialog');
+        if (next && next !== this.state && (ended || this.state === 'pending' || this.state === 'error' || (this.state === null && ret.kind === 'paid'))) this.show(next, !away);
         return;
       }
       if (sig.type !== 'reconnect') return;
@@ -108,14 +112,14 @@ class PaymentReturn extends HTMLElement {
     }
   }
 
-  private show(state: PaymentState): void {
+  private show(state: PaymentState, focus = true): void {
     this.state = state;
     this.status = '';
     // The page's empty state ("No orders yet") would contradict the banner.
     const empty = document.querySelector<HTMLElement>('[data-orders-empty]');
     if (empty) empty.hidden = true;
     this.draw();
-    if (state === 'paid' || state === 'not_paid' || state === 'cancelled') this.querySelector<HTMLElement>('h2')?.focus();
+    if (focus && state !== 'pending' && state !== 'error') this.querySelector<HTMLElement>('h2')?.focus();
   }
 
   private draw(): void {

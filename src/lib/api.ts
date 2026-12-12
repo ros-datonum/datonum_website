@@ -4,7 +4,7 @@ import type { InvoiceItem, OrderDetail, ServerQuote } from './orderView';
 
 export type SessionUser = { id: string; email: string; name: string | null; company: string | null };
 
-export type ApiErrorCode = 'bad_email' | 'too_many' | 'mail_failed' | 'wrong_code' | 'expired' | 'signed_out' | 'too_many_workflows' | 'too_large' | 'not_found' | 'bad_request' | 'email_in_use' | 'same_email' | 'not_linked' | 'company_required' | 'bad_country' | 'bad_vat_id' | 'billing_required' | 'not_orderable' | 'terms_required' | 'bad_currency' | 'currency_mismatch' | 'not_payable' | 'already_paid' | 'busy' | 'session_mismatch' | 'stripe_unavailable' | 'unavailable' | 'bad_file' | 'confirm_required' | 'not_accepting_inputs' | 'not_accepting_proof' | 'not_needed' | 'too_many_files' | 'not_delivered' | 'network' | 'server_error';
+export type ApiErrorCode = 'bad_email' | 'too_many' | 'mail_failed' | 'wrong_code' | 'expired' | 'signed_out' | 'too_many_workflows' | 'too_large' | 'not_found' | 'bad_request' | 'email_in_use' | 'same_email' | 'not_linked' | 'company_required' | 'bad_country' | 'bad_vat_id' | 'billing_required' | 'not_orderable' | 'terms_required' | 'bad_currency' | 'currency_mismatch' | 'not_payable' | 'already_paid' | 'busy' | 'session_mismatch' | 'stripe_unavailable' | 'unavailable' | 'bad_file' | 'confirm_required' | 'not_accepting_inputs' | 'not_accepting_proof' | 'not_needed' | 'too_many_files' | 'not_delivered' | 'claim_open' | 'not_eligible' | 'inputs_received' | 'not_cancellable' | 'network' | 'server_error';
 
 /** A failed API call. `network` covers an unreachable API (offline, or the static nginx-only preview that has no /api). */
 export class ApiError extends Error {
@@ -39,7 +39,7 @@ function post<T>(path: string, data?: unknown) {
   });
 }
 
-const KNOWN: ApiErrorCode[] = ['bad_email', 'too_many', 'mail_failed', 'wrong_code', 'expired', 'signed_out', 'too_many_workflows', 'too_large', 'not_found', 'bad_request', 'email_in_use', 'same_email', 'not_linked', 'company_required', 'bad_country', 'bad_vat_id', 'billing_required', 'not_orderable', 'terms_required', 'bad_currency', 'currency_mismatch', 'not_payable', 'already_paid', 'busy', 'session_mismatch', 'stripe_unavailable', 'unavailable', 'bad_file', 'confirm_required', 'not_accepting_inputs', 'not_accepting_proof', 'not_needed', 'too_many_files', 'not_delivered'];
+const KNOWN: ApiErrorCode[] = ['bad_email', 'too_many', 'mail_failed', 'wrong_code', 'expired', 'signed_out', 'too_many_workflows', 'too_large', 'not_found', 'bad_request', 'email_in_use', 'same_email', 'not_linked', 'company_required', 'bad_country', 'bad_vat_id', 'billing_required', 'not_orderable', 'terms_required', 'bad_currency', 'currency_mismatch', 'not_payable', 'already_paid', 'busy', 'session_mismatch', 'stripe_unavailable', 'unavailable', 'bad_file', 'confirm_required', 'not_accepting_inputs', 'not_accepting_proof', 'not_needed', 'too_many_files', 'not_delivered', 'claim_open', 'not_eligible', 'inputs_received', 'not_cancellable'];
 
 function fail(status: number, body: { error?: string; retryAfter?: number }): never {
   const code = KNOWN.find((k) => k === body.error) ?? 'server_error';
@@ -323,11 +323,28 @@ export async function markLive(id: string): Promise<void> {
   return fail(status, body);
 }
 
-/** POST /api/orders/:id/confirm-payment: the server asks Stripe about this session (one call per return from Stripe). */
-export async function confirmPayment(id: string, sessionId: string): Promise<'paid' | 'pending' | 'not_paid'> {
-  const { status, body } = await post<{ status?: 'paid' | 'pending' | 'not_paid'; error?: string; retryAfter?: number }>(
+/**
+ * POST /api/orders/:id/confirm-payment: the server asks Stripe about this session (one call per return from Stripe). A paid
+ * order cancelled or refunded since answers `cancelled` / `refunded`: the banner's `order_cancelled` / `order_refunded`.
+ */
+export async function confirmPayment(id: string, sessionId: string): Promise<'paid' | 'pending' | 'not_paid' | 'order_cancelled' | 'order_refunded'> {
+  const { status, body } = await post<{ status?: 'paid' | 'pending' | 'not_paid' | 'cancelled' | 'refunded'; error?: string; retryAfter?: number }>(
     `/api/orders/${encodeURIComponent(id)}/confirm-payment`, { sessionId });
-  if (status === 200 && body.status) return body.status;
+  if (status === 200 && body.status) return body.status === 'cancelled' ? 'order_cancelled' : body.status === 'refunded' ? 'order_refunded' : body.status;
+  return fail(status, body);
+}
+
+/** POST /api/orders/:id/cancel: cancels a paid order before its inputs and refunds it (409 `inputs_received` once they arrived). */
+export async function cancelOrder(id: string): Promise<void> {
+  const { status, body } = await post<{ status?: string; error?: string }>(`/api/orders/${encodeURIComponent(id)}/cancel`);
+  if (status === 200 && body.status === 'cancelled') return;
+  return fail(status, body);
+}
+
+/** POST /api/orders/:id/claim: asks for the payback guarantee refund (409 `not_eligible` or `claim_open`). */
+export async function fileClaim(id: string, message: string): Promise<void> {
+  const { status, body } = await post<{ claimId?: string; error?: string }>(`/api/orders/${encodeURIComponent(id)}/claim`, message.trim() ? { message } : {});
+  if (status === 200 && body.claimId) return;
   return fail(status, body);
 }
 

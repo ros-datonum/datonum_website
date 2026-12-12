@@ -296,7 +296,9 @@ stopped, and the current site keeps serving unchanged):
    configuration add the optional ID-token claim `xms_edov`. Without it, work-tenant users always
    take the email-code step. Put the id and secret in `.env.api` as `MICROSOFT_CLIENT_ID` and `MICROSOFT_CLIENT_SECRET`.
 9. Stripe (plan 3, while `FEATURES` has `orders`). Put the secret key in `.env.api` as `STRIPE_SECRET_KEY` (a restricted
-   key needs write access to Checkout Sessions). Create the Spanish IVA tax rate in the Dashboard as **exclusive, 21%**
+   key needs write access to Checkout Sessions and Refunds). The webhook endpoint listens to `checkout.session.completed`,
+   `checkout.session.expired`, `payment_intent.payment_failed` and `charge.refunded` (a refund made in the Dashboard
+   emails you; the site's own refunds are already recorded). Create the Spanish IVA tax rate in the Dashboard as **exclusive, 21%**
    (Products → Tax rates; not inclusive, no other percentage) and put its `txr_…` id in `STRIPE_TAX_RATE_ES`. The order
    totals already add 21% per line on top of the net amounts; with an inclusive rate or another percentage Stripe's total
    would differ, and checkout refuses every Spanish order with 502 `stripe_mismatch` (nothing is charged) until it is fixed.

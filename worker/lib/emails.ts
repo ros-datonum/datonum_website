@@ -434,3 +434,83 @@ ${scan}
 `;
   return { subject, preheader, html, text };
 }
+
+/* ---------- plan 3, Task 11: email 8 and the refund notices to the admin ---------- */
+
+export type RefundReason = 'guarantee' | 'partial' | 'cancelled' | 'no_inputs' | 'other';
+
+/** Why the refund happened, after "We’ve refunded …" (board Emails #8 for the guarantee; the others are not on the board). */
+const REFUND_WHY: Record<RefundReason, string> = {
+  guarantee: 'The fix saved less than its price within 90 days, so the guarantee applied. You keep the fixed workflow. The corrective invoice is attached.',
+  cancelled: 'You cancelled the order before sending inputs, so we refunded it in full. The corrective invoice is attached.',
+  no_inputs: 'We didn’t get your past inputs within 60 days of payment, so we closed the order and refunded it. The corrective invoice is attached.',
+  partial: 'The corrective invoice is attached.',
+  other: 'The corrective invoice is attached.',
+};
+
+/**
+ * Email 8, "Refund" (board Emails #8), once the refund is through Stripe and the Holded credit note exists; the credit note
+ * PDF goes with it (the email job adds it). `amount` is already formatted with formatMinor. The board's last line (what
+ * changed in how the workflow runs) belongs to a guarantee refund only.
+ */
+export function refundEmail(o: { number: number; amount: string; reason: RefundReason }): Email {
+  const subject = `Refund for order #${o.number} sent`;
+  const preheader = `${o.amount} back to your card.`;
+  const banks = 'to the card you paid with. Banks usually show it within 5–10 working days.';
+  const why = REFUND_WHY[o.reason];
+  const ask = o.reason === 'guarantee' ? 'If you tell us what changed in how the workflow runs, it helps us get the next estimate closer.' : null;
+  const html = layout(preheader, [p(`We’ve refunded <b>${esc(o.amount)}</b> ${esc(banks)}`), p(esc(why)), ...(ask ? [small(esc(ask))] : [])]);
+  const text = `Datonum
+
+We’ve refunded ${o.amount} ${banks}
+
+${why}
+${ask ? `\n${ask}\n` : ''}`;
+  return { subject, preheader, html, text };
+}
+
+/** Admin notice (P29): a client asked for the guarantee refund. The server checked terms §9 first. Internal copy. */
+export function claimFiledEmail(o: { orderId: string; number: number; message: string | null; saved: string; price: string; refund: string }): Email {
+  const lines = [
+    `The client of order #${o.number} asked for the payback guarantee refund. The order passed the checks the site can make (sizes, spend proof, go-live, the 90 to 120 day window, the saving below the price).`,
+    `Order: ${o.orderId}`,
+    `Saved so far: ${o.saved}. Price of the covered fixes: ${o.price}. Refund if it applies: ${o.refund}, VAT included.`,
+    'Check what the site can’t: the AI nodes, models, prompts and schedule unchanged, and the invoices sent. Then refund with reason "guarantee" (POST /api/admin/orders/:id/refund).',
+    ...(o.message ? [`Their message: ${o.message}`] : ['No message.']),
+  ];
+  const html = layout('A guarantee claim to check.', [
+    p(esc(lines[0]!)), p(`Order: <span style="${MONO}">${esc(o.orderId)}</span>`), ...lines.slice(2).map((l) => p(esc(l))),
+  ]);
+  return { subject: `Guarantee claim: order #${o.number}`, preheader: 'A guarantee claim to check.', html, text: `Datonum\n\n${lines.join('\n\n')}\n` };
+}
+
+/**
+ * Admin notice: a refund stopped for a person. `credit-note`: the Holded credit note may exist without its id (the job never
+ * creates a second one); `stripe-refused`: Stripe refused the refund for good (nothing refunded, the row no longer counts);
+ * `no-payment`: the order has no Stripe payment to refund. Internal copy.
+ */
+export function refundAttentionEmail(o: { orderId: string; refundId: string; number: number; amount: string; reason: 'credit-note' | 'stripe-refused' | 'no-payment' }): Email {
+  const first =
+    o.reason === 'credit-note'
+      ? `The refund of ${o.amount} for order #${o.number} went through Stripe, but the job stopped before it saved the Holded credit note. It may or may not be in Holded, so the job won’t try again by itself.`
+      : o.reason === 'stripe-refused'
+        ? `Stripe refused the refund of ${o.amount} for order #${o.number}. Nothing was refunded, and this refund no longer counts against the order’s total.`
+        : `Order #${o.number} has no Stripe payment to refund ${o.amount} from. Nothing was refunded.`;
+  const next =
+    o.reason === 'credit-note'
+      ? 'Search Holded for the order number. If the credit note is there, set holded_credit_note_id on the refund and queue the job again. If it isn’t, remove creditStartedAt from the refund’s steps and queue the job again. The client gets the refund email when it finishes.'
+      : 'Check the payment in the Stripe dashboard, then refund again from the admin API if it is still due.';
+  const lines = [first, `Order: ${o.orderId}`, `Refund: ${o.refundId}`, next];
+  const html = layout('A refund needs a person.', [p(esc(first)), p(`Order: <span style="${MONO}">${esc(o.orderId)}</span>`), p(`Refund: <span style="${MONO}">${esc(o.refundId)}</span>`), p(esc(next))]);
+  return { subject: `Refund needs attention: order #${o.number}`, preheader: 'A refund needs a person.', html, text: `Datonum\n\n${lines.join('\n\n')}\n` };
+}
+
+/** Admin notice: Stripe reports a refund on an order's charge that the site did not start (the dashboard). Internal copy. */
+export function outsideRefundEmail(o: { orderId: string | null; number: number | null; chargeId: string; refunded: string; ours: string }): Email {
+  const what = o.number !== null ? `order #${o.number}` : 'an unknown order';
+  const first = `Stripe reports ${o.refunded} refunded on charge ${o.chargeId} (${what}). The site started ${o.ours} of that. The rest was refunded outside the site, in the Stripe dashboard.`;
+  const next = 'The order’s status, the credit note and the client email are not changed by this. Record the refund in Holded and set the order’s status by hand if it needs it.';
+  const lines = [first, ...(o.orderId ? [`Order: ${o.orderId}`] : []), next];
+  const html = layout('A refund made in Stripe.', [p(esc(first)), ...(o.orderId ? [p(`Order: <span style="${MONO}">${esc(o.orderId)}</span>`)] : []), p(esc(next))]);
+  return { subject: `Refund made in Stripe: ${what}`, preheader: 'A refund made in Stripe.', html, text: `Datonum\n\n${lines.join('\n\n')}\n` };
+}

@@ -71,6 +71,30 @@
 .ord-pay p{margin:0;font-size:15px;line-height:1.5}
 .ord-result .btn{min-height:44px;font-size:15px;padding:0 18px;gap:8px}
 orders-list:focus{outline:none}
+/* Cancelling before inputs (Task 11): a quiet link, then its question with two answers. */
+.ord-cancel{display:flex;flex-direction:column;gap:10px;font-size:14px}
+.ord-cancel .linkbtn{align-self:flex-start;color:var(--tx2)}
+.ord-ask{padding:16px 18px;border-radius:var(--r-lg);background:var(--bg2)}
+.ord-ask p{margin:0;font-size:14.5px;line-height:1.5}
+.ord-ask .acts{display:flex;gap:10px;flex-wrap:wrap}
+.ord-ask .btn{min-height:44px}
+/* The guarantee claim (board Portal-Delivery #3): its opener on the card, then the panel. */
+.ord-claim{display:flex}
+.ord-claim .btn{min-height:44px;gap:8px}
+.cdlg-rows{margin:0;display:flex;flex-direction:column}
+.cdlg-row{display:flex;justify-content:space-between;gap:12px;padding:11px 0;border-top:1px solid var(--line);font-size:14.5px}
+.cdlg-row dt{color:var(--tx2)}
+.cdlg-row dd{margin:0;text-align:right}
+.cdlg-note{display:flex;gap:12px;align-items:flex-start;padding:14px 16px;border-radius:var(--r-lg);background:var(--bg2)}
+.cdlg-ico{flex-shrink:0;color:var(--acx);margin-top:2px}
+.cdlg-note p{margin:0;font-size:14px;line-height:1.55}
+.cdlg-field{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:600;color:var(--tx2)}
+.cdlg-opt{font-weight:400;color:var(--tx3)}
+.cdlg-text{min-height:70px;box-sizing:border-box;width:100%;padding:10px 14px;border-radius:var(--r-md);border:0;resize:vertical;font:15px/1.5 var(--font-sans);color:var(--tx);background:var(--bg2);box-shadow:inset 0 0 0 1.5px var(--line2)}
+.cdlg-text:focus-visible{outline:2px solid var(--acx);outline-offset:2px}
+.cdlg-keep{margin:0;font-size:13px;color:var(--tx3)}
+.cdlg .btn[disabled],.cdlg .odlg-x[disabled]{opacity:.5;cursor:not-allowed;transform:none}
+dialog.cdlg:focus{outline:none}
 
 /* The inputs dialog */
 .idlg-pick{display:flex;flex-direction:column;gap:8px;align-items:flex-start}

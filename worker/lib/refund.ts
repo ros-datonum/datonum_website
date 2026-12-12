@@ -1,0 +1,323 @@
+// Refunds (plan 3, Task 11): the `refund` job, `runRefund(env, refundId)`, and the emails it and the claim send. A refund row
+// is queued with its job in one transaction, with the order row locked (queueRefund: the client's cancel, the admin's refund);
+// the amount never goes past what is left of the order's total (refunds not failed are counted, under the lock).
+//
+// runRefund runs four steps, each recorded on the row (`refunds.steps`, and the ids in their own columns) before the next
+// starts, so a re-run (at-least-once delivery, a retry, a crash) continues at the first unfinished one:
+//   1. stripe       Stripe refund of `amount_minor` on the order's payment intent, idempotency key `refund:{refundId}`. A crash
+//                   between the call and the record sends the same key again and Stripe replays its first answer: one refund.
+//                   Stripe refusing for good (invalid request: nothing refunded) marks the row `failed` (it stops counting
+//                   against the total) and stops the job with an attention email.
+//   2. creditNote   The Holded credit note (approved). The invoice job's marker pattern (P8/PF3): Holded is read first (the
+//                   invoice), then `steps.creditStartedAt` is set, then the credit note is posted and its id saved. A run that
+//                   finds the marker without an id stops at once (RefundNeedsAttention) with an attention email, never posting a
+//                   second one. Holded refusing the post (4xx) created nothing: the marker is cleared for the retry. Posted
+//                   but not approved: the id is kept and the retry approves that one.
+//   3. status       One transaction with the order locked: once the refunds through Stripe reach `total_minor`, the order
+//                   goes to `refunded` (nothing when it is `cancelled` or already `refunded`); a partial refund leaves the
+//                   status and writes an order_events note (P30). A guarantee refund closes the open claim. The `refunded`
+//                   funnel event joins it (P5).
+//   4. email        Email 8 queued (`refund-sent`, the credit-note PDF attached when it is sent, P31) and the row finished.
+// After a run that did something: the owner's `{ type: 'order', change: 'refund' }`, the admin's `order`, and the outcome's
+// `refunded` (and `claimed` when there is a claim).
+import Stripe from 'stripe';
+import type { Db, Env } from '../env';
+import { publish, publishAdmin } from './bus';
+import { adminAddresses, registerEmailTemplate } from './emailJob';
+import { claimFiledEmail, outsideRefundEmail, refundAttentionEmail, refundEmail, type RefundReason } from './emails';
+import { recordEvent } from './facts';
+import { HoldedError, holdedFor, InvoiceCreatedError } from './holded';
+import { randomId } from './ids';
+import { enqueue, FailJobNow, registerJob } from './jobs';
+import type { MailMessage } from './mailer';
+import { loadMeasurement } from './orderEmails';
+import { ALLOWED, ORDER_COLUMNS, orderLines, transition, type Order } from './orders';
+import { upsertOutcome } from './outcomes';
+import { stripeFor, StripeUnavailableError } from './stripe';
+import { formatMinor } from '../../src/lib/quoteView';
+import { coveredLines, savingView } from '../../src/lib/orderView';
+
+export const REFUND_REASONS: readonly RefundReason[] = ['guarantee', 'partial', 'cancelled', 'no_inputs', 'other'];
+
+/** The job stopped because a person must look at the refund (a credit note that may exist, Stripe refusing it). */
+export class RefundNeedsAttention extends FailJobNow {
+  override name = 'RefundNeedsAttention';
+}
+
+/** The order's Holded invoice is not there yet (its job is still running): the credit note waits, the job retries. */
+export class InvoiceNotReadyError extends Error {
+  override name = 'InvoiceNotReadyError';
+}
+
+export type RefundSteps = {
+  stripe?: { id: string; at: number };
+  creditStartedAt?: number;
+  creditNote?: { id: string; number: string; at: number };
+  status?: { at: number; full: boolean };
+  email?: { at: number };
+  failed?: { at: number; why: 'stripe-refused' | 'no-payment' };
+};
+
+export type RefundRow = {
+  id: string; orderId: string; amountMinor: number; reason: RefundReason; note: string | null; steps: RefundSteps;
+  stripeRefundId: string | null; holdedCreditNoteId: string | null; createdAt: number; finishedAt: number | null;
+};
+
+const ROW = `id, order_id as "orderId", amount_minor as "amountMinor", reason, note, steps, stripe_refund_id as "stripeRefundId",
+  holded_credit_note_id as "holdedCreditNoteId", created_at as "createdAt", finished_at as "finishedAt"`;
+
+const parseSteps = (v: unknown): RefundSteps => (typeof v === 'string' ? (JSON.parse(v) as RefundSteps) : ((v as RefundSteps | null) ?? {}));
+
+export async function loadRefund(db: Db, id: string, lock = false): Promise<RefundRow | null> {
+  const r = await db.prepare(`select ${ROW} from refunds where id = ?${lock ? ' for update' : ''}`).bind(id).first<RefundRow>();
+  return r ? { ...r, steps: parseSteps(r.steps) } : null;
+}
+
+/** Merges `patch` into the row's steps (jsonb `||`), in its own statement. */
+const patchSteps = (db: Db, id: string, patch: Partial<RefundSteps>) =>
+  db.prepare('update refunds set steps = steps || ?::jsonb where id = ?').bind(JSON.stringify(patch), id).run();
+
+/** Refunded or under way on the order, VAT included: every refund row except the failed ones. Call it with the order locked. */
+export async function refundedSoFar(db: Db, orderId: string): Promise<number> {
+  const r = await db.prepare("select coalesce(sum(amount_minor), 0) as n from refunds where order_id = ? and steps->'failed' is null").bind(orderId).first<{ n: number | string }>();
+  return Number(r?.n ?? 0);
+}
+
+/** Refunded through Stripe on the order (the stripe step done, not failed). */
+async function refundedThroughStripe(db: Db, orderId: string): Promise<number> {
+  const r = await db.prepare("select coalesce(sum(amount_minor), 0) as n from refunds where order_id = ? and stripe_refund_id is not null and steps->'failed' is null")
+    .bind(orderId).first<{ n: number | string }>();
+  return Number(r?.n ?? 0);
+}
+
+/**
+ * Inserts a refund row and its `refund` job in the caller's transaction. The caller holds the order row (`for update`) and
+ * has checked 0 < amountMinor ≤ total − refundedSoFar, so two refunds never pass the total together.
+ */
+export async function queueRefund(db: Db, orderId: string, amountMinor: number, reason: RefundReason, note: string | null): Promise<string> {
+  const id = randomId();
+  await db.prepare('insert into refunds (id, order_id, amount_minor, reason, note, steps, created_at) values (?, ?, ?, ?, ?, ?::jsonb, ?)')
+    .bind(id, orderId, amountMinor, reason, note, '{}', Date.now()).run();
+  await enqueue(db, 'refund', { refundId: id }, { dedupeKey: `refund:${id}` });
+  return id;
+}
+
+/** Queues `payload` as an `email` job unless any job (whatever its status) already carries `key`: once per occurrence. */
+async function enqueueEmailOnce(db: Db, key: string, payload: Record<string, unknown>): Promise<void> {
+  const seen = await db.prepare('select 1 as x from jobs where dedupe_key = ? limit 1').bind(key).first<{ x: number }>();
+  if (!seen) await enqueue(db, 'email', payload, { dedupeKey: key });
+}
+
+const loadOrder = (db: Db, id: string) => db.prepare(`select ${ORDER_COLUMNS} from orders where id = ?`).bind(id).first<Order>();
+
+/** Stops the refund for a person: the attention email (once per occurrence), then the job fails at once. */
+async function attention(env: Env, refundId: string, reason: 'credit-note' | 'stripe-refused' | 'no-payment', occurrence: string | number): Promise<never> {
+  await env.DB.tx((db) => enqueueEmailOnce(db, `email:refund-attention:${refundId}:${reason}:${occurrence}`, { template: 'refund-attention', refundId, reason }));
+  throw new RefundNeedsAttention();
+}
+
+/** Stripe refused the refund for good (nothing refunded): the row no longer counts, a person is told. */
+async function failRefund(env: Env, refundId: string, why: 'stripe-refused' | 'no-payment'): Promise<never> {
+  await env.DB.prepare("update refunds set steps = steps || ?::jsonb where id = ? and stripe_refund_id is null and steps->'failed' is null")
+    .bind(JSON.stringify({ failed: { at: Date.now(), why } }), refundId).run();
+  console.error(`refund ${refundId} refused (${why})`);
+  return attention(env, refundId, why, 'once');
+}
+
+/** The `refund` job (payload `{ refundId }`). */
+export async function runRefund(env: Env, refundId: string): Promise<void> {
+  let r = await loadRefund(env.DB, refundId);
+  // Gone with its order, finished, or stopped for good: nothing to do.
+  if (!r || r.finishedAt !== null || r.steps.failed) return;
+  const order = await loadOrder(env.DB, r.orderId);
+  if (!order) return;
+  const reload = async () => (r = (await loadRefund(env.DB, refundId))!);
+  let acted = false;
+
+  // 1. Stripe.
+  if (!r.stripeRefundId) {
+    if (!order.stripePaymentIntent) return failRefund(env, refundId, 'no-payment');
+    const stripe = stripeFor(env);
+    let refund: Stripe.Refund;
+    try {
+      refund = await stripe.refunds.create(
+        { payment_intent: order.stripePaymentIntent, amount: r.amountMinor, metadata: { orderId: order.id, refundId } },
+        { idempotencyKey: `refund:${refundId}` },
+      );
+    } catch (err) {
+      const e = err as { name?: string; type?: string; code?: string; statusCode?: number };
+      console.error('stripe refund failed', e?.name ?? 'error', e?.type ?? '', e?.code ?? '', e?.statusCode ?? '', `refund ${refundId}`);
+      // An invalid request did nothing (already refunded, more than is left): never retried. Anything else (network, timeout,
+      // a 5xx, a lost answer) is retried with the same key, which Stripe answers with the first result.
+      if (err instanceof Stripe.errors.StripeInvalidRequestError) return failRefund(env, refundId, 'stripe-refused');
+      throw new StripeUnavailableError();
+    }
+    await env.DB.prepare('update refunds set stripe_refund_id = ?, steps = steps || ?::jsonb where id = ? and stripe_refund_id is null')
+      .bind(refund.id, JSON.stringify({ stripe: { id: refund.id, at: Date.now() } }), refundId).run();
+    acted = true;
+    await reload();
+  }
+
+  // 2. The Holded credit note.
+  if (!r.steps.creditNote) {
+    const o = (await loadOrder(env.DB, r.orderId))!;
+    if (!o.holdedInvoiceId || !o.holdedInvoiceNumber || !o.holdedContactId) throw new InvoiceNotReadyError();
+    const holded = holdedFor(env);
+    if (r.holdedCreditNoteId) {
+      // Posted earlier, not approved then: approve that one.
+      const done = await holded.finishCreditNote(r.holdedCreditNoteId);
+      await patchSteps(env.DB, refundId, { creditNote: { id: done.docId, number: done.number, at: Date.now() } });
+    } else {
+      if (r.steps.creditStartedAt !== undefined) {
+        console.error(`holded credit note for refund ${refundId} needs attention (started, no id)`);
+        return attention(env, refundId, 'credit-note', r.steps.creditStartedAt);
+      }
+      // Holded answers before anything is marked: a Holded that is down fails here and the retry starts clean.
+      await holded.getInvoice(o.holdedInvoiceId);
+      const mark = await env.DB.prepare("update refunds set steps = steps || ?::jsonb where id = ? and holded_credit_note_id is null and steps->'creditStartedAt' is null")
+        .bind(JSON.stringify({ creditStartedAt: Date.now() }), refundId).run();
+      if (mark.meta.changes !== 1) {
+        await reload();
+        return attention(env, refundId, 'credit-note', r.steps.creditStartedAt ?? 0);
+      }
+      let made: { docId: string; number: string };
+      try {
+        made = await holded.creditNote(o, { amountMinor: r.amountMinor, at: Date.now() });
+      } catch (err) {
+        if (err instanceof InvoiceCreatedError) {
+          await env.DB.prepare('update refunds set holded_credit_note_id = ? where id = ? and holded_credit_note_id is null').bind(err.docId, refundId).run();
+        } else if (err instanceof HoldedError && err.status >= 400 && err.status < 500) {
+          // Refused: Holded created nothing, so the next run may post it.
+          await env.DB.prepare("update refunds set steps = steps - 'creditStartedAt' where id = ? and holded_credit_note_id is null").bind(refundId).run();
+        }
+        throw err instanceof InvoiceCreatedError && err.cause instanceof Error ? err.cause : err;
+      }
+      await env.DB.prepare('update refunds set holded_credit_note_id = ?, steps = steps || ?::jsonb where id = ?')
+        .bind(made.docId, JSON.stringify({ creditNote: { id: made.docId, number: made.number, at: Date.now() } }), refundId).run();
+    }
+    acted = true;
+    await reload();
+  }
+
+  // 3. The status (P30), with the funnel event and the claim.
+  if (!r.steps.status) {
+    const done = await env.DB.tx(async (db) => {
+      const o = await db.prepare(`select ${ORDER_COLUMNS} from orders where id = ? for update`).bind(r!.orderId).first<Order>();
+      const row = await loadRefund(db, refundId, true);
+      if (!o || !row || row.steps.status) return false;
+      const through = await refundedThroughStripe(db, o.id);
+      const full = through >= o.totalMinor;
+      if (full) {
+        if (o.status !== 'refunded' && o.status !== 'cancelled' && ALLOWED[o.status].includes('refunded')) await transition(db, o.id, 'refunded', 'system');
+      } else {
+        await db.prepare('insert into order_events (order_id, at, actor, from_status, to_status, note) values (?, ?, ?, ?, ?, ?)')
+          .bind(o.id, Date.now(), 'system', o.status, o.status, `Partial refund of ${formatMinor(row.amountMinor, o.currency)}`).run();
+      }
+      if (row.reason === 'guarantee') await db.prepare("update claims set status = 'refunded' where order_id = ? and status = 'open'").bind(o.id).run();
+      await recordEvent(env, {
+        kind: 'refunded', userId: o.userId, orderId: o.id,
+        props: { orderId: o.id, netMinor: row.amountMinor, currency: o.currency, reason: row.reason },
+      }, db);
+      await patchSteps(db, refundId, { status: { at: Date.now(), full } });
+      return true;
+    });
+    if (done) acted = true;
+    await reload();
+  }
+
+  // 4. Email 8, and the row is finished.
+  if (!r.steps.email) {
+    const done = await env.DB.tx(async (db) => {
+      const row = await loadRefund(db, refundId, true);
+      if (!row || row.steps.email) return false;
+      await enqueue(db, 'email', { template: 'refund-sent', refundId }, { dedupeKey: `email:refund:${refundId}` });
+      const now = Date.now();
+      await db.prepare('update refunds set steps = steps || ?::jsonb, finished_at = coalesce(finished_at, ?) where id = ?').bind(JSON.stringify({ email: { at: now } }), now, refundId).run();
+      return true;
+    });
+    if (done) acted = true;
+  }
+
+  if (!acted) return;
+  const after = (await loadOrder(env.DB, r.orderId))!;
+  if (after.userId) publish(after.userId, { type: 'order', orderId: after.id, status: after.status, change: 'refund' });
+  publishAdmin({ type: 'admin', change: 'order', orderId: after.id });
+  const claimed = await env.DB.prepare('select 1 as x from claims where order_id = ? limit 1').bind(after.id).first<{ x: number }>();
+  await upsertOutcome(env, after.id, { refunded: true, ...(claimed ? { claimed: true } : {}) });
+}
+
+registerJob('refund', (env, payload) => runRefund(env, String(payload.refundId ?? '')));
+
+/* ---------- emails ---------- */
+
+/** A file-name-safe document number. */
+const safeName = (s: string) => s.replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 60);
+
+/** The credit note's PDF is not there yet: retried. */
+export class CreditNoteMissingError extends Error {
+  override name = 'CreditNoteMissingError';
+}
+
+// Email 8 to the account's email, the billing email copied when it differs (as email 3), with the credit-note PDF fetched from
+// Holded now and never stored (P31, R16). A removed order or a deleted account sends nothing.
+registerEmailTemplate('refund-sent', async (env, p): Promise<MailMessage[]> => {
+  const r = await loadRefund(env.DB, String(p.refundId ?? ''));
+  if (!r) return [];
+  const order = await loadOrder(env.DB, r.orderId);
+  if (!order?.userId) return [];
+  const user = await env.DB.prepare('select email from users where id = ?').bind(order.userId).first<{ email: string }>();
+  if (!user) return [];
+  const cn = r.steps.creditNote;
+  if (!cn || !r.holdedCreditNoteId) throw new CreditNoteMissingError();
+  const pdf = await holdedFor(env).pdf('creditnote', r.holdedCreditNoteId);
+  const mail = refundEmail({ number: order.number, amount: formatMinor(r.amountMinor, order.currency), reason: r.reason });
+  const billing = order.billingSnapshot.billingEmail?.trim();
+  const cc = billing && billing.toLowerCase() !== user.email.toLowerCase() ? [billing] : undefined;
+  return [{
+    to: user.email, ...(cc ? { cc } : {}), subject: mail.subject, html: mail.html, text: mail.text, tags: ['refund'],
+    attachments: [{ name: `credit-note-${safeName(cn.number)}.pdf`, contentBase64: Buffer.from(pdf).toString('base64') }],
+  }];
+});
+
+// To the admins: a guarantee claim to check (P29). The figures are read when it is sent.
+registerEmailTemplate('claim-filed', async (env, p): Promise<MailMessage[]> => {
+  const claim = await env.DB.prepare('select id, order_id as "orderId", message from claims where id = ?').bind(String(p.claimId ?? '')).first<{ id: string; orderId: string; message: string | null }>();
+  if (!claim) return [];
+  const order = await loadOrder(env.DB, claim.orderId);
+  if (!order) return [];
+  const lines = await orderLines(env.DB, order.id);
+  const m = await loadMeasurement(env, order.id);
+  const covered = coveredLines(order, lines);
+  const left = Math.max(0, order.totalMinor - (await refundedSoFar(env.DB, order.id)));
+  const mail = claimFiledEmail({
+    orderId: order.id, number: order.number, message: claim.message,
+    saved: formatMinor(Math.max(0, m ? savingView(m, order.netMinor).savedMinor : 0), order.currency),
+    price: formatMinor(covered.reduce((a, l) => a + l.amountMinor, 0), order.currency),
+    refund: formatMinor(Math.min(covered.reduce((a, l) => a + l.amountMinor + l.taxMinor, 0), left), order.currency),
+  });
+  return adminAddresses(env).map((to) => ({ to, subject: mail.subject, html: mail.html, text: mail.text, tags: ['admin', 'claim-filed'] }));
+});
+
+// To the admins: a refund stopped for a person.
+registerEmailTemplate('refund-attention', async (env, p): Promise<MailMessage[]> => {
+  const r = await loadRefund(env.DB, String(p.refundId ?? ''));
+  if (!r) return [];
+  const order = await loadOrder(env.DB, r.orderId);
+  if (!order) return [];
+  const reason = p.reason === 'stripe-refused' || p.reason === 'no-payment' ? p.reason : 'credit-note';
+  const mail = refundAttentionEmail({ orderId: order.id, refundId: r.id, number: order.number, amount: formatMinor(r.amountMinor, order.currency), reason });
+  return adminAddresses(env).map((to) => ({ to, subject: mail.subject, html: mail.html, text: mail.text, tags: ['admin', 'refund-attention'] }));
+});
+
+// To the admins: Stripe reports more refunded on a charge than the site started (a refund made in the dashboard).
+registerEmailTemplate('stripe-refund-outside', async (env, p): Promise<MailMessage[]> => {
+  const orderId = typeof p.orderId === 'string' ? p.orderId : null;
+  const order = orderId ? await loadOrder(env.DB, orderId) : null;
+  const currency = (order?.currency ?? String(p.currency ?? 'USD').toUpperCase()) as Order['currency'];
+  const minor = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : 0);
+  const mail = outsideRefundEmail({
+    orderId: order?.id ?? null, number: order?.number ?? null, chargeId: String(p.chargeId ?? ''),
+    refunded: formatMinor(minor(p.refundedMinor), currency), ours: formatMinor(minor(p.oursMinor), currency),
+  });
+  return adminAddresses(env).map((to) => ({ to, subject: mail.subject, html: mail.html, text: mail.text, tags: ['admin', 'stripe-refund-outside'] }));
+});

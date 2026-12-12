@@ -6,7 +6,7 @@
 // terms_required, 404 not_found (a workflow that is not the caller's), 409 billing_required, 413 too_large (over 16 KiB).
 // Payment (Task 6):
 //   POST /api/orders/:id/checkout                       -> { url } (Stripe Checkout; one open session per order, P4)
-//   POST /api/orders/:id/confirm-payment { sessionId }  -> { status: 'paid' | 'pending' | 'not_paid' } (the return page, R25;
+//   POST /api/orders/:id/confirm-payment { sessionId }  -> { status: 'paid' | 'pending' | 'not_paid' | 'cancelled' | 'refunded' } (the return page, R25;
 //        10 per order per hour; 400 session_mismatch when the session is not this order's current, matching payment)
 //   GET  /api/orders                                    -> { orders: OrderDetail[] } (newest first; Task 8)
 //   GET  /api/orders/:id                                -> OrderDetail (lines, events, visible files, due date)
@@ -14,6 +14,11 @@
 // Delivery (Task 10):
 //   POST /api/orders/:id/live                           -> { status: 'measuring', liveAt, measureUntil } ("It's live"; only from delivered, else
 //        409 not_delivered; after 14 days from delivery it still goes live, with guarantee_void 'late_go_live' unless one is set)
+// Claims and cancelling (Task 11):
+//   POST /api/orders/:id/claim { message? }             -> { claimId } (the payback guarantee, terms §9: claimEligibility re-run
+//        here, 409 { error: 'not_eligible', reasons }; one open claim per order, 409 claim_open; message ≤ 2,000 characters)
+//   POST /api/orders/:id/cancel                         -> { status: 'cancelled', refundId } (terms §10: only paid or data_requested
+//        with no input, else 409 inputs_received | not_cancellable; the order, its refund row and the refund job in one transaction)
 import { Hono } from 'hono';
 import type { AppEnv, Env } from '../env';
 import { publish, publishAdmin } from '../lib/bus';
@@ -28,7 +33,10 @@ import { requireUser } from '../lib/session';
 import { HoldedError, holdedFor } from '../lib/holded';
 import { madridDate } from '../lib/workdays';
 import { paymentIntentOf, retrieveSession, sessionMatches, startCheckout, stripeFor, type ConfirmStatus } from '../lib/stripe';
-import type { InvoiceItem, OrderDetail } from '../../src/lib/orderView';
+import { queueRefund, refundedSoFar } from '../lib/refund';
+import { upsertOutcome } from '../lib/outcomes';
+import { randomId } from '../lib/ids';
+import { CANCEL_STATUSES, MAX_CLAIM_MESSAGE, claimEligibility, savingView, type InvoiceItem, type OrderDetail } from '../../src/lib/orderView';
 
 export const orders = new Hono<AppEnv>();
 
@@ -96,10 +104,11 @@ orders.post('/:id/confirm-payment', requireUser(), async (c) => {
   let status: ConfirmStatus = 'not_paid';
   if (session.payment_status === 'paid') {
     const r = await markPaid(c.env, { orderId, sessionId: session.id, paymentIntent: paymentIntentOf(session), via: 'return' });
-    // `not_pending`: this session paid an order that has moved on. Paid if the order is active (paid by an earlier
-    // session); a cancelled or refunded order is not paid (the admin settles the money; Task 7 alerts on the webhook).
-    const now = r === 'not_pending' ? (await loadOwnOrder(c.env, c.get('user')!.id, orderId))?.status : null;
-    status = now === 'cancelled' || now === 'refunded' ? 'not_paid' : 'paid';
+    // `already` (recorded before: the webhook or an earlier return) and `not_pending` (this session paid an order that has
+    // moved on): the order's real state now. A paid order cancelled or refunded since says so (Task 11), never "paid";
+    // anything active is paid.
+    const now = r === 'paid' ? null : (await loadOwnOrder(c.env, c.get('user')!.id, orderId))?.status;
+    status = now === 'cancelled' ? 'cancelled' : now === 'refunded' ? 'refunded' : 'paid';
   } else if (session.status === 'open' && session.payment_status === 'unpaid') status = 'pending';
   return json(c, { status });
 });
@@ -146,6 +155,76 @@ orders.post('/:id/live', requireUser(), async (c) => {
   return json(c, r);
 });
 
+/* ---------- the guarantee claim and cancelling before inputs (Task 11) ---------- */
+
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+// The payback guarantee claim (board Portal-Delivery #3). The page decides whether to show the panel; this route decides
+// again from the database (P29), with the order locked so two requests cannot both file one.
+orders.post('/:id/claim', requireUser(), async (c) => {
+  const user = c.get('user')!;
+  const orderId = c.req.param('id');
+  if (!(await loadOwnOrder(c.env, user.id, orderId))) return fail(c, 404, 'not_found');
+  const b = await body(c.req.raw);
+  if (b === TOO_LARGE) return fail(c, 413, 'too_large');
+  if (!isRecord(b)) return fail(c, 400, 'bad_request');
+  if (b.message !== undefined && b.message !== null && (typeof b.message !== 'string' || b.message.length > MAX_CLAIM_MESSAGE)) return fail(c, 400, 'bad_request');
+  const message = typeof b.message === 'string' && b.message.trim() ? b.message.trim() : null;
+  const r = await c.env.DB.tx(async (db) => {
+    const o = await db.prepare(`select ${ORDER_COLUMNS} from orders where id = ? and user_id = ? for update`).bind(orderId, user.id).first<Order>();
+    if (!o) return 'gone' as const;
+    if (await db.prepare("select 1 as x from claims where order_id = ? and status = 'open'").bind(orderId).first<{ x: number }>()) return 'open' as const;
+    const lines = await orderLines(db, orderId);
+    const m = await loadMeasurement({ DB: db }, orderId);
+    const savedMinor = m && m.weeks.length ? savingView(m, o.netMinor).savedMinor : null;
+    const check = claimEligibility({ ...o, savedMinor }, lines, Date.now());
+    if (!check.eligible) return { reasons: check.reasons };
+    const claimId = randomId();
+    await db.prepare("insert into claims (id, order_id, at, message, status) values (?, ?, ?, ?, 'open')").bind(claimId, orderId, Date.now(), message).run();
+    await enqueue(db, 'email', { template: 'claim-filed', claimId, orderId }, { dedupeKey: `email:claim:${claimId}` });
+    await recordEvent(c.env, {
+      kind: 'claim_filed', userId: user.id, orderId,
+      props: {
+        orderId, lines: lines.length, ...sizeCounts(lines), netMinor: o.netMinor, currency: o.currency, discountPct: o.discountPct,
+        guaranteeOffered: lines.some((l) => l.guaranteeOffered),
+      },
+    }, db);
+    return { claimId, status: o.status };
+  });
+  if (r === 'gone') return fail(c, 404, 'not_found');
+  if (r === 'open') return fail(c, 409, 'claim_open');
+  if ('reasons' in r) return json(c, { error: 'not_eligible', reasons: r.reasons }, 409);
+  publish(user.id, { type: 'order', orderId, status: r.status, change: 'claim' });
+  publishAdmin({ type: 'admin', change: 'claim_filed', orderId });
+  await upsertOutcome(c.env, orderId, { claimed: true });
+  return json(c, { claimId: r.claimId });
+});
+
+// Cancelling before inputs (terms §10, P14): one transaction with the order locked, so an input upload in between (Task 8
+// locks the same row) either lands first (409 here) or finds the order cancelled (409 there). The refund is the rest of the
+// total, VAT included: the whole total unless the admin already refunded part of it.
+orders.post('/:id/cancel', requireUser(), async (c) => {
+  const user = c.get('user')!;
+  const orderId = c.req.param('id');
+  if (!(await loadOwnOrder(c.env, user.id, orderId))) return fail(c, 404, 'not_found');
+  const r = await c.env.DB.tx(async (db) => {
+    const o = await db.prepare(`select ${ORDER_COLUMNS} from orders where id = ? and user_id = ? for update`).bind(orderId, user.id).first<Order>();
+    if (!o) return 'gone' as const;
+    if (!CANCEL_STATUSES.includes(o.status)) return 'not_cancellable' as const;
+    const input = await db.prepare("select 1 as x from order_files where order_id = ? and kind = 'input' limit 1").bind(orderId).first<{ x: number }>();
+    if (o.inputsReceivedAt !== null || input) return 'inputs_received' as const;
+    await transition(db, orderId, 'cancelled', 'client');
+    const left = o.totalMinor - (await refundedSoFar(db, orderId));
+    const refundId = left > 0 ? await queueRefund(db, orderId, left, 'cancelled', null) : null;
+    return { refundId };
+  });
+  if (r === 'gone') return fail(c, 404, 'not_found');
+  if (r === 'not_cancellable' || r === 'inputs_received') return fail(c, 409, r);
+  publish(user.id, { type: 'order', orderId, status: 'cancelled', change: 'status' });
+  publishAdmin({ type: 'admin', change: 'order', orderId });
+  return json(c, { status: 'cancelled', refundId: r.refundId });
+});
+
 // Every order of the account with its details, newest first: the Orders page renders from this one read (Task 8).
 orders.get('/', requireUser(), async (c) => {
   const userId = c.get('user')!.id;
@@ -178,8 +257,10 @@ async function orderDetail(env: Env, userId: string, orderId: string): Promise<O
     `select id, kind, name, size, items, created_at as "createdAt" from order_files
      where order_id = ? and deleted_at is null and (kind in ('input', 'spend_proof') or ?) order by created_at, id`,
   ).bind(o.id, o.deliveredAt !== null).all<OrderDetail['files'][number]>()).results;
-  // The measurement shows once the order is done (never a half-measured one); an order closed without one has none.
-  const m = o.status === 'done' ? await loadMeasurement(env, o.id) : null;
+  // The measurement shows once the order is done (never a half-measured one); an order closed without one has none. The
+  // §9 sum so far is there while measuring or done, for the claim panel (Task 11).
+  const m = o.status === 'done' || o.status === 'measuring' ? await loadMeasurement(env, o.id) : null;
+  const claim = await env.DB.prepare('select status, at from claims where order_id = ? order by at desc, id limit 1').bind(o.id).first<NonNullable<OrderDetail['claim']>>();
   return {
     id: o.id, number: o.number, status: o.status, currency: o.currency, invoiceIssued: o.holdedInvoiceNumber !== null,
     subtotalMinor: o.subtotalMinor, discountPct: o.discountPct, netMinor: o.netMinor, taxKind: o.taxKind, taxRatePct: o.taxRatePct, taxMinor: o.taxMinor, totalMinor: o.totalMinor,
@@ -193,7 +274,11 @@ async function orderDetail(env: Env, userId: string, orderId: string): Promise<O
     events,
     files,
     testedOn: o.deliveredAt !== null ? o.testedOn : null,
-    result: m && m.weeks.length ? m : null,
+    result: o.status === 'done' && m && m.weeks.length ? m : null,
+    guaranteeVoid: o.guaranteeVoid, spendProofChecked: o.spendProofChecked, spendProofMonthlyMinor: o.spendProofMonthlyMinor,
+    savedMinor: m && m.weeks.length ? savingView(m, o.netMinor).savedMinor : null,
+    refundedMinor: await refundedSoFar(env.DB, o.id),
+    claim: claim ?? null,
   };
 }
 

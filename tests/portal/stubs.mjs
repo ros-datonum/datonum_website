@@ -3,7 +3,8 @@
 //   /vies/check-vat-number   EU VIES REST API. The answer depends on the number:
 //                              ends in 000 -> valid: false; ends in 999 -> 503 (VIES unavailable); otherwise valid: true.
 //   /stripe/v1/...           Stripe API, the Checkout Session calls the API makes (createStripeFake below, Task 6):
-//                              POST /v1/checkout/sessions, GET /v1/checkout/sessions/:id, POST /v1/checkout/sessions/:id/expire.
+//                              POST /v1/checkout/sessions, GET /v1/checkout/sessions/:id, POST /v1/checkout/sessions/:id/expire,
+//                              and POST /v1/refunds (Task 11).
 //   /stripe/pay/:id          A stand-in for the Stripe-hosted checkout page: "Pay" marks the session paid and redirects to
 //                              its success_url (the session id filled in), "Cancel" goes to its cancel_url.
 //   /stripe/__expire/:id     Test control: expires an open session without paying (the declined/expired return).
@@ -73,7 +74,11 @@ const stripeError = (status, type, code, message) => stripeJson(status, { error:
  * `amount_total` = Σ (amount + round(amount × rate)); inclusive tax is already in the amount, so it adds nothing.
  * Idempotency keys are honoured as Stripe does: the same key with the same parameters replays the first answer, the same key
  * with other parameters is a 400 idempotency_error. `requests` logs every call; `failNext(kind)` makes the next call of that
- * kind ('create' | 'retrieve' | 'expire') answer 500.
+ * kind ('create' | 'retrieve' | 'expire' | 'refund') answer 500; `loseNext(kind)` does the work first and then answers 500
+ * (the answer lost on the way back).
+ * Refunds (Task 11): `POST /v1/refunds { payment_intent, amount? }` against what the paid session of that payment intent
+ * charged; more than is left is a 400 invalid_request_error. `refunds` holds every refund; `refundOutside(pi, amount)` is one
+ * made in the Stripe dashboard (no API call of ours); `charge(pi)` is the Charge as a `charge.refunded` event carries it.
  */
 /** @param {{ publicBase?: string, taxRates?: Record<string, number | { percentage: number, inclusive: true }> }} [options] */
 export function createStripeFake({ publicBase = 'https://checkout.stripe.test', taxRates = { txr_test_es: 21 } } = {}) {
@@ -81,8 +86,29 @@ export function createStripeFake({ publicBase = 'https://checkout.stripe.test', 
   const idem = new Map();
   const requests = [];
   const failing = new Set();
+  const losing = new Set();
   const hooks = new Map();
+  const refunds = new Map();
   let n = 0;
+  let r = 0;
+
+  /** The paid session of a payment intent, and what is refunded on it so far. */
+  const paidBy = (pi) => [...sessions.values()].find((s) => s.payment_intent === pi && s.payment_status === 'paid') ?? null;
+  const refundedOn = (pi) => [...refunds.values()].filter((x) => x.payment_intent === pi && x.status === 'succeeded').reduce((a, x) => a + x.amount, 0);
+
+  function makeRefund(pi, amount, metadata = {}) {
+    const s = paidBy(pi);
+    if (!s) return stripeError(400, 'invalid_request_error', 'resource_missing', 'No such payment_intent');
+    const left = s.amount_total - refundedOn(pi);
+    const amt = amount === undefined ? left : Number(amount);
+    if (!Number.isInteger(amt) || amt <= 0) return stripeError(400, 'invalid_request_error', 'parameter_invalid_integer', 'Invalid amount');
+    if (left <= 0) return stripeError(400, 'invalid_request_error', 'charge_already_refunded', 'Charge has already been refunded.');
+    if (amt > left) return stripeError(400, 'invalid_request_error', 'amount_too_large', 'Refund amount is greater than unrefunded amount on charge');
+    const id = `re_test_${String(++r).padStart(4, '0')}`;
+    const refund = { id, object: 'refund', amount: amt, currency: s.currency, payment_intent: pi, charge: `ch_${pi.slice(3)}`, status: 'succeeded', metadata, created: Math.floor(Date.now() / 1000) };
+    refunds.set(id, refund);
+    return stripeJson(200, refund);
+  }
 
   function createSession(params) {
     const lines = Array.isArray(params.line_items) ? params.line_items : [];
@@ -138,8 +164,9 @@ export function createStripeFake({ publicBase = 'https://checkout.stripe.test', 
     const auth = req.headers.get('authorization') ?? '';
     const kind = req.method === 'POST' && path === '/v1/checkout/sessions' ? 'create'
       : req.method === 'GET' && /^\/v1\/checkout\/sessions\/[^/]+$/.test(path) ? 'retrieve'
-      : req.method === 'POST' && /^\/v1\/checkout\/sessions\/[^/]+\/expire$/.test(path) ? 'expire' : 'other';
-    requests.push({ method: req.method, path, kind, idempotencyKey: kind === 'create' ? key : null, params });
+      : req.method === 'POST' && /^\/v1\/checkout\/sessions\/[^/]+\/expire$/.test(path) ? 'expire'
+      : req.method === 'POST' && path === '/v1/refunds' ? 'refund' : 'other';
+    requests.push({ method: req.method, path, kind, idempotencyKey: kind === 'create' || kind === 'refund' ? key : null, params });
     if (!/^Bearer sk_/.test(auth)) return stripeError(401, 'invalid_request_error', null, 'Invalid API Key provided');
     const hook = hooks.get(kind);
     if (hook) {
@@ -149,6 +176,21 @@ export function createStripeFake({ publicBase = 'https://checkout.stripe.test', 
     if (failing.has(kind)) {
       failing.delete(kind);
       return stripeError(500, 'api_error', null, 'Something went wrong');
+    }
+    if (kind === 'refund') {
+      const idemKey = key ? `refund:${key}` : null;
+      if (idemKey && idem.has(idemKey)) {
+        const prior = idem.get(idemKey);
+        if (prior.body !== body) return stripeError(400, 'idempotency_error', null, 'Keys for idempotent requests can only be used with the same parameters they were first used with.');
+        return prior.answer.clone();
+      }
+      const res = makeRefund(params.payment_intent, params.amount, params.metadata ?? {});
+      if (idemKey && res.status === 200) idem.set(idemKey, { body, answer: res.clone() });
+      if (losing.has('refund')) {
+        losing.delete('refund');
+        return stripeError(500, 'api_error', null, 'Something went wrong');
+      }
+      return res;
     }
     if (kind === 'create') {
       if (key && idem.has(key)) {
@@ -177,9 +219,28 @@ export function createStripeFake({ publicBase = 'https://checkout.stripe.test', 
     sessions,
     requests,
     taxRates,
+    refunds,
     /** The next call of this kind answers 500. */
     failNext(kind) {
       failing.add(kind);
+    },
+    /** The next call of this kind is done, then answers 500 (the answer is lost). Refunds only. */
+    loseNext(kind) {
+      losing.add(kind);
+    },
+    /** A refund made in the Stripe dashboard: no API call of ours, no idempotency key. */
+    refundOutside(pi, amount) {
+      return makeRefund(pi, amount).json();
+    },
+    /** The Charge of a payment intent as `charge.refunded` carries it (amount_refunded is what Stripe refunded so far). */
+    charge(pi) {
+      const s = paidBy(pi);
+      if (!s) return null;
+      const refunded = refundedOn(pi);
+      return {
+        id: `ch_${pi.slice(3)}`, object: 'charge', amount: s.amount_total, amount_captured: s.amount_total, amount_refunded: refunded, currency: s.currency,
+        payment_intent: pi, refunded: refunded >= s.amount_total, metadata: {}, status: 'succeeded',
+      };
     },
     /** Runs `fn` once, just before the next call of this kind is handled (a race in Stripe's own state). */
     before(kind, fn) {
@@ -210,7 +271,9 @@ export function createStripeFake({ publicBase = 'https://checkout.stripe.test', 
       idem.clear();
       requests.length = 0;
       failing.clear();
+      losing.clear();
       hooks.clear();
+      refunds.clear();
     },
   };
 }

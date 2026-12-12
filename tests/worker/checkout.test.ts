@@ -427,12 +427,12 @@ describe('confirm checks the session', () => {
     expect(await env.DB.prepare('select count(*) as n from paid_sessions where order_id in (?, ?)').bind(o.orderId, mine.orderId).first<number>('n')).toBe(0);
   });
 
-  it('a paid, matching session for an order that was cancelled meanwhile: not_paid, the order stays cancelled, no row kept', async () => {
+  it('a paid, matching session for an order that was cancelled meanwhile: its real state (cancelled, Task 11), the order stays cancelled, no row kept', async () => {
     const o = await withOrder();
     const sid = await startCheckout(o.cookie, o.orderId);
     fake.pay(sid);
     await env.DB.prepare("update orders set status = 'cancelled' where id = ?").bind(o.orderId).run();
-    expect(await (await confirm(o.cookie, o.orderId, sid)).json()).toEqual({ status: 'not_paid' });
+    expect(await (await confirm(o.cookie, o.orderId, sid)).json()).toEqual({ status: 'cancelled' });
     expect(await statusOf(o.orderId)).toBe('cancelled');
     expect(await env.DB.prepare('select count(*) as n from paid_sessions where session_id = ?').bind(sid).first<number>('n')).toBe(0);
   });
