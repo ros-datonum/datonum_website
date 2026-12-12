@@ -1,12 +1,13 @@
 ---
-// Orders (board Portal-Empty: "No orders yet"). Ordering is off until FEATURES.orders is on.
-// With it, <payment-return> (board Portal-Payment) shows at the top when Stripe sends the client back
-// (?paid=…&session_id=… or ?cancelled=…); the orders list comes with Task 8.
+// Orders (board Portal, Orders; board Portal-Empty: "No orders yet"). Ordering is off until FEATURES.orders is on: then the
+// page has <orders-list> (src/islands/Orders.ts: one card per order, loaded once and updated from the stream) and, at the
+// top, <payment-return> (board Portal-Payment) when Stripe sends the client back (?paid=…&session_id=… or ?cancelled=…).
 import Portal from '../../layouts/Portal.astro';
 import EmptyCard from '../../components/portal/EmptyCard.astro';
 import { EMPTY } from '../../lib/portalView';
 import { FEATURES } from '../../config/features';
 import '../../styles/payment.css';
+import '../../styles/orders.css';
 ---
 
 <Portal title="Orders" active="orders">
@@ -17,14 +18,16 @@ import '../../styles/payment.css';
     </div>
   </div>
   {FEATURES.orders && <payment-return class="pay-return" aria-live="polite" hidden></payment-return>}
-  <div data-orders-empty>
+  <div data-orders-empty hidden={FEATURES.orders}>
     <EmptyCard icon="bag" title={EMPTY.orders.title} text={EMPTY.orders.text}>
       <a href="/account" class="btn btnq">{EMPTY.orders.action}</a>
     </EmptyCard>
   </div>
+  {FEATURES.orders && <orders-list class="ords" data-n8n={FEATURES.n8n ? '1' : '0'}></orders-list>}
 </Portal>
 
 <script>
-  // Defines <payment-return>; with FEATURES.orders off the page has none, so this does nothing.
+  // Define <payment-return> and <orders-list>; with FEATURES.orders off the page has neither, so this does nothing.
   import '../../islands/PaymentReturn';
+  import '../../islands/Orders';
 </script>

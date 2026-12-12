@@ -5,21 +5,25 @@
 // safe to run again, and each result is committed in its own statement before the next Holded call:
 //   0. Contact: reuse the account's Holded contact from an earlier order (updated with this order's billing snapshot), or
 //      create one; its id is saved at once. A lost answer here can only leave a spare contact, never a second invoice.
-//   1. Invoice: `holded_invoice_id` set → skip. Otherwise, if `holded_invoice_started_at` is already set, an earlier run
+//   1. Draft: `holded_invoice_id` set → skip. Otherwise, if `holded_invoice_started_at` is already set, an earlier run
 //      may have created the invoice without saving its id: InvoiceNeedsAttention (the job fails at once, no retry) and one
-//      invoice-needs-attention email to the admins. Never a blind re-create. If not set: set it (only if still unset), then
-//      create. Holded refusing the request (4xx) created nothing, so the marker is cleared for the retry; a 5xx, a timeout
-//      or a lost answer keeps it. A failure after Holded answered with the id (approving, reading the number) saves the id
-//      first, and the retry continues from it.
-//   2. Payment: Holded's total is checked against the order's (a mismatch is escalated once, never hidden), then the payment
-//      is recorded unless Holded already shows the invoice paid.
+//      invoice-needs-attention email to the admins per marker (a re-queued run that hits it again emails again). Never a
+//      blind re-create. If not set: set it (only if still unset), then create the draft and save its id at once. Holded
+//      refusing the request (4xx) created nothing, so the marker is cleared for the retry; a 5xx, a timeout or a lost answer
+//      keeps it.
+//   1b. Number: while the invoice is a draft its total is compared with the order's BEFORE approving (approving assigns the
+//      legal number). A mismatch stops the job at once (InvoiceNeedsAttention) with the attention email; the draft stays
+//      for a person, no payment is recorded and email 3 is not queued. Otherwise approve and save the number.
+//   2. Payment: the numbered invoice's total is checked again (a backstop for an invoice approved by hand or before this
+//      check: the same stop, no payment, no email 3), then the payment is recorded unless Holded shows it paid. Holded not
+//      saying what is pending is an error (retried), never "paid".
 //   3. One transaction: email 3 queued once per order (a job with its dedupe key, whatever its status, means it was queued
 //      already). After commit: `{ type: 'order', change: 'invoice' }` to the owner.
 import type { Env } from '../env';
 import { publish } from './bus';
 import { adminAddresses, registerEmailTemplate } from './emailJob';
 import { invoiceAttentionEmail, orderConfirmedEmail, otherPaidSessionEmail } from './emails';
-import { HoldedError, holdedFor, InvoiceCreatedError } from './holded';
+import { HoldedError, holdedFor } from './holded';
 import { enqueue, FailJobNow, registerJob } from './jobs';
 import type { MailMessage } from './mailer';
 import { ORDER_COLUMNS, orderLines, type Order } from './orders';
@@ -48,8 +52,12 @@ async function enqueueEmailOnce(db: Db, key: string, payload: Record<string, unk
   return (await enqueue(db, 'email', payload, { dedupeKey: key })) !== null;
 }
 
-const attention = (env: Env, orderId: string, reason: 'unknown' | 'total') =>
-  env.DB.tx((db) => enqueueEmailOnce(db, `email:invoice-attention:${orderId}:${reason}`, { template: 'invoice-attention', orderId, reason }));
+/**
+ * One attention email per order, reason and occurrence: `unknown` once per marker (`holded_invoice_started_at`), so a run
+ * re-queued by a person that hits the marker again emails again; `draft-total` and `total` once per Holded document.
+ */
+const attention = (env: Env, orderId: string, reason: 'unknown' | 'draft-total' | 'total', occurrence: string | number, totals?: { order: number; holded: number }) =>
+  env.DB.tx((db) => enqueueEmailOnce(db, `email:invoice-attention:${orderId}:${reason}:${occurrence}`, { template: 'invoice-attention', orderId, reason, ...(totals ? { holdedTotalMinor: totals.holded } : {}) }));
 
 /** The `holded-invoice` job (payload `{ orderId }`). */
 export async function runHoldedInvoice(env: Env, payload: Record<string, unknown>): Promise<void> {
@@ -80,32 +88,37 @@ export async function runHoldedInvoice(env: Env, payload: Record<string, unknown
       : null;
     if (!mark || mark.meta.changes !== 1) {
       console.error(`holded invoice for order ${order.id} needs attention (started, no id)`);
-      await attention(env, order.id, 'unknown');
+      const startedAt = (await loadOrder(env.DB, order.id))?.holdedInvoiceStartedAt ?? 0;
+      await attention(env, order.id, 'unknown', startedAt);
       throw new InvoiceNeedsAttention();
     }
     const lines = await orderLines(env.DB, order.id);
     const saveIds = (docId: string, number: string | null) =>
       env.DB.prepare('update orders set holded_invoice_id = ?, holded_invoice_number = coalesce(?, holded_invoice_number) where id = ? and holded_invoice_id is null')
         .bind(docId, number, order!.id).run();
-    let made: { docId: string; number: string };
+    let made: { docId: string };
     try {
       made = await holded.createInvoice(order, lines, order.billingSnapshot, order.billingSnapshot.tax);
     } catch (err) {
-      if (err instanceof InvoiceCreatedError) {
-        await saveIds(err.docId, null);
-        throw err.cause;
-      }
       if (err instanceof HoldedError && err.status >= 400 && err.status < 500) {
         // Refused: Holded created nothing, so the next run may create it.
         await env.DB.prepare('update orders set holded_invoice_started_at = null where id = ? and holded_invoice_id is null').bind(order.id).run();
       }
       throw err;
     }
-    await saveIds(made.docId, made.number);
+    await saveIds(made.docId, null);
     await reload();
   }
   const docId = order.holdedInvoiceId!;
+
+  // 1b. Number: the draft's total first, then approve.
   if (!order.holdedInvoiceNumber) {
+    const draft = await holded.getInvoice(docId);
+    if (draft.draft && draft.totalMinor !== order.totalMinor) {
+      console.error(`holded draft total differs from order ${order.id} (invoice ${docId}); not approved`);
+      await attention(env, order.id, 'draft-total', docId, { order: order.totalMinor, holded: draft.totalMinor });
+      throw new InvoiceNeedsAttention();
+    }
     const done = await holded.finishInvoice(docId);
     await env.DB.prepare('update orders set holded_invoice_number = ? where id = ?').bind(done.number, order.id).run();
     await reload();
@@ -115,7 +128,8 @@ export async function runHoldedInvoice(env: Env, payload: Record<string, unknown
   const inv = await holded.getInvoice(docId);
   if (inv.totalMinor !== order.totalMinor) {
     console.error(`holded invoice total differs from order ${order.id} (invoice ${docId})`);
-    await attention(env, order.id, 'total');
+    await attention(env, order.id, 'total', docId, { order: order.totalMinor, holded: inv.totalMinor });
+    throw new InvoiceNeedsAttention();
   }
   if (!inv.paid) await holded.markPaid(docId, order.totalMinor, order.paidAt!, order.currency);
 
@@ -172,10 +186,16 @@ registerEmailTemplate('other-paid-session', async (env, p): Promise<MailMessage[
   return adminAddresses(env).map((to) => ({ to, subject: mail.subject, html: mail.html, text: mail.text, tags: ['admin', 'other-paid-session'] }));
 });
 
-// P8/PF3: the invoice job stopped for a person, or Holded's total differs from the order's.
+// P8/PF3: the invoice job stopped for a person: an invoice that may exist without its id, or Holded's total (draft or
+// numbered) differs from the order's.
 registerEmailTemplate('invoice-attention', async (env, p): Promise<MailMessage[]> => {
   const order = await loadOrder(env.DB, String(p.orderId ?? ''));
   if (!order) return [];
-  const mail = invoiceAttentionEmail({ orderId: order.id, number: order.number, reason: p.reason === 'total' ? 'total' : 'unknown', invoiceNumber: order.holdedInvoiceNumber });
+  const reason = p.reason === 'total' || p.reason === 'draft-total' ? p.reason : 'unknown';
+  const holdedTotal = typeof p.holdedTotalMinor === 'number' ? formatMinor(p.holdedTotalMinor, order.currency) : null;
+  const mail = invoiceAttentionEmail({
+    orderId: order.id, number: order.number, reason, invoiceNumber: order.holdedInvoiceNumber,
+    orderTotal: formatMinor(order.totalMinor, order.currency), holdedTotal,
+  });
   return adminAddresses(env).map((to) => ({ to, subject: mail.subject, html: mail.html, text: mail.text, tags: ['admin', 'invoice-attention'] }));
 });

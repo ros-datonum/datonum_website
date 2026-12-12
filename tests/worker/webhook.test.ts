@@ -342,7 +342,8 @@ describe('other paid session alerts', () => {
     const sig = signStripePayload(payload, env.STRIPE_WEBHOOK_SECRET);
     // Any transaction after markPaid's fails: the delivery errors (500), Stripe would redeliver.
     const answer = await handleStripeWebhook({ ...env, DB: db as typeof env.DB }, payload, sig).catch((e: Error) => e);
-    void answer;
+    // The first delivery is answered 200: markPaid committed the event row and the alert, nothing after it runs a transaction.
+    expect(answer).toEqual({ status: 200, body: { received: true } });
     expect(moved).toBe(true);
     expect((await orderRow(o.orderId))!.status).toBe('cancelled');
     expect(await stripeEvents(ev.id)).toBe(1);

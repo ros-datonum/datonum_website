@@ -9,7 +9,9 @@
 //
 // Amounts: Holded takes and returns decimals in the document's currency; the order keeps minor units. Every amount here
 // is converted at the edge (`decimal`, `minorOf`). Tax per line (P7): each line carries its tax key and Holded computes the
-// line's tax itself; the job checks Holded's total against the order's (a mismatch is escalated, not hidden).
+// line's tax itself; the job checks the draft's total against the order's before approving it (approving assigns the legal
+// number), and stops for a person on a mismatch (Task 8 carry-over).
+// Payment state is read from `payments_pending`: an absent or malformed field is a HoldedError, never "paid" (fail closed).
 // Errors: HoldedError with the HTTP status (0 for a network failure or timeout) and the operation; nothing else is logged,
 // never a body (Holded's messages can quote what we sent).
 import type { Env } from '../env';
@@ -17,6 +19,7 @@ import { HttpError } from './http';
 import type { BillingSnapshot, Order, OrderLine } from './orders';
 import { stripeLineName } from './stripe';
 import type { TaxTreatment } from './tax';
+import { madridDate } from './workdays';
 
 /** Per request. A job run has room for many (JOB_TIMEOUT_MS is 120 s). */
 export const HOLDED_TIMEOUT_MS = 10_000;
@@ -45,8 +48,9 @@ export class HoldedError extends Error {
 }
 
 /**
- * createInvoice posted the invoice (Holded has it, with this id) but a later step of the same call failed. The job saves
- * `docId` before it lets the error through, so the retry continues from the id and never posts a second invoice.
+ * creditNote posted the document (Holded has it, with this id) but approving it or reading its number failed. The caller saves
+ * `docId` before it lets the error through, so the retry continues from the id and never posts a second one. (Invoices are
+ * created as drafts and approved by the job in a separate step, so they never need it.)
  */
 export class InvoiceCreatedError extends Error {
   override name = 'InvoiceCreatedError';
@@ -68,27 +72,37 @@ export function decimal(minor: number): string {
 export const minorOf = (v: unknown): number => Math.round(Number(v ?? 0) * 100);
 
 /** Epoch ms → the Madrid calendar date, YYYY-MM-DD (the invoice and payment date). */
-export const madridDay = (ms: number): string => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Madrid' }).format(new Date(ms));
+export const madridDay = madridDate;
+
+/** A Holded decimal that must be there: a finite number, or a numeric string → minor units; anything else → null. */
+const strictMinor = (v: unknown): number | null => {
+  const n = typeof v === 'number' ? v : typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v.trim()) ? Number(v) : NaN;
+  return Number.isFinite(n) ? Math.round(n * 100) : null;
+};
 
 export type DocType = 'invoice' | 'creditnote';
 const PATH: Record<DocType, string> = { invoice: 'invoices', creditnote: 'credit-notes' };
 
-/** What the job needs to know about an invoice in Holded. */
+/**
+ * What the job needs to know about an invoice in Holded. `paid`: a draft is never paid; an approved document is paid when
+ * Holded says `completed` or nothing is pending.
+ */
 export type HoldedInvoice = { docId: string; number: string | null; draft: boolean; totalMinor: number; paid: boolean };
 
 export interface Holded {
   /** Creates the Holded contact for the billing snapshot, or updates `existingId` (a previous order's) with it. */
   upsertContact(snapshot: BillingSnapshot, existingId?: string | null): Promise<string>;
   /**
-   * Posts the invoice for a paid order to the contact on `order.holdedContactId`, in the HOLDED_SERIES_ID series: one line
-   * per order line, named and described as on Stripe (R2), at its frozen amount, with the treatment's tax key (P7) and the
-   * treatment's note printed on the invoice. Approves it and reads its number. A failure after the post throws
-   * InvoiceCreatedError with the id. Holded has no reference field that can be searched (Step 0): the order number goes
-   * into the invoice's description for a person to find.
+   * Posts the invoice for a paid order as a DRAFT (no number yet) to the contact on `order.holdedContactId`, in the
+   * HOLDED_SERIES_ID series: one line per order line, named and described as on Stripe (R2), at its frozen amount, with the
+   * treatment's tax key (P7) and the treatment's note printed on the invoice. The job checks the draft's total before
+   * finishInvoice approves it. Holded has no reference field that can be searched (Step 0): the order number goes into the
+   * invoice's description for a person to find.
    */
-  createInvoice(order: Order, lines: OrderLine[], snapshot: BillingSnapshot, tax: TaxTreatment): Promise<{ docId: string; number: string }>;
+  createInvoice(order: Order, lines: OrderLine[], snapshot: BillingSnapshot, tax: TaxTreatment): Promise<{ docId: string }>;
   /** Approves the invoice if it is still a draft and returns its number (assigned by the series). */
   finishInvoice(docId: string): Promise<{ docId: string; number: string }>;
+  /** The invoice's state. An approved invoice without a readable `payments_pending` (and not `completed`): HoldedError. */
   getInvoice(docId: string): Promise<HoldedInvoice>;
   /** Records a payment of `amountMinor` (in `currency`) on `at` into HOLDED_TREASURY_ID. */
   markPaid(docId: string, amountMinor: number, at: number, currency: Order['currency']): Promise<void>;
@@ -152,17 +166,26 @@ export function holdedFor(env: Pick<Env, 'HOLDED_API_KEY' | 'HOLDED_SERIES_ID' |
     },
   });
 
-  const readDoc = async (type: DocType, docId: string): Promise<HoldedInvoice> => {
+  /** A document as Holded shows it; `pendingMinor` is null when Holded did not give a readable `payments_pending`. */
+  const readDoc = async (type: DocType, docId: string) => {
+    const op = `${type}-get`;
     const d = await call<{ id?: string; document_number?: string | null; draft?: boolean | null; total?: unknown; payments_pending?: unknown; status?: string }>(
-      `${type}-get`, 'GET', `/${PATH[type]}/${encodeURIComponent(docId)}`);
-    const totalMinor = minorOf(d.total);
-    return {
-      docId,
-      number: d.document_number || null,
-      draft: d.draft === true,
-      totalMinor,
-      paid: d.status === 'completed' || (totalMinor > 0 && minorOf(d.payments_pending) <= 0),
-    };
+      op, 'GET', `/${PATH[type]}/${encodeURIComponent(docId)}`);
+    const totalMinor = strictMinor(d.total);
+    if (totalMinor === null) throw new HoldedError(200, `${op}-total`);
+    return { docId, number: d.document_number || null, draft: d.draft === true, totalMinor, completed: d.status === 'completed', pendingMinor: strictMinor(d.payments_pending) };
+  };
+
+  /** The invoice's state. Fail closed: an approved invoice whose pending amount Holded does not give is an error, not "paid". */
+  const invoiceState = async (docId: string): Promise<HoldedInvoice> => {
+    const d = await readDoc('invoice', docId);
+    let paid = false;
+    if (!d.draft) {
+      if (d.completed) paid = true;
+      else if (d.pendingMinor === null) throw new HoldedError(200, 'invoice-get-payments');
+      else paid = d.totalMinor > 0 && d.pendingMinor <= 0;
+    }
+    return { docId, number: d.number, draft: d.draft, totalMinor: d.totalMinor, paid };
   };
 
   const finish = async (type: DocType, docId: string): Promise<{ docId: string; number: string }> => {
@@ -201,10 +224,10 @@ export function holdedFor(env: Pick<Env, 'HOLDED_API_KEY' | 'HOLDED_SERIES_ID' |
       return made.id;
     },
 
-    createInvoice(order, lines, snapshot, tax) {
+    async createInvoice(order, lines, snapshot, tax) {
       if (!order.holdedContactId) throw new Error('order has no Holded contact');
       const at = order.paidAt ?? Date.now();
-      return createDoc('invoice', {
+      const made = await call<{ id?: string }>('invoice-create', 'POST', '/invoices', {
         contact_id: order.holdedContactId,
         contact_name: snapshot.companyName,
         number_line_id: env.HOLDED_SERIES_ID,
@@ -223,11 +246,13 @@ export function holdedFor(env: Pick<Env, 'HOLDED_API_KEY' | 'HOLDED_SERIES_ID' |
           taxes: TAX_KEYS[tax.kind],
         })),
       });
+      if (!made.id) throw new HoldedError(201, 'invoice-create');
+      return { docId: made.id };
     },
 
     finishInvoice: (docId) => finish('invoice', docId),
 
-    getInvoice: (docId) => readDoc('invoice', docId),
+    getInvoice: invoiceState,
 
     async markPaid(docId, amountMinor, at, currency) {
       await call('invoice-pay', 'POST', `/invoices/${encodeURIComponent(docId)}/payments`, {

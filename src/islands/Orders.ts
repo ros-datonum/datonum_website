@@ -1,0 +1,215 @@
+// <orders-list>: the orders on the Orders page (board Portal, Orders): one card per order with the status, the timeline with
+// dates, the "We need 10–20 past inputs" card while data is requested, the inputs sent, the deliverables once delivered, the
+// provider invoice for the payback guarantee (P15) and, for an unpaid order, "Continue to payment".
+// Loads once (GET /api/orders, every order with its details) on the portal shell's first live signal, then updates from the
+// stream: an `order` event reads that one order (GET /api/orders/:id; the `invoice` change needs nothing here), a `quotes` event
+// and a reconnect read the list again. Nothing runs on a timer. Each card has the id `order-{id}`, the target of the payment
+// banner's links and email 3. One primary button per page: the first card that waits for the client, unless the payment
+// banner shows its own. Pure view logic and copy: src/lib/orderView.ts.
+import { ApiError, getOrder, listOrders, startCheckout, uploadOrderFile } from '../lib/api';
+import { iconSvg } from '../lib/icons';
+import { onLive } from '../lib/live';
+import { ORDERS_COPY, PAYMENT_BANNER_EVENT, PAYMENT_COPY, orderCardView, pageActions, uploadErrorText, type OrderCard, type OrderDetail } from '../lib/orderView';
+import { openInputsDialog } from './InputsDialog';
+
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+
+class OrdersList extends HTMLElement {
+  private orders: OrderDetail[] = [];
+  private state: 'loading' | 'ready' | 'error' = 'loading';
+  private loading: Promise<void> | null = null;
+  private again = false;
+  /** Orders named by events while the list was loading: read once it is in. */
+  private stale = new Set<string>();
+  /** Per-card messages (a failed upload or payment page). */
+  private notes = new Map<string, { text: string; err: boolean }>();
+  private busy = new Set<string>();
+  private scrolled = false;
+
+  connectedCallback(): void {
+    this.addEventListener('click', (e) => this.onClick(e));
+    this.addEventListener('change', (e) => this.onChange(e));
+    window.addEventListener(PAYMENT_BANNER_EVENT, () => this.draw());
+    onLive((sig) => {
+      if (sig.type === 'reconnect' || sig.type === 'quotes') return void this.load();
+      if (sig.type !== 'order' || sig.change === 'invoice') return;
+      if (this.loading) this.stale.add(sig.orderId);
+      else void this.refresh(sig.orderId);
+    });
+  }
+
+  private load(): Promise<void> {
+    if (this.loading) {
+      this.again = true;
+      return this.loading;
+    }
+    this.loading = this.loadOnce().finally(() => {
+      this.loading = null;
+      if (this.again) {
+        this.again = false;
+        void this.load();
+        return;
+      }
+      const ids = [...this.stale];
+      this.stale.clear();
+      for (const id of ids) void this.refresh(id);
+    });
+    return this.loading;
+  }
+
+  private async loadOnce(): Promise<void> {
+    try {
+      this.orders = await listOrders();
+      this.state = 'ready';
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'signed_out') return;
+      if (this.state !== 'ready') this.state = 'error';
+    }
+    this.draw();
+  }
+
+  /** One order again, after its event: replaced in place, added when new, removed when gone. */
+  private async refresh(id: string): Promise<void> {
+    try {
+      const o = await getOrder(id);
+      const at = this.orders.findIndex((x) => x.id === id);
+      if (at >= 0) this.orders[at] = o;
+      else this.orders = [o, ...this.orders];
+    } catch (err) {
+      if (!(err instanceof ApiError && err.code === 'not_found')) return;
+      this.orders = this.orders.filter((x) => x.id !== id);
+    }
+    this.draw();
+  }
+
+  private order(id: string | null): OrderDetail | undefined {
+    return this.orders.find((o) => o.id === id);
+  }
+
+  private onClick(e: Event): void {
+    const t = (e.target as HTMLElement).closest<HTMLElement>('[data-inputs],[data-proof],[data-pay],[data-retry]');
+    if (!t) return;
+    if (t.hasAttribute('data-retry')) {
+      this.state = 'loading';
+      this.draw();
+      return void this.load();
+    }
+    const id = t.closest<HTMLElement>('[data-order]')?.dataset.order ?? null;
+    const o = this.order(id);
+    if (!o) return;
+    if (t.hasAttribute('data-inputs')) return openInputsDialog(o, t);
+    if (t.hasAttribute('data-proof')) return this.querySelector<HTMLInputElement>(`[data-proof-file="${CSS.escape(o.id)}"]`)?.click();
+    if (t.hasAttribute('data-pay')) void this.pay(o.id);
+  }
+
+  private onChange(e: Event): void {
+    const t = e.target as HTMLInputElement;
+    const id = t.getAttribute('data-proof-file');
+    if (!id) return;
+    const file = t.files?.[0];
+    t.value = '';
+    if (file) void this.proof(id, file);
+  }
+
+  private async proof(id: string, file: File): Promise<void> {
+    if (this.busy.has(id)) return;
+    this.busy.add(id);
+    this.notes.delete(id);
+    this.draw();
+    try {
+      await uploadOrderFile(id, 'spend-proof', file);
+      // The order's `files` event redraws the card with the new file.
+    } catch (err) {
+      this.notes.set(id, { text: uploadErrorText(err instanceof ApiError ? err.code : 'server_error', 'proof'), err: true });
+    }
+    this.busy.delete(id);
+    this.draw();
+  }
+
+  private async pay(id: string): Promise<void> {
+    if (this.busy.has(id)) return;
+    this.busy.add(id);
+    this.notes.delete(id);
+    this.draw();
+    try {
+      const { url } = await startCheckout(id);
+      location.assign(url);
+      return;
+    } catch (err) {
+      this.notes.set(id, { text: err instanceof ApiError && err.code === 'already_paid' ? PAYMENT_COPY.alreadyPaid : PAYMENT_COPY.payFailed, err: true });
+    }
+    this.busy.delete(id);
+    this.draw();
+  }
+
+  private draw(): void {
+    const focusKey = (this.querySelector<HTMLElement>(':focus') ?? null)?.getAttribute('data-focus-key') ?? null;
+    const empty = document.querySelector<HTMLElement>('[data-orders-empty]');
+    const banner = document.querySelector('payment-return:not([hidden]) .bp');
+    if (this.state === 'loading') {
+      this.innerHTML = `<p class="ords-wait" role="status">${esc(ORDERS_COPY.loading)}</p>`;
+      return;
+    }
+    if (this.state === 'error') {
+      this.innerHTML = `<p class="ords-msg" role="alert">${esc(ORDERS_COPY.loadFailed)} <button type="button" class="linkbtn" data-retry>${esc(ORDERS_COPY.retry)}</button></p>`;
+      return;
+    }
+    if (empty) empty.hidden = this.orders.length > 0 || !!document.querySelector('payment-return:not([hidden])');
+    const cards = this.orders.map((o) => orderCardView(o, { n8n: this.dataset.n8n === '1' }));
+    const primary = banner ? null : pageActions(cards).primary;
+    this.innerHTML = cards.map((c) => this.card(c, c.id === primary)).join('');
+    if (focusKey) this.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus();
+    // A link to #order-{id} (payment banner, email 3) lands here once the card exists.
+    if (!this.scrolled && location.hash.startsWith('#order-')) {
+      this.scrolled = true;
+      document.getElementById(location.hash.slice(1))?.scrollIntoView();
+    }
+  }
+
+  private card(c: OrderCard, primary: boolean): string {
+    const busy = this.busy.has(c.id);
+    const note = this.notes.get(c.id);
+    const cls = (main: boolean) => (main && primary ? 'btn bp' : 'btn btnq');
+    const steps = c.timeline.map((s, i) => `<li class="tl-step tl-${s.state}"${s.state === 'current' ? ' aria-current="step"' : ''}>
+        <span class="tl-mark"><span class="tl-dot">${s.state === 'done' ? iconSvg('check', 12, 1.8) : ''}</span>${i < c.timeline.length - 1 ? '<span class="tl-bar"></span>' : ''}</span>
+        <span class="tl-label">${esc(s.label)}</span><span class="mono tl-date">${esc(s.date ?? '')}</span></li>`).join('');
+    const link = (f: { id: string; name: string; href: string }) =>
+      `<a class="lnk ord-file" href="${esc(f.href)}" download>${iconSvg('file', 18, 1.5)}<span class="mono">${esc(f.name)}</span></a>`;
+    const parts: string[] = [];
+    if (c.pay) {
+      parts.push(`<div class="ord-act"><button type="button" class="${cls(true)}" data-pay data-focus-key="pay-${esc(c.id)}"${busy ? ' disabled' : ''}>${esc(c.pay.label)}</button></div>`);
+    }
+    if (c.inputs) {
+      parts.push(`<div class="ord-need" data-testid="inputs-card">${iconSvg('dropUp', 22, 1.5)}
+        <div><p class="ord-nt">${esc(c.inputs.title)}</p><p>${esc(c.inputs.text)}</p></div>
+        <button type="button" class="${cls(true)}" data-inputs data-focus-key="inputs-${esc(c.id)}">${esc(c.inputs.action)}</button></div>`);
+    }
+    const boxes: string[] = [];
+    if (c.sent) {
+      boxes.push(`<div class="ord-box" data-testid="inputs-sent"><p class="ord-bt">${esc(c.sent.title)}</p>
+        ${c.sent.files.map((f) => `<div class="ord-row">${link(f)}<span class="ord-meta">${esc(f.meta)}</span></div>`).join('')}
+        <p class="ord-meta">${esc(c.sent.total)}${c.sent.due ? ` · ${esc(c.sent.due)}` : ''}</p>
+        ${c.sent.action ? `<button type="button" class="btn btnq ord-more" data-inputs data-focus-key="more-${esc(c.id)}">${esc(c.sent.action)}</button>` : ''}</div>`);
+    }
+    if (c.delivered) {
+      boxes.push(`<div class="ord-box" data-testid="delivered"><p class="ord-bt">${esc(c.delivered.title)}</p>${c.delivered.files.map(link).join('')}</div>`);
+    }
+    if (c.proof) {
+      boxes.push(`<div class="ord-box" data-testid="spend-proof"><p class="ord-bt">${esc(c.proof.title)}</p><p class="ord-meta">${esc(c.proof.text)}</p>
+        ${c.proof.files.map(link).join('')}
+        <button type="button" class="btn btnq ord-more" data-proof data-focus-key="proof-${esc(c.id)}"${busy ? ' disabled' : ''}>${iconSvg('upload', 18, 1.5)}${esc(c.proof.action)}</button>
+        <input type="file" accept=".pdf,.png,.jpg,.jpeg" data-proof-file="${esc(c.id)}" hidden aria-label="${esc(c.proof.action)}"></div>`);
+    }
+    if (boxes.length) parts.push(`<div class="ord-boxes">${boxes.join('')}</div>`);
+    return `<article class="card ord" id="${esc(c.anchor)}" data-order="${esc(c.id)}" tabindex="-1" aria-labelledby="${esc(c.anchor)}-h">
+      <div class="ord-head"><div class="ord-ht"><span class="mono ord-no">${esc(c.head)}</span><h2 id="${esc(c.anchor)}-h">${esc(c.title)}</h2>
+        ${c.lines.length ? `<ul class="ord-lines">${c.lines.map((l) => `<li class="mono">${esc(l)}</li>`).join('')}</ul>` : ''}</div>
+        <span class="ord-st ord-st-${c.status.tone}" data-testid="order-status"><span class="ord-dot" aria-hidden="true"></span>${esc(c.status.label)}</span></div>
+      <ol class="tl" aria-label="Progress">${steps}</ol>
+      ${parts.join('')}
+      <p class="note${note?.err ? ' err' : ''}" role="${note?.err ? 'alert' : 'status'}"${note ? '' : ' hidden'}>${esc(note?.text ?? '')}</p>
+    </article>`;
+  }
+}
+
+customElements.define('orders-list', OrdersList);

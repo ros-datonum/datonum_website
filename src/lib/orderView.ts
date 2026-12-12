@@ -224,8 +224,8 @@ export const orderHref = (orderId: string): string => `/account/orders#order-${o
 
 const fixes = (n: number) => `${n} ${n === 1 ? 'fix' : 'fixes'}`;
 
-/** Where the invoice link goes: Invoices and billing (Task 8 lists the invoices there, with the PDF). */
-export const INVOICES_HREF = '/account/billing';
+/** Where an order's invoice link goes: its entry in the invoices table on Invoices and billing (Task 8), with the PDF. */
+export const invoiceHref = (orderId: string): string => `/account/billing#invoice-${orderId}`;
 
 /**
  * The return banner for `state`; `order` fills the order line, the amounts and "[n]" (null while it could not be read).
@@ -248,7 +248,7 @@ export function paymentView(state: PaymentState, order: OrderDetail | null, invo
         action: { label: PAYMENT_COPY.sendInputs, href: anchor },
       },
       link: { label: PAYMENT_COPY.seeOrder, href: anchor },
-      invoice: invoiced || order?.invoiceIssued ? { label: PAYMENT_COPY.seeInvoice, href: INVOICES_HREF } : null,
+      invoice: order && (invoiced || order.invoiceIssued) ? { label: PAYMENT_COPY.seeInvoice, href: invoiceHref(order.id) } : null,
     };
   }
   if (state === 'not_paid') {
@@ -274,4 +274,303 @@ export function readPaymentReturn(search: string): { kind: 'paid'; orderId: stri
   if (paid && session && /^cs_[A-Za-z0-9_]{1,250}$/.test(session)) return { kind: 'paid', orderId: paid, sessionId: session };
   const cancelled = id(q.get('cancelled'));
   return cancelled ? { kind: 'cancelled', orderId: cancelled } : null;
+}
+
+/* ---------- uploads: the checks the inputs dialog and the API share (Task 8) ---------- */
+
+/** Largest uploaded file (R13): one file per request, at most this many bytes. */
+export const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
+/** Past inputs: n8n execution exports and plain lists. */
+export const INPUT_EXTS = ['json', 'csv', 'txt'] as const;
+/** The provider invoice for the payback guarantee (spend proof). */
+export const PROOF_EXTS = ['pdf', 'png', 'jpg'] as const;
+export type InputExt = (typeof INPUT_EXTS)[number];
+export type ProofExt = (typeof PROOF_EXTS)[number];
+/** Past inputs the fix is tested on, per workflow (board: "10–20 needed"). */
+export const INPUTS_NEEDED = { min: 10, max: 20 } as const;
+
+/** The lower-case extension of a file name ("jpeg" is "jpg"), or null when it has none. */
+export function fileExt(name: string): string | null {
+  const m = /\.([A-Za-z0-9]{1,8})$/.exec(name);
+  if (!m || m.index === 0) return null;
+  const e = m[1]!.toLowerCase();
+  return e === 'jpeg' ? 'jpg' : e;
+}
+
+/** Control characters and bidi or zero-width format characters: never part of a name we show or store. */
+const HIDDEN = /[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁦-⁩﻿]/g;
+
+/** A file name for display: the last part of any path the browser sent, without hidden characters, at most 200 characters. */
+export function cleanFileName(raw: string): string {
+  const base = raw.split(/[\\/]/).pop() ?? '';
+  const name = base.replace(HIDDEN, '').trim().slice(-200);
+  return name || 'file';
+}
+
+/**
+ * Inputs in a file: a JSON array → its length; a JSON object holding one list (`data`, `items`, `executions`…) → that list's
+ * length; any other JSON value → 1; CSV → rows after the header; TXT → non-empty lines. Null when the JSON does not parse.
+ */
+export function countItems(ext: InputExt, text: string): number | null {
+  if (ext === 'json') {
+    let v: unknown;
+    try {
+      v = JSON.parse(text);
+    } catch {
+      return null;
+    }
+    if (Array.isArray(v)) return v.length;
+    if (v && typeof v === 'object') {
+      const lists = Object.values(v as Record<string, unknown>).filter(Array.isArray);
+      return lists.length === 1 ? lists[0]!.length : 1;
+    }
+    return 1;
+  }
+  const lines = text.split(/\r?\n/).filter((l) => l.trim() !== '');
+  return ext === 'csv' ? Math.max(0, lines.length - 1) : lines.length;
+}
+
+const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/;
+const PHONES = [/(?:\+|\b00)\d{1,3}(?:[ .-]?\(?\d{1,4}\)?){2,5}/g, /\(\d{3}\)\s?\d{3}[ .-]\d{4}\b/g, /\b\d{3}[.-]\d{3}[.-]\d{4}\b/g];
+
+/** What in a text looks like personal data (a warning in the dialog; it never blocks a send). */
+export function personalDataHints(text: string): ('email' | 'phone')[] {
+  const out: ('email' | 'phone')[] = [];
+  if (EMAIL.test(text)) out.push('email');
+  const phone = PHONES.some((re) => [...text.matchAll(re)].some((m) => {
+    const digits = m[0].replace(/\D/g, '').length;
+    return digits >= 8 && digits <= 15;
+  }));
+  if (phone) out.push('phone');
+  return out;
+}
+
+/** The dialog's warning under a file (board Portal-Dialogs #1 for email addresses). */
+export function personalDataWarning(hints: readonly ('email' | 'phone')[]): string | null {
+  const what = hints.includes('email') && hints.includes('phone') ? 'email addresses and phone numbers' : hints.includes('email') ? 'email addresses' : hints.includes('phone') ? 'phone numbers' : null;
+  return what ? `This file looks like it has ${what} in it. Remove them or replace them with made-up ones.` : null;
+}
+
+/** Messages for a refused upload (the dialog and the orders page). */
+export const UPLOAD_COPY = {
+  tooLarge: 'This file is over 8 MB. Split it into smaller files.',
+  inputType: 'Use a .json, .csv or .txt file.',
+  proofType: 'Use a PDF, PNG or JPG file.',
+  badJson: 'This file isn’t valid JSON.',
+  tooMany: 'You’ve sent a lot of files in the last hour. Try again later.',
+  closed: 'This order doesn’t take new files anymore.',
+  failed: 'We couldn’t send this file just now. Try again in a minute.',
+} as const;
+
+/** The message for an upload error code from the API. */
+export function uploadErrorText(code: string, kind: 'input' | 'proof' = 'input'): string {
+  if (code === 'too_large') return UPLOAD_COPY.tooLarge;
+  if (code === 'bad_file') return kind === 'proof' ? UPLOAD_COPY.proofType : UPLOAD_COPY.inputType;
+  if (code === 'too_many') return UPLOAD_COPY.tooMany;
+  if (code === 'not_accepting_inputs' || code === 'not_accepting_proof' || code === 'not_needed') return UPLOAD_COPY.closed;
+  return UPLOAD_COPY.failed;
+}
+
+/* ---------- the Orders page (board Portal, Orders) ---------- */
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** Epoch ms → the Madrid calendar date (orders run on Madrid days, R5). */
+const madridIso = (ms: number): string => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Madrid' }).format(new Date(ms));
+/** "2026-12-02" → "2 Dec" or "2 Dec 2026". */
+function dayText(iso: string, year = false): string {
+  const [y, m, d] = iso.split('-').map(Number);
+  return `${d} ${MONTHS[(m ?? 1) - 1]}${year ? ` ${y}` : ''}`;
+}
+const dayOf = (ms: number, year = false) => dayText(madridIso(ms), year);
+
+/** The timeline's steps, in order (board). */
+export const TIMELINE: readonly { status: OrderStatusName; label: string }[] = [
+  { status: 'paid', label: 'Paid' },
+  { status: 'data_requested', label: 'Data requested' },
+  { status: 'in_progress', label: 'In progress' },
+  { status: 'delivered', label: 'Delivered' },
+  { status: 'measuring', label: 'Measuring' },
+  { status: 'done', label: 'Done' },
+];
+
+/** Board Portal, Orders, verbatim where the board has the words. */
+export const ORDERS_COPY = {
+  inputsOne: 'We need 10–20 past inputs for this workflow',
+  /** Not on the board: an order of several workflows. */
+  inputsMany: 'We need 10–20 past inputs for each workflow',
+  inputsText: 'Export recent executions from n8n, or connect n8n and pick them. Remove personal data first.',
+  /** Not on the board: the same advice while the n8n connection is off. */
+  inputsTextNoN8n: 'Export recent executions from n8n. Remove personal data first.',
+  upload: 'Upload inputs',
+  delivered: 'Delivered',
+  /** Not on the board: after the first inputs arrived. */
+  sentTitle: 'Your inputs',
+  uploadMore: 'Upload more',
+  /** Not on the board: the provider invoice for the payback guarantee (R7, P15). */
+  proofTitle: 'Provider invoice for the payback guarantee',
+  proofText: 'Upload your model provider’s invoice from when you ordered. We check the monthly spend on it.',
+  proofAction: 'Upload invoice',
+  /** Not on the board: an order awaiting payment, cancelled or refunded. */
+  waiting: 'Waiting for payment',
+  cancelled: 'Cancelled',
+  refunded: 'Refunded',
+  loading: 'Loading your orders.',
+  loadFailed: 'We couldn’t load your orders. Try again in a minute.',
+  retry: 'Try again',
+} as const;
+
+const STATUS_LABEL: Record<OrderStatusName, string> = {
+  pending_payment: ORDERS_COPY.waiting, paid: 'Paid', data_requested: 'Data requested', in_progress: 'In progress', delivered: 'Delivered',
+  measuring: 'Measuring', done: 'Done', refunded: ORDERS_COPY.refunded, cancelled: ORDERS_COPY.cancelled,
+};
+
+type FileLink = { id: string; name: string; href: string };
+export interface OrderCard {
+  id: string;
+  /** The element id ("order-{id}") the payment banner and email 3 link to. */
+  anchor: string;
+  head: string;
+  title: string;
+  /** Each line ("name · Size M") when the order has several. */
+  lines: string[];
+  status: { label: string; tone: 'ac' | 'wn' | 'muted' };
+  timeline: { label: string; date: string | null; state: 'done' | 'current' | 'todo' }[];
+  /** The board's "We need 10–20 past inputs" card: data requested and nothing sent yet. */
+  inputs: { title: string; text: string; action: string } | null;
+  /** The inputs sent so far; `action` while the order still takes inputs. */
+  sent: { title: string; files: (FileLink & { meta: string })[]; total: string; due: string | null; action: string | null } | null;
+  delivered: { title: string; files: FileLink[] } | null;
+  /** The spend proof (P15): an S or M line, before delivery. */
+  proof: { title: string; text: string; files: FileLink[]; action: string } | null;
+  pay: { label: string } | null;
+}
+
+/** Statuses that take past inputs (P25); every other one answers 409 `not_accepting_inputs`. */
+export const INPUT_STATUSES: readonly OrderStatusName[] = ['data_requested', 'in_progress'];
+/** Statuses that take a spend proof: before delivery, cancelled and refunded excluded (P15). */
+export const PROOF_STATUSES: readonly OrderStatusName[] = ['pending_payment', 'paid', 'data_requested', 'in_progress'];
+
+const fileHref = (orderId: string, fileId: string) => `/api/orders/${encodeURIComponent(orderId)}/files/${encodeURIComponent(fileId)}`;
+const itemsText = (n: number) => `${n} ${n === 1 ? 'item' : 'items'}`;
+const inputsText = (n: number) => `${n} ${n === 1 ? 'input' : 'inputs'}`;
+
+/** The date the order entered `status`: its event, else the status's own timestamp. */
+function enteredAt(o: OrderDetail, status: OrderStatusName): number | null {
+  const ev = o.events.find((e) => e.to === status);
+  if (ev) return ev.at;
+  const at: Partial<Record<OrderStatusName, number | null>> = { paid: o.paidAt, data_requested: o.inputsRequestedAt, delivered: o.deliveredAt, measuring: o.liveAt, done: o.doneAt };
+  return at[status] ?? null;
+}
+
+export function orderCardView(o: OrderDetail, opts: { n8n: boolean }): OrderCard {
+  const one = o.lines.length === 1 ? o.lines[0]! : null;
+  const net = formatMinor(o.netMinor, o.currency);
+  const reached = new Set(TIMELINE.filter((s) => enteredAt(o, s.status) !== null).map((s) => s.status));
+  const at = TIMELINE.findIndex((s) => s.status === o.status);
+  if (at >= 0) for (const s of TIMELINE.slice(0, at + 1)) reached.add(s.status);
+  const timeline = TIMELINE.map((s, i) => {
+    const when = reached.has(s.status) ? enteredAt(o, s.status) : null;
+    const state: 'done' | 'current' | 'todo' = i === at && o.status !== 'done' ? 'current' : reached.has(s.status) ? 'done' : 'todo';
+    return { label: s.label, date: state === 'todo' || when === null ? null : dayOf(when), state };
+  });
+  const status = o.status === 'measuring' && o.measureUntil !== null
+    ? { label: `Measuring until ${dayOf(o.measureUntil)}`, tone: 'wn' as const }
+    : { label: STATUS_LABEL[o.status], tone: (['pending_payment', 'cancelled', 'refunded'].includes(o.status) ? 'muted' : 'ac') as 'ac' | 'muted' };
+  const inputFiles = o.files.filter((f) => f.kind === 'input');
+  const open = INPUT_STATUSES.includes(o.status);
+  const sum = inputFiles.reduce((a, f) => a + (f.items ?? 0), 0);
+  const deliverables = o.deliveredAt !== null ? o.files.filter((f) => f.kind === 'fixed' || f.kind === 'report') : [];
+  const proofs = o.files.filter((f) => f.kind === 'spend_proof');
+  const guaranteeSizes = o.lines.some((l) => l.size === 'S' || l.size === 'M');
+  return {
+    id: o.id,
+    anchor: `order-${o.id}`,
+    head: `Order #${o.number} · ${dayOf(o.paidAt ?? o.createdAt, true)}`,
+    title: one ? `${one.name} · Size ${one.size} · ${net}` : `${fixes(o.lines.length)} · ${net}`,
+    lines: one ? [] : o.lines.map((l) => `${l.name} · Size ${l.size}`),
+    status,
+    timeline,
+    inputs: o.status === 'data_requested' && inputFiles.length === 0
+      ? { title: one ? ORDERS_COPY.inputsOne : ORDERS_COPY.inputsMany, text: opts.n8n ? ORDERS_COPY.inputsText : ORDERS_COPY.inputsTextNoN8n, action: ORDERS_COPY.upload }
+      : null,
+    sent: inputFiles.length
+      ? {
+          title: ORDERS_COPY.sentTitle,
+          files: inputFiles.map((f) => ({ id: f.id, name: f.name, meta: itemsText(f.items ?? 0), href: fileHref(o.id, f.id) })),
+          total: `${inputsText(sum)} sent`,
+          due: o.dueDate && o.deliveredAt === null && open ? `Delivery due ${dayText(o.dueDate)}` : null,
+          action: open ? ORDERS_COPY.uploadMore : null,
+        }
+      : null,
+    delivered: deliverables.length ? { title: ORDERS_COPY.delivered, files: deliverables.map((f) => ({ id: f.id, name: f.name, href: fileHref(o.id, f.id) })) } : null,
+    proof: guaranteeSizes && PROOF_STATUSES.includes(o.status) && o.deliveredAt === null
+      ? { title: ORDERS_COPY.proofTitle, text: ORDERS_COPY.proofText, files: proofs.map((f) => ({ id: f.id, name: f.name, href: fileHref(o.id, f.id) })), action: ORDERS_COPY.proofAction }
+      : null,
+    pay: o.status === 'pending_payment' ? { label: PAYMENT_COPY.cont } : null,
+  };
+}
+
+/** Fired on `window` by <payment-return> when its banner shows or changes: the orders list then gives up its primary button. */
+export const PAYMENT_BANNER_EVENT = 'datonum:payment-banner';
+
+/**
+ * One primary button per page: "Upload inputs" on the first paid order still waiting for them (the board's card), else
+ * "Continue to payment" on the first unpaid one.
+ */
+export function pageActions(cards: readonly OrderCard[]): { primary: string | null } {
+  return { primary: (cards.find((c) => c.inputs) ?? cards.find((c) => c.pay))?.id ?? null };
+}
+
+/* ---------- the inputs dialog (board Portal-Dialogs #1) ---------- */
+
+/** Board Portal-Dialogs #1, verbatim. */
+export const INPUTS_COPY = {
+  consent: 'I confirm these inputs contain no personal or sensitive data, or that I have removed or anonymized it. I’m responsible for what I send.',
+  dataTerms: 'Data terms',
+  mix: 'Pick a mix: typical messages and a few unusual ones.',
+  uploaded: 'Or uploaded files',
+  uploadFiles: 'Upload files',
+  remove: 'Remove',
+  cancel: 'Cancel',
+  /** Not on the board. */
+  sending: 'Sending your files.',
+  close: 'Close',
+} as const;
+
+export interface InputsDialogView { title: string; sub: string; ready: string; send: string; consent: string; mix: string }
+
+/** The dialog's words for `order` with the files picked so far (their item counts). */
+export function inputsDialogView(o: Pick<OrderDetail, 'number' | 'lines'>, files: readonly { items: number }[]): InputsDialogView {
+  const one = o.lines.length === 1 ? o.lines[0]! : null;
+  const n = files.reduce((a, f) => a + f.items, 0);
+  return {
+    title: one ? `Send past inputs for ${one.name}` : `Send past inputs for order #${o.number}`,
+    sub: `Order #${o.number}. We test ${one ? 'the fixed copy' : 'each fixed copy'} on these and check it gives the same results.`,
+    ready: `${n} ${n === 1 ? 'input' : 'inputs'} ready${n < INPUTS_NEEDED.min ? ` · ${INPUTS_NEEDED.min}–${INPUTS_NEEDED.max} needed` : ''}`,
+    send: files.length ? `Send ${n} ${n === 1 ? 'input' : 'inputs'}` : 'Send inputs',
+    consent: INPUTS_COPY.consent,
+    mix: INPUTS_COPY.mix,
+  };
+}
+
+/* ---------- the invoices table (board Portal, Invoices and billing) ---------- */
+
+/** One row of GET /api/invoices (the brief's fields, plus what the table shows: the net amount, the order and its lines). */
+export type InvoiceItem = {
+  number: string; date: string; totalMinor: number; netMinor: number; currency: Currency; orderId: string; orderNumber: number; lines: string[];
+  status?: OrderStatusName;
+};
+
+/** The table rows: amounts without VAT (the page says so), "#1042 · support-inbox" or "#1042 · 2 fixes". */
+export function invoiceRows(items: readonly InvoiceItem[]) {
+  return items.map((i) => ({
+    anchor: `invoice-${i.orderId}`,
+    number: i.number,
+    date: dayText(i.date, true),
+    order: `#${i.orderNumber} · ${i.lines.length === 1 ? i.lines[0] : fixes(i.lines.length)}`,
+    amount: formatMinor(i.netMinor, i.currency),
+    status: i.status === 'refunded' ? ORDERS_COPY.refunded : 'Paid',
+    pdf: `/api/invoices/${encodeURIComponent(i.orderId)}/pdf`,
+    pdfLabel: 'PDF',
+  }));
 }

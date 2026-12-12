@@ -8,19 +8,21 @@
 //   POST /api/orders/:id/checkout                       -> { url } (Stripe Checkout; one open session per order, P4)
 //   POST /api/orders/:id/confirm-payment { sessionId }  -> { status: 'paid' | 'pending' | 'not_paid' } (the return page, R25;
 //        10 per order per hour; 400 session_mismatch when the session is not this order's current, matching payment)
-//   GET  /api/orders                                    -> { orders: OrderSummary[] }
+//   GET  /api/orders                                    -> { orders: OrderDetail[] } (newest first; Task 8)
 //   GET  /api/orders/:id                                -> OrderDetail (lines, events, visible files, due date)
 // Payment errors: 404 not_found, 409 not_payable | already_paid | busy, 429 too_many, 502 stripe_unavailable, 503 unavailable.
 import { Hono } from 'hono';
 import type { AppEnv, Env } from '../env';
 import { reserveKeySlot } from '../lib/codes';
-import { fail, json } from '../lib/http';
+import { fail, HttpError, json } from '../lib/http';
 import { readLimited } from '../lib/facts';
 import { createOrder, loadOwnOrder, markPaid, orderLines } from '../lib/orders';
 import { parseQuoteInput, serverQuote } from '../lib/pricing';
 import { requireUser } from '../lib/session';
+import { HoldedError, holdedFor } from '../lib/holded';
+import { madridDate } from '../lib/workdays';
 import { paymentIntentOf, retrieveSession, sessionMatches, startCheckout, stripeFor, type ConfirmStatus } from '../lib/stripe';
-import type { OrderDetail, OrderSummary } from '../../src/lib/orderView';
+import type { InvoiceItem, OrderDetail } from '../../src/lib/orderView';
 
 export const orders = new Hono<AppEnv>();
 
@@ -96,13 +98,16 @@ orders.post('/:id/confirm-payment', requireUser(), async (c) => {
   return json(c, { status });
 });
 
+// Every order of the account with its details, newest first: the Orders page renders from this one read (Task 8).
 orders.get('/', requireUser(), async (c) => {
-  const rows = (await c.env.DB.prepare(
-    `select o.id, o.number, o.status, o.currency, o.net_minor as "netMinor", o.total_minor as "totalMinor", o.created_at as "createdAt",
-       o.paid_at as "paidAt", o.due_date as "dueDate", (select count(*) from order_lines l where l.order_id = o.id) as lines
-     from orders o where o.user_id = ? order by o.created_at desc`,
-  ).bind(c.get('user')!.id).all<OrderSummary>()).results;
-  return json(c, { orders: rows.map((r) => ({ ...r, lines: Number(r.lines) })) });
+  const userId = c.get('user')!.id;
+  const ids = (await c.env.DB.prepare('select id from orders where user_id = ? order by created_at desc, number desc').bind(userId).all<{ id: string }>()).results;
+  const list: OrderDetail[] = [];
+  for (const { id } of ids) {
+    const d = await orderDetail(c.env, userId, id);
+    if (d) list.push(d);
+  }
+  return json(c, { orders: list });
 });
 
 orders.get('/:id', requireUser(), async (c) => {
@@ -139,3 +144,51 @@ async function orderDetail(env: Env, userId: string, orderId: string): Promise<O
     files,
   };
 }
+
+/* ---------- invoices (Task 8): GET /api/invoices, GET /api/invoices/:orderId/pdf ---------- */
+
+// Mounted at /api/invoices behind requireFeature('orders'). Holded is the store (R16): the PDF is fetched on demand.
+export const invoices = new Hono<AppEnv>();
+
+const INVOICE_UNAVAILABLE = 'We couldn’t load the invoice. Try again in a minute.';
+
+/** The account's issued invoices, newest first: the invoice number, its (Madrid) date and the order's amounts. */
+invoices.get('/', requireUser(), async (c) => {
+  const rows = (await c.env.DB.prepare(
+    `select id as "orderId", number as "orderNumber", holded_invoice_number as "invoiceNumber", paid_at as "paidAt", total_minor as "totalMinor",
+       net_minor as "netMinor", currency, status
+     from orders where user_id = ? and holded_invoice_number is not null and paid_at is not null order by paid_at desc, number desc`,
+  ).bind(c.get('user')!.id).all<{ orderId: string; orderNumber: number; invoiceNumber: string; paidAt: number; totalMinor: number; netMinor: number; currency: InvoiceItem['currency']; status: InvoiceItem['status'] }>()).results;
+  const out: InvoiceItem[] = [];
+  for (const r of rows) {
+    const lines = (await orderLines(c.env.DB, r.orderId)).map((l) => l.name);
+    out.push({
+      number: r.invoiceNumber, date: madridDate(r.paidAt), totalMinor: r.totalMinor, netMinor: r.netMinor, currency: r.currency, orderId: r.orderId,
+      orderNumber: r.orderNumber, lines, status: r.status,
+    });
+  }
+  return json(c, { invoices: out });
+});
+
+/** A file-name-safe invoice number. */
+const safeName = (s: string) => s.replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 60);
+
+invoices.get('/:orderId/pdf', requireUser(), async (c) => {
+  const order = await loadOwnOrder(c.env, c.get('user')!.id, c.req.param('orderId'));
+  if (!order || !order.holdedInvoiceId || !order.holdedInvoiceNumber) return fail(c, 404, 'not_found');
+  let pdf: Uint8Array;
+  try {
+    pdf = await holdedFor(c.env).pdf('invoice', order.holdedInvoiceId);
+  } catch (err) {
+    if (err instanceof HoldedError) console.error(`holded invoice pdf failed (${err.status}) for order ${order.id}`);
+    else if (!(err instanceof HttpError)) throw err;
+    return fail(c, 503, 'unavailable', INVOICE_UNAVAILABLE);
+  }
+  return new Response(pdf as Uint8Array<ArrayBuffer>, {
+    headers: {
+      'content-type': 'application/pdf',
+      'content-disposition': `attachment; filename="invoice-${safeName(order.holdedInvoiceNumber)}.pdf"`,
+      'x-content-type-options': 'nosniff',
+    },
+  });
+});

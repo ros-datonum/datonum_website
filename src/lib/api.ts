@@ -1,10 +1,10 @@
 // Browser client for the API's /api/auth routes. Same origin: the API serves /api on datonum.com.
 import { safeReturnPath } from './authView';
-import type { OrderDetail, ServerQuote } from './orderView';
+import type { InvoiceItem, OrderDetail, ServerQuote } from './orderView';
 
 export type SessionUser = { id: string; email: string; name: string | null; company: string | null };
 
-export type ApiErrorCode = 'bad_email' | 'too_many' | 'mail_failed' | 'wrong_code' | 'expired' | 'signed_out' | 'too_many_workflows' | 'too_large' | 'not_found' | 'bad_request' | 'email_in_use' | 'same_email' | 'not_linked' | 'company_required' | 'bad_country' | 'bad_vat_id' | 'billing_required' | 'not_orderable' | 'terms_required' | 'bad_currency' | 'currency_mismatch' | 'not_payable' | 'already_paid' | 'busy' | 'session_mismatch' | 'stripe_unavailable' | 'unavailable' | 'network' | 'server_error';
+export type ApiErrorCode = 'bad_email' | 'too_many' | 'mail_failed' | 'wrong_code' | 'expired' | 'signed_out' | 'too_many_workflows' | 'too_large' | 'not_found' | 'bad_request' | 'email_in_use' | 'same_email' | 'not_linked' | 'company_required' | 'bad_country' | 'bad_vat_id' | 'billing_required' | 'not_orderable' | 'terms_required' | 'bad_currency' | 'currency_mismatch' | 'not_payable' | 'already_paid' | 'busy' | 'session_mismatch' | 'stripe_unavailable' | 'unavailable' | 'bad_file' | 'confirm_required' | 'not_accepting_inputs' | 'not_accepting_proof' | 'not_needed' | 'network' | 'server_error';
 
 /** A failed API call. `network` covers an unreachable API (offline, or the static nginx-only preview that has no /api). */
 export class ApiError extends Error {
@@ -39,7 +39,7 @@ function post<T>(path: string, data?: unknown) {
   });
 }
 
-const KNOWN: ApiErrorCode[] = ['bad_email', 'too_many', 'mail_failed', 'wrong_code', 'expired', 'signed_out', 'too_many_workflows', 'too_large', 'not_found', 'bad_request', 'email_in_use', 'same_email', 'not_linked', 'company_required', 'bad_country', 'bad_vat_id', 'billing_required', 'not_orderable', 'terms_required', 'bad_currency', 'currency_mismatch', 'not_payable', 'already_paid', 'busy', 'session_mismatch', 'stripe_unavailable', 'unavailable'];
+const KNOWN: ApiErrorCode[] = ['bad_email', 'too_many', 'mail_failed', 'wrong_code', 'expired', 'signed_out', 'too_many_workflows', 'too_large', 'not_found', 'bad_request', 'email_in_use', 'same_email', 'not_linked', 'company_required', 'bad_country', 'bad_vat_id', 'billing_required', 'not_orderable', 'terms_required', 'bad_currency', 'currency_mismatch', 'not_payable', 'already_paid', 'busy', 'session_mismatch', 'stripe_unavailable', 'unavailable', 'bad_file', 'confirm_required', 'not_accepting_inputs', 'not_accepting_proof', 'not_needed'];
 
 function fail(status: number, body: { error?: string; retryAfter?: number }): never {
   const code = KNOWN.find((k) => k === body.error) ?? 'server_error';
@@ -321,5 +321,40 @@ export async function confirmPayment(id: string, sessionId: string): Promise<'pa
   const { status, body } = await post<{ status?: 'paid' | 'pending' | 'not_paid'; error?: string; retryAfter?: number }>(
     `/api/orders/${encodeURIComponent(id)}/confirm-payment`, { sessionId });
   if (status === 200 && body.status) return body.status;
+  return fail(status, body);
+}
+
+/** GET /api/orders: every order of the account with its details, newest first (the Orders page, Task 8). */
+export async function listOrders(): Promise<OrderDetail[]> {
+  const { status, body } = await call<{ orders?: OrderDetail[]; error?: string }>('/api/orders', { headers: { accept: 'application/json' } });
+  if (status === 200 && Array.isArray(body.orders)) return body.orders;
+  return fail(status, body);
+}
+
+/**
+ * Uploads one file to an order: past inputs (POST /api/orders/:id/inputs, with the consent box) or the provider invoice for
+ * the payback guarantee (POST /api/orders/:id/spend-proof). One file per request (the API refuses more).
+ */
+export async function uploadOrderFile(orderId: string, kind: 'inputs' | 'spend-proof', file: File): Promise<{ id: string; name: string; items?: number }> {
+  const form = new FormData();
+  form.append('file', file, file.name);
+  if (kind === 'inputs') form.append('confirmNoPersonalData', 'true');
+  const { status, body } = await call<{ file?: { id: string; name: string; items?: number }; error?: string; retryAfter?: number }>(
+    `/api/orders/${encodeURIComponent(orderId)}/${kind}`, { method: 'POST', body: form });
+  if (status === 200 && body.file) return body.file;
+  return fail(status, body);
+}
+
+/** POST /api/orders/:id/inputs/done: the files just sent (records `inputs_sent`). */
+export async function inputsDone(orderId: string, fileIds: string[]): Promise<{ files: number; items: number }> {
+  const { status, body } = await post<{ files?: number; items?: number; error?: string }>(`/api/orders/${encodeURIComponent(orderId)}/inputs/done`, { fileIds });
+  if (status === 200 && typeof body.files === 'number') return { files: body.files, items: body.items ?? 0 };
+  return fail(status, body);
+}
+
+/** GET /api/invoices: the account's issued invoices (Invoices and billing). */
+export async function listInvoices(): Promise<InvoiceItem[]> {
+  const { status, body } = await call<{ invoices?: InvoiceItem[]; error?: string }>('/api/invoices', { headers: { accept: 'application/json' } });
+  if (status === 200 && Array.isArray(body.invoices)) return body.invoices;
   return fail(status, body);
 }

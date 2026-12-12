@@ -53,6 +53,12 @@ function watch(page: Page): { method: string; path: string; body: Record<string,
 /** The stub server's stand-in for the Stripe-hosted checkout page (tests/portal/stubs.mjs). */
 const STRIPE_PAGE = /\/stripe\/pay\/cs_test_/;
 
+/** Task 8 (P15): an order with an S or M line gets the optional spend-proof step after it is created; go on to payment. */
+async function pastProof(dialog: ReturnType<Page['getByRole']>): Promise<void> {
+  await expect(dialog.getByTestId('proof-step')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Continue to payment' }).click();
+}
+
 const quotes = (seen: ReturnType<typeof watch>) => seen.filter((s) => s.path === '/api/orders/quote');
 
 test('Order 2 fixes: board copy, server amounts, the box gates the button, one quote per change, the order is created', async ({ page }) => {
@@ -125,6 +131,7 @@ test('Order 2 fixes: board copy, server amounts, the box gates the button, one q
   expect(res.status()).toBe(201);
   const sent = seen.find((s) => s.path === '/api/orders')!.body!;
   expect(Object.keys(sent).sort()).toEqual(['acceptTerms', 'currency', 'statedMonthlySpend', 'workflowIds']);
+  await pastProof(dialog);
   // Task 6: then one checkout request (no body fields, no price) and off to the Stripe page (the stub's stand-in).
   await expect(page).toHaveURL(STRIPE_PAGE);
   const pay = seen.filter((s) => s.path.endsWith('/checkout'));
@@ -217,6 +224,7 @@ test('type a spend, then click Continue directly: the order is created once the 
   // No Tab: the press on Continue itself commits the field.
   await dialog.getByRole('button', { name: 'Continue to payment' }).click();
   expect((await created).status()).toBe(201);
+  await pastProof(dialog);
   await expect(page).toHaveURL(STRIPE_PAGE);
   // The new quote (guarantee offered on the stated spend) arrived, and was shown, before the order was created with that spend.
   expect(log).toHaveLength(3);
@@ -301,6 +309,7 @@ test('Enter in the spend field after a new figure: the order is created once tha
   const field = dialog.getByLabel('Your monthly model spend');
   await field.fill('1,200');
   await field.press('Enter');
+  await pastProof(dialog);
   await expect(page).toHaveURL(STRIPE_PAGE);
   const order = seen.filter((s) => s.path === '/api/orders' || s.path === '/api/orders/quote' || s.path.endsWith('/checkout'));
   expect(order.map((s) => s.path.replace(/\/api\/orders\/[^/]+\/checkout/, 'checkout'))).toEqual(['/api/orders/quote', '/api/orders', 'checkout']);
@@ -321,6 +330,7 @@ test('the payment page cannot be opened: the order is kept and Try again asks on
   });
   await dialog.getByRole('checkbox', { name: /I agree to the Terms/ }).check();
   await dialog.getByRole('button', { name: 'Continue to payment' }).click();
+  await pastProof(dialog);
   await expect(dialog.getByRole('alert')).toContainText('We couldn’t open the payment page just now. Try again in a minute.');
   await dialog.getByRole('button', { name: 'Try again' }).click();
   await expect(page).toHaveURL(STRIPE_PAGE);
@@ -333,6 +343,7 @@ test('already paid when the dialog asks for the payment page: it says so and lin
   await page.route('**/api/orders/*/checkout', (route) => route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'already_paid' }) }));
   await dialog.getByRole('checkbox', { name: /I agree to the Terms/ }).check();
   await dialog.getByRole('button', { name: 'Continue to payment' }).click();
+  await pastProof(dialog);
   await expect(dialog.getByText('This order is already paid.')).toBeVisible();
   await expect(dialog.getByRole('link', { name: 'See the order' })).toHaveAttribute('href', /^\/account\/orders#order-[A-Za-z0-9_-]+$/);
   await expect(dialog.getByRole('button', { name: 'Try again' })).toHaveCount(0);

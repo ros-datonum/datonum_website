@@ -607,7 +607,9 @@ describe('GET /api/orders and /api/orders/:id', () => {
     expect(res.status).toBe(200);
     const b = (await res.json()) as Body;
     expect(b.orders).toHaveLength(1);
-    expect(b.orders[0]).toMatchObject({ id: o.orderId, status: 'pending_payment', currency: 'USD', totalMinor: 69000, lines: 1 });
+    expect(b.orders[0]).toMatchObject({ id: o.orderId, status: 'pending_payment', currency: 'USD', totalMinor: 69000 });
+    // Task 8: each order comes with its details (the Orders page renders from this one read).
+    expect(b.orders[0].lines).toHaveLength(1);
   });
 });
 

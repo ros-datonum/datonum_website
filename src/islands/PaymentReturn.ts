@@ -4,6 +4,7 @@
 //                                       confirming your payment" until the stream's `order` event for this order says it moved;
 //                                       not_paid → the declined state.
 //   ?cancelled={orderId}             -> one GET /api/orders/:id → "Payment cancelled".
+// "See the invoice" goes to the order's entry in the invoices table (Invoices and billing, Task 8).
 // When the order's `invoice` event arrives (the Holded invoice exists, Task 7), a paid banner adds "See the invoice"; no
 // request is made for it.
 // No polling (R25): the board's "checks again after a few seconds" is the stream. The first load waits for the portal shell's
@@ -13,7 +14,7 @@
 import { ApiError, confirmPayment, getOrder, startCheckout } from '../lib/api';
 import { iconSvg } from '../lib/icons';
 import { onLive } from '../lib/live';
-import { PAYMENT_COPY, paymentStateFor, paymentView, readPaymentReturn, type OrderDetail, type PaymentState } from '../lib/orderView';
+import { PAYMENT_BANNER_EVENT, PAYMENT_COPY, paymentStateFor, paymentView, readPaymentReturn, type OrderDetail, type PaymentState } from '../lib/orderView';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
@@ -139,6 +140,8 @@ class PaymentReturn extends HTMLElement {
       ${v.invoice ? `<a class="lnk" href="${esc(v.invoice.href)}" data-invoice>${esc(v.invoice.label)}</a>` : ''}
       <p class="note err" role="alert"${this.status ? '' : ' hidden'}>${esc(this.status)}</p>
     </section>`;
+    // The orders list below gives up its primary button while this banner has one (one primary per page).
+    window.dispatchEvent(new Event(PAYMENT_BANNER_EVENT));
   }
 }
 

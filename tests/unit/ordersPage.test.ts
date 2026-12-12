@@ -1,0 +1,226 @@
+// Plan 3, Task 8: the pure views of the Orders page (board Portal, Orders), the inputs dialog (board Portal-Dialogs #1) and the
+// invoices table (board Portal, Invoices and billing), plus the shared file checks the browser and the API both use.
+import { describe, expect, test } from 'vitest';
+import {
+  MAX_UPLOAD_BYTES, cleanFileName, countItems, fileExt, inputsDialogView, invoiceRows, orderCardView, personalDataHints, personalDataWarning,
+  pageActions, type OrderDetail,
+} from '../../src/lib/orderView';
+
+const D = (iso: string) => Date.parse(`${iso}T10:00:00Z`);
+const lineOf = (size: 'S' | 'M' | 'L', name = 'support-inbox.json'): OrderDetail['lines'][number] => ({
+  id: 1, workflowId: 'w', kind: 'fix', name, size, unitMinor: 69000, discountPct: 0, amountMinor: 69000, taxMinor: 0,
+  guarantee: { offered: false, minMinor: null, basis: null, monthlyMinor: null },
+});
+function order(o: Partial<OrderDetail> = {}): OrderDetail {
+  return {
+    id: 'ord1', number: 1042, status: 'data_requested', currency: 'USD', invoiceIssued: true, subtotalMinor: 69000, discountPct: 0, netMinor: 69000,
+    taxKind: 'not-subject', taxRatePct: 0, taxMinor: 0, totalMinor: 69000, companyName: 'Acme', billingEmail: 'ap@acme.io', createdAt: D('2026-12-01'),
+    paidAt: D('2026-12-02'), inputsRequestedAt: D('2026-12-02'), inputsReceivedAt: null, dueDate: null, deliveredAt: null, liveAt: null, measureUntil: null,
+    doneAt: null, refundedAt: null, cancelledAt: null, lines: [lineOf('M')],
+    events: [
+      { at: D('2026-12-01'), from: null, to: 'pending_payment' },
+      { at: D('2026-12-02'), from: 'pending_payment', to: 'paid' },
+      { at: D('2026-12-02'), from: 'paid', to: 'data_requested' },
+    ],
+    files: [],
+    ...o,
+  };
+}
+const steps = (o: OrderDetail) => orderCardView(o, { n8n: true }).timeline.map((s) => `${s.label}:${s.state}:${s.date ?? ''}`);
+
+describe('orderCardView: the order card (board Portal, Orders)', () => {
+  test('data requested: board header, title, status and timeline with dates; the inputs card', () => {
+    const v = orderCardView(order(), { n8n: true });
+    expect(v.anchor).toBe('order-ord1');
+    expect(v.head).toBe('Order #1042 · 2 Dec 2026');
+    expect(v.title).toBe('support-inbox.json · Size M · $690');
+    expect(v.status).toEqual({ label: 'Data requested', tone: 'ac' });
+    expect(steps(order())).toEqual(['Paid:done:2 Dec', 'Data requested:current:2 Dec', 'In progress:todo:', 'Delivered:todo:', 'Measuring:todo:', 'Done:todo:']);
+    expect(v.inputs).toEqual({
+      title: 'We need 10–20 past inputs for this workflow',
+      text: 'Export recent executions from n8n, or connect n8n and pick them. Remove personal data first.',
+      action: 'Upload inputs',
+    });
+    expect(v.sent).toBeNull();
+    expect(v.delivered).toBeNull();
+    expect(v.pay).toBeNull();
+  });
+
+  test('several lines: "2 fixes · $1,380" and the lines listed; the inputs card says "each workflow"; n8n off drops the n8n advice', () => {
+    const o = order({ lines: [lineOf('M', 'lead-qualifier.json'), lineOf('M')], netMinor: 138000, totalMinor: 138000 });
+    const v = orderCardView(o, { n8n: false });
+    expect(v.title).toBe('2 fixes · $1,380');
+    expect(v.lines).toEqual(['lead-qualifier.json · Size M', 'support-inbox.json · Size M']);
+    expect(v.inputs).toEqual({ title: 'We need 10–20 past inputs for each workflow', text: 'Export recent executions from n8n. Remove personal data first.', action: 'Upload inputs' });
+    expect(orderCardView(order(), { n8n: true }).lines).toEqual([]);
+  });
+
+  test('inputs received: the files with their item counts, the total, the due date; no "We need" card', () => {
+    const o = order({
+      inputsReceivedAt: D('2026-12-03'), dueDate: '2026-12-17',
+      files: [
+        { id: 'f1', kind: 'input', name: 'inputs-batch-1.json', size: 10, items: 6, createdAt: 1 },
+        { id: 'f2', kind: 'input', name: 'inputs-batch-2.json', size: 10, items: 1, createdAt: 2 },
+      ],
+    });
+    const v = orderCardView(o, { n8n: true });
+    expect(v.inputs).toBeNull();
+    expect(v.sent).toEqual({
+      title: 'Your inputs',
+      files: [{ id: 'f1', name: 'inputs-batch-1.json', meta: '6 items', href: '/api/orders/ord1/files/f1' }, { id: 'f2', name: 'inputs-batch-2.json', meta: '1 item', href: '/api/orders/ord1/files/f2' }],
+      total: '7 inputs sent',
+      due: 'Delivery due 17 Dec',
+      action: 'Upload more',
+    });
+    // In progress: still open for more inputs.
+    expect(orderCardView({ ...o, status: 'in_progress' }, { n8n: true }).sent?.action).toBe('Upload more');
+    expect(orderCardView({ ...o, status: 'delivered', deliveredAt: D('2026-12-15') }, { n8n: true }).sent?.action).toBeNull();
+  });
+
+  test('measuring: "Measuring until 5 Dec" (warn tone), the measuring step dated from live_at, delivered files listed', () => {
+    const o = order({
+      status: 'measuring', number: 1038, paidAt: D('2026-11-24'), deliveredAt: D('2026-11-28'), liveAt: D('2026-11-28'), measureUntil: D('2026-12-05'),
+      lines: [lineOf('S', 'content-digest.json')], netMinor: 19900, totalMinor: 19900,
+      events: [
+        { at: D('2026-11-24'), from: 'pending_payment', to: 'paid' }, { at: D('2026-11-24'), from: 'paid', to: 'data_requested' },
+        { at: D('2026-11-25'), from: 'data_requested', to: 'in_progress' }, { at: D('2026-11-28'), from: 'in_progress', to: 'delivered' },
+        { at: D('2026-11-28'), from: 'delivered', to: 'measuring' },
+      ],
+      files: [
+        { id: 'i1', kind: 'input', name: 'in.json', size: 1, items: 12, createdAt: 1 },
+        { id: 'x1', kind: 'fixed', name: 'content-digest.fixed.json', size: 1, items: null, createdAt: 2 },
+        { id: 'r1', kind: 'report', name: 'report.pdf', size: 1, items: null, createdAt: 3 },
+      ],
+    });
+    const v = orderCardView(o, { n8n: true });
+    expect(v.head).toBe('Order #1038 · 24 Nov 2026');
+    expect(v.title).toBe('content-digest.json · Size S · $199');
+    expect(v.status).toEqual({ label: 'Measuring until 5 Dec', tone: 'wn' });
+    expect(steps(o)).toEqual(['Paid:done:24 Nov', 'Data requested:done:24 Nov', 'In progress:done:25 Nov', 'Delivered:done:28 Nov', 'Measuring:current:28 Nov', 'Done:todo:']);
+    expect(v.delivered).toEqual({
+      title: 'Delivered',
+      files: [{ id: 'x1', name: 'content-digest.fixed.json', href: '/api/orders/ord1/files/x1' }, { id: 'r1', name: 'report.pdf', href: '/api/orders/ord1/files/r1' }],
+    });
+    expect(v.inputs).toBeNull();
+  });
+
+  test('done: every step checked; pending payment: "Waiting for payment" with "Continue to payment"; cancelled and refunded', () => {
+    const done = order({ status: 'done', doneAt: D('2026-12-20'), events: [...order().events, { at: D('2026-12-20'), from: 'measuring', to: 'done' }] });
+    expect(orderCardView(done, { n8n: true }).timeline.every((s) => s.state === 'done')).toBe(true);
+    expect(orderCardView(done, { n8n: true }).status).toEqual({ label: 'Done', tone: 'ac' });
+    const pending = order({ status: 'pending_payment', paidAt: null, inputsRequestedAt: null, invoiceIssued: false, events: [order().events[0]!] });
+    const p = orderCardView(pending, { n8n: true });
+    expect(p.head).toBe('Order #1042 · 1 Dec 2026');
+    expect(p.status).toEqual({ label: 'Waiting for payment', tone: 'muted' });
+    expect(p.pay).toEqual({ label: 'Continue to payment' });
+    expect(p.inputs).toBeNull();
+    expect(p.timeline.every((s) => s.state === 'todo')).toBe(true);
+    expect(orderCardView(order({ status: 'cancelled' }), { n8n: true }).status).toEqual({ label: 'Cancelled', tone: 'muted' });
+    expect(orderCardView(order({ status: 'refunded' }), { n8n: true }).status).toEqual({ label: 'Refunded', tone: 'muted' });
+    expect(orderCardView(order({ status: 'cancelled' }), { n8n: true }).inputs).toBeNull();
+    expect(steps(order({ status: 'cancelled' }))).toEqual(['Paid:done:2 Dec', 'Data requested:done:2 Dec', 'In progress:todo:', 'Delivered:todo:', 'Measuring:todo:', 'Done:todo:']);
+  });
+
+  test('the spend-proof block: with an S or M line until delivery; never on an L-only order; lists what was sent', () => {
+    const v = orderCardView(order({ files: [{ id: 'p1', kind: 'spend_proof', name: 'openai-nov.pdf', size: 1, items: null, createdAt: 1 }] }), { n8n: true });
+    expect(v.proof).toEqual({
+      title: 'Provider invoice for the payback guarantee',
+      text: 'Upload your model provider’s invoice from when you ordered. We check the monthly spend on it.',
+      files: [{ id: 'p1', name: 'openai-nov.pdf', href: '/api/orders/ord1/files/p1' }],
+      action: 'Upload invoice',
+    });
+    expect(orderCardView(order({ lines: [lineOf('L')] }), { n8n: true }).proof).toBeNull();
+    expect(orderCardView(order({ status: 'delivered', deliveredAt: 1 }), { n8n: true }).proof).toBeNull();
+    expect(orderCardView(order({ status: 'pending_payment' }), { n8n: true }).proof).not.toBeNull();
+    expect(orderCardView(order({ status: 'cancelled' }), { n8n: true }).proof).toBeNull();
+  });
+
+  test('pageActions: one primary per page: the first order waiting for inputs, else the first unpaid one', () => {
+    const cards = [orderCardView(order({ id: 'a', status: 'in_progress' }), { n8n: true }), orderCardView(order({ id: 'b' }), { n8n: true }), orderCardView(order({ id: 'c' }), { n8n: true })];
+    expect(pageActions(cards)).toEqual({ primary: 'b' });
+    // A paid order waiting for inputs comes before an unpaid one; an unpaid one alone gets it.
+    expect(pageActions([orderCardView(order({ id: 'p', status: 'pending_payment' }), { n8n: true }), cards[1]!])).toEqual({ primary: 'b' });
+    expect(pageActions([orderCardView(order({ id: 'p', status: 'pending_payment' }), { n8n: true }), cards[0]!])).toEqual({ primary: 'p' });
+    expect(pageActions([cards[0]!])).toEqual({ primary: null });
+  });
+
+  test('no bracket placeholders in any state', () => {
+    for (const status of ['pending_payment', 'paid', 'data_requested', 'in_progress', 'delivered', 'measuring', 'done', 'refunded', 'cancelled'] as const) {
+      const v = orderCardView(order({ status, measureUntil: D('2026-12-05') }), { n8n: true });
+      const words: string[] = [];
+      JSON.stringify(v, (_k, x) => (typeof x === 'string' && words.push(x), x));
+      expect(words.join(' '), status).not.toMatch(/\[[^\]]*\]/);
+    }
+  });
+});
+
+describe('the inputs dialog (board Portal-Dialogs #1)', () => {
+  test('one workflow: the board title and sub; the count and "Send N inputs"', () => {
+    const v = inputsDialogView(order(), [{ items: 6 }, { items: 4 }]);
+    expect(v.title).toBe('Send past inputs for support-inbox.json');
+    expect(v.sub).toBe('Order #1042. We test the fixed copy on these and check it gives the same results.');
+    expect(v.ready).toBe('10 inputs ready');
+    expect(v.send).toBe('Send 10 inputs');
+    expect(v.consent).toBe('I confirm these inputs contain no personal or sensitive data, or that I have removed or anonymized it. I’m responsible for what I send.');
+    expect(v.mix).toBe('Pick a mix: typical messages and a few unusual ones.');
+  });
+  test('fewer than 10 items is allowed, with the hint "10–20 needed"; one input is singular', () => {
+    expect(inputsDialogView(order(), [{ items: 6 }]).ready).toBe('6 inputs ready · 10–20 needed');
+    expect(inputsDialogView(order(), [{ items: 1 }])).toMatchObject({ ready: '1 input ready · 10–20 needed', send: 'Send 1 input' });
+    expect(inputsDialogView(order(), [{ items: 24 }]).ready).toBe('24 inputs ready');
+    expect(inputsDialogView(order(), []).send).toBe('Send inputs');
+  });
+  test('several workflows: the order in the title, "each fixed copy" in the sub', () => {
+    const v = inputsDialogView(order({ lines: [lineOf('M', 'a.json'), lineOf('S', 'b.json')] }), []);
+    expect(v.title).toBe('Send past inputs for order #1042');
+    expect(v.sub).toBe('Order #1042. We test each fixed copy on these and check it gives the same results.');
+  });
+});
+
+describe('invoiceRows (board Portal, Invoices and billing)', () => {
+  test('number, date, order, amount without VAT through formatMinor, status, the PDF link and the entry anchor', () => {
+    const rows = invoiceRows([
+      { number: 'INV-2026-0012', date: '2026-12-02', totalMinor: 83490, netMinor: 69000, currency: 'USD', orderId: 'o1', orderNumber: 1042, lines: ['support-inbox.json'], status: 'data_requested' },
+      { number: 'INV-2026-0009', date: '2026-11-24', totalMinor: 19900, netMinor: 19900, currency: 'EUR', orderId: 'o2', orderNumber: 1038, lines: ['a.json', 'b.json'], status: 'refunded' },
+    ]);
+    expect(rows).toEqual([
+      { anchor: 'invoice-o1', number: 'INV-2026-0012', date: '2 Dec 2026', order: '#1042 · support-inbox.json', amount: '$690', status: 'Paid', pdf: '/api/invoices/o1/pdf', pdfLabel: 'PDF' },
+      { anchor: 'invoice-o2', number: 'INV-2026-0009', date: '24 Nov 2026', order: '#1038 · 2 fixes', amount: '€199', status: 'Refunded', pdf: '/api/invoices/o2/pdf', pdfLabel: 'PDF' },
+    ]);
+  });
+});
+
+describe('file checks shared by the dialog and the API', () => {
+  test('MAX_UPLOAD_BYTES is 8 MiB; fileExt lower-cases and maps jpeg to jpg', () => {
+    expect(MAX_UPLOAD_BYTES).toBe(8 * 1024 * 1024);
+    expect(fileExt('a.JSON')).toBe('json');
+    expect(fileExt('shot.jpeg')).toBe('jpg');
+    expect(fileExt('noext')).toBeNull();
+    expect(fileExt('.json')).toBeNull();
+  });
+  test('cleanFileName keeps only the last path part, without control or bidi characters', () => {
+    expect(cleanFileName('../../etc/\u202epasswd.json')).toBe('passwd.json');
+    expect(cleanFileName('C:\\Users\\me\\in.csv')).toBe('in.csv');
+    expect(cleanFileName('  \u0000 ')).toBe('file');
+    expect(cleanFileName(`${'a'.repeat(300)}.json`)).toHaveLength(200);
+  });
+  test('countItems: a JSON array → its length; an object with one list → that list; another object → 1; CSV rows; TXT lines', () => {
+    expect(countItems('json', '[1,2,3]')).toBe(3);
+    expect(countItems('json', '{"data":[{"a":1},{"a":2}]}')).toBe(2);
+    expect(countItems('json', '{"a":1}')).toBe(1);
+    expect(countItems('json', '{"a":')).toBeNull();
+    expect(countItems('csv', 'h1,h2\na,b\nc,d\n')).toBe(2);
+    expect(countItems('csv', 'h1,h2\n')).toBe(0);
+    expect(countItems('txt', 'one\n\n two \n')).toBe(2);
+  });
+  test('personalDataHints: email addresses and phone numbers, never blocking; dates and ids are not phones', () => {
+    expect(personalDataHints('write to ana@example.com today')).toEqual(['email']);
+    expect(personalDataHints('call +44 20 7946 0958')).toEqual(['phone']);
+    expect(personalDataHints('(415) 555-0132 or bob@x.io')).toEqual(['email', 'phone']);
+    expect(personalDataHints('{"id":48211,"at":"2026-12-04T16:02:00Z","n":1234567890123}')).toEqual([]);
+    expect(personalDataWarning(['email'])).toBe('This file looks like it has email addresses in it. Remove them or replace them with made-up ones.');
+    expect(personalDataWarning(['phone'])).toBe('This file looks like it has phone numbers in it. Remove them or replace them with made-up ones.');
+    expect(personalDataWarning(['email', 'phone'])).toBe('This file looks like it has email addresses and phone numbers in it. Remove them or replace them with made-up ones.');
+    expect(personalDataWarning([])).toBeNull();
+  });
+});

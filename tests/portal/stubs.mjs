@@ -239,7 +239,8 @@ const fromCents = (c) => c / 100;
  * (any origin; paths from /api/v2/). Invoices and credit notes are created as drafts with no number; approving gives the
  * next number of the series (`F260001`…). Tax per line from the line's `taxes` keys (`s_iva_21` = 21%), rounded per line in
  * cents. `requests` logs every call with its kind; `failNext(kind, { status, after })` makes the next call of that kind
- * answer `status` (default 500), after doing its work when `after` is true (the answer lost on the way back). Kinds:
+ * answer `status` (default 500), after doing its work when `after` is true (the answer lost on the way back);
+ * `tamper(kind, fn)` rewrites that kind's JSON answers until cleared. Kinds:
  * contact-create, contact-update, invoice-create, invoice-get, invoice-approve, invoice-pay, invoice-pdf, creditnote-create,
  * creditnote-get, creditnote-approve, creditnote-pdf.
  */
@@ -248,6 +249,8 @@ export function createHoldedFake({ taxRates = { s_iva_21: 21 } } = {}) {
   const docs = new Map();
   const requests = [];
   const failing = new Map();
+  /** kind → (json) => json: rewrites every JSON answer of that kind until cleared (a Holded that answers oddly). */
+  const tampering = new Map();
   let ids = 0;
   let seq = 0;
   const newId = () => (++ids).toString(16).padStart(24, '0');
@@ -305,7 +308,9 @@ export function createHoldedFake({ taxRates = { s_iva_21: 21 } } = {}) {
       failing.delete(kind);
       return holdedError(fail.status, 'Something went wrong');
     }
-    const answer = handle(kind, id, body);
+    let answer = handle(kind, id, body);
+    const t = tampering.get(kind);
+    if (t && answer.ok && (answer.headers.get('content-type') ?? '').includes('json')) answer = holdedJson(answer.status, t(await answer.json()));
     if (fail?.after) {
       failing.delete(kind);
       return holdedError(fail.status, 'Something went wrong');
@@ -369,6 +374,11 @@ export function createHoldedFake({ taxRates = { s_iva_21: 21 } } = {}) {
     failNext(kind, { status = 500, after = false } = {}) {
       failing.set(kind, { status, after });
     },
+    /** Every later JSON answer of `kind` goes through `fn` (null stops it). */
+    tamper(kind, fn) {
+      if (fn) tampering.set(kind, fn);
+      else tampering.delete(kind);
+    },
     /** Documents of one type ('invoice' | 'creditnote'). */
     list(type = 'invoice') {
       return [...docs.values()].filter((d) => d.type === type);
@@ -378,6 +388,7 @@ export function createHoldedFake({ taxRates = { s_iva_21: 21 } } = {}) {
       docs.clear();
       requests.length = 0;
       failing.clear();
+      tampering.clear();
       ids = 0;
       seq = 0;
     },

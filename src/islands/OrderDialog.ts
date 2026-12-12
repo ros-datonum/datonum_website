@@ -12,18 +12,26 @@
 // Enter in the spend field commits the figure and submits once its quote is shown. Closing the dialog (×, Cancel, Escape)
 // forgets a remembered press and drops any quote still in flight. While the order is being created the field is ignored.
 //
+// Spend proof (Task 8, P15): once the order exists and it has an S or M line, one optional step offers the provider invoice for
+// the payback guarantee (POST /api/orders/:id/spend-proof, one file) before payment; an L-only order goes straight on.
 // Payment (Task 6): once the order exists, POST /api/orders/:id/checkout and go to Stripe (location.assign). If Stripe's page
 // cannot be opened, the order stays (pending payment) and "Try again" asks for the payment page again, never a second order.
-import { ApiError, createOrder, getBilling, quoteOrder, sendEvent, startCheckout, type Billing } from '../lib/api';
+import { ApiError, createOrder, getBilling, quoteOrder, sendEvent, startCheckout, uploadOrderFile, type Billing } from '../lib/api';
 import { currencyFor } from '../lib/currency';
 import { iconSvg } from '../lib/icons';
-import { ORDER_COPY, PAYMENT_COPY, orderDialogView, orderHref, orderTitle, parseSpend, quoteErrorText, type DialogRow, type OrderDialogView, type ServerQuote } from '../lib/orderView';
+import {
+  ORDER_COPY, ORDERS_COPY, PAYMENT_COPY, orderDialogView, orderHref, orderTitle, parseSpend, quoteErrorText, uploadErrorText, type DialogRow, type OrderDialogView,
+  type ServerQuote,
+} from '../lib/orderView';
 import type { Currency } from '../lib/scanner/summary';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const BAD_SPEND = 'Enter an amount, like 1,200.';
+/** The spend-proof step (Task 8; not on the board). */
+const PROOF_OPTIONAL = 'Optional. You can add it later on the Orders page, until we deliver.';
+const PROOF_SENDING = 'Sending your file.';
 
-type Phase = 'loading' | 'ready' | 'billing' | 'error' | 'creating' | 'payment_error' | 'already_paid';
+type Phase = 'loading' | 'ready' | 'billing' | 'error' | 'creating' | 'proof' | 'payment_error' | 'already_paid';
 
 class OrderDialog {
   private readonly el: HTMLDialogElement;
@@ -51,6 +59,9 @@ class OrderDialog {
   private wantSubmit = false;
   /** The billing row's currency, known once the billing details have loaded. */
   private currency: Currency = 'USD';
+  /** The spend-proof step: files sent so far, and an upload in flight. */
+  private proofs: string[] = [];
+  private uploading = false;
 
   constructor(
     private readonly rows: DialogRow[],
@@ -168,6 +179,12 @@ class OrderDialog {
     try {
       const { orderId } = await createOrder({ workflowIds: this.rows.map((r) => r.id), currency: this.currency, ...this.spendBody() });
       this.orderId = orderId;
+      // P15: the provider invoice for the guarantee, offered once, only when an S or M line could carry it.
+      if (this.quote?.lines.some((l) => l.size === 'S' || l.size === 'M')) {
+        this.phase = 'proof';
+        this.setStatus('');
+        return this.render();
+      }
     } catch (err) {
       const code = err instanceof ApiError ? err.code : 'server_error';
       this.error = quoteErrorText(code);
@@ -214,11 +231,36 @@ class OrderDialog {
   /* ---------- events ---------- */
 
   private onClick(e: Event): void {
-    const t = (e.target as HTMLElement).closest<HTMLElement>('[data-o-close],[data-o-cancel],[data-o-retry]');
+    const t = (e.target as HTMLElement).closest<HTMLElement>('[data-o-close],[data-o-cancel],[data-o-retry],[data-o-proof],[data-o-pay]');
     if (!t) return;
+    if (t.hasAttribute('data-o-proof')) return void this.el.querySelector<HTMLInputElement>('[data-o-proof-file]')?.click();
+    if (t.hasAttribute('data-o-pay')) {
+      if (this.uploading) return;
+      this.phase = 'creating';
+      this.setStatus(ORDER_COPY.creating);
+      this.render();
+      return void this.pay();
+    }
     // "Try again" reloads the billing details too: a currency_mismatch means they changed since the dialog opened.
     if (t.hasAttribute('data-o-retry')) void (this.phase === 'payment_error' ? this.retryPay() : this.start());
     else this.el.close();
+  }
+
+  /** Sends the provider invoice to the order just created; the step stays open (more files, or Continue to payment). */
+  private async sendProof(file: File): Promise<void> {
+    if (!this.orderId || this.uploading) return;
+    this.uploading = true;
+    this.setStatus(PROOF_SENDING);
+    this.render();
+    try {
+      const f = await uploadOrderFile(this.orderId, 'spend-proof', file);
+      this.proofs.push(f.name);
+      this.setStatus('');
+    } catch (err) {
+      this.setStatus(uploadErrorText(err instanceof ApiError ? err.code : 'server_error', 'proof'), true);
+    }
+    this.uploading = false;
+    if (!this.closed) this.render();
   }
 
   private async retryPay(): Promise<void> {
@@ -230,6 +272,12 @@ class OrderDialog {
 
   private onChange(e: Event): void {
     const t = e.target as HTMLInputElement;
+    if (t.hasAttribute('data-o-proof-file')) {
+      const file = t.files?.[0];
+      t.value = '';
+      if (file) void this.sendProof(file);
+      return;
+    }
     if (t.hasAttribute('data-o-agree')) {
       this.agreed = t.checked;
       return this.refresh();
@@ -321,6 +369,17 @@ class OrderDialog {
         <div class="odlg-foot end"><div class="acts">${cancel}</div></div></div>`;
     }
     if (this.phase === 'creating' && this.orderId) return `<div class="odlg-in">${head}<p class="odlg-wait" role="status">${esc(this.status)}</p></div>`;
+    if (this.phase === 'proof') {
+      const sent = this.proofs.map((n) => `<li class="mono">${iconSvg('check', 15, 1.8)}${esc(n)}</li>`).join('');
+      return `<div class="odlg-in">${head}<section class="odlg-proof" aria-labelledby="odlg-proof-h" data-testid="proof-step">
+          <h3 id="odlg-proof-h" class="odlg-nt">${esc(ORDERS_COPY.proofTitle)}</h3>
+          <p class="odlg-hint">${esc(ORDERS_COPY.proofText)} ${esc(PROOF_OPTIONAL)}</p>
+          ${sent ? `<ul class="odlg-sent">${sent}</ul>` : ''}
+          <div><button type="button" class="btn btnq" data-o-proof data-focus-key="proof"${this.uploading ? ' disabled' : ''}>${iconSvg('upload', 18, 1.5)}${esc(ORDERS_COPY.proofAction)}</button>
+          <input type="file" accept=".pdf,.png,.jpg,.jpeg" data-o-proof-file hidden aria-label="${esc(ORDERS_COPY.proofAction)}"></div></section>
+        <p class="odlg-status${this.statusErr ? ' err' : ''}" role="status" aria-live="polite">${esc(this.status)}</p>
+        <div class="odlg-foot end"><div class="acts">${cancel}<button type="button" class="btn bp" data-o-pay data-focus-key="continue"${this.uploading ? ' disabled' : ''}>${esc(ORDER_COPY.cont)}</button></div></div></div>`;
+    }
     if (this.phase === 'error' || !this.quote || !this.billing) {
       return `<div class="odlg-in">${head}<p class="odlg-msg err" role="alert">${esc(this.error)} <button type="button" class="linkbtn" data-o-retry data-focus-key="retry">${esc(ORDER_COPY.retry)}</button></p>
         <div class="odlg-foot end"><div class="acts">${cancel}</div></div></div>`;

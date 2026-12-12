@@ -1,10 +1,13 @@
 ---
-// Invoices and billing (board Portal-Empty: "No invoices yet"; board Portal: billing details). The form is the <billing-form>
-// island and exists only with FEATURES.billing (P37: without it, the plan-2 empty state).
+// Invoices and billing (board Portal-Empty: "No invoices yet"; board Portal: the invoices table and billing details). The table
+// is the <invoice-list> island (FEATURES.orders; it replaces the empty card once an invoice exists); the form is the
+// <billing-form> island and exists only with FEATURES.billing (P37: without it, the plan-2 empty state).
 import Portal from '../../layouts/Portal.astro';
 import EmptyCard from '../../components/portal/EmptyCard.astro';
 import '../../styles/billing.css';
+import '../../styles/orders.css';
 import { billingPageView } from '../../lib/portalView';
+import { FEATURES } from '../../config/features';
 const view = billingPageView();
 ---
 
@@ -15,9 +18,12 @@ const view = billingPageView();
       <p>Invoices are issued after each payment. Amounts are shown without VAT.</p>
     </div>
   </div>
-  <EmptyCard icon="receipt" title={view.empty.title} text={view.empty.text}>
-    {view.empty.link && <a href={view.empty.link.href} class="btn btnq">{view.empty.link.label}</a>}
-  </EmptyCard>
+  <div data-invoices-empty>
+    <EmptyCard icon="receipt" title={view.empty.title} text={view.empty.text}>
+      {view.empty.link && <a href={view.empty.link.href} class="btn btnq">{view.empty.link.label}</a>}
+    </EmptyCard>
+  </div>
+  {FEATURES.orders && <invoice-list class="invs" hidden></invoice-list>}
   {view.form && (
     <billing-form class="bill" id="billing-details" tabindex="-1">
       <p class="note" data-status role="status" aria-live="polite" hidden></p>
@@ -27,6 +33,7 @@ const view = billingPageView();
 </Portal>
 
 <script>
-  // Defines <billing-form>; with FEATURES.billing off the page has none, so this does nothing.
+  // Define <billing-form> and <invoice-list>; with the features off the page has neither, so this does nothing.
   import '../../islands/Billing';
+  import '../../islands/Invoices';
 </script>

@@ -9,7 +9,7 @@ import { runEmailJob } from '../../worker/lib/emailJob';
 import { holdedFor, HoldedError } from '../../worker/lib/holded';
 import { HttpError } from '../../worker/lib/http';
 import { runHoldedInvoice } from '../../worker/lib/invoiceJob';
-import { BACKOFF_MIN, registerJob, runDueJobs, startJobRunner } from '../../worker/lib/jobs';
+import { BACKOFF_MIN, enqueue, registerJob, runDueJobs, startJobRunner } from '../../worker/lib/jobs';
 import { testMailer } from '../../worker/lib/mailer';
 import { loadOwnOrder, markPaid, orderLines } from '../../worker/lib/orders';
 import { NOT_SUBJECT_NOTE, REVERSE_CHARGE_NOTE } from '../../worker/lib/tax';
@@ -415,5 +415,114 @@ Your invoice F260001 is attached.
     const [mail] = confirmed(o.email);
     expect(mail!.text).toContain('flow-0 · Size M  $690\n');
     expect(mail!.text).toContain('Total, ex. VAT  $1,380\n');
+  });
+});
+
+describe('money checks before numbering and payment (Task 8 carry-overs from the Task 7 review)', () => {
+  const kinds = (k: string) => holded.requests.filter((r: Body) => r.kind === k);
+  const attentionMails = () => adminMail().filter((m) => m.subject.startsWith('Invoice needs attention'));
+
+  it('Holded gives no payments_pending (or a malformed one) on the numbered invoice: an error that is retried, never "paid"; no payment skipped', async () => {
+    quiet();
+    const o = await paid();
+    holded.tamper('invoice-get', (d: Body) => (d.draft ? d : { ...d, payments_pending: undefined, status: undefined }));
+    await runDueJobs(env);
+    let job = (await invoiceJob(o.orderId))!;
+    expect(job).toMatchObject({ status: 'queued', attempts: 1, last_error: 'HoldedError' });
+    expect(kinds('invoice-pay')).toHaveLength(0);
+    expect(confirmed(o.email)).toHaveLength(0);
+    holded.tamper('invoice-get', (d: Body) => (d.draft ? d : { ...d, payments_pending: 'n/a', status: 'pending' }));
+    await runDueJobs(env, Date.now() + MIN);
+    job = (await invoiceJob(o.orderId))!;
+    expect(job).toMatchObject({ status: 'queued', attempts: 2, last_error: 'HoldedError' });
+    expect(kinds('invoice-pay')).toHaveLength(0);
+    // Holded answers properly again: the payment is recorded once, email 3 goes once.
+    holded.tamper('invoice-get', null);
+    await runDueJobs(env, Date.now() + 10 * MIN);
+    expect((await invoiceJob(o.orderId))!.status).toBe('done');
+    expect(holded.list('invoice')[0]!.payments).toHaveLength(1);
+    expect(confirmed(o.email)).toHaveLength(1);
+    expect(attentionMails()).toHaveLength(0);
+  });
+
+  it("the draft's total differs from the order: not approved (no number), no payment, no email 3; one attention email; the job fails at once", async () => {
+    quiet();
+    const o = await paid('ES', 2);
+    const row = (await orderRow(o.orderId))!;
+    // The order says one thing, Holded's draft another (a wrong tax key or line set-up would do this).
+    await env.DB.prepare('update orders set total_minor = total_minor + 100 where id = ?').bind(o.orderId).run();
+    await runDueJobs(env);
+    const job = (await invoiceJob(o.orderId))!;
+    expect(job).toMatchObject({ status: 'failed', attempts: 1, last_error: 'InvoiceNeedsAttention' });
+    expect(kinds('invoice-create')).toHaveLength(1);
+    expect(kinds('invoice-approve')).toHaveLength(0);
+    expect(kinds('invoice-pay')).toHaveLength(0);
+    const inv = holded.list('invoice')[0]!;
+    expect(inv).toMatchObject({ draft: true, number: null, total: row.total_minor });
+    expect((await orderRow(o.orderId))!).toMatchObject({ holded_invoice_id: inv.id, holded_invoice_number: null });
+    await runDueJobs(env); // the attention email job
+    expect(confirmed(o.email)).toHaveLength(0);
+    const mails = attentionMails();
+    expect(mails).toHaveLength(1);
+    expect(mails[0]!.text).toContain(`The Holded draft for order #${row.number} has a different total from the order. We didn’t number it.`);
+    expect(mails[0]!.text).toContain(`Order total: ${formatMinor(row.total_minor + 100, 'EUR')}. Holded total: ${formatMinor(row.total_minor, 'EUR')}.`);
+    expect(mails[0]!.text).toContain('queue the job again');
+    expect(mails[0]!.text).not.toContain('ap@acme');
+    // Nothing runs it again by itself.
+    await runDueJobs(env, Date.now() + 24 * 60 * MIN);
+    expect(kinds('invoice-approve')).toHaveLength(0);
+
+    // Ros corrects it (here: the order figure) and queues the job again: numbered, paid, email 3, no second attention email.
+    await env.DB.prepare('update orders set total_minor = ? where id = ?').bind(row.total_minor, o.orderId).run();
+    await enqueue(env.DB, 'holded-invoice', { orderId: o.orderId }, { dedupeKey: `invoice:${o.orderId}` });
+    await runDueJobs(env);
+    await runDueJobs(env);
+    expect((await orderRow(o.orderId))!.holded_invoice_number).toBe('F260001');
+    expect(holded.list('invoice')[0]!.payments).toHaveLength(1);
+    expect(confirmed(o.email)).toHaveLength(1);
+    expect(kinds('invoice-create')).toHaveLength(1);
+    expect(attentionMails()).toHaveLength(1);
+  });
+
+  it('backstop: an invoice already numbered with a different total stops the same way (no payment, no email 3)', async () => {
+    quiet();
+    const o = await paid();
+    holded.failNext('invoice-pay');
+    await runDueJobs(env); // numbered; the payment call failed
+    expect((await orderRow(o.orderId))!.holded_invoice_number).toBe('F260001');
+    await env.DB.prepare('update orders set total_minor = total_minor + 1 where id = ?').bind(o.orderId).run();
+    await runDueJobs(env, Date.now() + MIN);
+    expect((await invoiceJob(o.orderId))!).toMatchObject({ status: 'failed', last_error: 'InvoiceNeedsAttention' });
+    expect(holded.list('invoice')[0]!.payments).toHaveLength(0);
+    await runDueJobs(env, Date.now() + MIN);
+    expect(confirmed(o.email)).toHaveLength(0);
+    expect(attentionMails()).toHaveLength(1);
+    expect(attentionMails()[0]!.text).toContain('The Holded invoice F260001 for order #');
+  });
+
+  it("'unknown' attention: once per marker; after Ros clears the marker and re-queues, a second hit emails again", async () => {
+    quiet();
+    const o = await paid();
+    holded.failNext('invoice-create', { after: true });
+    await runDueJobs(env);
+    await runDueJobs(env, Date.now() + MIN); // hits the marker: fails, one email queued
+    await runDueJobs(env, Date.now() + 2 * MIN);
+    expect(attentionMails()).toHaveLength(1);
+    // The same marker hit again (re-queued without clearing it): no second email.
+    await enqueue(env.DB, 'holded-invoice', { orderId: o.orderId }, { dedupeKey: `invoice:${o.orderId}` });
+    await runDueJobs(env, Date.now() + 3 * MIN);
+    await runDueJobs(env, Date.now() + 4 * MIN);
+    expect(attentionMails()).toHaveLength(1);
+    // Ros finds nothing in Holded, clears the marker and re-queues; the answer is lost again and the next run hits the new marker.
+    holded.reset();
+    await env.DB.prepare('update orders set holded_invoice_started_at = null, holded_contact_id = null where id = ?').bind(o.orderId).run();
+    holded.failNext('invoice-create', { after: true });
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 60 * MIN });
+    await enqueue(env.DB, 'holded-invoice', { orderId: o.orderId }, { dedupeKey: `invoice:${o.orderId}` });
+    await runDueJobs(env);
+    await runDueJobs(env, Date.now() + MIN);
+    await runDueJobs(env, Date.now() + 2 * MIN);
+    expect(attentionMails()).toHaveLength(2);
+    expect(await count("jobs where kind = 'email' and dedupe_key like ?", `email:invoice-attention:${o.orderId}:unknown:%`)).toBe(2);
   });
 });

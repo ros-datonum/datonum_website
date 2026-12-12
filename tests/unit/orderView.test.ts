@@ -193,10 +193,10 @@ describe('the return from Stripe (board Portal-Payment)', () => {
     expect(paymentView('paid', order(['S'], 17910, 'EUR')).text).toBe('Order #1043 · 1 fix · €179.10. The receipt is on its way to ros@acme.io.');
   });
 
-  test('paid: "See the invoice" (to Invoices and billing) once the invoice exists, from the event or the order read; never when not paid', () => {
+  test('paid: "See the invoice" (its entry on Invoices and billing) once the invoice exists, from the event or the order read; never when not paid', () => {
     expect(paymentView('paid', order(['M'], 69000)).invoice).toBeNull();
-    expect(paymentView('paid', order(['M'], 69000), true).invoice).toEqual({ label: 'See the invoice', href: '/account/billing' });
-    expect(paymentView('paid', { ...order(['M'], 69000), invoiceIssued: true }).invoice).toEqual({ label: 'See the invoice', href: '/account/billing' });
+    expect(paymentView('paid', order(['M'], 69000), true).invoice).toEqual({ label: 'See the invoice', href: '/account/billing#invoice-ord1' });
+    expect(paymentView('paid', { ...order(['M'], 69000), invoiceIssued: true }).invoice).toEqual({ label: 'See the invoice', href: '/account/billing#invoice-ord1' });
     for (const s of ['pending', 'not_paid', 'cancelled', 'error'] as const) expect(paymentView(s, order(['M'], 69000), true).invoice).toBeNull();
   });
 

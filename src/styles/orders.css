@@ -1,0 +1,92 @@
+/* Orders page (board Portal, Orders), the inputs dialog (board Portal-Dialogs #1, on top of order-dialog.css) and the invoices
+   table (board Portal, Invoices and billing). Tokens only. */
+.ords{display:flex;flex-direction:column;gap:20px}
+.ords-wait,.ords-msg{margin:0;font-size:14.5px;color:var(--tx2)}
+.ords .linkbtn,.idlg .linkbtn{padding:0;border:0;background:none;font:inherit;color:var(--acx);text-decoration:underline;cursor:pointer}
+.ord{padding:24px;display:flex;flex-direction:column;gap:20px;scroll-margin-top:24px}
+.ord:focus{outline:none}
+.ord-head{display:flex;justify-content:space-between;align-items:flex-start;gap:20px}
+.ord-ht{display:flex;flex-direction:column;gap:4px;min-width:0}
+.ord-no{font-size:13px;color:var(--tx3)}
+.ord-head h2{margin:0;font-size:19px;font-weight:600;overflow-wrap:anywhere}
+.ord-lines{margin:4px 0 0;padding:0;list-style:none;display:flex;flex-direction:column;gap:2px;font-size:13px;color:var(--tx2)}
+.ord-st{display:flex;align-items:center;gap:8px;flex-shrink:0;font-size:14px;font-weight:600;white-space:nowrap}
+.ord-dot{display:inline-block;width:8px;height:8px;border-radius:50%}
+.ord-st-ac{color:var(--acx)}
+.ord-st-ac .ord-dot{background:var(--ac)}
+.ord-st-wn{color:var(--wn)}
+.ord-st-wn .ord-dot{background:var(--amF)}
+.ord-st-muted{color:var(--tx3)}
+.ord-st-muted .ord-dot{background:var(--line2)}
+
+/* Timeline: done steps teal with a check, the current one a teal ring, the rest a hairline ring. */
+.tl{display:flex;gap:6px;align-items:flex-start;margin:0;padding:0;list-style:none}
+.tl-step{display:flex;flex-direction:column;gap:8px;flex:1 1 0;min-width:0}
+.tl-mark{display:flex;align-items:center;gap:8px}
+.tl-dot{width:22px;height:22px;border-radius:50%;display:flex;align-items:center;justify-content:center;flex-shrink:0;background:var(--sf);box-shadow:inset 0 0 0 2px var(--line2)}
+.tl-bar{flex:1;height:2.5px;border-radius:2px;background:var(--line2)}
+.tl-done .tl-dot{color:var(--acT);background:var(--ac);box-shadow:none}
+.tl-done .tl-bar{background:var(--ac)}
+.tl-current .tl-dot{box-shadow:inset 0 0 0 2.5px var(--ac)}
+.tl-label{font-size:13px;font-weight:500;color:var(--tx3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tl-done .tl-label{color:var(--tx)}
+.tl-current .tl-label{font-weight:600;color:var(--tx)}
+.tl-date{font-size:12px;color:var(--tx3);min-height:1em}
+
+/* "We need 10–20 past inputs" (the board's teal-ringed card). */
+.ord-need{display:grid;grid-template-columns:auto 1fr auto;gap:16px;align-items:center;padding:16px 18px;border-radius:var(--r-lg);background:var(--scan);box-shadow:inset 0 0 0 1.5px var(--ac)}
+.ord-need > svg{color:var(--acx)}
+.ord-need p{margin:4px 0 0;font-size:14px;line-height:1.5;color:var(--tx2)}
+.ord-need .ord-nt{margin:0;font-size:15px;font-weight:600;color:var(--tx)}
+.ord-act{display:flex;gap:10px}
+.ord-boxes{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px}
+.ord-box{padding:16px 18px;border-radius:var(--r-lg);background:var(--bg2);display:flex;flex-direction:column;gap:10px;min-width:0}
+.ord-bt{margin:0;font-size:13px;font-weight:600;color:var(--tx3)}
+.ord-row{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.ord-file{display:flex;gap:10px;align-items:center;font-weight:500;min-width:0}
+.ord-file .mono{font-size:14px;overflow-wrap:anywhere}
+.ord-meta{margin:0;font-size:13px;line-height:1.5;color:var(--tx3)}
+.ord-more{align-self:flex-start;min-height:40px}
+.ord .note{margin:0}
+.ord .btn[disabled]{opacity:.5;cursor:default;transform:none}
+
+/* The inputs dialog */
+.idlg-pick{display:flex;flex-direction:column;gap:8px;align-items:flex-start}
+.idlg-files{margin:0;padding:0;list-style:none;display:flex;flex-direction:column}
+.idlg-file{display:grid;grid-template-columns:auto 1fr auto;gap:12px;align-items:start;padding:12px 0;border-top:1px solid var(--line)}
+.idlg-ico{color:var(--acx);margin-top:2px}
+.idlg-main{display:flex;flex-direction:column;gap:4px;min-width:0}
+.idlg-name{font-size:14px;overflow-wrap:anywhere}
+.idlg-meta{font-size:13px;color:var(--tx3)}
+.idlg-warn{display:flex;gap:8px;align-items:flex-start;font-size:13px;line-height:1.5;color:var(--wn)}
+.idlg-warn svg{flex-shrink:0;margin-top:2px}
+.idlg-err{font-size:13px;color:var(--tx)}
+.idlg-err::before{content:'';display:inline-block;width:8px;height:8px;margin-right:8px;border-radius:50%;background:var(--err)}
+.idlg .btn[disabled]{color:var(--tx3);background:var(--bg2);box-shadow:none;cursor:not-allowed;transform:none;opacity:1}
+.idlg .linkbtn[disabled]{color:var(--tx3);cursor:not-allowed}
+
+/* Invoices table */
+.invs{display:block;margin-bottom:var(--sp-lg)}
+.invs[hidden],[data-invoices-empty][hidden],[data-orders-empty][hidden]{display:none}
+.inv{overflow-x:auto}
+.inv-t{width:100%;border-collapse:collapse}
+.inv-t .th{padding:10px 16px;font-size:12.5px;font-weight:600;color:var(--tx3);text-align:left}
+.inv-t .td{padding:14px 16px;font-size:14.5px;border-top:1px solid var(--line);vertical-align:middle}
+.inv-t .num{text-align:right}
+.inv-t tr{scroll-margin-top:24px}
+.inv-st{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:600;color:var(--acx)}
+.inv-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ac)}
+.inv-pdf{display:inline-flex;gap:8px;align-items:center;font-size:14px}
+.inv-err{margin:6px 0 0;font-size:13px;font-weight:400;color:var(--tx);text-align:right}
+
+@media (max-width:720px){
+  .ord{padding:18px}
+  .ord-head{flex-direction:column;gap:8px}
+  .tl{flex-wrap:wrap;row-gap:14px}
+  .tl-step{flex:1 1 30%}
+  .ord-need{grid-template-columns:1fr}
+  .ord-need > svg{display:none}
+}
+@media (prefers-reduced-motion:reduce){
+  .ord,.inv-t tr{scroll-behavior:auto}
+}

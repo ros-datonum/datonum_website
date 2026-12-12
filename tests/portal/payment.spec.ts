@@ -77,6 +77,9 @@ test('pay through the stub: "Payment received" from one confirm call and one ord
   const dialog = page.getByRole('dialog', { name: 'Order 2 fixes' });
   await dialog.getByRole('checkbox', { name: /I agree to the Terms/ }).check();
   await dialog.getByRole('button', { name: 'Continue to payment' }).click();
+  // Task 8 (P15): the optional spend-proof step for the M lines, then on to Stripe.
+  await expect(dialog.getByTestId('proof-step')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Continue to payment' }).click();
   await expect(page).toHaveURL(STRIPE_PAGE);
   await expect(page.locator('[data-amount]')).toHaveText('138000 usd');
 
@@ -94,10 +97,11 @@ test('pay through the stub: "Payment received" from one confirm call and one ord
   await expect(page.getByText('No orders yet')).toBeHidden();
   await expect(page).toHaveURL(/\/account\/orders$/);
 
-  // Let any repeat show itself: exactly one confirm, one read of the order, and nothing else on the orders API.
+  // Let any repeat show itself: exactly one confirm and one read of the order for the banner; the orders list (Task 8) loads
+  // once and reads this order once more for its status event (the invoice event needs no request); nothing else.
   await page.waitForTimeout(1500);
   const orders = seen.filter((s) => s.path.startsWith('/api/orders'));
-  expect(orders.map((o) => `${o.method} ${o.path}`).sort()).toEqual([`GET /api/orders/${orderId}`, `POST /api/orders/${orderId}/confirm-payment`]);
+  expect(orders.map((o) => `${o.method} ${o.path}`).sort()).toEqual(['GET /api/orders', `GET /api/orders/${orderId}`, `GET /api/orders/${orderId}`, `POST /api/orders/${orderId}/confirm-payment`]);
   const status = (await (await page.request.get(`/api/orders/${orderId}`)).json()).status;
   expect(status).toBe('data_requested');
 });
@@ -126,8 +130,10 @@ test('pending: "We’re confirming your payment" until the stream says the order
   await page.waitForTimeout(1500);
   const orders = seen.filter((s) => s.path.startsWith('/api/orders'));
   expect(orders.filter((s) => s.path.endsWith('/confirm-payment'))).toHaveLength(1);
-  expect(orders.filter((s) => s.method === 'GET' && s.path === `/api/orders/${orderId}`)).toHaveLength(1);
-  expect(orders).toHaveLength(2);
+  // The banner's read, plus the orders list's own load and its read for the order's status event (Task 8).
+  expect(orders.filter((s) => s.method === 'GET' && s.path === `/api/orders/${orderId}`)).toHaveLength(2);
+  expect(orders.filter((s) => s.method === 'GET' && s.path === '/api/orders')).toHaveLength(1);
+  expect(orders).toHaveLength(4);
 });
 
 test('declined (an expired, unpaid session): the board copy; Try again opens a new Stripe page', async ({ page }) => {
@@ -207,14 +213,16 @@ test('the webhook confirms a pending return; "See the invoice" appears on the in
 
   await expect(banner(page).getByRole('heading', { name: 'Payment received' })).toBeVisible();
   // The invoice job runs from the commit, Holded (the stub) issues the invoice, and its event adds the link.
-  await expect(banner(page).getByRole('link', { name: 'See the invoice' })).toHaveAttribute('href', '/account/billing');
+  await expect(banner(page).getByRole('link', { name: 'See the invoice' })).toHaveAttribute('href', `/account/billing#invoice-${orderId}`);
   const number = (await (await page.request.get(`/api/orders/${orderId}`)).json()).number as number;
   await expect.poll(async () => (await page.request.get(`/api/test/last-mail?email=${encodeURIComponent(email)}`)).json())
     .toMatchObject({ subject: `Order #${number} confirmed`, attachments: [expect.stringMatching(/^invoice-F26\d{4}\.pdf$/)] });
 
-  // One confirm and one order read from the page; the invoice link needed no request.
+  // One confirm and one order read for the banner; the orders list loads once and reads the order once for its status
+  // event (Task 8); the invoice event needed no request.
   const orders = seen.filter((s) => s.path.startsWith('/api/orders'));
   expect(orders.filter((s) => s.path.endsWith('/confirm-payment'))).toHaveLength(1);
-  expect(orders.filter((s) => s.method === 'GET' && s.path === `/api/orders/${orderId}`)).toHaveLength(1);
-  expect(orders).toHaveLength(2);
+  expect(orders.filter((s) => s.method === 'GET' && s.path === `/api/orders/${orderId}`)).toHaveLength(2);
+  expect(orders.filter((s) => s.method === 'GET' && s.path === '/api/orders')).toHaveLength(1);
+  expect(orders).toHaveLength(4);
 });

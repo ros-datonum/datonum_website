@@ -279,12 +279,16 @@ export function otherPaidSessionEmail(o: { orderId: string | null; number: numbe
 }
 
 /**
- * Admin notice (P8/PF3): the Holded invoice for an order needs a person. `unknown`: a run started creating it but never
- * saved its id, so it may exist in Holded (the job stopped, it never creates a second one). `total`: Holded's total differs
- * from the order's (tax key or line set-up). Ids only.
+ * Admin notice (P8/PF3): the Holded invoice for an order needs a person, and the job stopped. `unknown`: a run started
+ * creating it but never saved its id, so it may exist in Holded (the job never creates a second one). `draft-total`: the
+ * Holded draft's total differs from the order's, so it was not approved (no number). `total`: an invoice already numbered
+ * has a different total. In both total cases no payment was recorded and the client's order email waits. Internal copy.
  */
-export function invoiceAttentionEmail(o: { orderId: string; number: number; reason: 'unknown' | 'total'; invoiceNumber?: string | null }): Email {
-  const preheader = o.reason === 'unknown' ? 'It may or may not be in Holded.' : 'Holded’s total differs from the order.';
+export function invoiceAttentionEmail(o: {
+  orderId: string; number: number; reason: 'unknown' | 'draft-total' | 'total'; invoiceNumber?: string | null; orderTotal?: string; holdedTotal?: string | null;
+}): Email {
+  const totals = o.orderTotal ? `Order total: ${o.orderTotal}. Holded total: ${o.holdedTotal ?? 'unknown'}.` : null;
+  const preheader = o.reason === 'unknown' ? 'It may or may not be in Holded.' : o.reason === 'draft-total' ? 'The draft wasn’t numbered.' : 'Holded’s total differs from the order.';
   const lines =
     o.reason === 'unknown'
       ? [
@@ -292,11 +296,19 @@ export function invoiceAttentionEmail(o: { orderId: string; number: number; reas
           `Order: ${o.orderId}`,
           `Search Holded for “Order #${o.number}”. If the invoice is there, set holded_invoice_id on the order and queue the job again. If it isn’t, clear holded_invoice_started_at and queue the job again.`,
         ]
-      : [
-          `The Holded invoice${o.invoiceNumber ? ` ${o.invoiceNumber}` : ''} for order #${o.number} has a different total from the order.`,
-          `Order: ${o.orderId}`,
-          'Check the lines and tax keys in Holded and correct the invoice there. The client still gets the order email.',
-        ];
-  const html = layout(preheader, [p(esc(lines[0]!)), p(`Order: <span style="${MONO}">${esc(o.orderId)}</span>`), p(esc(lines[2]!))]);
+      : o.reason === 'draft-total'
+        ? [
+            `The Holded draft for order #${o.number} has a different total from the order. We didn’t number it.`,
+            `Order: ${o.orderId}`,
+            ...(totals ? [totals] : []),
+            'Check the lines and tax keys on the draft in Holded and correct them, then queue the job again: it numbers the invoice, records the payment and sends the client the order email. No payment is recorded and the client gets nothing until then.',
+          ]
+        : [
+            `The Holded invoice${o.invoiceNumber ? ` ${o.invoiceNumber}` : ''} for order #${o.number} has a different total from the order.`,
+            `Order: ${o.orderId}`,
+            ...(totals ? [totals] : []),
+            'Correct the invoice in Holded (a corrective invoice if it was already sent), then queue the job again. No payment is recorded and the client gets no order email until then.',
+          ];
+  const html = layout(preheader, [p(esc(lines[0]!)), p(`Order: <span style="${MONO}">${esc(o.orderId)}</span>`), ...lines.slice(2).map((l) => p(esc(l)))]);
   return { subject: `Invoice needs attention: order #${o.number}`, preheader, html, text: `Datonum\n\n${lines.join('\n\n')}\n` };
 }
