@@ -210,27 +210,24 @@ describe('review fixes (round 1)', () => {
     expect(busClosing()).toBe(true);
   });
 
-  it('deleteAccount ends the streams even when the final file sweep fails', async () => {
+  it('deleteAccount ends the streams even when the file removal after commit fails (the account-files job retries it)', async () => {
     const a = await signIn();
     const id = await userId(a.email);
     const s = await stream(a.cookie);
-    let afterBatch = false;
     const files = Object.create(env.FILES) as typeof env.FILES;
-    files.list = async (o) => {
-      if (afterBatch) throw new Error('disk gone');
-      return env.FILES.list(o);
+    files.list = async () => {
+      throw new Error('disk gone');
     };
-    const db = Object.create(env.DB) as typeof env.DB;
-    // The deletion's statements run in one transaction (QA37: under the order lock); the sweep after it fails.
-    db.tx = async (fn) => {
-      const out = await env.DB.tx(fn);
-      afterBatch = true;
-      return out;
-    };
-    await expect(deleteAccount({ ...env, FILES: files, DB: db }, id)).rejects.toThrow('disk gone');
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await expect(deleteAccount({ ...env, FILES: files }, id)).resolves.toBe(true);
+    } finally {
+      quiet.mockRestore();
+    }
     await until(() => s.ended());
     expect(s.text()).toContain('event: signed_out');
     expect(openStreams(id)).toBe(0);
+    expect(await env.DB.prepare("select status from jobs where kind = 'account-files' and dedupe_key = ?").bind(`account-files:${id}`).first<string>('status')).toBe('queued');
   });
 
   it(`a client that stops reading is dropped after ${MAX_WRITES_IN_FLIGHT} writes in flight; a reading client is not`, async () => {

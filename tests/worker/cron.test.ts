@@ -1,6 +1,7 @@
 import { env } from './env';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { jobs } from '../../worker/index';
+import { runDueJobs } from '../../worker/lib/jobs';
 import { utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -135,16 +136,39 @@ describe('dormant accounts', () => {
   it('a failing account does not lose the count of the ones deleted, and logs counts only', async () => {
     await seed('bad-account', monthsAgo(14));
     await seed('good-account', monthsAgo(15));
-    const realList = env.FILES.list.bind(env.FILES);
-    const files = { list: (o: ListOptions) => { if (o.prefix?.includes('bad-account')) throw new Error('r2 down'); return realList(o); }, delete: (k: string | string[]) => env.FILES.delete(k), removePrefix: (p: string) => env.FILES.removePrefix(p) };
+    // The database fails for one account (its deletion transaction); the other goes through.
+    const failingDb = { ...env.DB, prepare: (q: string) => env.DB.prepare(q), batch: (st: Stmt[]) => env.DB.batch(st),
+      tx: <T>(fn: (db: Env['DB']) => Promise<T>) => env.DB.tx(async (db) => {
+        const r = await fn(db);
+        if (await db.prepare("select 1 as x from users where id = 'bad-account'").first()) return r;
+        throw new Error('db down bad-account');
+      }) };
     const logs: string[] = [];
     const spy = vi.spyOn(console, 'error').mockImplementation((...a) => { logs.push(a.map(String).join(' ')); });
-    const n = await deleteDormantAccounts({ ...E, FILES: files } as unknown as Env, NOW);
+    const n = await deleteDormantAccounts({ ...E, DB: failingDb } as unknown as Env, NOW);
     spy.mockRestore();
     expect(n).toBe(1);
     expect(await count("users where id = 'bad-account'")).toBe(1);
+    expect((await env.FILES.list({ prefix: 'u/bad-account/' })).objects).toHaveLength(1);
+    expect(await count("users where id = 'good-account'")).toBe(0);
     expect(logs.join('\n')).toMatch(/deleted=1 failed=1/);
-    expect(logs.join('\n')).not.toMatch(/bad-account|r2 down/);
+    expect(logs.join('\n')).not.toMatch(/bad-account|db down/);
+  });
+
+  it('a file store that fails after the rows are gone: the account still counts as deleted, and the account-files job removes the prefix later (QA38)', async () => {
+    await seed('slow-disk', monthsAgo(14));
+    const files = Object.assign(Object.create(env.FILES) as typeof env.FILES, {
+      list: async () => { throw new Error('disk gone'); },
+      removePrefix: async () => { throw new Error('disk gone'); },
+    });
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    expect(await deleteDormantAccounts({ ...E, FILES: files } as unknown as Env, NOW)).toBe(1);
+    spy.mockRestore();
+    expect(await count("users where id = 'slow-disk'")).toBe(0);
+    expect((await env.FILES.list({ prefix: 'u/slow-disk/' })).objects).toHaveLength(1);
+    expect(await count("jobs where kind = 'account-files' and dedupe_key = 'account-files:slow-disk' and status = 'queued'")).toBe(1);
+    await runDueJobs(E);
+    expect((await env.FILES.list({ prefix: 'u/slow-disk/' })).objects).toHaveLength(0);
   });
 
   it('keeps an account seen exactly 12 months ago', async () => {
@@ -235,6 +259,14 @@ describe('dormant accounts with orders (P33)', () => {
     expect((await env.DB.prepare('select user_id from orders where id = ?').bind(kept).first<{ user_id: string }>())!.user_id).toBe('in-window');
     for (const id of [old, unpaid]) expect((await env.DB.prepare('select user_id from orders where id = ?').bind(id).first<{ user_id: string | null }>())!.user_id).toBeNull();
   });
+
+  it('an open claim spares the account even past day 120 (QA38)', async () => {
+    await user('claiming', monthsAgo(13));
+    const o = await order('claiming', 'done', { paid_at: monthsAgo(14), live_at: NOW - 200 * DAY });
+    await env.DB.prepare("insert into claims (id, order_id, at, status) values ('cl-open', ?, ?, 'open')").bind(o, NOW - 90 * DAY).run();
+    expect(await deleteDormantAccounts(E, NOW)).toBe(0);
+    expect(await count("users where id = 'claiming'")).toBe(1);
+  });
 });
 
 describe('pruneOrderRecords (6 years)', () => {
@@ -271,7 +303,8 @@ describe('pruneOrderRecords (6 years)', () => {
     expect(await count("funnel_events where kind = 'paid' and order_id is null")).toBe(1);
     expect(await count('order_outcomes where order_id is null')).toBe(1);
     expect(await count('fix_outcomes where order_id is null')).toBe(1);
-    expect(await count("quotes where id = 'q1' and accepted_order_id is null")).toBe(1);
+    // The accepted quote is part of the order record and goes with it (QA38).
+    expect(await count("quotes where id = 'q1'")).toBe(0);
     expect(await count("stripe_events where id = 'evt_old'")).toBe(0);
     expect(await count("jobs where dedupe_key = 'old-timer' and status = 'cancelled'")).toBe(1);
     // Younger than 6 years, a credit note younger than 6 years, or never paid: kept.
@@ -325,9 +358,17 @@ describe('sweepOrderFiles (carry-over from Task 8: files written before a transa
     const o = await order('a', 'data_requested');
     await env.DB.prepare("insert into order_files (id, order_id, kind, name, file_key, size, created_at) values ('k1', ?, 'input', 'k', ?, 1, ?)").bind(o, kept, NOW).run();
     await env.DB.prepare("insert into order_files (id, order_id, kind, name, file_key, size, created_at, deleted_at) values ('k2', ?, 'input', 'r', ?, 1, ?, ?)").bind(o, removedRow, NOW, NOW).run();
+    // A prefix with no account belongs to the account-files job, not to this sweep.
+    const noAccount = 'u/gone/orders/o9/inputs/x.json';
+    await env.FILES.put(noAccount, 'x');
+    age(noAccount, NOW - 2 * DAY);
+    const list = vi.spyOn(env.FILES, 'list');
     expect(await sweepOrderFiles(E, NOW)).toBe(3);
+    expect(list.mock.calls.map((c) => c[0]!.prefix)).toEqual(['u/a/orders/']);
+    list.mockRestore();
     const left = (await env.FILES.list({ prefix: 'u/a/' })).objects.map((x) => x.key).sort();
     expect(left).toEqual([delivery, fresh, kept, workflow].sort());
+    expect(await env.FILES.get(noAccount)).not.toBeNull();
   });
 
   it('runs in the 03:17 run with the other new jobs', async () => {

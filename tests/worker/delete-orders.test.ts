@@ -214,8 +214,11 @@ describe('R17: deletion refused while an order is active; the claim window needs
 describe('QA37: the deletion race with a payment', () => {
   it('the R17 checks run again under the order lock: an order that became active after the first check stops the deletion', async () => {
     const o = await requested();
-    // The first check (before any file is touched) sees no active order, as if the payment had not committed yet; the
-    // check inside the transaction sees it.
+    // Every kind of file the account holds, all of which a refused deletion must keep (QA38).
+    const workflowKey = `u/${o.userId}/workflows/w-keep.json`;
+    await env.FILES.put(workflowKey, '{}');
+    const kept = [await seedFile(o, 'input'), await seedFile(o, 'fixed'), await seedFile(o, 'spend_proof')];
+    // The first check sees no active order, as if the payment had not committed yet; the check inside the transaction sees it.
     let first = true;
     const racing = { ...env, DB: {
       prepare: (q: string) => {
@@ -232,6 +235,12 @@ describe('QA37: the deletion race with a payment', () => {
     expect(await n('users where id = ?', o.userId)).toBe(1);
     expect((await one('select user_id from orders where id = ?', o.orderId))!.user_id).toBe(o.userId);
     expect(await n('sessions where user_id = ?', o.userId)).toBeGreaterThan(0);
+    expect(await env.FILES.get(workflowKey)).not.toBeNull();
+    for (const f of kept) {
+      expect(await env.FILES.get(f.key)).not.toBeNull();
+      expect((await one('select deleted_at from order_files where id = ?', f.id))!.deleted_at).toBeNull();
+    }
+    expect(await n("jobs where kind = 'account-files' and payload->>'userId' = ?", o.userId)).toBe(0);
     // Called directly, without the route, the same checks hold.
     await expect(deleteAccount(env, o.userId)).rejects.toMatchObject({ code: 'active_order' });
     const d = await doneOrder(60);
@@ -256,11 +265,61 @@ describe('QA37: the deletion race with a payment', () => {
     expect(alert[0]!.text).toContain(`Account deleted before the payment landed: refund order #${num}.`);
     expect(testMailer.sent.filter((m) => m.to === o.email)).toHaveLength(0);
     expect(testMailer.sent.filter((m) => m.to === 'ap@acme.example')).toHaveLength(0);
+    // QA38: no funnel row links to the orphaned order, by column or by props.
+    expect(await n('funnel_events where order_id = ?', o.orderId)).toBe(0);
+    // (Events from before the deletion keep their de-identified props, as for any deleted account; the new one has none.)
+    expect(await n("funnel_events where kind = 'paid' and props->>'orderId' = ?", o.orderId)).toBe(0);
+    const paid = await sql<{ props: Body }>("select props from funnel_events where kind = 'paid' and user_id is null and order_id is null and props->>'via' = 'webhook' order by id desc limit 1");
+    expect(paid[0]!.props).toMatchObject({ lines: 1, currency: 'USD', via: 'webhook' });
+    expect(paid[0]!.props).not.toHaveProperty('orderId');
   });
 
   it('a normal payment queues no such alert', async () => {
     const o = await requested();
     expect(await n("jobs where dedupe_key = ?", `email:paid-after-deletion:${o.orderId}`)).toBe(0);
+  });
+});
+
+describe('QA38: account files go after commit, through the account-files job', () => {
+  it('a successful deletion whose first file removal fails still removes the prefix through the job', async () => {
+    const o = await doneOrder(200);
+    const files = [await seedFile(o, 'input'), await seedFile(o, 'fixed'), await seedFile(o, 'spend_proof')];
+    await env.FILES.put(`u/${o.userId}/workflows/w.json`, '{}');
+    const before = (await env.FILES.list({ prefix: `u/${o.userId}/` })).objects.length;
+    expect(before).toBeGreaterThanOrEqual(4);
+    const broken = Object.assign(Object.create(env.FILES) as typeof env.FILES, { list: async () => { throw new Error('disk gone'); } });
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    expect(await deleteAccount({ ...env, FILES: broken }, o.userId)).toBe(true);
+    quiet.mockRestore();
+    expect(await n('users where id = ?', o.userId)).toBe(0);
+    for (const f of files) expect((await one('select deleted_at from order_files where id = ?', f.id))!.deleted_at).toEqual(expect.any(Number));
+    expect((await env.FILES.list({ prefix: `u/${o.userId}/` })).objects.length).toBe(before);
+    expect(await one("select status, payload from jobs where kind = 'account-files' and dedupe_key = ?", `account-files:${o.userId}`)).toEqual({ status: 'queued', payload: { userId: o.userId } });
+    await runDueJobs(env);
+    expect((await env.FILES.list({ prefix: `u/${o.userId}/` })).objects).toHaveLength(0);
+    expect((await one("select status from jobs where dedupe_key = ?", `account-files:${o.userId}`))!.status).toBe('done');
+  });
+
+  it('the job does nothing while the user exists', async () => {
+    const o = await doneOrder(200);
+    const f = await seedFile(o, 'fixed');
+    await env.DB.tx((db) => enqueue(db, 'account-files', { userId: o.userId }, { dedupeKey: `account-files:${o.userId}` }));
+    await runDueJobs(env);
+    expect(await env.FILES.get(f.key)).not.toBeNull();
+    expect((await one("select status from jobs where dedupe_key = ?", `account-files:${o.userId}`))!.status).toBe('done');
+  });
+});
+
+describe('QA38: an open claim keeps the claim window open', () => {
+  it('past day 120, an open claim still needs forfeitClaim', async () => {
+    const o = await doneOrder(200);
+    expect(await claimWindowOpen(env, o.userId, Date.now())).toBe(false);
+    await env.DB.prepare("insert into claims (id, order_id, at, status) values (?, ?, ?, 'open')").bind(`cl-open-${o.orderId}`, o.orderId, Date.now() - 90 * DAY).run();
+    expect(await claimWindowOpen(env, o.userId, Date.now())).toBe(true);
+    const res = await del(o.cookie);
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as Body).error).toBe('claim_window_open');
+    expect((await del(o.cookie, { forfeitClaim: true })).status).toBe(204);
   });
 });
 

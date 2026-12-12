@@ -3,6 +3,7 @@ import type { Stmt } from '../platform/pg';
 import { CLAIM_CLOSES_DAYS } from '../../src/lib/orderView';
 import { endSessions } from './bus';
 import { HttpError } from './http';
+import { enqueue, registerJob } from './jobs';
 import { ACTIVE_STATUSES } from './orderStatus';
 
 /** The order statuses that block account deletion (R17), as an SQL list. */
@@ -15,10 +16,16 @@ export async function hasOpenOrder(env: Pick<Env, 'DB'>, userId: string): Promis
   return !!(await env.DB.prepare(`select 1 as x from orders where user_id = ? and status in (${ACTIVE_SQL}) limit 1`).bind(userId).first());
 }
 
-/** R17: a `done` or `measuring` order of the account went live within the claim window (120 days) before `now`. */
+/**
+ * R17: the account may still claim the payback guarantee: a `done` or `measuring` order went live within the claim window
+ * (120 days) before `now`, or a claim on one of its orders is still open, however late (QA38).
+ */
 export async function claimWindowOpen(env: Pick<Env, 'DB'>, userId: string, now: number): Promise<boolean> {
-  return !!(await env.DB.prepare("select 1 as x from orders where user_id = ? and status in ('done', 'measuring') and live_at >= ? limit 1")
-    .bind(userId, now - CLAIM_WINDOW_MS).first());
+  return !!(await env.DB.prepare(
+    `select 1 as x from orders o where o.user_id = ?
+       and ((o.status in ('done', 'measuring') and o.live_at >= ?) or exists (select 1 from claims c where c.order_id = o.id and c.status = 'open'))
+     limit 1`,
+  ).bind(userId, now - CLAIM_WINDOW_MS).first());
 }
 
 /** Deletes every stored file under a prefix, one listing page at a time. */
@@ -84,14 +91,29 @@ export function accountDeletionStatements(db: Db, userId: string, email: string,
 }
 
 /**
+ * The `account-files` job: removes the file prefix `u/{userId}/` of a deleted account. It does nothing while the user row
+ * exists (a deletion that rolled back, or a repeat), and a file already gone is no error. Queued in the deletion's own
+ * transaction, so the files go only once the rows are gone, and go even if the first try after commit fails (QA38).
+ */
+export async function runAccountFiles(env: Env, payload: Record<string, unknown>): Promise<void> {
+  const userId = String(payload.userId ?? '');
+  if (!userId) return;
+  if (await env.DB.prepare('select 1 as x from users where id = ?').bind(userId).first()) return;
+  await deletePrefix(env, `u/${userId}/`);
+}
+
+registerJob('account-files', runAccountFiles);
+
+/**
  * Removes an account and everything stored for it. Used by DELETE /api/me and by the dormant-account job.
- * 1. R17 checked first (AccountBlockedError, 409), so a refused request deletes nothing.
- * 2. The file prefix `u/{userId}/` (order files included). If the file store fails the error propagates and the database
- *    is left untouched, so the call can simply be repeated.
- * 3. One transaction: the account's orders locked (`for update`), R17 checked again under the lock, then
- *    accountDeletionStatements. A payment (markPaid locks the order row) either commits first, and the check refuses, or
- *    waits and then finds the order without a user (it is still marked paid, and the admin is told to refund it, QA37).
- * 4. The prefix swept once more, then any open live streams of the account end.
+ * 1. R17 checked first (AccountBlockedError, 409): a refused request changes nothing.
+ * 2. One transaction: the account's orders locked (`for update`), R17 checked again under that lock, then
+ *    accountDeletionStatements (order file rows marked removed among them, P34) and the `account-files` job, deduped per
+ *    account. A payment (markPaid locks the order row) either commits first, and the check refuses, or waits and then finds
+ *    the order without a user (it is still marked paid, and the admin is told to refund it, QA37). A refusal at this step
+ *    rolls everything back: no file has been touched (QA38).
+ * 3. After commit, the job's handler runs right away for the prefix `u/{userId}/`; if that fails (logged by class only) the
+ *    queued job retries it, so the call itself succeeds once the rows are gone. Then any open live streams of the account end.
  * Hashed rate-limit events carry no personal data and expire on their own.
  */
 export async function deleteAccount(env: Env, userId: string, o: { forfeitClaim?: boolean } = {}): Promise<boolean> {
@@ -99,19 +121,18 @@ export async function deleteAccount(env: Env, userId: string, o: { forfeitClaim?
   if (!user) return false;
   const forfeitClaim = o.forfeitClaim === true;
   await checkDeletable(env.DB, userId, forfeitClaim);
-  const prefix = `u/${userId}/`;
-  await deletePrefix(env, prefix);
   await env.DB.tx(async (db) => {
     await db.prepare('select id from orders where user_id = ? order by id for update').bind(userId).all();
     await checkDeletable(db, userId, forfeitClaim);
     await db.batch(accountDeletionStatements(db, userId, user.email, Date.now()));
+    await enqueue(db, 'account-files', { userId }, { dedupeKey: `account-files:${userId}` });
   });
-  // A save that was running while we deleted may have written one more object: sweep once more.
   try {
-    await deletePrefix(env, prefix);
+    await runAccountFiles(env, { userId });
+  } catch (err) {
+    console.error(`account files not removed yet, the account-files job retries (${err instanceof Error ? err.name : 'error'})`);
   } finally {
-    // Last, once the rows are gone, also if that sweep fails: the open streams get `signed_out` and close (the route and
-    // the dormant job share this).
+    // Last, once the rows are gone: the open streams get `signed_out` and close (the route and the dormant job share this).
     endSessions(userId);
   }
   return true;

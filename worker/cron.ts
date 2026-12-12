@@ -42,12 +42,14 @@ export function pruneRateEvents(env: Env, now: number): Promise<number> {
   return deleted(env.DB.prepare('delete from rate_events where at < ?').bind(now - DAY));
 }
 
-// P33: accounts that cannot be deleted (an active order, or a done or measuring order inside its claim window, R17) are left
+// P33: accounts that cannot be deleted (an active order, a done or measuring order inside its claim window, or an open
+// claim, R17/QA38) are left
 // out here, in the query, so they never fill the batch. ?4 is the claim-window cutoff (now - 120 days).
 const DORMANT_WHERE = `coalesce(last_seen_at, created_at) < ?1
   and not exists (select 1 from sessions s where s.user_id = users.id and s.expires_at > ?2)
   and not exists (select 1 from orders o where o.user_id = users.id
-    and (o.status in (${ACTIVE_SQL}) or (o.status in ('done', 'measuring') and o.live_at >= ?4)))`;
+    and (o.status in (${ACTIVE_SQL}) or (o.status in ('done', 'measuring') and o.live_at >= ?4)
+      or exists (select 1 from claims c where c.order_id = o.id and c.status = 'open')))`;
 
 /**
  * Deletes accounts whose last sign-in or session use is more than 12 months ago (never-seen accounts count from
@@ -85,7 +87,7 @@ const ORDER_BATCH = 100;
  * Deletes the orders paid more than 6 years ago, and whose refunds (credit notes) are older than that too. Every row that
  * hangs on an order goes with it: order_lines, order_events, order_files, measurements, claims and refunds by cascade (0002);
  * section F rows (funnel_events, order_outcomes, fix_outcomes) stay, set to null by their foreign key; the links without a
- * foreign key are cleared here (quotes.accepted_order_id, stripe_events, paid_sessions, queued jobs). The order's stored files
+ * foreign key are handled here (the accepted quote deleted with its order; stripe_events, paid_sessions; queued jobs cancelled). The order's stored files
  * go first (a missing one is no error). Unpaid orders (paid_at null) never come here: `remove-unpaid` handles them.
  */
 export async function pruneOrderRecords(env: Env, now: number): Promise<number> {
@@ -101,7 +103,8 @@ export async function pruneOrderRecords(env: Env, now: number): Promise<number> 
       if (keys.length) await env.FILES.delete(keys);
       const out = await env.DB.batch([
         env.DB.prepare("update jobs set status = 'cancelled' where status = 'queued' and payload->>'orderId' = ?").bind(id),
-        env.DB.prepare('update quotes set accepted_order_id = null where accepted_order_id = ?').bind(id),
+        // The accepted quote is part of the order record (QA38): it goes with the order.
+        env.DB.prepare('delete from quotes where accepted_order_id = ?').bind(id),
         env.DB.prepare('delete from stripe_events where order_id = ?').bind(id),
         env.DB.prepare('delete from paid_sessions where order_id = ?').bind(id),
         env.DB.prepare(`delete from orders where id = ?2 and ${DUE}`).bind(cutoff, id),
@@ -131,27 +134,48 @@ export function pruneJobs(env: Env, now: number): Promise<number> {
 /** A client upload: `u/{userId}/orders/{orderId}/inputs/…` or `…/spend-proof/…`. */
 const UPLOAD_KEY = /^u\/[^/]+\/orders\/[^/]+\/(?:inputs|spend-proof)\/[^/]+$/;
 
+/** Listing pages one sweep may read (each page holds up to 1,000 keys), so one run stays bounded. */
+export const SWEEP_MAX_PAGES = 2_000;
+/** Accounts read per query while sweeping. */
+const SWEEP_USERS = 500;
+
 /**
  * Carry-over from Task 8: an upload is written to the volume before its row commits, so a failure in between can leave a
- * file no row lists. Deletes client uploads (inputs and spend proofs) over a day old that have no live order_files row (none,
- * or one already marked removed). Deliverables and workflows are not touched. Returns files deleted.
+ * file no row lists. For each account (by id, in pages) lists `u/{id}/orders/` and deletes client uploads (inputs and spend
+ * proofs) over a day old that have no live order_files row (none, or one already marked removed). Deliverables and workflows
+ * are not touched; a deleted account's prefix is the `account-files` job's. At most SWEEP_MAX_PAGES listing pages per run
+ * (a run that stops there logs counts only). Returns files deleted.
  */
 export async function sweepOrderFiles(env: Env, now: number): Promise<number> {
-  let cursor: string | undefined;
   let removed = 0;
-  do {
-    const page = await env.FILES.list({ prefix: 'u/', cursor });
-    const old = page.objects.filter((o) => UPLOAD_KEY.test(o.key) && o.uploaded.getTime() < now - DAY).map((o) => o.key);
-    if (old.length) {
-      const marks = old.map(() => '?').join(', ');
-      const live = new Set((await env.DB.prepare(`select file_key as "fileKey" from order_files where deleted_at is null and file_key in (${marks})`)
-        .bind(...old).all<{ fileKey: string }>()).results.map((r) => r.fileKey));
-      const stray = old.filter((k) => !live.has(k));
-      if (stray.length) await env.FILES.delete(stray);
-      removed += stray.length;
+  let pages = 0;
+  let after = '';
+  for (;;) {
+    const { results: users } = await env.DB.prepare('select id from users where id > ? order by id limit ?').bind(after, SWEEP_USERS).all<{ id: string }>();
+    for (const { id } of users) {
+      let cursor: string | undefined;
+      do {
+        if (pages >= SWEEP_MAX_PAGES) {
+          console.error(`sweepOrderFiles stopped at ${SWEEP_MAX_PAGES} pages (removed=${removed}); the next run starts over`);
+          return removed;
+        }
+        pages++;
+        const page = await env.FILES.list({ prefix: `u/${id}/orders/`, cursor });
+        const old = page.objects.filter((o) => UPLOAD_KEY.test(o.key) && o.uploaded.getTime() < now - DAY).map((o) => o.key);
+        if (old.length) {
+          const marks = old.map(() => '?').join(', ');
+          const live = new Set((await env.DB.prepare(`select file_key as "fileKey" from order_files where deleted_at is null and file_key in (${marks})`)
+            .bind(...old).all<{ fileKey: string }>()).results.map((r) => r.fileKey));
+          const stray = old.filter((k) => !live.has(k));
+          if (stray.length) await env.FILES.delete(stray);
+          removed += stray.length;
+        }
+        cursor = page.truncated ? page.cursor : undefined;
+      } while (cursor);
     }
-    cursor = page.truncated ? page.cursor : undefined;
-  } while (cursor);
+    if (users.length < SWEEP_USERS) break;
+    after = users.at(-1)!.id;
+  }
   return removed;
 }
 

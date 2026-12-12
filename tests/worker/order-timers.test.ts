@@ -363,7 +363,12 @@ describe('deleting inputs and spend proof', () => {
     expect(await timer(`proof:${o.orderId}:live`)).toMatchObject({ status: 'done' });
     expect(await stored(proof.key)).toBe(true);
     expect((await fileRow(proof.id))!.deleted_at).toBeNull();
-    expect(await later()).toEqual([{ run_at: live + 180 * DAY, status: 'queued', payload: { action: 'delete-spend-proof', orderId: o.orderId, basis: 'live' } }]);
+    expect(await later()).toEqual([{ run_at: live + 180 * DAY, status: 'queued', payload: { action: 'delete-spend-proof', orderId: o.orderId, basis: 'live', at: live + 180 * DAY } }]);
+    // QA38: the next look comes from the timer's due time, not the clock: the same timer run again (late, at-least-once)
+    // queues nothing new.
+    at(live + 155 * DAY);
+    await runOrderTimer(env, { action: 'delete-spend-proof', orderId: o.orderId, basis: 'live' });
+    expect(await later()).toHaveLength(1);
 
     // Still open 30 days on: kept, and one more look queued under a key of its own.
     at(live + 180 * DAY);
@@ -467,6 +472,40 @@ describe('remove-unpaid', () => {
     stripe.pay(sid);
     expect(await markPaid(env, { orderId: o.orderId, sessionId: sid, paymentIntent: null, via: 'return' })).toBe('paid');
     expect(await one('select status from jobs where dedupe_key = ?', again!.dedupe_key)).toEqual({ status: 'cancelled' });
+  });
+
+  it('QA38: a completed session on a still-unpaid order: left in place, the admin is emailed once (payment taken, not recorded)', async () => {
+    const o = await withOrder();
+    const sid = await startCheckout(o.cookie, o.orderId);
+    stripe.pay(sid);
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await runOrderTimer(env, { action: 'remove-unpaid', orderId: o.orderId });
+    await runOrderTimer(env, { action: 'remove-unpaid', orderId: o.orderId });
+    quiet.mockRestore();
+    expect(await exists(o.orderId)).toBe(true);
+    await runDueJobs(env);
+    const n = await numberOf(o.orderId);
+    const mails = testMailer.sent.filter((m) => m.to === 'hello@datonum.com' && m.subject === `Payment taken but not recorded: order #${n}`);
+    expect(mails).toHaveLength(1);
+    expect(mails[0]!.text).toContain(`Session: ${sid}`);
+    expect(testMailer.sent.filter((m) => m.to === o.email)).toHaveLength(0);
+  });
+
+  it('QA38: a quote accepted into the removed order goes with it once its account is gone; with an account it is unlinked and can be accepted again', async () => {
+    const q = (id: string, userId: string | null, orderId: string) =>
+      env.DB.prepare("insert into quotes (id, user_id, title, amount_minor, currency, valid_until, created_at, accepted_order_id) values (?, ?, 'Custom', 1000, 'USD', '2027-01-15', ?, ?)")
+        .bind(id, userId, Date.now(), orderId).run();
+    const kept = await withOrder();
+    await q(`qk-${kept.orderId}`, kept.userId, kept.orderId);
+    await runOrderTimer(env, { action: 'remove-unpaid', orderId: kept.orderId });
+    expect(await exists(kept.orderId)).toBe(false);
+    expect(await one('select user_id, accepted_order_id from quotes where id = ?', `qk-${kept.orderId}`)).toEqual({ user_id: kept.userId, accepted_order_id: null });
+
+    const orphan = await withOrder();
+    await q(`qo-${orphan.orderId}`, null, orphan.orderId);
+    await runOrderTimer(env, { action: 'remove-unpaid', orderId: orphan.orderId });
+    expect(await exists(orphan.orderId)).toBe(false);
+    expect(await one('select count(*) as n from quotes where id = ?', `qo-${orphan.orderId}`)).toEqual({ n: 0 });
   });
 
   it('never removes an order that has a refund or a claim on record', async () => {

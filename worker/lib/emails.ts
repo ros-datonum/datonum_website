@@ -566,3 +566,21 @@ export function paidAfterDeletionEmail(o: { orderId: string; number: number }): 
   const html = layout(preheader, [p(esc(lines[0]!)), p(`Order: <span style="${MONO}">${esc(o.orderId)}</span>`), p(esc(lines[2]!))]);
   return { subject: `Refund order #${o.number}: account deleted before payment`, preheader, html, text: `Datonum\n\n${lines.join('\n\n')}\n` };
 }
+
+/**
+ * Admin notice (QA38): 30 days after an order was created, Stripe has a completed Checkout Session for it but the site never
+ * recorded the payment (the webhook and the return page both failed). The order stays as it is. Internal copy.
+ */
+export function paymentNotRecordedEmail(o: { orderId: string; number: number; sessionId: string }): Email {
+  const lines = [
+    `Payment taken but not recorded: order #${o.number}.`,
+    `Order: ${o.orderId}`,
+    `Session: ${o.sessionId}`,
+    'Stripe says the checkout session was paid, but the order is still waiting for payment, so we left it in place. Check the payment in Stripe, then resend the checkout.session.completed event from the Stripe dashboard so the site records it.',
+  ];
+  const preheader = 'The order is still waiting for payment.';
+  const html = layout(preheader, [
+    p(esc(lines[0]!)), p(`Order: <span style="${MONO}">${esc(o.orderId)}</span>`), p(`Session: <span style="${MONO}">${esc(o.sessionId)}</span>`), p(esc(lines[3]!)),
+  ]);
+  return { subject: `Payment taken but not recorded: order #${o.number}`, preheader, html, text: `Datonum\n\n${lines.join('\n\n')}\n` };
+}

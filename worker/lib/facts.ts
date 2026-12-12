@@ -98,7 +98,8 @@ export function savedFacts(
 export { scanWorkflow };
 
 /**
- * Writes a funnel event unless the account objected. Never throws: analytics must not break a request.
+ * Writes a funnel event unless the account objected. Never throws: analytics must not break a request. An event about an
+ * order whose account was deleted keeps no link to that order (order_id null, no `orderId` in props).
  * Inside a transaction pass its `db` (P5): the event then commits or rolls back with it (on PGlite an `env.DB` statement
  * inside `tx` would wait forever). There it runs under a savepoint, so a failed insert (an unknown order id, say) is
  * undone on its own and does not abort the caller's transaction. `db` is `env.DB` or the Db of an open transaction.
@@ -116,8 +117,19 @@ export async function recordEvent(
       saved = true;
     }
     if (!(e.userId && (await isObjected(env, e.userId, db)))) {
+      let orderId = e.orderId ?? null;
+      let props = e.props ?? {};
+      // An order whose account is gone (paid after deletion, QA38): the event keeps no link to it, column or props.
+      if (orderId) {
+        const o = await db.prepare('select user_id as "userId" from orders where id = ?').bind(orderId).first<{ userId: string | null }>();
+        if (o && o.userId === null) {
+          orderId = null;
+          const { orderId: _drop, ...rest } = props;
+          props = rest;
+        }
+      }
       await db.prepare('insert into funnel_events (at, user_id, workflow_id, order_id, kind, props) values (?, ?, ?, ?, ?, ?::jsonb)')
-        .bind(Date.now(), e.userId, e.workflowId ?? null, e.orderId ?? null, e.kind, JSON.stringify(e.props ?? {})).run();
+        .bind(Date.now(), e.userId, e.workflowId ?? null, orderId, e.kind, JSON.stringify(props)).run();
     }
     if (saved) await db.prepare('release savepoint record_event').run();
   } catch (err) {

@@ -182,6 +182,7 @@ test('Delete account: an order in progress says so; a claim window shows the war
   answer = 'claim_window_open';
   await dialog.getByRole('button', { name: 'Delete account' }).click();
   await expect(dialog.getByText('You can still claim the payback guarantee on an order. If you delete your account now, you give up that right.')).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
   await expect(page).toHaveURL(/\/account\/profile/);
   answer = 'pass';
   await dialog.getByRole('button', { name: 'Delete account' }).click();

@@ -143,7 +143,7 @@ export async function transition(db: Db, orderId: string, to: OrderStatus, actor
 /** After payment: the inputs reminder (email 4) and the day-60 notice to the admin (terms §7); handlers in worker/lib/orderTimers.ts. */
 export const INPUTS_REMINDER_MS = 3 * 24 * 60 * 60 * 1000;
 export const INPUTS_60_DAY_MS = 60 * 24 * 60 * 60 * 1000;
-/** A spend proof is kept this long after the order went live: the 90-day claim window plus 30 days (R18, PF2). */
+/** A spend proof is kept this long after the order went live: the claim window (open from day 90 to day 120) plus 30 days, so live + 150 days (R18, PF2). */
 export const SPEND_PROOF_KEEP_MS = 150 * 24 * 60 * 60 * 1000;
 /** PF2: a delivered order not live within 14 days loses its spend proof 30 days after that: delivered_at + 44 days. */
 export const SPEND_PROOF_UNLIVE_MS = 44 * 24 * 60 * 60 * 1000;

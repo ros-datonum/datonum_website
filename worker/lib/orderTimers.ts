@@ -11,14 +11,16 @@
 //                       live within 14 days of delivery), `ended` (refunded / cancelled + 30 days): the spend-proof files;
 //                       while a claim on the order is open, the timer comes back in 30 days instead (QA37)
 //   n8n-key-cleanup     { userId }: the n8n connection, once a disconnect was asked for and no active order uses n8n
-//   remove-unpaid       created_at + 30 days: the order, if still pending_payment and its Checkout Session is not open (P4)
+//   remove-unpaid       created_at + 30 days: the order, if still pending_payment and its Checkout Session is not open (P4);
+//                       a completed session leaves it in place and emails the admin once (payment taken, not recorded)
 import type { Env } from '../env';
 import { publish, publishAdmin } from './bus';
 import { adminAddresses, registerEmailTemplate } from './emailJob';
-import { inputs60DayEmail } from './emails';
+import { inputs60DayEmail, paymentNotRecordedEmail } from './emails';
 import { enqueue, registerJob } from './jobs';
 import type { MailMessage } from './mailer';
 import { ACTIVE_STATUSES, type OrderStatus } from './orderStatus';
+import { AFTER_END_MS, SPEND_PROOF_KEEP_MS, SPEND_PROOF_UNLIVE_MS } from './orders';
 import { retrieveSession } from './stripe';
 
 const DAY = 86_400_000;
@@ -38,13 +40,13 @@ export class UnknownTimerError extends Error {
 
 type Row = {
   status: OrderStatus; userId: string | null; number: number; deliveredAt: number | null; liveAt: number | null;
-  inputsReceivedAt: number | null; stripeSessionId: string | null;
+  inputsReceivedAt: number | null; stripeSessionId: string | null; refundedAt: number | null; cancelledAt: number | null;
 };
 
 const loadRow = (env: Env, orderId: string) =>
   env.DB.prepare(
     `select status, user_id as "userId", number, delivered_at as "deliveredAt", live_at as "liveAt", inputs_received_at as "inputsReceivedAt",
-       stripe_session_id as "stripeSessionId" from orders where id = ?`,
+       stripe_session_id as "stripeSessionId", refunded_at as "refundedAt", cancelled_at as "cancelledAt" from orders where id = ?`,
   ).bind(orderId).first<Row>();
 
 /** Still waiting for inputs: `data_requested`, none received and no live input file. */
@@ -97,7 +99,14 @@ async function deleteInputs(env: Env, orderId: string): Promise<void> {
   await removeFiles(env, orderId, 'input', o);
 }
 
-async function deleteSpendProof(env: Env, orderId: string, basis: string): Promise<void> {
+/** When the first timer of `basis` was due: the time a claim re-check counts on from when the payload carries none. */
+function proofDue(o: Row, basis: string): number {
+  if (basis === 'live') return o.liveAt! + SPEND_PROOF_KEEP_MS;
+  if (basis === 'delivered') return o.deliveredAt! + SPEND_PROOF_UNLIVE_MS;
+  return (o.status === 'refunded' ? o.refundedAt : o.cancelledAt)! + AFTER_END_MS;
+}
+
+async function deleteSpendProof(env: Env, orderId: string, basis: string, at: number | null): Promise<void> {
   const o = await loadRow(env, orderId);
   if (!o) return;
   if (basis === 'live') {
@@ -111,11 +120,12 @@ async function deleteSpendProof(env: Env, orderId: string, basis: string): Promi
   } else {
     throw new UnknownTimerError(`delete-spend-proof basis ${basis.slice(0, 20)}`);
   }
-  // QA37: an open guarantee claim still needs the proof. Look again in 30 days (a new key per attempt: this running job
-  // still holds its own); once no claim is open, the proof goes as usual.
+  // QA37: an open guarantee claim still needs the proof. Look again 30 days after this timer's own due time (`at` in a
+  // re-check's payload, else the first timer's due time), so a timer that runs twice queues the same next look (QA38);
+  // once no claim is open, the proof goes as usual.
   if (await env.DB.prepare("select 1 as x from claims where order_id = ? and status = 'open' limit 1").bind(orderId).first()) {
-    const runAt = Date.now() + CLAIM_RECHECK_MS;
-    await env.DB.tx((db) => enqueue(db, 'order-timer', { action: 'delete-spend-proof', orderId, basis }, { runAt, dedupeKey: `proof:${orderId}:${basis}:claim:${runAt}` }));
+    const runAt = (at ?? proofDue(o, basis)) + CLAIM_RECHECK_MS;
+    await env.DB.tx((db) => enqueue(db, 'order-timer', { action: 'delete-spend-proof', orderId, basis, at: runAt }, { runAt, dedupeKey: `proof:${orderId}:${basis}:claim:${runAt}` }));
     return;
   }
   await removeFiles(env, orderId, 'spend_proof', o);
@@ -146,7 +156,9 @@ async function removeUnpaid(env: Env, orderId: string): Promise<void> {
       return;
     }
     if (s?.status === 'complete') {
+      // The payment was taken but never recorded (a webhook that kept failing): a person looks (QA38), once per order.
       console.error(`remove-unpaid: order ${orderId} has a completed checkout session and is still unpaid; left in place`);
+      await queueOnce(env, { template: 'payment-not-recorded', orderId }, `email:payment-not-recorded:${orderId}`);
       return;
     }
   }
@@ -157,6 +169,8 @@ async function removeUnpaid(env: Env, orderId: string): Promise<void> {
     const records = await db.prepare('select (select count(*) from refunds where order_id = ?) + (select count(*) from claims where order_id = ?) as n').bind(orderId, orderId).first<{ n: number }>();
     if (Number(records?.n ?? 0) > 0) return null;
     const files = (await db.prepare('select file_key as "fileKey" from order_files where order_id = ?').bind(orderId).all<{ fileKey: string }>()).results.map((f) => f.fileKey);
+    // A quote whose account is gone goes with the order it became (QA38); one whose account remains can be accepted again.
+    await db.prepare('delete from quotes where accepted_order_id = ? and user_id is null').bind(orderId).run();
     await db.prepare('update quotes set accepted_order_id = null where accepted_order_id = ?').bind(orderId).run();
     await db.prepare("delete from orders where id = ? and status = 'pending_payment'").bind(orderId).run();
     return files;
@@ -181,7 +195,7 @@ export async function runOrderTimer(env: Env, payload: Record<string, unknown>):
     case 'delete-inputs':
       return deleteInputs(env, orderId);
     case 'delete-spend-proof':
-      return deleteSpendProof(env, orderId, typeof payload.basis === 'string' ? payload.basis : 'live');
+      return deleteSpendProof(env, orderId, typeof payload.basis === 'string' ? payload.basis : 'live', typeof payload.at === 'number' ? payload.at : null);
     case 'n8n-key-cleanup':
       return n8nKeyCleanup(env, String(payload.userId ?? ''));
     case 'remove-unpaid':
@@ -201,4 +215,13 @@ registerEmailTemplate('inputs-60-day', async (env, p): Promise<MailMessage[]> =>
   if (!(await waitingForInputs(env, orderId, o))) return [];
   const mail = inputs60DayEmail({ orderId, number: o!.number });
   return adminAddresses(env).map((to) => ({ to, subject: mail.subject, html: mail.html, text: mail.text, tags: ['admin', 'inputs-60-day'] }));
+});
+
+// To the admins (QA38): Stripe has a completed Checkout Session for an order that is still unpaid at day 30.
+registerEmailTemplate('payment-not-recorded', async (env, p): Promise<MailMessage[]> => {
+  const orderId = String(p.orderId ?? '');
+  const o = await loadRow(env, orderId);
+  if (!o || o.status !== 'pending_payment') return [];
+  const mail = paymentNotRecordedEmail({ orderId, number: Number(o.number), sessionId: o.stripeSessionId ?? '' });
+  return adminAddresses(env).map((to) => ({ to, subject: mail.subject, html: mail.html, text: mail.text, tags: ['admin', 'payment-not-recorded'] }));
 });

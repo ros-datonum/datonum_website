@@ -19,7 +19,7 @@ import { publishAdmin } from './bus';
 import { jobFailedEmail } from './emails';
 import { mailerFor } from './mailer';
 
-export type JobKind = 'holded-invoice' | 'email' | 'refund' | 'order-timer' | 'n8n-sync';
+export type JobKind = 'holded-invoice' | 'email' | 'refund' | 'order-timer' | 'n8n-sync' | 'account-files';
 export type JobHandler = (env: Env, payload: Record<string, unknown>) => Promise<void>;
 
 /** A claimed job is held this long; another run may take it only after the lease has expired. */

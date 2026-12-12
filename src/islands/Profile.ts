@@ -425,7 +425,8 @@ class ProfileView extends HTMLElement {
         // The warning stays up; deleting now means giving up the claim, so the next click confirms that.
         this.forfeitClaim = true;
         d.querySelector<HTMLElement>('[data-dlg-warn]')!.hidden = false;
-        btn.focus();
+        // Focus goes to the safe choice, so a second Enter never confirms by accident (QA38); the warning is announced.
+        d.querySelector<HTMLElement>('[data-dlg-cancel]')!.focus();
         return;
       }
       err.textContent = code === 'active_order' ? COPY.deleteActiveOrder : COPY.deleteFailed;
