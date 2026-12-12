@@ -16,7 +16,7 @@ export type LiveEvent =
   | { type: 'billing'; change: 'saved' }
   | {
       type: 'admin';
-      change: 'order_paid' | 'inputs_received' | 'claim_filed' | 'job_failed' | 'quote_accepted' | 'other_paid_session' | 'inputs_60_day';
+      change: 'order_paid' | 'inputs_received' | 'claim_filed' | 'job_failed' | 'quote_accepted' | 'other_paid_session' | 'inputs_60_day' | 'order';
       orderId?: string;
       jobId?: number;
     }

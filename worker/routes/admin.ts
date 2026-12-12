@@ -21,13 +21,14 @@
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import type { AppEnv, Env } from '../env';
 import { isAdminEmail } from '../lib/admin';
-import { publish } from '../lib/bus';
+import { publish, publishAdmin } from '../lib/bus';
+import { recordEvent } from '../lib/facts';
 import { readLimited } from '../lib/facts';
 import { fail, HttpError, json } from '../lib/http';
 import { randomId } from '../lib/ids';
 import { enqueue } from '../lib/jobs';
 import { loadMeasurement } from '../lib/orderEmails';
-import { ALLOWED, ORDER_COLUMNS, OrderNotFoundError, orderLines, transition, TransitionError, type Order } from '../lib/orders';
+import { ALLOWED, ORDER_COLUMNS, OrderNotFoundError, orderLines, sizeCounts, transition, TransitionError, type Order } from '../lib/orders';
 import { ORDER_STATUSES, type OrderStatus } from '../lib/orderStatus';
 import { replaceFixes, spendBand, upsertOutcome, type FixEntry } from '../lib/outcomes';
 import { downloadFile, readUpload, sniffJson, sniffProof } from '../lib/uploads';
@@ -35,6 +36,9 @@ import { RULES } from '../../src/lib/scanner/features';
 import { FIX_CODES, SPEND_PROVIDERS, savingView, type MeasurementInput, type FixCode, type SpendProvider } from '../../src/lib/orderView';
 
 export const admin = new Hono<AppEnv>();
+
+/** Tells the admin screens (plan 4) an order changed: ids only, after the change committed. */
+const touched = (orderId: string) => publishAdmin({ type: 'admin', change: 'order', orderId });
 
 const notFound = (c: Context) => fail(c, 404, 'not_found');
 
@@ -171,11 +175,23 @@ admin.post('/orders/:id/status', async (c) => {
     }
     const after = await transition(db, orderId, target, 'admin', note);
     if (target === 'done' && !measured) await db.prepare("update orders set guarantee_void = 'never_live' where id = ?").bind(orderId).run();
+    // The funnel event (catalogue section E), in this transaction (P5); the never-live close records `done` too.
+    if (target === 'delivered' || target === 'done') {
+      const lines = await orderLines(db, orderId);
+      await recordEvent(c.env, {
+        kind: target, userId: o.userId, orderId,
+        props: {
+          orderId, lines: lines.length, ...sizeCounts(lines), netMinor: after.netMinor, currency: after.currency, discountPct: after.discountPct,
+          guaranteeOffered: lines.some((l) => l.guaranteeOffered),
+        },
+      }, db);
+    }
     if (o.userId && target === 'delivered') await enqueue(db, 'email', { template: 'order-delivered', orderId }, { dedupeKey: `email:order-delivered:${orderId}` });
     if (o.userId && measured) await enqueue(db, 'email', { template: 'order-result', orderId }, { dedupeKey: `email:order-result:${orderId}` });
     return { userId: o.userId, netMinor: after.netMinor, measured };
   });
   if (r.userId) publish(r.userId, { type: 'order', orderId, status: target, change: 'status' });
+  touched(orderId);
   if (r.measured) {
     const m = await loadMeasurement(c.env, orderId);
     if (m) await upsertOutcome(c.env, orderId, { savedMinor: savingView(m, r.netMinor).savedMinor });
@@ -227,6 +243,7 @@ admin.post('/orders/:id/deliverables', async (c) => {
   // Best effort: a file that stays behind is only unreferenced bytes under the account's prefix.
   if (r.old.length) await Promise.resolve(c.env.FILES.delete(r.old)).catch(() => undefined);
   if (r.status !== 'in_progress') publish(order.userId, { type: 'order', orderId, status: r.status, change: 'files' });
+  touched(orderId);
   return json(c, { file: { id: fileId, kind, name: up.name } });
 });
 
@@ -239,12 +256,13 @@ admin.post('/orders/:id/testing', async (c) => {
   if (o instanceof Response) return o;
   await c.env.DB.prepare('update orders set tested_on = ?, equal_on = ? where id = ?').bind(b.testedOn, b.equalOn, o.id).run();
   await upsertOutcome(c.env, o.id, { inputsTested: b.testedOn, inputsEqual: b.equalOn });
+  touched(o.id);
   return json(c, { testedOn: b.testedOn, equalOn: b.equalOn });
 });
 
 function parseMeasurement(b: Record<string, unknown>): MeasurementInput {
   const weeks = b.weeks;
-  if (!wholeNumber(b.weekBeforeMinor, 0, 1e12) || !wholeNumber(b.runsBefore, 1, 1e9) || !Array.isArray(weeks) || weeks.length > MAX_WEEKS) return bad();
+  if (!wholeNumber(b.weekBeforeMinor, 0, 1e12) || !wholeNumber(b.runsBefore, 1, 1e9) || !Array.isArray(weeks) || weeks.length < 1 || weeks.length > MAX_WEEKS) return bad();
   const clean = weeks.map((w) => {
     if (!isObject(w) || !wholeNumber(w.costMinor, 0, 1e12) || !wholeNumber(w.runs, 0, 1e9)) return bad();
     return { costMinor: w.costMinor as number, runs: w.runs as number };
@@ -262,6 +280,7 @@ admin.post('/orders/:id/measurement', async (c) => {
   ).bind(o.id, m.weekBeforeMinor, m.runsBefore, JSON.stringify(m.weeks), Date.now()).run();
   const s = savingView(m, o.netMinor);
   await upsertOutcome(c.env, o.id, { weekBeforeMinor: m.weekBeforeMinor, runsBefore: m.runsBefore, weeksAfter: m.weeks, savedMinor: s.savedMinor });
+  touched(o.id);
   return json(c, { saving: s });
 });
 
@@ -275,16 +294,19 @@ admin.post('/orders/:id/spend-proof', async (c) => {
     .bind(b.checked, b.monthlySpendMinor, provider, o.id).run();
   // The outcome keeps the band and the provider only, and only for a proof that checked out.
   await upsertOutcome(c.env, o.id, { spendBand: b.checked ? spendBand(b.monthlySpendMinor) : null, spendProvider: b.checked ? provider : null });
+  touched(o.id);
   return json(c, { checked: b.checked });
 });
 
 admin.post('/orders/:id/hours', async (c) => {
   const b = await body(c);
-  if (typeof b.hours !== 'number' || !Number.isFinite(b.hours) || b.hours <= 0 || b.hours > 200) return fail(c, 400, 'bad_request');
+  // At most two decimals, and above zero once rounded (0.004 is not 0.00 hours).
+  if (typeof b.hours !== 'number' || !Number.isFinite(b.hours) || b.hours > 200 || Math.abs(b.hours * 100 - Math.round(b.hours * 100)) > 1e-6 || Math.round(b.hours * 100) <= 0) return fail(c, 400, 'bad_request');
   const o = await entryOrder(c);
   if (o instanceof Response) return o;
   const hours = Math.round(b.hours * 100) / 100;
   await upsertOutcome(c.env, o.id, { hoursSpent: hours });
+  touched(o.id);
   return json(c, { hours });
 });
 
@@ -298,6 +320,7 @@ admin.post('/orders/:id/fixes', async (c) => {
   const o = await entryOrder(c);
   if (o instanceof Response) return o;
   await replaceFixes(c.env, o.id, fixes);
+  touched(o.id);
   return json(c, { fixes: fixes.length });
 });
 
@@ -309,6 +332,7 @@ admin.post('/orders/:id/reminder', async (c) => {
   if (o.status !== 'data_requested' || o.inputsReceivedAt !== null || !o.userId) return fail(c, 409, 'not_waiting');
   // A second click while the first is still queued adds nothing; once it is sent, another can follow.
   await c.env.DB.tx((db) => enqueue(db, 'email', { template: 'inputs-reminder', orderId: o.id }, { dedupeKey: `email:inputs-reminder:${o.id}:manual` }));
+  touched(o.id);
   return json(c, { queued: true });
 });
 
@@ -330,5 +354,6 @@ admin.patch('/orders/:id', async (c) => {
   const dueDate = hasDue ? (b.dueDate as string) : o.dueDate;
   await c.env.DB.prepare('update orders set due_date = ?, admin_note = ? where id = ?').bind(dueDate, note, o.id).run();
   if (hasDue && o.userId) publish(o.userId, { type: 'order', orderId: o.id, status: o.status, change: 'due' });
+  touched(o.id);
   return json(c, { dueDate, note });
 });

@@ -373,23 +373,27 @@ ${keep}
 }
 
 /**
- * Email 7, "Done" (board Emails #7). Amounts are already formatted with formatMinor. `paybackWeeks` null (no saving measured)
- * swaps the board's payback sentences for a plain statement.
+ * Email 7, "Done" (board Emails #7). Amounts are already formatted with formatMinor. `weeks` is how many weeks were measured:
+ * "Week after" is then the average weekly cost. `saving` false (nothing saved, or a loss) leaves out "Saved per week" and the
+ * payback sentence and says so plainly.
  */
 export function resultEmail(o: {
-  names: string[]; weekBefore: string; weekAfter: string; savedPerWeek: string; price: string; paybackWeeks: number | null; saving: boolean; orderUrl: string;
+  names: string[]; weeks: number; weekBefore: string; weekAfter: string; savedPerWeek: string; price: string; paybackWeeks: number | null; saving: boolean; orderUrl: string;
 }): Email {
   const list = nameList(o.names);
   const weeks = o.paybackWeeks === null ? '' : `${o.paybackWeeks} ${o.paybackWeeks === 1 ? 'week' : 'weeks'}`;
+  const measured = o.weeks === 1 ? 'the week' : 'the weeks';
   const subject = o.saving ? `The result for ${list}: ${o.savedPerWeek} saved a week` : `The result for ${list}`;
-  const preheader = o.saving ? `It pays back its ${o.price} in about ${weeks}.` : 'Here are the numbers from the week we measured.';
+  const preheader = o.saving ? `It pays back its ${o.price} in about ${weeks}.` : `Here are the numbers from ${measured} we measured.`;
   const body = o.saving
     ? `At this rate the fix pays back its price in about ${weeks}. The numbers come from your provider’s invoice for the same model and API key.`
-    : 'We didn’t measure a saving in the week after the change. The numbers come from your provider’s invoice for the same model and API key.';
+    : `We didn’t measure a saving in ${measured} after the change. The numbers come from your provider’s invoice for the same model and API key.`;
   const scan = 'Other workflows to look at? Scanning is free.';
+  const after = o.weeks === 1 ? 'Week after' : 'Average week after';
+  const rows = [['Week before', o.weekBefore], ['' + after, o.weekAfter], ...(o.saving ? [['Saved per week', o.savedPerWeek]] : [])] as [string, string][];
   const html = layout(preheader, [
     {
-      html: `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse;margin:0 0 16px;">${row('Week before', o.weekBefore)}${row('Week after', o.weekAfter)}${row('Saved per week', o.savedPerWeek)}</table>`,
+      html: `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse;margin:0 0 16px;">${rows.map(([l, v]) => row(l, v)).join('')}</table>`,
     },
     p(esc(body)),
     button('See the full result', o.orderUrl),
@@ -397,9 +401,7 @@ export function resultEmail(o: {
   ]);
   const text = `Datonum
 
-Week before  ${o.weekBefore}
-Week after  ${o.weekAfter}
-Saved per week  ${o.savedPerWeek}
+${rows.map(([l, v]) => `${l}  ${v}`).join('\n')}
 
 ${body}
 

@@ -63,6 +63,8 @@ async function delivered() {
   expect((await status(o.orderId, 'delivered')).status).toBe(200);
   return o;
 }
+/** A delivered order that also went live (measuring), with the delivered event on record. */
+const measuringOrderFromReady = () => measuringOrder();
 /** measuring, as "It's live" (Task 10) leaves it. */
 async function measuringOrder() {
   const o = await delivered();
@@ -98,7 +100,7 @@ describe('access: admins only, everyone else gets 404', () => {
     ['POST', '/api/admin/orders/x/status', { to: 'in_progress' }],
     ['POST', '/api/admin/orders/x/deliverables', {}],
     ['POST', '/api/admin/orders/x/testing', { testedOn: 1, equalOn: 1 }],
-    ['POST', '/api/admin/orders/x/measurement', { weekBeforeMinor: 1, runsBefore: 1, weeks: [] }],
+    ['POST', '/api/admin/orders/x/measurement', { weekBeforeMinor: 1, runsBefore: 1, weeks: [{ costMinor: 1, runs: 1 }] }],
     ['POST', '/api/admin/orders/x/spend-proof', { checked: true, monthlySpendMinor: 1, provider: 'openai' }],
     ['POST', '/api/admin/orders/x/hours', { hours: 1 }],
     ['POST', '/api/admin/orders/x/fixes', { fixes: [] }],
@@ -326,6 +328,121 @@ describe('POST /api/admin/orders/:id/status', () => {
   });
 });
 
+describe('funnel events and the admin signal', () => {
+  const events = (id: string, kind: string) => sql('select user_id, order_id, props from funnel_events where order_id = ? and kind = ?', id, kind);
+  const PROPS = (o: Body) => ({
+    orderId: o.orderId, lines: 1, s: 0, m: 1, l: 0, netMinor: expect.any(Number), currency: 'USD', discountPct: 0, guaranteeOffered: false,
+  });
+
+  it('delivered and done record their funnel event with the catalogue props, in the status transaction', async () => {
+    const o = await measuringOrderFromReady();
+    const [d] = await events(o.orderId, 'delivered');
+    expect(d).toMatchObject({ user_id: o.userId, order_id: o.orderId });
+    expect(d!.props).toEqual(PROPS(o));
+    await measurement(o.orderId);
+    await status(o.orderId, 'done');
+    const [x] = await events(o.orderId, 'done');
+    expect(x!.props).toEqual(PROPS(o));
+  });
+
+  it('the never-live close records done too', async () => {
+    const o = await delivered();
+    await env.DB.prepare('update orders set delivered_at = ? where id = ?').bind(Date.now() - 15 * DAY, o.orderId).run();
+    expect((await status(o.orderId, 'done', 'Never live.')).status).toBe(200);
+    expect(await events(o.orderId, 'done')).toHaveLength(1);
+  });
+
+  it('a refused change records no event', async () => {
+    const o = await ready();
+    await testing(o.orderId, 5, 4);
+    await status(o.orderId, 'delivered');
+    expect(await events(o.orderId, 'delivered')).toHaveLength(0);
+  });
+
+  it('an objected account gets no event', async () => {
+    const o = await ready(true);
+    await status(o.orderId, 'delivered');
+    await env.DB.prepare('update orders set delivered_at = ? where id = ?').bind(Date.now() - 15 * DAY, o.orderId).run();
+    await status(o.orderId, 'done', 'Never live.');
+    expect(await events(o.orderId, 'delivered')).toHaveLength(0);
+    expect(await events(o.orderId, 'done')).toHaveLength(0);
+  });
+
+  it('every admin change tells the admin sessions, ids only, after commit', async () => {
+    const o = await requested();
+    const seen: LiveEvent[] = [];
+    const off = subscribe({ userId: 'admin', sessionHash: 'a', isAdmin: true }, (e) => seen.push(e));
+    const base = `/api/admin/orders/${o.orderId}`;
+    try {
+      await status(o.orderId, 'in_progress');
+      await deliverable(o.orderId, 'fixed');
+      await testing(o.orderId);
+      await measurement(o.orderId);
+      await post(`${base}/spend-proof`, { checked: true, monthlySpendMinor: 1, provider: 'openai' });
+      await post(`${base}/hours`, { hours: 1 });
+      await post(`${base}/fixes`, { fixes: [] });
+      await as('PATCH', base, { note: 'x' });
+      await status(o.orderId, 'done'); // refused: nothing to tell
+    } finally {
+      off();
+    }
+    expect(seen).toEqual(Array.from({ length: 8 }, () => ({ type: 'admin', change: 'order', orderId: o.orderId })));
+    const again = await post(`${base}/reminder`, {});
+    expect(again.status).toBe(409);
+  });
+
+  it('the reminder tells the admin sessions', async () => {
+    const o = await requested();
+    const seen: LiveEvent[] = [];
+    const off = subscribe({ userId: 'admin', sessionHash: 'a', isAdmin: true }, (e) => seen.push(e));
+    await post(`/api/admin/orders/${o.orderId}/reminder`, {});
+    off();
+    expect(seen).toEqual([{ type: 'admin', change: 'order', orderId: o.orderId }]);
+  });
+});
+
+describe('email 7 figures', () => {
+  const mailFor = async (o: Body) => {
+    await status(o.orderId, 'done');
+    await runDueJobs(env);
+    return mailTo(o.email)[0]!;
+  };
+
+  it('one week: "Week after" is that week, the week is "the week"', async () => {
+    const o = await measuringOrder();
+    await measurement(o.orderId);
+    expect((await mailFor(o)).text).toContain('Week after  $31.60');
+  });
+
+  it('two weeks: "Week after" is the average weekly cost; the saving is averaged too', async () => {
+    const o = await measuringOrder();
+    await measurement(o.orderId, { weekBeforeMinor: 8410, runsBefore: 100, weeks: [{ costMinor: 3000, runs: 100 }, { costMinor: 4000, runs: 100 }] });
+    const m = await mailFor(o);
+    // After per run 30 and 40 against 84.1: saved 5410 and 4410 = 9820 over two weeks, 4910 a week.
+    expect(m.text).toContain('Average week after  $35');
+    expect(m.text).toContain('Week before  $84.10');
+    expect(m.text).toContain('Saved per week  $49.10');
+    expect(m.subject).toBe('The result for flow-0: $49.10 saved a week');
+  });
+
+  it('a loss: no "Saved per week" row, no payback sentence, the no-saving copy', async () => {
+    const o = await measuringOrder();
+    await measurement(o.orderId, { weekBeforeMinor: 8410, runsBefore: 100, weeks: [{ costMinor: 9000, runs: 100 }] });
+    const m = await mailFor(o);
+    expect(m.subject).toBe('The result for flow-0');
+    expect(m.text).not.toContain('Saved per week');
+    expect(m.text).not.toContain('pays back');
+    expect(m.text).toContain('We didn’t measure a saving in the week after the change.');
+    expect(m.html).toContain('Here are the numbers from the week we measured.');
+  });
+
+  it('several weeks without a saving say "the weeks"', async () => {
+    const o = await measuringOrder();
+    await measurement(o.orderId, { weekBeforeMinor: 100, runsBefore: 10, weeks: [{ costMinor: 100, runs: 10 }, { costMinor: 100, runs: 10 }] });
+    expect((await mailFor(o)).text).toContain('We didn’t measure a saving in the weeks after the change.');
+  });
+});
+
 describe('POST /api/admin/orders/:id/deliverables', () => {
   it('stores one file under the delivery prefix with an id-only key, as an order_files row', async () => {
     const o = await requested();
@@ -532,6 +649,7 @@ describe('testing, measurement, spend proof, hours and fixes: the entries and th
       { weekBeforeMinor: 8410, runsBefore: -1, weeks: [] },
       { weekBeforeMinor: -5, runsBefore: 10, weeks: [] },
       { weekBeforeMinor: 8410, runsBefore: 10 },
+      { weekBeforeMinor: 8410, runsBefore: 10, weeks: [] },
       { weekBeforeMinor: 8410, runsBefore: 10, weeks: [{ costMinor: 1.5, runs: 1 }] },
       { weekBeforeMinor: 8410, runsBefore: 10, weeks: [{ costMinor: 1, runs: -1 }] },
       { weekBeforeMinor: 8410, runsBefore: 10, weeks: 'x' },
@@ -579,14 +697,15 @@ describe('testing, measurement, spend proof, hours and fixes: the entries and th
     }
   });
 
-  it('hours: 0 < hours ≤ 200, rounded to two decimals', async () => {
+  it('hours: more than 0 and at most 200, with at most two decimals', async () => {
     const o = await requested();
-    for (const hours of [0, -1, 200.01, '5', null, NaN]) {
+    for (const hours of [0, -1, 200.01, '5', null, NaN, 1.234, 0.004, 0.001]) {
       expect((await post(`/api/admin/orders/${o.orderId}/hours`, { hours })).status, String(hours)).toBe(400);
     }
     expect((await post(`/api/admin/orders/${o.orderId}/hours`, { hours: 200 })).status).toBe(200);
-    expect((await post(`/api/admin/orders/${o.orderId}/hours`, { hours: 1.234 })).status).toBe(200);
-    expect((await outcomes(o.orderId))[0]!.hours_spent).toBe(1.23);
+    expect((await post(`/api/admin/orders/${o.orderId}/hours`, { hours: 1.25 })).status).toBe(200);
+    expect((await post(`/api/admin/orders/${o.orderId}/hours`, { hours: 0.01 })).status).toBe(200);
+    expect((await outcomes(o.orderId))[0]!.hours_spent).toBe(0.01);
   });
 
   it('fixes: replaces the order\'s fix rows; an unknown fixCode or ruleId, or a non-boolean applied → 400 and nothing changes', async () => {

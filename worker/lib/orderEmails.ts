@@ -62,7 +62,7 @@ registerEmailTemplate('order-result', async (env, p): Promise<MailMessage[]> => 
   const s = savingView(m, o.order.netMinor);
   const cur = o.order.currency;
   const mail = resultEmail({
-    names: o.names, weekBefore: formatMinor(m.weekBeforeMinor, cur), weekAfter: formatMinor(m.weeks.at(-1)!.costMinor, cur),
+    names: o.names, weekBefore: formatMinor(m.weekBeforeMinor, cur), weeks: m.weeks.length, weekAfter: formatMinor(Math.round(m.weeks.reduce((a, w) => a + w.costMinor, 0) / m.weeks.length), cur),
     savedPerWeek: formatMinor(s.savedPerWeekMinor, cur), price: formatMinor(o.order.netMinor, cur), paybackWeeks: s.paybackWeeks, saving: s.paybackWeeks !== null,
     orderUrl: orderUrl(env, o.order.id),
   });
