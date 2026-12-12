@@ -128,14 +128,18 @@ function v6Groups(ip: string): number[] | null {
 /**
  * True when `ip` must never be connected to: the private, reserved and special ranges, anything outside 2000::/3 for
  * IPv6 (which takes in every IPv4-mapped ::ffff:0:0/96 and NAT64 64:ff9b::/96 address, whatever IPv4 it embeds,
- * QA15), every address in `denyIps` (the VPS's own), and anything that is not an IP address.
+ * QA15), every address and CIDR subnet in `denyIps` (the VPS's own), and anything that is not an IP address.
  */
 export function isBlockedAddress(ip: string, denyIps: string[]): boolean {
   const deny = new net.BlockList();
   for (const d of denyIps) {
-    const f = net.isIP(d);
-    if (f === 4) deny.addAddress(d, 'ipv4');
-    else if (f === 6) deny.addAddress(d, 'ipv6');
+    // A single address, or a subnet in CIDR form (`51.15.20.0/24`, the VPS's IPv6 `/64`). Anything else is skipped.
+    const [addr = '', prefix, extra] = d.split('/');
+    const f = net.isIP(addr);
+    if (!f || extra !== undefined) continue;
+    const family = f === 4 ? 'ipv4' : 'ipv6';
+    if (prefix === undefined) deny.addAddress(addr, family);
+    else if (/^\d{1,3}$/.test(prefix) && Number(prefix) <= (f === 4 ? 32 : 128)) deny.addSubnet(addr, Number(prefix), family);
   }
   const v4 = (a: string) => BLOCKED.check(a, 'ipv4') || deny.check(a, 'ipv4');
   if (net.isIPv4(ip)) return v4(ip);
@@ -150,7 +154,10 @@ export function isBlockedAddress(ip: string, denyIps: string[]): boolean {
   return BLOCKED.check(canonical, 'ipv6') || deny.check(canonical, 'ipv6');
 }
 
-/** N8N_DENY_IPS as a list: an array or a comma list, each entry trimmed, blanks skipped; missing is empty. */
+/**
+ * N8N_DENY_IPS as a list: an array or a comma list, each entry trimmed, blanks skipped; missing is empty. Entries are single
+ * addresses or CIDR subnets (isBlockedAddress reads both).
+ */
 export function denyIpList(v: string[] | string | undefined | null): string[] {
   const items = Array.isArray(v) ? v : typeof v === 'string' ? v.split(',') : [];
   return items.filter((s): s is string => typeof s === 'string').map((s) => s.trim()).filter(Boolean);

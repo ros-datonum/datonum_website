@@ -433,7 +433,9 @@ in this order. Every value goes into `.env.api` on the VPS (names only in `.env.
 4. **The n8n connection.** `N8N_KEY_SECRET` seals the stored n8n API keys (`openssl rand -base64 32`). Keep a copy in
    your password manager: the nightly dumps hold only sealed keys, so a restore needs it, and changing it makes every
    stored key unreadable (every client then reconnects). `N8N_DENY_IPS` is the VPS's own public IPv4 and IPv6,
-   comma-separated (`curl -4s ifconfig.co`, `curl -6s ifconfig.co`): the fetch guard never connects to them.
+   comma-separated: the fetch guard never connects to them. Entries are single addresses or CIDR subnets, IPv4 or
+   IPv6. For IPv6, list the VPS's whole /64 (Hetzner gives each server one, shown in the Hetzner console, for example
+   `2a01:4f8:c012:3456::/64`): any address in it reaches the VPS.
 5. **Add the names to `.env.api`** on the VPS, before the merge. Only the files change here: until the merged branch is
    deployed, `main`'s compose has no `datonum-api`, so nothing is restarted now. Secrets are typed at a hidden prompt,
    so they stay out of the shell history. `set_env FILE NAME VALUE` replaces a name that is already there (an empty one
@@ -452,12 +454,13 @@ in this order. Every value goes into `.env.api` on the VPS (names only in `.env.
    read -rp 'HOLDED_CREDIT_SERIES_ID (Enter for none): ' v; set_env .env.api HOLDED_CREDIT_SERIES_ID "$v"
    read -rp 'HOLDED_TREASURY_ID: ' v; set_env .env.api HOLDED_TREASURY_ID "$v"
    grep -q '^N8N_KEY_SECRET=.' .env.api || set_env .env.api N8N_KEY_SECRET "$(openssl rand -base64 32 | tr -d '\n')"
-   set_env .env.api N8N_DENY_IPS "$(curl -4s ifconfig.co),$(curl -6s ifconfig.co)"
+   set_env .env.api N8N_DENY_IPS "$(curl -4s ifconfig.co),$(curl -6s ifconfig.co | cut -d: -f1-4)::/64"
    unset v
    stat -c '%a' .env.api                                      # 600
    grep -c '^[A-Z0-9_]*=' .env.api                            # one line per name
    grep -o '^[A-Z0-9_]*=' .env.api | sort | uniq -d           # prints nothing (no name twice)
-   grep '^N8N_DENY_IPS=' .env.api                             # both addresses; drop the trailing comma if the VPS has no IPv6
+   grep '^N8N_DENY_IPS=' .env.api                             # the IPv4 and the IPv6 /64 (check it in the Hetzner console);
+                                                              # no IPv6: keep only the IPv4 address
    ```
 
    Then copy `N8N_KEY_SECRET` (and the new `.env.api`) into the password manager. Missing values never stop the API:

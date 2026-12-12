@@ -168,6 +168,24 @@ describe('isBlockedAddress', () => {
     expect(isBlockedAddress('51.15.20.31', DENY)).toBe(false);
     expect(isBlockedAddress('8.8.8.8', ['nonsense', '', '8.8.4.4'])).toBe(false);
   });
+
+  it('final fix 6: CIDR entries block their whole subnet, IPv4 and IPv6 (the VPS /64), next to single addresses; bad ones are ignored', () => {
+    const cidr = ['51.15.20.0/24', '2a01:4f8:1:2::/64', '95.217.1.1'];
+    expect(isBlockedAddress('51.15.20.200', cidr)).toBe(true);
+    expect(isBlockedAddress('::ffff:51.15.20.7', cidr)).toBe(true);
+    expect(isBlockedAddress('51.15.21.1', cidr)).toBe(false);
+    expect(isBlockedAddress('2a01:4f8:1:2:abcd:ef01:2345:6789', cidr)).toBe(true);
+    expect(isBlockedAddress('2a01:4f8:1:2::1', cidr)).toBe(true);
+    expect(isBlockedAddress('2a01:4f8:1:3::1', cidr)).toBe(false);
+    expect(isBlockedAddress('95.217.1.1', cidr)).toBe(true);
+    expect(isBlockedAddress('95.217.1.2', cidr)).toBe(false);
+    // A bad prefix or address is skipped (never blocks everything, never throws).
+    for (const bad of ['8.8.8.0/33', '8.8.8.0/', '8.8.8.0/x', '2a01:4f8::/129', 'nope/24', '8.8.8.0/24/1', '/24']) {
+      expect(isBlockedAddress('8.8.8.8', [bad])).toBe(false);
+      expect(isBlockedAddress('2a01:4f8::1', [bad])).toBe(false);
+    }
+    expect(denyIpList(' 51.15.20.0/24 , 2a01:4f8:1:2::/64')).toEqual(['51.15.20.0/24', '2a01:4f8:1:2::/64']);
+  });
 });
 
 describe('denyIpList (N8N_DENY_IPS)', () => {
