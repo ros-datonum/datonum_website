@@ -8,7 +8,7 @@
 //   POST /api/orders/:id/checkout                       -> { url } (Stripe Checkout; one open session per order, P4)
 //   POST /api/orders/:id/confirm-payment { sessionId }  -> { status: 'paid' | 'pending' | 'not_paid' | 'cancelled' | 'refunded' } (the return page, R25;
 //        10 per order per hour; 400 session_mismatch when the session is not this order's current, matching payment)
-//   GET  /api/orders                                    -> { orders: OrderDetail[] } (newest first; Task 8)
+//   GET  /api/orders                                    -> { orders: OrderDetail[], quotes: QuoteItem[] } (orders newest first, Task 8; the open custom quotes, Task 13)
 //   GET  /api/orders/:id                                -> OrderDetail (lines, events, visible files, due date)
 // Payment errors: 404 not_found, 409 not_payable | already_paid | busy, 429 too_many, 502 stripe_unavailable, 503 unavailable.
 // Delivery (Task 10):
@@ -36,7 +36,8 @@ import { paymentIntentOf, retrieveSession, sessionMatches, startCheckout, stripe
 import { claimFacts, claimWindow, queueRefund, refundedSoFar } from '../lib/refund';
 import { upsertOutcome } from '../lib/outcomes';
 import { randomId } from '../lib/ids';
-import { CANCEL_STATUSES, MAX_CLAIM_MESSAGE, claimEligibility, savingView, type InvoiceItem, type OrderDetail } from '../../src/lib/orderView';
+import { QUOTE_COLUMNS, quoteExpired, type QuoteRow } from '../lib/quotes';
+import { CANCEL_STATUSES, MAX_CLAIM_MESSAGE, claimEligibility, savingView, type InvoiceItem, type OrderDetail, type QuoteItem } from '../../src/lib/orderView';
 
 export const orders = new Hono<AppEnv>();
 
@@ -233,7 +234,13 @@ orders.get('/', requireUser(), async (c) => {
     const d = await orderDetail(c.env, userId, id);
     if (d) list.push(d);
   }
-  return json(c, { orders: list });
+  // The open quotes (Task 13): an accepted quote is the order above. `expired` is judged now, on the Madrid day (P44).
+  const open = (await c.env.DB.prepare(`select ${QUOTE_COLUMNS} from quotes where user_id = ? and accepted_order_id is null order by created_at desc, id`).bind(userId).all<QuoteRow>()).results;
+  const quotes: QuoteItem[] = open.map((q) => ({
+    id: q.id, title: q.title, workflows: q.workflows, aiNodes: q.aiNodes, amountMinor: q.amountMinor, currency: q.currency, deliveryDays: q.deliveryDays,
+    validUntil: q.validUntil, expired: quoteExpired(q),
+  }));
+  return json(c, { orders: list, quotes });
 });
 
 orders.get('/:id', requireUser(), async (c) => {

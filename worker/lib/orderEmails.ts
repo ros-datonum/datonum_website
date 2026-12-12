@@ -1,11 +1,14 @@
-// Client emails of the delivery flow (plan 3, Tasks 9 and 10), registered with the `email` job: email 4 (`inputs-reminder`), email 5
-// (`order-delivered`), email 6 (`order-live`) and email 7 (`order-result`). Payloads carry the order id only; each template reads what it needs when
+// Client emails of the delivery flow (plan 3, Tasks 9, 10 and 13), registered with the `email` job: email 4 (`inputs-reminder`), email 5
+// (`order-delivered`), email 6 (`order-live`), email 7 (`order-result`) and email 9 (`custom-quote`, payload `{ quoteId }`). Payloads carry the order id only; each template reads what it needs when
 // the job runs. An order whose account is gone sends nothing.
 import { registerEmailTemplate } from './emailJob';
-import { deliveredEmail, inputsReminderEmail, liveEmail, resultEmail } from './emails';
+import { customQuoteEmail, deliveredEmail, inputsReminderEmail, liveEmail, resultEmail } from './emails';
 import type { MailMessage } from './mailer';
 import { ORDER_COLUMNS, orderLines, type Order } from './orders';
 import type { Env } from '../env';
+import { quoteDelivery, quoteScope } from '../../src/lib/orderView';
+import { formatMinor } from '../../src/lib/quoteView';
+import { QUOTE_COLUMNS, type QuoteRow } from './quotes';
 import { dayText, deliveryDaysText, resultFigures, type MeasurementInput } from '../../src/lib/orderView';
 import { madridDate } from './workdays';
 
@@ -74,4 +77,20 @@ registerEmailTemplate('order-live', async (env, p): Promise<MailMessage[]> => {
   if (!o || o.order.measureUntil === null) return [];
   const mail = liveEmail({ names: o.names, date: dayText(madridDate(o.order.measureUntil)), n8n: o.order.usesN8n, orderUrl: orderUrl(env, o.order.id) });
   return [{ to: o.email, subject: mail.subject, html: mail.html, text: mail.text, tags: ['order-live'] }];
+});
+
+// Email 9: a custom quote, queued with the quote (dedupe `email:quote:{id}`). Copied to the billing email when there is one and it
+// differs from the account address. A quote whose account is gone sends nothing.
+registerEmailTemplate('custom-quote', async (env, p): Promise<MailMessage[]> => {
+  const q = await env.DB.prepare(`select ${QUOTE_COLUMNS} from quotes where id = ?`).bind(String(p.quoteId ?? '')).first<QuoteRow>();
+  if (!q?.userId) return [];
+  const user = await env.DB.prepare('select email from users where id = ?').bind(q.userId).first<{ email: string }>();
+  if (!user) return [];
+  const billing = await env.DB.prepare('select billing_email as e from billing where user_id = ?').bind(q.userId).first<{ e: string }>();
+  const cc = billing?.e && billing.e.trim().toLowerCase() !== user.email.toLowerCase() ? [billing.e.trim()] : [];
+  const mail = customQuoteEmail({
+    workflows: q.workflows, scope: quoteScope(q), amount: formatMinor(q.amountMinor, q.currency), delivery: q.deliveryDays ? quoteDelivery(q.deliveryDays) : null,
+    validUntil: dayText(q.validUntil, true), quoteUrl: `${env.SITE_URL}/account/orders#quote-${q.id}`,
+  });
+  return [{ to: user.email, ...(cc.length ? { cc } : {}), subject: mail.subject, html: mail.html, text: mail.text, tags: ['custom-quote'] }];
 });

@@ -6,13 +6,13 @@
 // guarantee claim is possible: worked out each time the cards are drawn (the load and each event), never on a timer.
 // Loads once (GET /api/orders, every order with its details) on the portal shell's first live signal, then updates from the
 // stream: an `order` event reads that one order (GET /api/orders/:id; the `invoice` change needs nothing here), a `quotes` event
-// and a reconnect read the list again. Nothing runs on a timer. Each card has the id `order-{id}`, the target of the payment
+// (a new or accepted custom quote, Task 13) and a reconnect read the list again. Nothing runs on a timer. Each card has the id `order-{id}`, the target of the payment
 // banner's links and email 3. One primary button per page: the first card that waits for the client, unless the payment
 // banner shows its own. Pure view logic and copy: src/lib/orderView.ts.
-import { ApiError, cancelOrder, getOrder, listOrders, markLive, startCheckout, uploadOrderFile } from '../lib/api';
+import { ApiError, acceptQuote, cancelOrder, getOrder, listOrders, markLive, startCheckout, uploadOrderFile } from '../lib/api';
 import { iconSvg } from '../lib/icons';
 import { onLive } from '../lib/live';
-import { CANCEL_COPY, CLAIM_COPY, ORDERS_COPY, PAYMENT_BANNER_EVENT, PAYMENT_COPY, orderCardView, pageActions, uploadErrorText, type OrderCard, type OrderDetail } from '../lib/orderView';
+import { CANCEL_COPY, CLAIM_COPY, ORDERS_COPY, ORDER_COPY, PAYMENT_BANNER_EVENT, PAYMENT_COPY, QUOTE_COPY, orderCardView, pageActions, quoteCardView, uploadErrorText, type OrderCard, type OrderDetail, type QuoteCard, type QuoteItem } from '../lib/orderView';
 import { openClaimDialog } from './ClaimDialog';
 import { openInputsDialog } from './InputsDialog';
 
@@ -20,6 +20,10 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&
 
 class OrdersList extends HTMLElement {
   private orders: OrderDetail[] = [];
+  /** The open custom quotes (Task 13): each a row above the orders, with "Accept and pay" until it expires. */
+  private quotes: QuoteItem[] = [];
+  /** Quotes whose accept answered `billing_required`: their message carries the link to the billing page. */
+  private needsBilling = new Set<string>();
   private state: 'loading' | 'ready' | 'error' = 'loading';
   private loading: Promise<void> | null = null;
   private again = false;
@@ -79,7 +83,9 @@ class OrdersList extends HTMLElement {
 
   private async loadOnce(): Promise<void> {
     try {
-      this.orders = await listOrders();
+      const all = await listOrders();
+      this.orders = all.orders;
+      this.quotes = all.quotes;
       this.state = 'ready';
     } catch (err) {
       if (err instanceof ApiError && err.code === 'signed_out') return;
@@ -107,12 +113,16 @@ class OrdersList extends HTMLElement {
   }
 
   private onClick(e: Event): void {
-    const t = (e.target as HTMLElement).closest<HTMLElement>('[data-inputs],[data-proof],[data-pay],[data-live],[data-retry],[data-cancel],[data-cancel-yes],[data-cancel-no],[data-claim]');
+    const t = (e.target as HTMLElement).closest<HTMLElement>('[data-inputs],[data-proof],[data-pay],[data-live],[data-retry],[data-cancel],[data-cancel-yes],[data-cancel-no],[data-claim],[data-accept]');
     if (!t) return;
     if (t.hasAttribute('data-retry')) {
       this.state = 'loading';
       this.draw();
       return void this.load();
+    }
+    if (t.hasAttribute('data-accept')) {
+      if (t.getAttribute('aria-disabled') !== 'true') void this.accept(t.closest<HTMLElement>('[data-quote]')?.dataset.quote ?? '');
+      return;
     }
     const id = t.closest<HTMLElement>('[data-order]')?.dataset.order ?? null;
     const o = this.order(id);
@@ -217,6 +227,40 @@ class OrdersList extends HTMLElement {
     this.draw();
   }
 
+  /**
+   * "Accept and pay" on a quote: the server makes the order at the quote's price (the browser sends none), then the normal checkout
+   * and the Stripe page. If the payment page fails the order is there to pay from its own card; the quote row is gone by then.
+   */
+  private async accept(id: string): Promise<void> {
+    if (!id || this.busy.has(id)) return;
+    this.busy.add(id);
+    this.notes.delete(id);
+    this.needsBilling.delete(id);
+    this.draw();
+    try {
+      const { orderId } = await acceptQuote(id);
+      try {
+        const { url } = await startCheckout(orderId);
+        location.assign(url);
+        return;
+      } catch {
+        this.notes.set(id, { text: QUOTE_COPY.failed, err: true });
+        void this.load();
+      }
+    } catch (err) {
+      const code = err instanceof ApiError ? err.code : 'server_error';
+      if (code === 'billing_required') this.needsBilling.add(id);
+      if (code === 'quote_expired') {
+        const q = this.quotes.find((x) => x.id === id);
+        if (q) q.expired = true;
+      }
+      if (code === 'quote_accepted') void this.load();
+      this.notes.set(id, { text: code === 'billing_required' ? QUOTE_COPY.billing : code === 'quote_expired' ? QUOTE_COPY.expired : code === 'quote_accepted' ? QUOTE_COPY.accepted : QUOTE_COPY.failed, err: true });
+    }
+    this.busy.delete(id);
+    this.draw();
+  }
+
   private async pay(id: string): Promise<void> {
     if (this.busy.has(id)) return;
     this.busy.add(id);
@@ -237,7 +281,7 @@ class OrdersList extends HTMLElement {
     // Where focus was, if inside the list (QA30): its stable key and its card, so a redraw never drops it to <body>.
     const active = document.activeElement instanceof HTMLElement && this.cards.contains(document.activeElement) ? document.activeElement : null;
     const focusKey = active?.getAttribute('data-focus-key') ?? null;
-    const focusOrder = active?.closest<HTMLElement>('[data-order]')?.dataset.order ?? null;
+    const focusOrder = active?.closest<HTMLElement>('[data-order],[data-quote]')?.dataset.order ?? active?.closest<HTMLElement>('[data-quote]')?.dataset.quote ?? null;
     const empty = document.querySelector<HTMLElement>('[data-orders-empty]');
     const banner = document.querySelector('payment-return:not([hidden]) .bp');
     if (this.state === 'loading') {
@@ -245,10 +289,11 @@ class OrdersList extends HTMLElement {
     } else if (this.state === 'error') {
       this.cards.innerHTML = `<p class="ords-msg" role="alert">${esc(ORDERS_COPY.loadFailed)} <button type="button" class="linkbtn" data-retry data-focus-key="retry">${esc(ORDERS_COPY.retry)}</button></p>`;
     } else {
-      if (empty) empty.hidden = this.orders.length > 0 || !!document.querySelector('payment-return:not([hidden])');
+      if (empty) empty.hidden = this.orders.length > 0 || this.quotes.length > 0 || !!document.querySelector('payment-return:not([hidden])');
       const cards = this.orders.map((o) => orderCardView(o, { n8n: this.dataset.n8n === '1' }));
-      const primary = banner ? null : pageActions(cards).primary;
-      this.cards.innerHTML = cards.map((c) => this.card(c, c.id === primary)).join('');
+      const quotes = this.quotes.map(quoteCardView);
+      const primary = banner ? null : pageActions(cards, quotes).primary;
+      this.cards.innerHTML = quotes.map((q) => this.quoteCard(q, q.id === primary)).join('') + cards.map((c) => this.card(c, c.id === primary)).join('');
     }
     if (active) this.restoreFocus(focusKey, focusOrder);
     // A link to #order-{id} (payment banner, email 3) lands here once the card exists.
@@ -262,11 +307,25 @@ class OrdersList extends HTMLElement {
   private restoreFocus(key: string | null, orderId: string | null): void {
     const byKey = (k: string) => this.cards.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(k)}"]`);
     const swap = key?.startsWith('inputs-') ? `more-${key.slice(7)}` : key?.startsWith('more-') ? `inputs-${key.slice(5)}` : null;
-    const card = orderId ? this.cards.querySelector<HTMLElement>(`[data-order="${CSS.escape(orderId)}"]`) : null;
-    const target = (key && byKey(key)) || (swap && byKey(swap)) || card || this.cards.querySelector<HTMLElement>('[data-order]');
+    const card = orderId ? this.cards.querySelector<HTMLElement>(`[data-order="${CSS.escape(orderId)}"],[data-quote="${CSS.escape(orderId)}"]`) : null;
+    const target = (key && byKey(key)) || (swap && byKey(swap)) || card || this.cards.querySelector<HTMLElement>('[data-order],[data-quote]');
     if (target) return target.focus();
     this.tabIndex = -1;
     this.focus();
+  }
+
+  /** A quote row (Task 13): "Quote · valid until {date}", what it covers, the price and the one action; an expired one has none. */
+  private quoteCard(q: QuoteCard, primary: boolean): string {
+    const busy = this.busy.has(q.id);
+    const note = this.notes.get(q.id);
+    const detail = [q.scope, q.delivery].filter(Boolean).join(' · ');
+    return `<article class="card ord ord-quote" id="${esc(q.anchor)}" data-quote="${esc(q.id)}" data-focus-key="qcard-${esc(q.id)}" tabindex="-1" aria-labelledby="${esc(q.anchor)}-h">
+      <div class="ord-head"><div class="ord-ht"><span class="mono ord-no">${esc(q.head)}</span><h2 id="${esc(q.anchor)}-h">${esc(q.title)}</h2>
+        ${detail ? `<p class="ord-meta">${esc(detail)}</p>` : ''}</div>
+        <span class="mono ord-qprice">${esc(q.price)}</span></div>
+      ${q.action ? `<div class="ord-act"><button type="button" class="${primary ? 'btn bp' : 'btn btnq'}" data-accept data-focus-key="accept-${esc(q.id)}" aria-disabled="${busy}">${esc(q.action.label)}</button></div>` : ''}
+      <p class="note${note?.err ? ' err' : ''}" role="${note?.err ? 'alert' : 'status'}"${note ? '' : ' hidden'}>${esc(note?.text ?? '')}${note && this.needsBilling.has(q.id) ? ` <a class="lnk" href="/account/billing" data-focus-key="qbilling-${esc(q.id)}">${esc(ORDER_COPY.addBilling)}</a>` : ''}</p>
+    </article>`;
   }
 
   private card(c: OrderCard, primary: boolean): string {

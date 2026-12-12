@@ -9,6 +9,7 @@
 .ord-ht{display:flex;flex-direction:column;gap:4px;min-width:0}
 .ord-no{font-size:13px;color:var(--tx3)}
 .ord-head h2{margin:0;font-size:19px;font-weight:600;overflow-wrap:anywhere}
+.ord-qprice{flex-shrink:0;font-size:19px;font-weight:600;color:var(--tx)}
 .ord-lines{margin:4px 0 0;padding:0;list-style:none;display:flex;flex-direction:column;gap:2px;font-size:13px;color:var(--tx2)}
 .ord-st{display:flex;align-items:center;gap:8px;flex-shrink:0;font-size:14px;font-weight:600;white-space:nowrap}
 .ord-dot{display:inline-block;width:8px;height:8px;border-radius:50%}

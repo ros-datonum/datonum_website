@@ -1,0 +1,67 @@
+// Custom quotes (plan 3, Task 13). The admin prices a custom-size fix and creates the quote for an email (POST /api/admin/quotes,
+// worker/routes/admin.ts; email 9 goes with it). The owner accepts it (POST /api/quotes/:id/accept, worker/routes/quotes.ts): one
+// order with one `custom` line priced exactly at the quote, in the quote's currency (QA19), taxed by the billing treatment, written by
+// the same insertOrder as a normal order; the browser then calls the normal checkout. The browser never sends a price.
+import type { Env } from '../env';
+import { publish, publishAdmin } from './bus';
+import { recordEvent } from './facts';
+import { HttpError } from './http';
+import { randomId } from './ids';
+import { ensureVies, insertOrder } from './orders';
+import { loadBilling } from './pricing';
+import { taxForLines, taxTreatment } from './tax';
+import { madridDate } from './workdays';
+
+export type QuoteRow = {
+  id: string; userId: string | null; title: string; workflows: number | null; aiNodes: number | null; amountMinor: number;
+  currency: 'USD' | 'EUR' | 'GBP'; deliveryDays: number | null; validUntil: string; createdAt: number; acceptedOrderId: string | null;
+};
+export const QUOTE_COLUMNS =
+  'id, user_id as "userId", title, workflows, ai_nodes as "aiNodes", amount_minor as "amountMinor", currency, delivery_days as "deliveryDays", ' +
+  'valid_until as "validUntil", created_at as "createdAt", accepted_order_id as "acceptedOrderId"';
+
+/** P44: a quote is valid through the whole of its `valid_until` day (Madrid). */
+export const quoteExpired = (q: Pick<QuoteRow, 'validUntil'>, now = Date.now()): boolean => madridDate(now) > q.validUntil;
+
+function check(q: QuoteRow | null, userId: string): QuoteRow {
+  // Owner only: another account's quote, and one whose account is gone (user_id null), are not found.
+  if (!q || q.userId !== userId) throw new HttpError(404, 'not_found');
+  if (q.acceptedOrderId) throw new HttpError(409, 'quote_accepted');
+  if (quoteExpired(q)) throw new HttpError(410, 'quote_expired');
+  return q;
+}
+
+/**
+ * Accepts the owner's quote: VIES first (same rule as createOrder, before the transaction), then one transaction with the quote row
+ * locked `for update` that re-checks it, writes the order, sets `accepted_order_id` and records `custom_quote_accepted`. Two accepts
+ * at once leave one order and one 409 `quote_accepted`. Throws HttpError 404 | 409 `quote_accepted` | 409 `billing_required` | 410
+ * `quote_expired`. Publishes after commit: the order and `quotes accepted` to the owner, `quote_accepted` to the admins.
+ */
+export async function acceptQuote(env: Env, userId: string, quoteId: string): Promise<{ orderId: string }> {
+  check(await env.DB.prepare(`select ${QUOTE_COLUMNS} from quotes where id = ? and user_id = ?`).bind(quoteId, userId).first<QuoteRow>(), userId);
+  let billing = await loadBilling(env.DB, userId);
+  if (!billing) throw new HttpError(409, 'billing_required');
+  billing = await ensureVies(env, userId, billing);
+  const orderId = randomId();
+  await env.DB.tx(async (db) => {
+    const q = check(await db.prepare(`select ${QUOTE_COLUMNS} from quotes where id = ? and user_id = ? for update`).bind(quoteId, userId).first<QuoteRow>(), userId);
+    const tax = taxTreatment({ country: billing!.country, vatId: billing!.vatId, viesValid: billing!.viesValid });
+    const { perLine, total: taxMinor } = taxForLines([q.amountMinor], tax.ratePct);
+    await insertOrder(db, {
+      orderId, userId, currency: q.currency, billing: billing!, quoteId: q.id,
+      quote: {
+        lines: [{
+          workflowId: null, kind: 'custom', name: q.title, size: 'custom', unitMinor: q.amountMinor, discountPct: 0, amountMinor: q.amountMinor, taxMinor: perLine[0]!,
+          guarantee: { minMinor: null, offered: false, basis: null, monthlyMinor: null },
+        }],
+        subtotalMinor: q.amountMinor, discountPct: 0, netMinor: q.amountMinor, tax, taxMinor, totalMinor: q.amountMinor + taxMinor,
+      },
+    });
+    await db.prepare('update quotes set accepted_order_id = ? where id = ?').bind(orderId, q.id).run();
+    await recordEvent(env, { kind: 'custom_quote_accepted', userId, orderId, props: { quoteId: q.id, orderId, netMinor: q.amountMinor, currency: q.currency } }, db);
+  });
+  publish(userId, { type: 'order', orderId, status: 'pending_payment', change: 'status' });
+  publish(userId, { type: 'quotes', change: 'accepted' });
+  publishAdmin({ type: 'admin', change: 'quote_accepted', orderId });
+  return { orderId };
+}

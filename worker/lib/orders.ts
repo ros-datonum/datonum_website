@@ -13,8 +13,8 @@ import { HttpError } from './http';
 import { randomId } from './ids';
 import { cancelJobs, enqueue } from './jobs';
 import type { OrderStatus } from './orderStatus';
-import { checkCurrency, loadBilling, orderableRows, quoteWith, QuoteError, type QuoteInput } from './pricing';
-import { checkVies, taxTreatment, type TaxTreatment } from './tax';
+import { checkCurrency, loadBilling, orderableRows, quoteWith, QuoteError, type BillingRow, type QuoteInput, type ServerQuote, type ServerQuoteLine } from './pricing';
+import { checkVies, type TaxTreatment } from './tax';
 
 export type { OrderStatus };
 export type Actor = 'client' | 'admin' | 'system' | 'stripe';
@@ -278,9 +278,60 @@ export async function markPaid(env: Env, p: MarkPaidInput): Promise<MarkPaidResu
 export const UNPAID_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 /**
+ * The VIES re-check shared by every order path (createOrder, quote acceptance; P43): an EU (not Spanish) account with a VAT
+ * number VIES has not answered for (vies_valid null) is asked once, before the order's transaction, and the answer is stored on
+ * the billing row. Returns the billing row as it stands afterwards (QuoteError 409 `billing_required` if it vanished).
+ */
+export async function ensureVies(env: Env, userId: string, billing: BillingRow): Promise<BillingRow> {
+  if (!(billing.vatId && billing.viesValid === null && EU_27.has(billing.country) && billing.country !== 'ES')) return billing;
+  const r = await checkVies(env, billing.vatId);
+  const checkedAt = r.valid === null ? null : r.checkedAt;
+  // Only if the number is still the one checked: a save in between keeps its own answer.
+  const res = await env.DB.prepare('update billing set vies_valid = ?, vies_checked_at = ? where user_id = ? and vat_id = ? and vies_valid is null')
+    .bind(r.valid, checkedAt, userId, billing.vatId).run();
+  // The billing page shows the VAT line: tell it the row changed (no field, no value).
+  if (r.valid !== null && res.meta.changes === 1) publish(userId, { type: 'billing', change: 'saved' });
+  const again = await loadBilling(env.DB, userId);
+  if (!again) throw new QuoteError(409, 'billing_required');
+  return again;
+}
+
+/** One priced line to freeze: a server quote line, or a custom one (no workflow, no guarantee). */
+export type FrozenLine = Omit<ServerQuoteLine, 'workflowId' | 'size'> & { workflowId: string | null; kind?: 'fix' | 'custom'; size: ServerQuoteLine['size'] | 'custom' };
+export type FrozenQuote = Omit<ServerQuote, 'lines'> & { lines: FrozenLine[] };
+
+/**
+ * The one place an order is written (createOrder and quote acceptance): the order row with its totals and billing snapshot, its
+ * lines, the first order_event and the unpaid-order timer, in the caller's transaction `db`. The caller publishes after commit.
+ */
+export async function insertOrder(
+  db: Db, o: { orderId: string; userId: string; currency: 'USD' | 'EUR' | 'GBP'; quote: FrozenQuote; billing: BillingRow; quoteId?: string | null },
+): Promise<void> {
+  const { orderId, userId, quote: q } = o;
+  const { currency: _currency, ...details } = o.billing;
+  const snapshot: BillingSnapshot = { ...details, tax: q.tax };
+  const now = Date.now();
+  await db.prepare(
+    `insert into orders (id, user_id, status, currency, subtotal_minor, discount_pct, net_minor, tax_kind, tax_rate_pct, tax_minor, total_minor,
+       billing_snapshot, quote_id, accepted_terms_at, created_at)
+     values (?, ?, 'pending_payment', ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?)`,
+  ).bind(orderId, userId, o.currency, q.subtotalMinor, q.discountPct, q.netMinor, q.tax.kind, q.tax.ratePct, q.taxMinor, q.totalMinor,
+    JSON.stringify(snapshot), o.quoteId ?? null, now, now).run();
+  for (const l of q.lines) {
+    await db.prepare(
+      `insert into order_lines (order_id, workflow_id, kind, name, size, unit_minor, discount_pct, amount_minor, tax_minor, guarantee_min_minor,
+         guarantee_offered, spend_basis, spend_monthly_minor)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(orderId, l.workflowId, l.kind ?? 'fix', l.name, l.size, l.unitMinor, l.discountPct, l.amountMinor, l.taxMinor, l.guarantee.minMinor, l.guarantee.offered,
+      l.guarantee.basis, l.guarantee.monthlyMinor).run();
+  }
+  await db.prepare("insert into order_events (order_id, at, actor, from_status, to_status) values (?, ?, 'client', null, 'pending_payment')").bind(orderId, now).run();
+  await enqueue(db, 'order-timer', { action: 'remove-unpaid', orderId }, { runAt: now + UNPAID_TTL_MS, dedupeKey: `unpaid:${orderId}` });
+}
+
+/**
  * POST /api/orders: freezes the server quote as a `pending_payment` order with its lines, per-line tax, totals, tax treatment
- * and billing snapshot, and enqueues the unpaid-order timer. An EU (not Spanish) account with a VAT number VIES has not
- * answered for (vies_valid null) is checked once here, before the quote, and the answer is stored on the billing row
+ * and billing snapshot, and enqueues the unpaid-order timer (insertOrder). The VIES re-check (ensureVies) runs before the quote
  * (P43). Throws QuoteError (400/404/409). Publishes the new order's id and status after commit.
  */
 export async function createOrder(env: Env, userId: string, input: QuoteInput): Promise<{ orderId: string }> {
@@ -289,40 +340,10 @@ export async function createOrder(env: Env, userId: string, input: QuoteInput): 
   checkCurrency(input, billing);
   // Ownership and orderability first: a request that will be refused never reaches VIES.
   const rows = await orderableRows(env, userId, input.workflowIds);
-  if (billing.vatId && billing.viesValid === null && EU_27.has(billing.country) && billing.country !== 'ES') {
-    const r = await checkVies(env, billing.vatId);
-    const checkedAt = r.valid === null ? null : r.checkedAt;
-    // Only if the number is still the one checked: a save in between keeps its own answer.
-    const res = await env.DB.prepare('update billing set vies_valid = ?, vies_checked_at = ? where user_id = ? and vat_id = ? and vies_valid is null')
-      .bind(r.valid, checkedAt, userId, billing.vatId).run();
-    // The billing page shows the VAT line: tell it the row changed (no field, no value).
-    if (r.valid !== null && res.meta.changes === 1) publish(userId, { type: 'billing', change: 'saved' });
-    billing = await loadBilling(env.DB, userId);
-    if (!billing) throw new QuoteError(409, 'billing_required');
-  }
+  billing = await ensureVies(env, userId, billing);
   const q = await quoteWith(env, userId, input, billing, rows);
-  const { currency: _currency, ...details } = billing;
-  const snapshot: BillingSnapshot = { ...details, tax: q.tax };
   const orderId = randomId();
-  await env.DB.tx(async (db) => {
-    const now = Date.now();
-    await db.prepare(
-      `insert into orders (id, user_id, status, currency, subtotal_minor, discount_pct, net_minor, tax_kind, tax_rate_pct, tax_minor, total_minor,
-         billing_snapshot, accepted_terms_at, created_at)
-       values (?, ?, 'pending_payment', ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?)`,
-    ).bind(orderId, userId, input.currency, q.subtotalMinor, q.discountPct, q.netMinor, q.tax.kind, q.tax.ratePct, q.taxMinor, q.totalMinor,
-      JSON.stringify(snapshot), now, now).run();
-    for (const l of q.lines) {
-      await db.prepare(
-        `insert into order_lines (order_id, workflow_id, kind, name, size, unit_minor, discount_pct, amount_minor, tax_minor, guarantee_min_minor,
-           guarantee_offered, spend_basis, spend_monthly_minor)
-         values (?, ?, 'fix', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).bind(orderId, l.workflowId, l.name, l.size, l.unitMinor, l.discountPct, l.amountMinor, l.taxMinor, l.guarantee.minMinor, l.guarantee.offered,
-        l.guarantee.basis, l.guarantee.monthlyMinor).run();
-    }
-    await db.prepare("insert into order_events (order_id, at, actor, from_status, to_status) values (?, ?, 'client', null, 'pending_payment')").bind(orderId, now).run();
-    await enqueue(db, 'order-timer', { action: 'remove-unpaid', orderId }, { runAt: now + UNPAID_TTL_MS, dedupeKey: `unpaid:${orderId}` });
-  });
+  await env.DB.tx((db) => insertOrder(db, { orderId, userId, currency: input.currency, quote: q, billing: billing! }));
   publish(userId, { type: 'order', orderId, status: 'pending_payment', change: 'status' });
   return { orderId };
 }

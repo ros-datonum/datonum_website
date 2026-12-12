@@ -884,4 +884,36 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
       expect(await target.DB.prepare('select count(*) as n from refunds where order_id = ?').bind(c.orderId).first<number>('n')).toBe(1);
     }
   });
+
+  it('custom quotes (Task 13): two accepts at once leave exactly one order and one 409 quote_accepted, round after round', async () => {
+    Object.assign(target, { STRIPE_SECRET_KEY: 'sk_test_quote', FEATURES: { orders: true, billing: true, n8n: true }, OUTBOUND: NO_NETWORK });
+    let k = 0;
+    const session = async (email: string, ip: string) => {
+      await post('/api/auth/code', { email, purpose: 'sign-in' }, ip);
+      const m = /(\d{3}) (\d{3})/.exec(testMailer.sent.at(-1)!.text)!;
+      const v = await post('/api/auth/verify', { email, code: m[1]! + m[2]! }, ip);
+      const cookie = v.headers.get('set-cookie')!.split(';')[0]!;
+      return (path: string, body: unknown) =>
+        call(path, { method: 'POST', headers: { Origin: ORIGIN, 'content-type': 'application/json', 'CF-Connecting-IP': ip, cookie }, body: JSON.stringify(body) });
+    };
+    const admin = await session('hello@datonum.com', '192.0.2.230');
+    for (let round = 0; round < ROUNDS; round++) {
+      const n = ++k;
+      const email = `quote-race-${n}-${Date.now()}@acme.io`;
+      const as = await session(email, `192.0.2.${231 + n}`);
+      const userId = (await target.DB.prepare('select id from users where email = ?').bind(email).first<string>('id'))!;
+      await target.DB.prepare(`insert into billing (user_id, company_name, billing_email, country, address_line1, city, postcode, currency, updated_at)
+        values (?, 'Acme Ltd', 'ap@acme.example', 'ES', '1 Street', 'Town', '1000', 'EUR', 1)`).bind(userId).run();
+      const validUntil = new Date(Date.now() + 5 * 86_400_000).toISOString().slice(0, 10);
+      const made = await admin('/api/admin/quotes', { email, title: 'Race', workflows: 3, aiNodes: 9, amountMinor: 123456, currency: 'EUR', deliveryDays: 10, validUntil });
+      expect(made.status).toBe(201);
+      const { quoteId } = (await made.json()) as { quoteId: string };
+      const res = await Promise.all([as(`/api/quotes/${quoteId}/accept`, {}), as(`/api/quotes/${quoteId}/accept`, {})]);
+      expect(res.map((r) => r.status).sort(), `round ${round}`).toEqual([201, 409]);
+      expect(await count('orders where quote_id = ?', quoteId), `round ${round}`).toBe(1);
+      expect(await count("funnel_events where kind = 'custom_quote_accepted' and props->>'quoteId' = ?", quoteId)).toBe(1);
+      expect(await count("jobs where kind = 'order-timer' and payload->>'action' = 'remove-unpaid' and payload->>'orderId' = (select id from orders where quote_id = ?)", quoteId)).toBe(1);
+      expect(await target.DB.prepare('select (select id from orders where quote_id = ?) = accepted_order_id as same from quotes where id = ?').bind(quoteId, quoteId).first<boolean>('same')).toBe(true);
+    }
+  });
 });

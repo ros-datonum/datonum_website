@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { stubApi } from './api-stub';
 
 const HS = /^https:\/\/api(-eu1)?\.hsforms\.com\//;
 
@@ -46,4 +47,29 @@ test('no horizontal scroll at 390 px', async ({ page }) => {
   await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
   await expect(page.getByTestId('custom-file')).toHaveCount(1);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+// R20: custom_quote_requested is a funnel event for signed-in visitors only; an anonymous request is counted in HubSpot.
+async function send(page: import('@playwright/test').Page) {
+  await page.route(HS, (r) => r.fulfill({ status: 200, body: '{}' }));
+  await page.goto('/custom');
+  await page.getByLabel('Name').fill('Ros');
+  await page.getByLabel('Work email').fill('ros@example.com');
+  await page.getByRole('button', { name: 'Send request' }).click();
+  await expect(page.getByRole('status')).toContainText('We reply with a fixed quote');
+}
+
+test('signed in: the request also records custom_quote_requested, with no body', async ({ page }) => {
+  const calls = await stubApi(page, { signedIn: true });
+  await page.route('**/api/events', (r) => { calls.all.push(`POST /api/events ${r.request().postData()}`); return r.fulfill({ status: 204 }); });
+  await send(page);
+  await expect.poll(() => calls.all.filter((c) => c.startsWith('POST /api/events'))).toEqual(['POST /api/events {"kind":"custom_quote_requested"}']);
+});
+
+test('signed out: no event is sent', async ({ page }) => {
+  const calls = await stubApi(page, { signedIn: false });
+  await send(page);
+  await expect.poll(() => calls.all.some((c) => c.includes('/api/auth/me'))).toBe(true);
+  await page.waitForTimeout(300);
+  expect(calls.all.filter((c) => c.includes('/api/events'))).toEqual([]);
 });

@@ -546,8 +546,8 @@ export function orderCardView(o: OrderDetail, opts: { n8n: boolean }, now = Date
     id: o.id,
     anchor: `order-${o.id}`,
     head: `Order #${o.number} · ${dayOf(o.paidAt ?? o.createdAt, true)}`,
-    title: one ? `${one.name} · Size ${one.size} · ${net}` : `${fixes(o.lines.length)} · ${net}`,
-    lines: one ? [] : o.lines.map((l) => `${l.name} · Size ${l.size}`),
+    title: one ? (one.size === 'custom' ? `${one.name} · ${net}` : `${one.name} · Size ${one.size} · ${net}`) : `${fixes(o.lines.length)} · ${net}`,
+    lines: one ? [] : o.lines.map((l) => (l.size === 'custom' ? l.name : `${l.name} · Size ${l.size}`)),
     status,
     timeline,
     inputs: o.status === 'data_requested' && inputFiles.length === 0
@@ -692,8 +692,62 @@ export const PAYMENT_BANNER_EVENT = 'datonum:payment-banner';
  * One primary button per page: "Upload inputs" on the first paid order still waiting for them (the board's card), else
  * "It’s live" on the first delivered one, else "Continue to payment" on the first unpaid one.
  */
-export function pageActions(cards: readonly OrderCard[]): { primary: string | null } {
-  return { primary: (cards.find((c) => c.inputs) ?? cards.find((c) => c.live) ?? cards.find((c) => c.pay))?.id ?? null };
+export function pageActions(cards: readonly OrderCard[], quotes: readonly QuoteCard[] = []): { primary: string | null } {
+  return { primary: (cards.find((c) => c.inputs) ?? cards.find((c) => c.live) ?? cards.find((c) => c.pay) ?? quotes.find((q) => q.action))?.id ?? null };
+}
+
+/* ---------- custom quotes on the Orders page (Task 13) ---------- */
+
+/** One open quote of GET /api/orders (`quotes`), amounts in minor units of its currency; `validUntil` a Madrid date. */
+export type QuoteItem = {
+  id: string; title: string; workflows: number | null; aiNodes: number | null; amountMinor: number; currency: Currency; deliveryDays: number | null;
+  validUntil: string; expired: boolean;
+};
+
+/** Email 9 and the quote row (board Emails #9: "Accept and pay"; the row's head is not on a board). */
+export const QUOTE_COPY = {
+  accept: 'Accept and pay',
+  /** Not on the board: the Orders page quote row and its messages. */
+  billing: 'Add your billing details first. Then accept the quote.',
+  expired: 'This quote has expired. Write to us and we’ll send a new one.',
+  accepted: 'You already accepted this quote.',
+  failed: 'We couldn’t start the payment. Try again in a minute.',
+} as const;
+
+/** "14 workflows, 61 AI nodes" (email 9's table row). */
+const countOf = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+export const quoteScope = (q: Pick<QuoteItem, 'workflows' | 'aiNodes'>): string =>
+  [q.workflows === null ? null : countOf(q.workflows, 'workflow'), q.aiNodes === null ? null : countOf(q.aiNodes, 'AI node')].filter(Boolean).join(', ');
+/** "15 working days" (email 9's Delivery row). */
+export const quoteDelivery = (days: number): string => countOf(days, 'working day');
+
+export interface QuoteCard {
+  id: string;
+  /** The element id ("quote-{id}") email 9's button links to. */
+  anchor: string;
+  head: string;
+  title: string;
+  scope: string;
+  price: string;
+  delivery: string | null;
+  expired: boolean;
+  /** The one action; none once the quote has expired. */
+  action: { label: string } | null;
+}
+
+export function quoteCardView(q: QuoteItem): QuoteCard {
+  const date = dayText(q.validUntil, true);
+  return {
+    id: q.id,
+    anchor: `quote-${q.id}`,
+    head: q.expired ? `Quote · expired ${date}` : `Quote · valid until ${date}`,
+    title: q.title,
+    scope: quoteScope(q),
+    price: formatMinor(q.amountMinor, q.currency),
+    delivery: q.deliveryDays ? quoteDelivery(q.deliveryDays) : null,
+    expired: q.expired,
+    action: q.expired ? null : { label: QUOTE_COPY.accept },
+  };
 }
 
 /* ---------- the inputs dialog (board Portal-Dialogs #1) ---------- */

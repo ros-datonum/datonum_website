@@ -584,3 +584,36 @@ export function paymentNotRecordedEmail(o: { orderId: string; number: number; se
   ]);
   return { subject: `Payment taken but not recorded: order #${o.number}`, preheader, html, text: `Datonum\n\n${lines.join('\n\n')}\n` };
 }
+
+/**
+ * Email 9, "Custom quote" (board Emails #9, sent from the back-office). `scope` is "14 workflows, 61 AI nodes", `amount` is formatMinor
+ * of the quote, `delivery` "15 working days", `validUntil` a date such as "20 Jan 2027". `workflows` is the count the quote covers
+ * ("We scanned all 14 workflows"), or null when the quote has none.
+ */
+export function customQuoteEmail(o: { workflows: number | null; scope: string; amount: string; delivery: string | null; validUntil: string; quoteUrl: string }): Email {
+  const n = o.workflows;
+  const scanned = n === null ? 'We scanned your workflows.' : n === 1 ? 'We scanned your workflow.' : `We scanned all ${n} workflows.`;
+  const preheader = n === null ? 'Fixed price.' : `Fixed price for ${n} ${n === 1 ? 'workflow' : 'workflows'}.`;
+  const intro = `Thanks for sending the files. ${scanned} Here is the quote:`;
+  const incl = 'It includes the same as a standard size: tested on your past inputs, cost checked on your invoice, 90-day payback guarantee.';
+  const rows: [string, string][] = [[o.scope || 'Custom fix', o.amount]];
+  if (o.delivery) rows.push(['Delivery', o.delivery]);
+  rows.push(['Valid until', o.validUntil]);
+  const html = layout(preheader, [
+    p(esc(intro)),
+    { html: `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse;margin:0 0 16px;">${rows.map(([l, v]) => row(l, v)).join('')}</table>` },
+    p(esc(incl)),
+    button('Accept and pay', o.quoteUrl),
+  ]);
+  const text = `Datonum
+
+${intro}
+
+${rows.map(([l, v]) => `${l}: ${v}`).join('\n')}
+
+${incl}
+
+Accept and pay: ${o.quoteUrl}
+`;
+  return { subject: 'Your quote for a custom size', preheader, html, text };
+}

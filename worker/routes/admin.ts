@@ -17,6 +17,8 @@
 //   POST  /orders/:id/fixes              { fixes: [{ ruleId, fixCode, applied }] }
 //   POST  /orders/:id/reminder           email 4 again
 //   PATCH /orders/:id                    { dueDate?, note? }
+//   POST  /quotes                        { email, title, workflows, aiNodes, amountMinor, currency, deliveryDays, validUntil } -> 201 { quoteId }
+//                                        (Task 13: a custom quote for an email; the account is made if needed; email 9 is queued with it)
 // Every status change goes through transition() (order_events, actor `admin`), queues its client email in the same
 // transaction and publishes the owner's `order` event after commit. The entries write the section F outcome rows after the
 // request's own writes (worker/lib/outcomes.ts), never failing the request and never for an account that objected.
@@ -33,6 +35,10 @@ import { fail, HttpError, json } from '../lib/http';
 import { randomId } from '../lib/ids';
 import { enqueue } from '../lib/jobs';
 import { loadMeasurement } from '../lib/orderEmails';
+import { madridDate } from '../lib/workdays';
+import { normalizeEmail } from '../lib/codes';
+import { findOrCreateUser } from '../lib/users';
+import { availableCurrencies } from '../../src/lib/quoteView';
 import { ALLOWED, ORDER_COLUMNS, OrderNotFoundError, orderLines, sizeCounts, transition, TransitionError, type Order } from '../lib/orders';
 import { ORDER_STATUSES, type OrderStatus } from '../lib/orderStatus';
 import { replaceFixes, spendBand, upsertOutcome, type FixEntry } from '../lib/outcomes';
@@ -435,4 +441,35 @@ admin.post('/orders/:id/claim/close', async (c) => {
   if (r.userId) publish(r.userId, { type: 'order', orderId, status: r.status, change: 'claim' });
   touched(orderId);
   return json(c, { status: 'rejected' });
+});
+
+/* ---------- custom quotes (Task 13) ---------- */
+
+const MAX_TITLE = 120;
+/** Stripe's largest charge: 99,999,999.99 in major units. */
+const MAX_QUOTE_MINOR = 9_999_999_999;
+const MAX_INT = 2_147_483_647;
+
+admin.post('/quotes', async (c) => {
+  const b = await body(c);
+  const email = normalizeEmail(b.email);
+  const title = typeof b.title === 'string' ? b.title.trim() : '';
+  if (!email || !title || title.length > MAX_TITLE) return bad();
+  if (!wholeNumber(b.workflows, 1, MAX_INT) || !wholeNumber(b.aiNodes, 1, MAX_INT)) return bad();
+  if (!wholeNumber(b.amountMinor, 1, MAX_QUOTE_MINOR)) return bad();
+  if (typeof b.currency !== 'string' || !(availableCurrencies() as string[]).includes(b.currency)) return bad();
+  if (!wholeNumber(b.deliveryDays, 1, 90)) return bad();
+  if (typeof b.validUntil !== 'string' || !isMadridDate(b.validUntil) || b.validUntil < madridDate(Date.now())) return bad();
+  const found = await findOrCreateUser(c.env, email);
+  if (!found) return fail(c, 500, 'server_error');
+  const quoteId = randomId();
+  await c.env.DB.tx(async (db) => {
+    await db.prepare(
+      `insert into quotes (id, user_id, title, workflows, ai_nodes, amount_minor, currency, delivery_days, valid_until, created_at)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(quoteId, found.user.id, title, b.workflows, b.aiNodes, b.amountMinor, b.currency, b.deliveryDays, b.validUntil, Date.now()).run();
+    await enqueue(db, 'email', { template: 'custom-quote', quoteId }, { dedupeKey: `email:quote:${quoteId}` });
+  });
+  publish(found.user.id, { type: 'quotes', change: 'created' });
+  return json(c, { quoteId }, 201);
 });

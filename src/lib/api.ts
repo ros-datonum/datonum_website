@@ -1,10 +1,10 @@
 // Browser client for the API's /api/auth routes. Same origin: the API serves /api on datonum.com.
 import { safeReturnPath } from './authView';
-import type { InvoiceItem, OrderDetail, ServerQuote } from './orderView';
+import type { InvoiceItem, OrderDetail, QuoteItem, ServerQuote } from './orderView';
 
 export type SessionUser = { id: string; email: string; name: string | null; company: string | null };
 
-export type ApiErrorCode = 'bad_email' | 'too_many' | 'mail_failed' | 'wrong_code' | 'expired' | 'signed_out' | 'too_many_workflows' | 'too_large' | 'not_found' | 'bad_request' | 'email_in_use' | 'same_email' | 'not_linked' | 'company_required' | 'bad_country' | 'bad_vat_id' | 'billing_required' | 'not_orderable' | 'terms_required' | 'bad_currency' | 'currency_mismatch' | 'not_payable' | 'already_paid' | 'busy' | 'session_mismatch' | 'stripe_unavailable' | 'unavailable' | 'bad_file' | 'confirm_required' | 'not_accepting_inputs' | 'not_accepting_proof' | 'not_needed' | 'too_many_files' | 'not_delivered' | 'claim_open' | 'not_eligible' | 'inputs_received' | 'not_cancellable' | 'active_order' | 'claim_window_open' | 'network' | 'server_error';
+export type ApiErrorCode = 'bad_email' | 'too_many' | 'mail_failed' | 'wrong_code' | 'expired' | 'signed_out' | 'too_many_workflows' | 'too_large' | 'not_found' | 'bad_request' | 'email_in_use' | 'same_email' | 'not_linked' | 'company_required' | 'bad_country' | 'bad_vat_id' | 'billing_required' | 'not_orderable' | 'terms_required' | 'bad_currency' | 'currency_mismatch' | 'not_payable' | 'already_paid' | 'busy' | 'session_mismatch' | 'stripe_unavailable' | 'unavailable' | 'bad_file' | 'confirm_required' | 'not_accepting_inputs' | 'not_accepting_proof' | 'not_needed' | 'too_many_files' | 'not_delivered' | 'claim_open' | 'not_eligible' | 'inputs_received' | 'not_cancellable' | 'active_order' | 'claim_window_open' | 'quote_accepted' | 'quote_expired' | 'network' | 'server_error';
 
 /** A failed API call. `network` covers an unreachable API (offline, or the static nginx-only preview that has no /api). */
 export class ApiError extends Error {
@@ -39,7 +39,7 @@ function post<T>(path: string, data?: unknown) {
   });
 }
 
-const KNOWN: ApiErrorCode[] = ['bad_email', 'too_many', 'mail_failed', 'wrong_code', 'expired', 'signed_out', 'too_many_workflows', 'too_large', 'not_found', 'bad_request', 'email_in_use', 'same_email', 'not_linked', 'company_required', 'bad_country', 'bad_vat_id', 'billing_required', 'not_orderable', 'terms_required', 'bad_currency', 'currency_mismatch', 'not_payable', 'already_paid', 'busy', 'session_mismatch', 'stripe_unavailable', 'unavailable', 'bad_file', 'confirm_required', 'not_accepting_inputs', 'not_accepting_proof', 'not_needed', 'too_many_files', 'not_delivered', 'claim_open', 'not_eligible', 'inputs_received', 'not_cancellable', 'active_order', 'claim_window_open'];
+const KNOWN: ApiErrorCode[] = ['bad_email', 'too_many', 'mail_failed', 'wrong_code', 'expired', 'signed_out', 'too_many_workflows', 'too_large', 'not_found', 'bad_request', 'email_in_use', 'same_email', 'not_linked', 'company_required', 'bad_country', 'bad_vat_id', 'billing_required', 'not_orderable', 'terms_required', 'bad_currency', 'currency_mismatch', 'not_payable', 'already_paid', 'busy', 'session_mismatch', 'stripe_unavailable', 'unavailable', 'bad_file', 'confirm_required', 'not_accepting_inputs', 'not_accepting_proof', 'not_needed', 'too_many_files', 'not_delivered', 'claim_open', 'not_eligible', 'inputs_received', 'not_cancellable', 'active_order', 'claim_window_open', 'quote_accepted', 'quote_expired'];
 
 function fail(status: number, body: { error?: string; retryAfter?: number }): never {
   const code = KNOWN.find((k) => k === body.error) ?? 'server_error';
@@ -193,7 +193,7 @@ export async function sendAnonymousScan(facts: readonly unknown[]): Promise<void
 }
 
 /** Funnel events only the page can see. Best effort: a failure is ignored. */
-export async function sendEvent(kind: 'report_opened' | 'dollars_used' | 'order_dialog_opened', workflowId?: string): Promise<void> {
+export async function sendEvent(kind: 'report_opened' | 'dollars_used' | 'order_dialog_opened' | 'custom_quote_requested', workflowId?: string): Promise<void> {
   try {
     await post('/api/events', workflowId === undefined ? { kind } : { kind, workflowId });
   } catch {
@@ -355,10 +355,18 @@ export async function fileClaim(id: string, message: string): Promise<void> {
   return fail(status, body);
 }
 
-/** GET /api/orders: every order of the account with its details, newest first (the Orders page, Task 8). */
-export async function listOrders(): Promise<OrderDetail[]> {
-  const { status, body } = await call<{ orders?: OrderDetail[]; error?: string }>('/api/orders', { headers: { accept: 'application/json' } });
-  if (status === 200 && Array.isArray(body.orders)) return body.orders;
+/** GET /api/orders: every order of the account with its details, newest first, and its open custom quotes (the Orders page, Tasks 8 and 13). */
+export async function listOrders(): Promise<{ orders: OrderDetail[]; quotes: QuoteItem[] }> {
+  const { status, body } = await call<{ orders?: OrderDetail[]; quotes?: QuoteItem[]; error?: string }>('/api/orders', { headers: { accept: 'application/json' } });
+  if (status === 200 && Array.isArray(body.orders)) return { orders: body.orders, quotes: Array.isArray(body.quotes) ? body.quotes : [] };
+  return fail(status, body);
+}
+
+/** POST /api/quotes/:id/accept: the order for a custom quote, priced by the server at the quote. The caller then starts checkout. */
+export async function acceptQuote(id: string): Promise<{ orderId: string }> {
+  const { status, body } = await post<{ orderId?: string; error?: string }>(`/api/quotes/${encodeURIComponent(id)}/accept`);
+  if (status === 201 && body.orderId) return { orderId: body.orderId };
+  if (status === 410) throw new ApiError('quote_expired', 410);
   return fail(status, body);
 }
 

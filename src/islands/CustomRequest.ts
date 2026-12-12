@@ -3,6 +3,7 @@
 // only leadSummary() (counts, sizes, rule ids) is sent with the fields, never files, names or prompts.
 import { parseWorkflowFiles, MAX_FILE_BYTES, type ParsedFile } from '../lib/scanner/parse';
 import { leadSummary } from '../lib/scanner/summary';
+import { me, sendEvent } from '../lib/api';
 import { submitCustomRequest } from '../lib/hubspot';
 import { iconSvg } from '../lib/icons';
 import { applyCollected, collect, fileLine, type Entry, type FileStatus } from '../lib/scanView';
@@ -160,6 +161,8 @@ class CustomRequest extends HTMLElement {
       this.entries.length ? leadSummary(this.entries) : null,
     );
     if (result === 'ok') {
+      // R20: the funnel event only for a signed-in visitor; an anonymous request is counted in HubSpot. Best effort, nobody waits.
+      void me().then((user) => (user ? sendEvent('custom_quote_requested') : undefined)).catch(() => undefined);
       this.form.hidden = true;
       const ok = this.el<HTMLElement>('[data-ok]');
       ok.hidden = false;
