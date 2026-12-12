@@ -1,6 +1,6 @@
 // The order dialog's view (board Portal-Dialogs #2), pure: amounts through formatMinor, "[n]" from DELIVERY_DAYS, the guarantee per line.
 import { describe, expect, test } from 'vitest';
-import { MAX_STATED_SPEND, ORDER_COPY, parseSpend, deliveryDaysText, orderDialogView, orderTitle, quoteErrorText, type ServerQuote } from '../../src/lib/orderView';
+import { MAX_STATED_SPEND, ORDER_COPY, PAYMENT_COPY, paymentView, readPaymentReturn, type OrderDetail, parseSpend, deliveryDaysText, orderDialogView, orderTitle, quoteErrorText, type ServerQuote } from '../../src/lib/orderView';
 
 type Line = ServerQuote['lines'][number];
 const line = (o: Partial<Line> & Pick<Line, 'workflowId' | 'size' | 'unitMinor'>): Line => ({
@@ -163,5 +163,63 @@ describe('parseSpend (the stated-spend field)', () => {
     expect(parseSpend('1e5')).toBeNull();
     expect(parseSpend('-5')).toBeNull();
     expect(parseSpend('lots')).toBeNull();
+  });
+});
+
+describe('the return from Stripe (board Portal-Payment)', () => {
+  const lineOf = (size: 'S' | 'M' | 'L'): OrderDetail['lines'][number] => ({
+    id: 1, workflowId: 'w', kind: 'fix', name: 'x', size, unitMinor: 69000, discountPct: 0, amountMinor: 69000, taxMinor: 0,
+    guarantee: { offered: false, minMinor: null, basis: null, monthlyMinor: null },
+  });
+  const order = (sizes: ('S' | 'M' | 'L')[], totalMinor: number, currency: 'USD' | 'EUR' | 'GBP' = 'USD'): OrderDetail => ({
+    id: 'ord1', number: 1043, status: 'pending_payment', currency, subtotalMinor: totalMinor, discountPct: 0, netMinor: totalMinor, taxKind: 'not-subject',
+    taxRatePct: 0, taxMinor: 0, totalMinor, companyName: 'Acme', billingEmail: 'ros@acme.io', createdAt: 1, paidAt: null, inputsRequestedAt: null,
+    inputsReceivedAt: null, dueDate: null, deliveredAt: null, liveAt: null, measureUntil: null, doneAt: null, refundedAt: null, cancelledAt: null,
+    lines: sizes.map(lineOf), events: [], files: [],
+  });
+
+  test('paid: the board text with the order line, the receipt address and "[n]" from DELIVERY_DAYS', () => {
+    const v = paymentView('paid', order(['M', 'M'], 138000));
+    expect(v.title).toBe('Payment received');
+    expect(v.text).toBe('Order #1043 · 2 fixes · $1,380. The receipt is on its way to ros@acme.io.');
+    expect(v.need).toEqual({
+      title: 'One thing we need from you',
+      text: 'Send 10–20 past inputs for each workflow. The work starts when they arrive, and delivery takes 10 working days from then.',
+      action: { label: 'Send past inputs', href: '#order-ord1' },
+    });
+    expect(v.link).toEqual({ label: 'See the order', href: '#order-ord1' });
+    expect(v.actions).toEqual([]);
+    expect(paymentView('paid', order(['S', 'L'], 18900, 'GBP')).need!.text).toContain('delivery takes 5–21 working days');
+    expect(paymentView('paid', order(['S'], 17910, 'EUR')).text).toBe('Order #1043 · 1 fix · €179.10. The receipt is on its way to ros@acme.io.');
+  });
+
+  test('declined, cancelled, pending and error', () => {
+    const d = paymentView('not_paid', order(['M'], 69000));
+    expect([d.title, d.text, d.foot]).toEqual(['The payment didn’t go through', 'Your bank declined it, and nothing was charged. Try another card, or ask your bank to allow the payment.', 'Your scans and the quote are saved.']);
+    expect(d.actions).toEqual([{ label: 'Try again', pay: true }, { label: 'Back to workflows', href: '/account' }]);
+    const c = paymentView('cancelled', order(['M', 'M'], 138000));
+    expect([c.title, c.text]).toEqual(['Payment cancelled', 'Nothing was charged. Your quote for 2 fixes, $1,380, stays in your account.']);
+    expect(c.actions).toEqual([{ label: 'Continue to payment', pay: true }, { label: 'Back to workflows', href: '/account' }]);
+    expect(paymentView('pending', null)).toMatchObject({ title: 'We’re confirming your payment', text: 'Stripe hasn’t confirmed it yet. This page updates as soon as it does.', actions: [] });
+    expect(paymentView('error', null)).toMatchObject({ title: PAYMENT_COPY.error, actions: [] });
+  });
+
+  test('no bracket placeholders, even without the order', () => {
+    for (const s of ['paid', 'pending', 'not_paid', 'cancelled', 'error'] as const) {
+      for (const o of [null, order(['M'], 69000)]) {
+        const v = paymentView(s, o);
+        const words = [v.title, v.text, v.need?.title, v.need?.text, v.need?.action.label, v.foot, v.link?.label, ...v.actions.map((a) => a.label)].join(' ');
+        expect(words).not.toMatch(/\[[^\]]*\]/);
+      }
+    }
+  });
+
+  test('readPaymentReturn reads ?paid=&session_id= or ?cancelled=, and nothing else', () => {
+    expect(readPaymentReturn('?paid=ord1&session_id=cs_test_a1')).toEqual({ kind: 'paid', orderId: 'ord1', sessionId: 'cs_test_a1' });
+    expect(readPaymentReturn('?cancelled=ord1')).toEqual({ kind: 'cancelled', orderId: 'ord1' });
+    expect(readPaymentReturn('?paid=ord1&session_id={CHECKOUT_SESSION_ID}')).toBeNull();
+    expect(readPaymentReturn('?paid=ord1')).toBeNull();
+    expect(readPaymentReturn('?paid=<x>&session_id=cs_1')).toBeNull();
+    expect(readPaymentReturn('')).toBeNull();
   });
 });

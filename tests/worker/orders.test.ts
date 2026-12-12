@@ -549,12 +549,15 @@ describe('statuses: ALLOWED, transition, loadOwnOrder', () => {
     expect(await env.DB.prepare('select status from orders where id = ?').bind(id).first<string>('status')).toBe('pending_payment');
   });
 
-  it('onTransition enqueues nothing yet (P22)', async () => {
+  it('onTransition enqueues the payment timers only on entering data_requested (P22, Task 6)', async () => {
     const { id } = await orderIn('paid');
     const jobsBefore = await env.DB.prepare('select count(*) as n from jobs').first<number>('n');
     const o = (await loadOwnOrder(env, (await env.DB.prepare('select user_id from orders where id = ?').bind(id).first<string>('user_id'))!, id))!;
-    await onTransition(env.DB, o, 'paid', 'data_requested');
+    for (const [from, to] of [['pending_payment', 'paid'], ['data_requested', 'in_progress'], ['in_progress', 'delivered']] as const) await onTransition(env.DB, o, from, to);
     expect(await env.DB.prepare('select count(*) as n from jobs').first<number>('n')).toBe(jobsBefore);
+    await onTransition(env.DB, o, 'paid', 'data_requested');
+    const keys = (await env.DB.prepare('select dedupe_key as k from jobs where dedupe_key like ? order by k').bind(`inputs:${id}:%`).all<{ k: string }>()).results;
+    expect(keys.map((r) => r.k)).toEqual([`inputs:${id}:60`, `inputs:${id}:reminder`]);
   });
 
   it('loadOwnOrder: the owner gets the order, anyone else null', async () => {

@@ -9,16 +9,21 @@
 // control are never lost. "Continue to payment" is disabled while a quote request is pending. A press on it that commits a
 // changed spend (mousedown blurs the field, its `change` asks for a new quote, the button is disabled before the click) is
 // remembered and goes ahead once that quote has arrived and is shown, so the order carries the guarantee the reader saw.
-import { ApiError, createOrder, getBilling, quoteOrder, sendEvent, type Billing } from '../lib/api';
+// Enter in the spend field commits the figure and submits once its quote is shown. Closing the dialog (×, Cancel, Escape)
+// forgets a remembered press and drops any quote still in flight. While the order is being created the field is ignored.
+//
+// Payment (Task 6): once the order exists, POST /api/orders/:id/checkout and go to Stripe (location.assign). If Stripe's page
+// cannot be opened, the order stays (pending payment) and "Try again" asks for the payment page again, never a second order.
+import { ApiError, createOrder, getBilling, quoteOrder, sendEvent, startCheckout, type Billing } from '../lib/api';
 import { currencyFor } from '../lib/currency';
 import { iconSvg } from '../lib/icons';
-import { ORDER_COPY, orderDialogView, orderTitle, parseSpend, quoteErrorText, type DialogRow, type OrderDialogView, type ServerQuote } from '../lib/orderView';
+import { ORDER_COPY, PAYMENT_COPY, orderDialogView, orderTitle, parseSpend, quoteErrorText, type DialogRow, type OrderDialogView, type ServerQuote } from '../lib/orderView';
 import type { Currency } from '../lib/scanner/summary';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const BAD_SPEND = 'Enter an amount, like 1,200.';
 
-type Phase = 'loading' | 'ready' | 'billing' | 'error' | 'creating';
+type Phase = 'loading' | 'ready' | 'billing' | 'error' | 'creating' | 'payment_error';
 
 class OrderDialog {
   private readonly el: HTMLDialogElement;
@@ -26,7 +31,13 @@ class OrderDialog {
   private quote: ServerQuote | null = null;
   private billing: Billing | null = null;
   private error = '';
+  /** The status line under the form: progress ("Pricing your order.") or an error. */
   private status = '';
+  private statusErr = false;
+  /** The order, once created: a retry asks only for the payment page. */
+  private orderId: string | null = null;
+  /** The dialog was closed: nothing it started goes on. */
+  private closed = false;
   private agreed = false;
   private spendText = '';
   private spendError = false;
@@ -63,7 +74,22 @@ class OrderDialog {
       if (this.pending) this.wantSubmit = true;
       else void this.create();
     });
+    // Enter in the spend field: commit the figure, then submit once its quote is shown (an unchanged figure submits now).
+    this.el.addEventListener('keydown', (e) => {
+      const t = e.target as HTMLElement;
+      if (e.key !== 'Enter' || !t.hasAttribute('data-o-spend')) return;
+      e.preventDefault();
+      if (this.phase !== 'ready') return;
+      const requoted = this.commitSpend(t as HTMLInputElement);
+      if (this.spendError) return;
+      if (requoted || this.pending) this.wantSubmit = true;
+      else void this.create();
+    });
     this.el.addEventListener('close', () => {
+      // A remembered press and a quote in flight die with the dialog.
+      this.closed = true;
+      this.wantSubmit = false;
+      this.seq++;
       this.el.remove();
       this.opener?.focus();
     });
@@ -95,10 +121,11 @@ class OrderDialog {
   }
 
   private async requote(): Promise<void> {
+    if (this.closed) return;
     const mine = ++this.seq;
     this.sentSpend = parseSpend(this.spendText) ?? undefined;
-    this.status = '';
     this.pending = true;
+    this.setStatus(this.phase === 'ready' ? ORDER_COPY.loading : '');
     if (this.phase === 'ready') this.refresh();
     else {
       this.phase = 'loading';
@@ -109,6 +136,7 @@ class OrderDialog {
       if (mine !== this.seq) return;
       this.pending = false;
       this.quote = q;
+      this.setStatus('');
       if (this.phase === 'ready') this.refresh();
       else {
         this.phase = 'ready';
@@ -119,6 +147,7 @@ class OrderDialog {
       if (mine !== this.seq) return;
       this.pending = false;
       this.wantSubmit = false;
+      this.setStatus('');
       const code = err instanceof ApiError ? err.code : 'server_error';
       this.phase = code === 'billing_required' ? 'billing' : 'error';
       this.error = quoteErrorText(code);
@@ -134,25 +163,46 @@ class OrderDialog {
     this.wantSubmit = false;
     if (!this.canContinue()) return;
     this.phase = 'creating';
-    this.status = ORDER_COPY.creating;
+    this.setStatus(ORDER_COPY.creating);
     this.refresh();
     try {
-      await createOrder({ workflowIds: this.rows.map((r) => r.id), currency: this.currency, ...this.spendBody() });
-      // Payment (Task 6) takes over from here; until then the order waits on the Orders page.
-      location.assign('/account/orders');
+      const { orderId } = await createOrder({ workflowIds: this.rows.map((r) => r.id), currency: this.currency, ...this.spendBody() });
+      this.orderId = orderId;
     } catch (err) {
       const code = err instanceof ApiError ? err.code : 'server_error';
       this.error = quoteErrorText(code);
       if (code === 'billing_required' || code === 'not_found' || code === 'not_orderable' || code === 'currency_mismatch') {
         this.phase = code === 'billing_required' ? 'billing' : 'error';
-        this.status = '';
+        this.setStatus('');
         this.render();
       } else {
         this.phase = 'ready';
-        this.status = quoteErrorText('create_failed');
+        this.setStatus(quoteErrorText('create_failed'), true);
         this.refresh();
       }
+      return;
     }
+    await this.pay();
+  }
+
+  /** Opens Stripe Checkout for the order just created; on failure the order waits and "Try again" comes back here. */
+  private async pay(): Promise<void> {
+    if (!this.orderId || this.closed) return;
+    try {
+      const { url } = await startCheckout(this.orderId);
+      if (!this.closed) location.assign(url);
+    } catch {
+      if (this.closed) return;
+      this.phase = 'payment_error';
+      this.error = PAYMENT_COPY.payFailed;
+      this.setStatus('');
+      this.render();
+    }
+  }
+
+  private setStatus(text: string, err = false): void {
+    this.status = text;
+    this.statusErr = err && !!text;
   }
 
   /* ---------- events ---------- */
@@ -161,8 +211,15 @@ class OrderDialog {
     const t = (e.target as HTMLElement).closest<HTMLElement>('[data-o-close],[data-o-cancel],[data-o-retry]');
     if (!t) return;
     // "Try again" reloads the billing details too: a currency_mismatch means they changed since the dialog opened.
-    if (t.hasAttribute('data-o-retry')) void this.start();
+    if (t.hasAttribute('data-o-retry')) void (this.phase === 'payment_error' ? this.retryPay() : this.start());
     else this.el.close();
+  }
+
+  private async retryPay(): Promise<void> {
+    this.phase = 'creating';
+    this.setStatus(ORDER_COPY.creating);
+    this.render();
+    await this.pay();
   }
 
   private onChange(e: Event): void {
@@ -171,15 +228,29 @@ class OrderDialog {
       this.agreed = t.checked;
       return this.refresh();
     }
-    if (t.hasAttribute('data-o-spend')) {
-      this.spendText = t.value;
-      const v = parseSpend(t.value);
-      this.spendError = v === null;
-      // An invalid figure cancels a press on Continue; the number already priced needs no new quote (the click goes through).
-      if (this.spendError) this.wantSubmit = false;
-      if (this.spendError || v === this.sentSpend) return this.refresh();
-      void this.requote();
+    if (t.hasAttribute('data-o-spend')) this.commitSpend(t);
+  }
+
+  /**
+   * Takes the spend field's figure. While the order is being created the field is ignored (its old figure is put back).
+   * Returns true when a new quote was asked for.
+   */
+  private commitSpend(t: HTMLInputElement): boolean {
+    if (this.phase === 'creating') {
+      t.value = this.spendText;
+      return false;
     }
+    this.spendText = t.value;
+    const v = parseSpend(t.value);
+    this.spendError = v === null;
+    // An invalid figure cancels a press on Continue; the number already priced needs no new quote (the click goes through).
+    if (this.spendError) this.wantSubmit = false;
+    if (this.spendError || v === this.sentSpend) {
+      this.refresh();
+      return false;
+    }
+    void this.requote();
+    return true;
   }
 
   private canContinue(): boolean {
@@ -212,7 +283,7 @@ class OrderDialog {
     form.querySelector<HTMLElement>('[data-o-spend-err]')!.hidden = !this.spendError;
     const status = form.querySelector<HTMLElement>('[data-o-status]')!;
     status.textContent = this.status;
-    status.classList.toggle('err', !!this.status && this.phase === 'ready');
+    status.classList.toggle('err', this.statusErr);
     form.querySelector<HTMLButtonElement>('[data-o-continue]')!.disabled = !this.canContinue();
   }
 
@@ -235,6 +306,11 @@ class OrderDialog {
       return `<div class="odlg-in">${head}<p class="odlg-msg" role="alert">${esc(quoteErrorText('billing_required'))}</p>
         <div class="odlg-foot end"><div class="acts">${cancel}<a class="btn bp" href="/account/billing">${esc(ORDER_COPY.addBilling)}</a></div></div></div>`;
     }
+    if (this.phase === 'payment_error') {
+      return `<div class="odlg-in">${head}<p class="odlg-msg err" role="alert">${esc(this.error)} <button type="button" class="linkbtn" data-o-retry data-focus-key="retry">${esc(ORDER_COPY.retry)}</button></p>
+        <div class="odlg-foot end"><div class="acts">${cancel}</div></div></div>`;
+    }
+    if (this.phase === 'creating' && this.orderId) return `<div class="odlg-in">${head}<p class="odlg-wait" role="status">${esc(this.status)}</p></div>`;
     if (this.phase === 'error' || !this.quote || !this.billing) {
       return `<div class="odlg-in">${head}<p class="odlg-msg err" role="alert">${esc(this.error)} <button type="button" class="linkbtn" data-o-retry data-focus-key="retry">${esc(ORDER_COPY.retry)}</button></p>
         <div class="odlg-foot end"><div class="acts">${cancel}</div></div></div>`;
@@ -254,7 +330,7 @@ class OrderDialog {
       <div data-o-refund>${this.refundMarkup(v)}</div>
       <label class="odlg-agree"><input type="checkbox" data-o-agree data-focus-key="agree"${this.agreed ? ' checked' : ''}>
         <span>${esc(t.before)}<a href="/terms" class="lnk" target="_blank" rel="noopener">${esc(t.terms)}</a>${esc(t.mid)}<a href="/dpa" class="lnk" target="_blank" rel="noopener">${esc(t.dpa)}</a>${esc(t.after)}</span></label>
-      <p class="odlg-status${this.status && this.phase === 'ready' ? ' err' : ''}" role="status" aria-live="polite" data-o-status>${esc(this.status)}</p>
+      <p class="odlg-status${this.statusErr ? ' err' : ''}" role="status" aria-live="polite" data-o-status>${esc(this.status)}</p>
       <div class="odlg-foot"><span class="odlg-inv">${esc(v.invoiceTo)} · <a href="/account/billing" class="lnk">${esc(ORDER_COPY.edit)}</a></span>
         <div class="acts">${cancel}<button type="submit" class="btn bp" data-o-continue data-focus-key="continue"${this.canContinue() ? '' : ' disabled'}>${esc(ORDER_COPY.cont)}</button></div></div>
     </form>`;

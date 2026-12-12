@@ -20,7 +20,9 @@ import { extractFeatures } from '../../src/lib/scanner/features';
 import { sanitizeWorkflow } from '../../src/lib/scanner/parse';
 import { PRICES_V } from '../../src/lib/scanner/prices';
 import { SCANNER_V, scanWorkflow } from '../../src/lib/scanner/scan';
-import { callWith, createEnv, ORIGIN, tempDir } from './env';
+import { callWith, createEnv, NO_NETWORK, ORIGIN, tempDir } from './env';
+import { markPaid } from '../../worker/lib/orders';
+import { createStripeFake } from '../portal/stubs.mjs';
 
 const execFileP = promisify(execFile);
 
@@ -665,6 +667,79 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
       err.mockRestore();
       process.off('uncaughtException', onUncaught);
       process.off('unhandledRejection', onUncaught);
+    }
+  });
+
+  // P21: the return page's confirm and the Stripe webhook can arrive together; one of them marks the order paid.
+  it('confirm and webhook race: confirm then webhook, webhook then confirm, both in parallel -> one paid transition, one holded-invoice job, one paid event', async () => {
+    const fake = createStripeFake();
+    Object.assign(target, {
+      STRIPE_SECRET_KEY: 'sk_test_race', STRIPE_TAX_RATE_ES: 'txr_test_es', FEATURES: { orders: true, billing: true, n8n: true },
+      OUTBOUND: { ...NO_NETWORK, fetch: (input: RequestInfo | URL, init?: RequestInit) => fake.fetch(input, init) },
+    });
+    const wf = JSON.parse(readFileSync(join(process.cwd(), 'tests/fixtures/demo-1-before.json'), 'utf8'));
+    let n = 0;
+    const authed = (cookie: string) => (path: string, body: unknown) =>
+      call(path, { method: 'POST', headers: { Origin: ORIGIN, 'content-type': 'application/json', 'CF-Connecting-IP': '192.0.2.90', cookie }, body: JSON.stringify(body) });
+
+    /** A signed-in account with a pending_payment order whose current Checkout Session is paid. */
+    async function paidCheckout() {
+      n += 1;
+      const email = `race-${n}-${Date.now()}@acme.io`;
+      const ip = `192.0.2.${100 + n}`;
+      await post('/api/auth/code', { email, purpose: 'sign-in' }, ip);
+      const m = /(\d{3}) (\d{3})/.exec(testMailer.sent.at(-1)!.text)!;
+      const v = await post('/api/auth/verify', { email, code: m[1]! + m[2]! }, ip);
+      const cookie = v.headers.get('set-cookie')!.split(';')[0]!;
+      const userId = (await target.DB.prepare('select id from users where email = ?').bind(email).first<string>('id'))!;
+      await target.DB.prepare(`insert into billing (user_id, company_name, billing_email, country, address_line1, city, postcode, currency, updated_at)
+        values (?, 'Acme Ltd', 'ap@acme.example', 'US', '1 Street', 'Town', '1000', 'USD', 1)`).bind(userId).run();
+      const as = authed(cookie);
+      const saved = await as('/api/workflows', { items: [{ fileName: 'a.json', workflow: { ...wf, id: `race-${n}` } }], source: 'upload' });
+      const wfId = ((await saved.json()) as { saved: { id: string }[] }).saved[0]!.id;
+      const made = await as('/api/orders', { workflowIds: [wfId], currency: 'USD', acceptTerms: true });
+      const { orderId } = (await made.json()) as { orderId: string };
+      const { url } = (await (await as(`/api/orders/${orderId}/checkout`, {})).json()) as { url: string };
+      const sessionId = url.split('/').at(-1)!;
+      fake.pay(sessionId);
+      const confirm = async () => {
+        const res = await as(`/api/orders/${orderId}/confirm-payment`, { sessionId });
+        expect(res.status).toBe(200);
+        expect(await res.json()).toEqual({ status: 'paid' });
+      };
+      const webhook = async () => {
+        const r = await markPaid(target, { orderId, sessionId, paymentIntent: `pi_${n}`, via: 'webhook', stripeEvent: { id: `evt_race_${n}`, type: 'checkout.session.completed' } });
+        expect(['paid', 'already', 'duplicate_event']).toContain(r);
+      };
+      return { orderId, confirm, webhook };
+    }
+
+    async function expectOnce(orderId: string, label: string) {
+      expect(await count("order_events where order_id = ? and to_status = 'paid'", orderId), label).toBe(1);
+      expect(await count("order_events where order_id = ? and to_status = 'data_requested'", orderId), label).toBe(1);
+      expect(await count("jobs where kind = 'holded-invoice' and payload->>'orderId' = ?", orderId), label).toBe(1);
+      expect(await count("funnel_events where kind = 'paid' and order_id = ?", orderId), label).toBe(1);
+      expect(await count("jobs where kind = 'order-timer' and dedupe_key like ?", `inputs:${orderId}:%`), label).toBe(2);
+      expect(await count('paid_sessions where order_id = ?', orderId), label).toBe(1);
+      expect(await target.DB.prepare('select status from orders where id = ?').bind(orderId).first<string>('status'), label).toBe('data_requested');
+    }
+
+    for (let round = 0; round < ROUNDS; round++) {
+      const a = await paidCheckout();
+      await a.confirm();
+      await a.webhook();
+      await expectOnce(a.orderId, `confirm then webhook, round ${round}`);
+      expect(await count('stripe_events where id = ?', `evt_race_${n}`)).toBe(1);
+
+      const b = await paidCheckout();
+      await b.webhook();
+      await b.confirm();
+      await expectOnce(b.orderId, `webhook then confirm, round ${round}`);
+
+      const c = await paidCheckout();
+      await Promise.all([c.confirm(), c.webhook(), c.confirm(), c.webhook()]);
+      await expectOnce(c.orderId, `parallel, round ${round}`);
+      expect(await count('stripe_events where id = ?', `evt_race_${n}`)).toBe(1);
     }
   });
 });

@@ -1,8 +1,12 @@
 ---
 // Orders (board Portal-Empty: "No orders yet"). Ordering is off until FEATURES.orders is on.
+// With it, <payment-return> (board Portal-Payment) shows at the top when Stripe sends the client back
+// (?paid=…&session_id=… or ?cancelled=…); the orders list comes with Task 8.
 import Portal from '../../layouts/Portal.astro';
 import EmptyCard from '../../components/portal/EmptyCard.astro';
 import { EMPTY } from '../../lib/portalView';
+import { FEATURES } from '../../config/features';
+import '../../styles/payment.css';
 ---
 
 <Portal title="Orders" active="orders">
@@ -12,7 +16,15 @@ import { EMPTY } from '../../lib/portalView';
       <p>Follow each fix from payment to the saving on your invoice.</p>
     </div>
   </div>
-  <EmptyCard icon="bag" title={EMPTY.orders.title} text={EMPTY.orders.text}>
-    <a href="/account" class="btn btnq">{EMPTY.orders.action}</a>
-  </EmptyCard>
+  {FEATURES.orders && <payment-return class="pay-return" aria-live="polite" hidden></payment-return>}
+  <div data-orders-empty>
+    <EmptyCard icon="bag" title={EMPTY.orders.title} text={EMPTY.orders.text}>
+      <a href="/account" class="btn btnq">{EMPTY.orders.action}</a>
+    </EmptyCard>
+  </div>
 </Portal>
+
+<script>
+  // Defines <payment-return>; with FEATURES.orders off the page has none, so this does nothing.
+  import '../../islands/PaymentReturn';
+</script>

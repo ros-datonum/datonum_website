@@ -4,14 +4,23 @@
 // `currency` must be the billing row's (QA19). Any other body field (price, amount, guarantee…) is ignored.
 // Errors: 400 bad_request | bad_currency | currency_mismatch | not_orderable |
 // terms_required, 404 not_found (a workflow that is not the caller's), 409 billing_required, 413 too_large (over 16 KiB).
-// Payment (Task 6) adds the checkout and the order reads.
+// Payment (Task 6):
+//   POST /api/orders/:id/checkout                       -> { url } (Stripe Checkout; one open session per order, P4)
+//   POST /api/orders/:id/confirm-payment { sessionId }  -> { status: 'paid' | 'pending' | 'not_paid' } (the return page, R25;
+//        10 per order per hour; 400 session_mismatch when the session is not this order's current, matching payment)
+//   GET  /api/orders                                    -> { orders: OrderSummary[] }
+//   GET  /api/orders/:id                                -> OrderDetail (lines, events, visible files, due date)
+// Payment errors: 404 not_found, 409 not_payable | already_paid | busy, 429 too_many, 502 stripe_unavailable, 503 unavailable.
 import { Hono } from 'hono';
-import type { AppEnv } from '../env';
+import type { AppEnv, Env } from '../env';
+import { reserveKeySlot } from '../lib/codes';
 import { fail, json } from '../lib/http';
 import { readLimited } from '../lib/facts';
-import { createOrder } from '../lib/orders';
+import { createOrder, loadOwnOrder, markPaid, orderLines } from '../lib/orders';
 import { parseQuoteInput, serverQuote } from '../lib/pricing';
 import { requireUser } from '../lib/session';
+import { paymentIntentOf, retrieveSession, sessionMatches, startCheckout, stripeFor, type ConfirmStatus } from '../lib/stripe';
+import type { OrderDetail, OrderSummary } from '../../src/lib/orderView';
 
 export const orders = new Hono<AppEnv>();
 
@@ -46,3 +55,84 @@ orders.post('/', requireUser(), async (c) => {
   const input = parseQuoteInput(b);
   return json(c, await createOrder(c.env, c.get('user')!.id, input), 201);
 });
+
+orders.post('/:id/checkout', requireUser(), async (c) => {
+  return json(c, await startCheckout(c.env, c.get('user')!.id, c.req.param('id')));
+});
+
+/** Confirm calls per order per hour (one per return; the rest are reloads). */
+export const CONFIRM_LIMIT = 10;
+const HOUR_MS = 3_600_000;
+/** A Checkout Session id as Stripe issues them. */
+const SESSION_ID = /^cs_[A-Za-z0-9_]{1,250}$/;
+
+// One call per return from Stripe (success_url carries the session id). The session is read from Stripe here, never trusted
+// from the browser; a paid, matching session runs the same markPaid as the webhook. No polling: a `pending` page waits for
+// the order's stream event.
+orders.post('/:id/confirm-payment', requireUser(), async (c) => {
+  const orderId = c.req.param('id');
+  const order = await loadOwnOrder(c.env, c.get('user')!.id, orderId);
+  if (!order) return fail(c, 404, 'not_found');
+  const b = await body(c.req.raw);
+  if (b === TOO_LARGE) return fail(c, 413, 'too_large');
+  const sessionId = b && typeof b === 'object' ? (b as Record<string, unknown>).sessionId : undefined;
+  if (typeof sessionId !== 'string' || !SESSION_ID.test(sessionId)) return fail(c, 400, 'bad_request');
+  stripeFor(c.env); // 503 before a slot is used
+  const slot = await reserveKeySlot(c.env, `confirm:${orderId}`, CONFIRM_LIMIT, HOUR_MS);
+  if (!slot.ok) {
+    c.header('Retry-After', String(slot.retryAfter));
+    return json(c, { error: 'too_many', retryAfter: slot.retryAfter }, 429);
+  }
+  const session = await retrieveSession(c.env, sessionId);
+  if (!session || !sessionMatches(order, session)) return fail(c, 400, 'session_mismatch');
+  let status: ConfirmStatus = 'not_paid';
+  if (session.payment_status === 'paid') {
+    await markPaid(c.env, { orderId, sessionId: session.id, paymentIntent: paymentIntentOf(session), via: 'return' });
+    status = 'paid';
+  } else if (session.status === 'open' && session.payment_status === 'unpaid') status = 'pending';
+  return json(c, { status });
+});
+
+orders.get('/', requireUser(), async (c) => {
+  const rows = (await c.env.DB.prepare(
+    `select o.id, o.number, o.status, o.currency, o.net_minor as "netMinor", o.total_minor as "totalMinor", o.created_at as "createdAt",
+       o.paid_at as "paidAt", o.due_date as "dueDate", (select count(*) from order_lines l where l.order_id = o.id) as lines
+     from orders o where o.user_id = ? order by o.created_at desc`,
+  ).bind(c.get('user')!.id).all<OrderSummary>()).results;
+  return json(c, { orders: rows.map((r) => ({ ...r, lines: Number(r.lines) })) });
+});
+
+orders.get('/:id', requireUser(), async (c) => {
+  const detail = await orderDetail(c.env, c.get('user')!.id, c.req.param('id'));
+  return detail ? json(c, detail) : fail(c, 404, 'not_found');
+});
+
+/**
+ * The owner's view of one order. Internal fields (Stripe and Holded ids, the admin note, attempt counters) stay out. Files:
+ * the client's own (`input`, `spend_proof`) always, deliverables (`fixed`, `report`) only once delivered, removed ones
+ * never (P24).
+ */
+async function orderDetail(env: Env, userId: string, orderId: string): Promise<OrderDetail | null> {
+  const o = await loadOwnOrder(env, userId, orderId);
+  if (!o) return null;
+  const lines = await orderLines(env.DB, o.id);
+  const events = (await env.DB.prepare('select at, from_status as "from", to_status as "to" from order_events where order_id = ? order by at, id')
+    .bind(o.id).all<OrderDetail['events'][number]>()).results;
+  const files = (await env.DB.prepare(
+    `select id, kind, name, size, items, created_at as "createdAt" from order_files
+     where order_id = ? and deleted_at is null and (kind in ('input', 'spend_proof') or ?) order by created_at, id`,
+  ).bind(o.id, o.deliveredAt !== null).all<OrderDetail['files'][number]>()).results;
+  return {
+    id: o.id, number: o.number, status: o.status, currency: o.currency,
+    subtotalMinor: o.subtotalMinor, discountPct: o.discountPct, netMinor: o.netMinor, taxKind: o.taxKind, taxRatePct: o.taxRatePct, taxMinor: o.taxMinor, totalMinor: o.totalMinor,
+    companyName: o.billingSnapshot.companyName, billingEmail: o.billingSnapshot.billingEmail,
+    createdAt: o.createdAt, paidAt: o.paidAt, inputsRequestedAt: o.inputsRequestedAt, inputsReceivedAt: o.inputsReceivedAt, dueDate: o.dueDate,
+    deliveredAt: o.deliveredAt, liveAt: o.liveAt, measureUntil: o.measureUntil, doneAt: o.doneAt, refundedAt: o.refundedAt, cancelledAt: o.cancelledAt,
+    lines: lines.map((l) => ({
+      id: l.id, workflowId: l.workflowId, kind: l.kind, name: l.name, size: l.size, unitMinor: l.unitMinor, discountPct: l.discountPct, amountMinor: l.amountMinor, taxMinor: l.taxMinor,
+      guarantee: { offered: l.guaranteeOffered, minMinor: l.guaranteeMinMinor, basis: l.spendBasis, monthlyMinor: l.spendMonthlyMinor },
+    })),
+    events,
+    files,
+  };
+}

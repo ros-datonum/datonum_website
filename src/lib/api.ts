@@ -1,10 +1,10 @@
 // Browser client for the API's /api/auth routes. Same origin: the API serves /api on datonum.com.
 import { safeReturnPath } from './authView';
-import type { ServerQuote } from './orderView';
+import type { OrderDetail, ServerQuote } from './orderView';
 
 export type SessionUser = { id: string; email: string; name: string | null; company: string | null };
 
-export type ApiErrorCode = 'bad_email' | 'too_many' | 'mail_failed' | 'wrong_code' | 'expired' | 'signed_out' | 'too_many_workflows' | 'too_large' | 'not_found' | 'bad_request' | 'email_in_use' | 'same_email' | 'not_linked' | 'company_required' | 'bad_country' | 'bad_vat_id' | 'billing_required' | 'not_orderable' | 'terms_required' | 'bad_currency' | 'currency_mismatch' | 'network' | 'server_error';
+export type ApiErrorCode = 'bad_email' | 'too_many' | 'mail_failed' | 'wrong_code' | 'expired' | 'signed_out' | 'too_many_workflows' | 'too_large' | 'not_found' | 'bad_request' | 'email_in_use' | 'same_email' | 'not_linked' | 'company_required' | 'bad_country' | 'bad_vat_id' | 'billing_required' | 'not_orderable' | 'terms_required' | 'bad_currency' | 'currency_mismatch' | 'not_payable' | 'already_paid' | 'busy' | 'session_mismatch' | 'stripe_unavailable' | 'unavailable' | 'network' | 'server_error';
 
 /** A failed API call. `network` covers an unreachable API (offline, or the static nginx-only preview that has no /api). */
 export class ApiError extends Error {
@@ -39,7 +39,7 @@ function post<T>(path: string, data?: unknown) {
   });
 }
 
-const KNOWN: ApiErrorCode[] = ['bad_email', 'too_many', 'mail_failed', 'wrong_code', 'expired', 'signed_out', 'too_many_workflows', 'too_large', 'not_found', 'bad_request', 'email_in_use', 'same_email', 'not_linked', 'company_required', 'bad_country', 'bad_vat_id', 'billing_required', 'not_orderable', 'terms_required', 'bad_currency', 'currency_mismatch'];
+const KNOWN: ApiErrorCode[] = ['bad_email', 'too_many', 'mail_failed', 'wrong_code', 'expired', 'signed_out', 'too_many_workflows', 'too_large', 'not_found', 'bad_request', 'email_in_use', 'same_email', 'not_linked', 'company_required', 'bad_country', 'bad_vat_id', 'billing_required', 'not_orderable', 'terms_required', 'bad_currency', 'currency_mismatch', 'not_payable', 'already_paid', 'busy', 'session_mismatch', 'stripe_unavailable', 'unavailable'];
 
 function fail(status: number, body: { error?: string; retryAfter?: number }): never {
   const code = KNOWN.find((k) => k === body.error) ?? 'server_error';
@@ -299,5 +299,27 @@ export async function quoteOrder(input: { workflowIds: string[]; currency: 'USD'
 export async function createOrder(input: { workflowIds: string[]; currency: 'USD' | 'EUR' | 'GBP'; statedMonthlySpend?: number }): Promise<{ orderId: string }> {
   const { status, body } = await post<{ orderId?: string; error?: string }>('/api/orders', { ...input, acceptTerms: true });
   if (status === 201 && body.orderId) return { orderId: body.orderId };
+  return fail(status, body);
+}
+
+/** GET /api/orders/:id: the owner's view of one order. */
+export async function getOrder(id: string): Promise<OrderDetail> {
+  const { status, body } = await call<OrderDetail & { error?: string }>(`/api/orders/${encodeURIComponent(id)}`, { headers: { accept: 'application/json' } });
+  if (status === 200 && body.id) return body;
+  return fail(status, body);
+}
+
+/** POST /api/orders/:id/checkout: a Stripe Checkout page for the order (any earlier open one is expired). */
+export async function startCheckout(id: string): Promise<{ url: string }> {
+  const { status, body } = await post<{ url?: string; error?: string }>(`/api/orders/${encodeURIComponent(id)}/checkout`);
+  if (status === 200 && body.url) return { url: body.url };
+  return fail(status, body);
+}
+
+/** POST /api/orders/:id/confirm-payment: the server asks Stripe about this session (one call per return from Stripe). */
+export async function confirmPayment(id: string, sessionId: string): Promise<'paid' | 'pending' | 'not_paid'> {
+  const { status, body } = await post<{ status?: 'paid' | 'pending' | 'not_paid'; error?: string; retryAfter?: number }>(
+    `/api/orders/${encodeURIComponent(id)}/confirm-payment`, { sessionId });
+  if (status === 200 && body.status) return body.status;
   return fail(status, body);
 }

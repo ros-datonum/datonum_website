@@ -29,6 +29,7 @@
     "croner": "^11.1.0",
     "hono": "^5.0.1",
     "postgres": "3.4.11",
+    "stripe": "^23.3.0",
     "vanilla-cookieconsent": "3.1.0"
   },
   "devDependencies": {

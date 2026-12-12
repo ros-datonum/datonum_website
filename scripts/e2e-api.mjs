@@ -78,6 +78,10 @@ child = spawn('node', ['dist-api/server.mjs'], {
     SITE_URL: `http://localhost:${port}`,
     MAIL_FROM: 'Datonum <hello@example.test>',
     FEATURES: 'orders,billing,n8n',
+    // Test-only values for the Stripe stub (tests/portal/stubs.mjs knows txr_e2e_es as 21%); no real key exists here.
+    STRIPE_SECRET_KEY: 'sk_test_e2e_stub',
+    STRIPE_WEBHOOK_SECRET: 'whsec_e2e_stub',
+    STRIPE_TAX_RATE_ES: 'txr_e2e_es',
     STRIPE_API_URL: `${stubs.url}/stripe`,
     HOLDED_API_URL: `${stubs.url}/holded`,
     VIES_API_URL: `${stubs.url}/vies`,

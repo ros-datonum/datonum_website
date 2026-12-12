@@ -138,3 +138,112 @@ export function quoteErrorText(code: string): string {
   if (code === 'create_failed') return 'We couldn’t create your order just now. Try again in a minute.';
   return 'We couldn’t price this order just now. Try again in a minute.';
 }
+
+/* ---------- order reads (GET /api/orders, GET /api/orders/:id) and the return from Stripe (board Portal-Payment) ---------- */
+
+export type OrderStatusName = 'pending_payment' | 'paid' | 'data_requested' | 'in_progress' | 'delivered' | 'measuring' | 'done' | 'refunded' | 'cancelled';
+
+/** One row of GET /api/orders. Amounts in minor units of `currency`. */
+export type OrderSummary = {
+  id: string; number: number; status: OrderStatusName; currency: Currency; netMinor: number; totalMinor: number; lines: number;
+  createdAt: number; paidAt: number | null; dueDate: string | null;
+};
+
+/** GET /api/orders/:id: the owner's view of one order (no Stripe or Holded ids, no admin note). */
+export type OrderDetail = {
+  id: string; number: number; status: OrderStatusName; currency: Currency;
+  subtotalMinor: number; discountPct: number; netMinor: number; taxKind: TaxKind; taxRatePct: number; taxMinor: number; totalMinor: number;
+  companyName: string; billingEmail: string;
+  createdAt: number; paidAt: number | null; inputsRequestedAt: number | null; inputsReceivedAt: number | null; dueDate: string | null;
+  deliveredAt: number | null; liveAt: number | null; measureUntil: number | null; doneAt: number | null; refundedAt: number | null; cancelledAt: number | null;
+  lines: {
+    id: number; workflowId: string | null; kind: 'fix' | 'custom'; name: string; size: Size | 'custom'; unitMinor: number; discountPct: number; amountMinor: number; taxMinor: number;
+    guarantee: { offered: boolean; minMinor: number | null; basis: SpendBasis | null; monthlyMinor: number | null };
+  }[];
+  events: { at: number; from: OrderStatusName | null; to: OrderStatusName }[];
+  files: { id: string; kind: 'input' | 'fixed' | 'report' | 'spend_proof'; name: string; size: number; items: number | null; createdAt: number }[];
+};
+
+/** What the Orders page shows after Stripe sends the client back. `error`: the payment could not be checked. */
+export type PaymentState = 'paid' | 'pending' | 'not_paid' | 'cancelled' | 'error';
+
+export interface PaymentView {
+  state: PaymentState;
+  tone: 'ok' | 'warn' | 'muted';
+  title: string;
+  text: string;
+  /** "One thing we need from you" (paid only). */
+  need: { title: string; text: string; action: { label: string; href: string } } | null;
+  /** Buttons: `pay` opens Stripe Checkout again; `href` a link. The first one is the primary. */
+  actions: ({ label: string; pay: true } | { label: string; href: string })[];
+  link: { label: string; href: string } | null;
+  foot: string | null;
+}
+
+/** Board Portal-Payment, verbatim where the board has the words. */
+export const PAYMENT_COPY = {
+  paid: 'Payment received',
+  needTitle: 'One thing we need from you',
+  sendInputs: 'Send past inputs',
+  seeOrder: 'See the order',
+  declined: 'The payment didn’t go through',
+  declinedText: 'Your bank declined it, and nothing was charged. Try another card, or ask your bank to allow the payment.',
+  tryAgain: 'Try again',
+  back: 'Back to workflows',
+  saved: 'Your scans and the quote are saved.',
+  cancelled: 'Payment cancelled',
+  cont: 'Continue to payment',
+  /** Not on the board (the board's "waits a few seconds and checks again" is replaced by the stream: no polling). */
+  pending: 'We’re confirming your payment',
+  pendingText: 'Stripe hasn’t confirmed it yet. This page updates as soon as it does.',
+  error: 'We couldn’t check this payment',
+  errorText: 'If you paid, this page updates as soon as Stripe confirms it.',
+  payFailed: 'We couldn’t open the payment page just now. Try again in a minute.',
+} as const;
+
+const fixes = (n: number) => `${n} ${n === 1 ? 'fix' : 'fixes'}`;
+
+/** The return banner for `state`; `order` fills the order line, the amounts and "[n]" (null while it could not be read). */
+export function paymentView(state: PaymentState, order: OrderDetail | null): PaymentView {
+  const total = order ? formatMinor(order.totalMinor, order.currency) : '';
+  const anchor = order ? `#order-${order.id}` : '#';
+  const back = { label: PAYMENT_COPY.back, href: '/account' };
+  const base = { need: null, actions: [], link: null, foot: null };
+  if (state === 'paid') {
+    const sizes = (order?.lines ?? []).map((l) => l.size).filter((s): s is Size => s !== 'custom');
+    const when = sizes.length ? `, and delivery takes ${deliveryDaysText(sizes)} working days from then` : '';
+    return {
+      ...base, state, tone: 'ok', title: PAYMENT_COPY.paid,
+      text: order ? `Order #${order.number} · ${fixes(order.lines.length)} · ${total}. The receipt is on its way to ${order.billingEmail}.` : '',
+      need: {
+        title: PAYMENT_COPY.needTitle,
+        text: `Send 10–20 past inputs for each workflow. The work starts when they arrive${when}.`,
+        action: { label: PAYMENT_COPY.sendInputs, href: anchor },
+      },
+      link: { label: PAYMENT_COPY.seeOrder, href: anchor },
+    };
+  }
+  if (state === 'not_paid') {
+    return { ...base, state, tone: 'warn', title: PAYMENT_COPY.declined, text: PAYMENT_COPY.declinedText, actions: [{ label: PAYMENT_COPY.tryAgain, pay: true }, back], foot: PAYMENT_COPY.saved };
+  }
+  if (state === 'cancelled') {
+    return {
+      ...base, state, tone: 'muted', title: PAYMENT_COPY.cancelled,
+      text: order ? `Nothing was charged. Your quote for ${fixes(order.lines.length)}, ${total}, stays in your account.` : 'Nothing was charged.',
+      actions: [{ label: PAYMENT_COPY.cont, pay: true }, back],
+    };
+  }
+  if (state === 'pending') return { ...base, state, tone: 'muted', title: PAYMENT_COPY.pending, text: PAYMENT_COPY.pendingText };
+  return { ...base, state, tone: 'muted', title: PAYMENT_COPY.error, text: PAYMENT_COPY.errorText };
+}
+
+/** Where Stripe sent the client back to: `?paid={orderId}&session_id={id}` or `?cancelled={orderId}`; null otherwise. */
+export function readPaymentReturn(search: string): { kind: 'paid'; orderId: string; sessionId: string } | { kind: 'cancelled'; orderId: string } | null {
+  const q = new URLSearchParams(search);
+  const id = (v: string | null) => (v && /^[A-Za-z0-9_-]{1,64}$/.test(v) ? v : null);
+  const paid = id(q.get('paid'));
+  const session = q.get('session_id');
+  if (paid && session && /^cs_[A-Za-z0-9_]{1,250}$/.test(session)) return { kind: 'paid', orderId: paid, sessionId: session };
+  const cancelled = id(q.get('cancelled'));
+  return cancelled ? { kind: 'cancelled', orderId: cancelled } : null;
+}

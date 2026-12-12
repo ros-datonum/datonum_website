@@ -7,7 +7,8 @@
 // stay in the callers. Callers publish `{ type: 'order', orderId, status, change: 'status' }` after their transaction commits.
 import type { Db, Env } from '../env';
 import { EU_27 } from '../../src/lib/currency';
-import { publish } from './bus';
+import { publish, publishAdmin } from './bus';
+import { recordEvent } from './facts';
 import { HttpError } from './http';
 import { randomId } from './ids';
 import { enqueue } from './jobs';
@@ -139,12 +140,79 @@ export async function transition(db: Db, orderId: string, to: OrderStatus, actor
   });
 }
 
+/** After payment: the inputs reminder (email 4) and the day-60 notice to the admin (terms §7); handlers in Task 12. */
+export const INPUTS_REMINDER_MS = 3 * 24 * 60 * 60 * 1000;
+export const INPUTS_60_DAY_MS = 60 * 24 * 60 * 60 * 1000;
+
 /**
  * The one place where timers that start or end with a status are enqueued (P22), inside the transition's transaction.
- * Empty in Task 5: Task 6 adds the payment timers, Task 12 the end-of-order and delivery timers, Task 15 the n8n key cleanup.
+ * Task 6: entering `data_requested` (right after payment) starts the inputs reminder at paid_at + 3 days and the day-60
+ * notice at paid_at + 60 days. Task 12 adds the end-of-order and delivery timers, Task 15 the n8n key cleanup.
  */
-export async function onTransition(_db: Db, _order: Order, _from: OrderStatus, _to: OrderStatus): Promise<void> {
-  // Nothing yet.
+export async function onTransition(db: Db, order: Order, _from: OrderStatus, to: OrderStatus): Promise<void> {
+  if (to === 'data_requested') {
+    const paidAt = order.paidAt ?? Date.now();
+    await enqueue(db, 'order-timer', { action: 'inputs-reminder', orderId: order.id }, { runAt: paidAt + INPUTS_REMINDER_MS, dedupeKey: `inputs:${order.id}:reminder` });
+    await enqueue(db, 'order-timer', { action: 'inputs-60-day', orderId: order.id }, { runAt: paidAt + INPUTS_60_DAY_MS, dedupeKey: `inputs:${order.id}:60` });
+  }
+}
+
+/** Lines per size, for funnel event props (`s`, `m`, `l`; custom lines count in none). */
+export function sizeCounts(lines: Pick<OrderLine, 'size'>[]): { s: number; m: number; l: number } {
+  return { s: lines.filter((l) => l.size === 'S').length, m: lines.filter((l) => l.size === 'M').length, l: lines.filter((l) => l.size === 'L').length };
+}
+
+export type MarkPaidInput = {
+  orderId: string;
+  sessionId: string;
+  paymentIntent: string | null;
+  via: 'webhook' | 'return';
+  /** The webhook's event: recorded in stripe_events in this same transaction (P3). */
+  stripeEvent?: { id: string; type: string };
+};
+
+/**
+ * Records a Checkout Session payment, from the webhook or from the return page's confirm-payment (R25), in one
+ * transaction: the stripe_events row first when an event is given (none inserted: `'duplicate_event'`, P3), then the
+ * paid_sessions row (none inserted: `'already'`), then the order row lock. Only an order in `pending_payment` moves:
+ * `paid` (paid_at), `stripe_payment_intent`, `data_requested` (inputs_requested_at; onTransition enqueues the payment
+ * timers), the `holded-invoice` job and the `paid` funnel event (P5). Any throw rolls all of it back, the event row
+ * included, so Stripe's redelivery runs it again. Callers check `sessionMatches` first. After commit: the order's new
+ * status to its owner and `order_paid` to the admin sessions.
+ */
+export async function markPaid(env: Env, p: MarkPaidInput): Promise<'paid' | 'already' | 'duplicate_event'> {
+  const r = await env.DB.tx(async (db) => {
+    const now = Date.now();
+    if (p.stripeEvent) {
+      const ev = await db.prepare('insert into stripe_events (id, type, received_at, order_id) values (?, ?, ?, ?) on conflict (id) do nothing returning id')
+        .bind(p.stripeEvent.id, p.stripeEvent.type, now, p.orderId).first<{ id: string }>();
+      if (!ev) return { result: 'duplicate_event' as const };
+    }
+    const ps = await db.prepare('insert into paid_sessions (session_id, order_id, via, at) values (?, ?, ?, ?) on conflict (session_id) do nothing returning session_id')
+      .bind(p.sessionId, p.orderId, p.via, now).first<{ session_id: string }>();
+    if (!ps) return { result: 'already' as const };
+    const order = await db.prepare(`select ${ORDER_COLUMNS} from orders where id = ? for update`).bind(p.orderId).first<Order>();
+    if (!order) throw new OrderNotFoundError(p.orderId);
+    if (order.status !== 'pending_payment') return { result: 'already' as const };
+    await transition(db, order.id, 'paid', 'stripe');
+    await db.prepare('update orders set stripe_payment_intent = ? where id = ?').bind(p.paymentIntent, order.id).run();
+    const after = await transition(db, order.id, 'data_requested', 'system');
+    await enqueue(db, 'holded-invoice', { orderId: order.id }, { dedupeKey: `invoice:${order.id}` });
+    const lines = await orderLines(db, order.id);
+    await recordEvent(env, {
+      kind: 'paid', userId: order.userId, orderId: order.id,
+      props: {
+        orderId: order.id, lines: lines.length, ...sizeCounts(lines), netMinor: order.netMinor, currency: order.currency, discountPct: order.discountPct,
+        guaranteeOffered: lines.some((l) => l.guaranteeOffered), via: p.via,
+      },
+    }, db);
+    return { result: 'paid' as const, userId: order.userId, status: after.status };
+  });
+  if (r.result === 'paid') {
+    if (r.userId) publish(r.userId, { type: 'order', orderId: p.orderId, status: r.status, change: 'status' });
+    publishAdmin({ type: 'admin', change: 'order_paid', orderId: p.orderId });
+  }
+  return r.result;
 }
 
 /** An unpaid order is removed after this long (handler in Task 12). */

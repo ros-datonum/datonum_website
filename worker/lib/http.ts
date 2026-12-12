@@ -23,7 +23,7 @@ export function sameOrigin(): MiddlewareHandler {
 /** An error that answers with its own status and code (QuoteError, TransitionError) when it reaches app.onError. */
 export class HttpError extends Error {
   constructor(
-    readonly status: 400 | 404 | 409 | 503,
+    readonly status: 400 | 404 | 409 | 502 | 503,
     readonly code: string,
   ) {
     super(code);
