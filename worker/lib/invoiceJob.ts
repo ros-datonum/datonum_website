@@ -18,11 +18,12 @@
 //      check: the same stop, no payment, no email 3), then the payment is recorded unless Holded shows it paid. Holded not
 //      saying what is pending is an error (retried), never "paid".
 //   3. One transaction: email 3 queued once per order (a job with its dedupe key, whatever its status, means it was queued
-//      already). After commit: `{ type: 'order', change: 'invoice' }` to the owner.
+//      already); an order canceled or refunded by then gets the invoice with neutral copy (payload `closed`). After commit:
+//      `{ type: 'order', change: 'invoice' }` to the owner.
 import type { Env } from '../env';
 import { publish } from './bus';
 import { adminAddresses, registerEmailTemplate } from './emailJob';
-import { invoiceAttentionEmail, orderConfirmedEmail, otherPaidSessionEmail, paidAfterDeletionEmail } from './emails';
+import { closedOrderInvoiceEmail, invoiceAttentionEmail, orderConfirmedEmail, otherPaidSessionEmail, paidAfterDeletionEmail } from './emails';
 import { HoldedError, holdedFor } from './holded';
 import { enqueue, FailJobNow, registerJob } from './jobs';
 import type { MailMessage } from './mailer';
@@ -138,7 +139,9 @@ export async function runHoldedInvoice(env: Env, payload: Record<string, unknown
   const owner = await env.DB.tx(async (db) => {
     const o = await db.prepare('select user_id as "userId", status from orders where id = ? for update').bind(orderId).first<{ userId: string | null; status: Order['status'] }>();
     if (!o) return null;
-    await enqueueEmailOnce(db, `email:order-confirmed:${orderId}`, { template: 'order-confirmed', orderId });
+    // An order canceled or refunded before now gets the invoice with neutral copy (no call to action): `closed` says which.
+    const closed = o.status === 'cancelled' || o.status === 'refunded' ? { closed: o.status } : {};
+    await enqueueEmailOnce(db, `email:order-confirmed:${orderId}`, { template: 'order-confirmed', orderId, ...closed });
     return o;
   });
   if (owner?.userId) publish(owner.userId, { type: 'order', orderId, status: owner.status, change: 'invoice' });
@@ -159,9 +162,10 @@ registerEmailTemplate('order-confirmed', async (env, p): Promise<MailMessage[]> 
   if (!order.holdedInvoiceId || !order.holdedInvoiceNumber) throw new InvoiceMissingError();
   const user = await env.DB.prepare('select email from users where id = ?').bind(order.userId).first<{ email: string }>();
   if (!user) return [];
-  const lines = await orderLines(env.DB, order.id);
   const pdf = await holdedFor(env).pdf('invoice', order.holdedInvoiceId);
-  const mail = orderConfirmedEmail({
+  const closed = p.closed === 'cancelled' || p.closed === 'refunded' ? p.closed : null;
+  const lines = await orderLines(env.DB, order.id);
+  const mail = closed ? closedOrderInvoiceEmail({ number: order.number, closed }) : orderConfirmedEmail({
     number: order.number,
     lines: lines.map((l) => ({ name: l.name, size: l.size, kind: l.kind, amount: formatMinor(l.amountMinor, order.currency) })),
     total: formatMinor(order.netMinor, order.currency),

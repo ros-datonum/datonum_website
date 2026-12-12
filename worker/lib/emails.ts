@@ -257,6 +257,20 @@ ${invoice}${o.guarantee ? ` 90-day payback guarantee: see the Terms (${o.termsUr
 }
 
 /**
+ * Email 3 for an order already canceled or refunded when the invoice email was queued (the client canceled, or the admin
+ * refunded, before the invoice job finished): the invoice PDF goes with it (the email job adds it), with neutral copy and no
+ * call to action.
+ */
+export function closedOrderInvoiceEmail(o: { number: number; closed: 'cancelled' | 'refunded' }): Email {
+  const ref = `#${o.number}`;
+  const body = o.closed === 'cancelled'
+    ? `Here’s the invoice for order ${ref}. The order was canceled, so you don’t need to do anything else.`
+    : `Here’s the invoice for order ${ref}. The order was refunded, and the credit note comes in a separate email. You don’t need to do anything else.`;
+  const preheader = `Here’s the invoice for order ${ref}.`;
+  return { subject: `Your invoice for order ${ref}`, preheader, html: layout(preheader, [p(esc(body))]), text: `Datonum\n\n${body}\n` };
+}
+
+/**
  * Admin notice (P4): Stripe reported a paid Checkout Session that is not the order's current payment, or that paid an order
  * no longer waiting for one. Nothing changed on the order; Ros checks Stripe and refunds by hand. Ids only, no client data.
  */

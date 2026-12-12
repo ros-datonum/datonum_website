@@ -440,6 +440,30 @@ Your invoice F260001 is attached.
     expect(mail!.tags).toEqual(['order-confirmed']);
   });
 
+  it('final fix 4: an order canceled or refunded before email 3 is queued gets the invoice with neutral copy and no call to action', async () => {
+    for (const status of ['cancelled', 'refunded'] as const) {
+      testMailer.reset();
+      const o = await paid();
+      // The client canceled (or the admin refunded) before the invoice job ran.
+      await env.DB.prepare('update orders set status = ? where id = ?').bind(status, o.orderId).run();
+      await runDueJobs(env);
+      const row = await orderRow(o.orderId);
+      const mails = testMailer.sent.filter((m) => m.to === o.email);
+      expect(mails).toHaveLength(1);
+      const mail = mails[0]!;
+      expect(mail.subject).toBe(`Your invoice for order #${row.number}`);
+      const body = status === 'cancelled'
+        ? `Here’s the invoice for order #${row.number}. The order was canceled, so you don’t need to do anything else.`
+        : `Here’s the invoice for order #${row.number}. The order was refunded, and the credit note comes in a separate email. You don’t need to do anything else.`;
+      expect(mail.text).toBe(`Datonum\n\n${body}\n`);
+      expect(mail.html).toContain(body);
+      expect(mail.html).not.toContain('Send past inputs');
+      expect(mail.html).not.toContain('/account/orders');
+      expect(mail.attachments!.map((a) => a.name)).toEqual([`invoice-${row.holded_invoice_number}.pdf`]);
+      expect(mail.cc).toEqual(['ap@acme.example']);
+    }
+  });
+
   it('with a guaranteed line: "90-day payback guarantee: see the Terms." linking to /terms', async () => {
     const o = await paid();
     await env.DB.prepare('update order_lines set guarantee_offered = true where order_id = ?').bind(o.orderId).run();
