@@ -12,6 +12,7 @@ import { runDueJobs } from '../../worker/lib/jobs';
 import { testMailer } from '../../worker/lib/mailer';
 import { requeueSql } from '../../worker/lib/emails';
 import { markPaid } from '../../worker/lib/orders';
+import { refundedSoFar } from '../../worker/lib/refund';
 import { REFUND_DAYS } from '../../src/config/pricing';
 
 const DAY = 86_400_000;
@@ -782,6 +783,72 @@ describe('charge.refunded (Stripe webhook)', () => {
     expect(await (await deliver(ev)).json()).toEqual({ duplicate: true });
     await runJobs();
     expect(testMailer.sent.filter((m) => m.to === 'hello@datonum.com')).toHaveLength(1);
+  });
+});
+
+/* ---------- final fix 7: a refund Stripe accepted, then reports failed ---------- */
+
+describe('refund.updated / charge.refund.updated with status failed (Stripe webhook)', () => {
+  it('marks the refund row failed (it no longer counts), leaves the order status, emails the admins once; idempotent per event', async () => {
+    const o = await requested();
+    const { refundId } = (await (await asAdmin('POST', `/api/admin/orders/${o.orderId}/refund`, { reason: 'partial', amountMinor: 10_000 })).json()) as { refundId: string };
+    await runJobs();
+    const row = (await one('select * from refunds where id = ?', refundId))!;
+    expect(row.finished_at).not.toBeNull();
+    testMailer.reset();
+    const re = { ...stripe.refunds.get(row.stripe_refund_id)!, status: 'failed', failure_reason: 'expired_or_canceled_card' };
+    const ev = stripeEvent('refund.updated', re);
+    let res!: Response;
+    const seen = await listen(o.userId, async () => {
+      res = await deliver(ev);
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ received: true });
+    expect(await count('stripe_events where id = ?', ev.id)).toBe(1);
+    expect((await one('select order_id from stripe_events where id = ?', ev.id))!.order_id).toBe(o.orderId);
+    const after = (await one('select * from refunds where id = ?', refundId))!;
+    expect(after.steps.failed).toMatchObject({ why: 'stripe-failed' });
+    expect(after.stripe_refund_id).toBe(row.stripe_refund_id);
+    expect((await one('select status from orders where id = ?', o.orderId))!.status).toBe('data_requested');
+    expect(seen.admins).toContainEqual({ type: 'admin', change: 'order', orderId: o.orderId });
+    idsOnly([...seen.own, ...seen.admins]);
+    await runJobs();
+    const notices = () => testMailer.sent.filter((m) => m.to === 'hello@datonum.com' && m.subject === `Refund needs attention: order #${o.number}`);
+    expect(notices()).toHaveLength(1);
+    expect(notices()[0]!.text).toContain('failed after it was accepted');
+    expect(notices()[0]!.text).toContain(refundId);
+    // The failed amount no longer counts against the order's total.
+    expect(await refundedSoFar(env.DB, o.orderId)).toBe(0);
+    // The same event again, and the same failure under the other event types: nothing more.
+    expect(await (await deliver(ev)).json()).toEqual({ duplicate: true });
+    for (const type of ['refund.failed', 'charge.refund.updated']) expect((await deliver(stripeEvent(type, re))).status).toBe(200);
+    await runJobs();
+    expect(notices()).toHaveLength(1);
+  });
+
+  it('a refund still under way when Stripe reports it failed: the job stops, no credit note; a pending or succeeded update changes nothing', async () => {
+    const o = await requested();
+    const { refundId } = (await (await call('POST', `/api/orders/${o.orderId}/cancel`, {}, o.cookie)).json()) as { refundId: string };
+    holded.failNext('invoice-get', { status: 503 });
+    await runJobs();
+    const row = (await one('select * from refunds where id = ?', refundId))!;
+    const re = stripe.refunds.get(row.stripe_refund_id)!;
+    expect((await deliver(stripeEvent('refund.updated', { ...re, status: 'pending' }))).status).toBe(200);
+    expect((await one('select steps from refunds where id = ?', refundId))!.steps.failed).toBeUndefined();
+    expect((await deliver(stripeEvent('charge.refund.updated', { ...re, status: 'failed' }))).status).toBe(200);
+    await runJobs(2);
+    expect(holded.list('creditnote')).toHaveLength(0);
+    expect((await one('select steps, finished_at from refunds where id = ?', refundId))).toMatchObject({ steps: { failed: { why: 'stripe-failed' } }, finished_at: null });
+    // The client canceled: the order stays canceled.
+    expect((await one('select status from orders where id = ?', o.orderId))!.status).toBe('cancelled');
+    // A refund Stripe reports failed that is not ours (made in the dashboard): recorded, nothing else.
+    const theirs = await stripe.refundOutside(o.pi, 100);
+    testMailer.reset();
+    const ev = stripeEvent('refund.updated', { ...theirs, status: 'failed' });
+    expect((await deliver(ev)).status).toBe(200);
+    expect(await count('stripe_events where id = ?', ev.id)).toBe(1);
+    await runJobs();
+    expect(testMailer.sent).toHaveLength(0);
   });
 });
 

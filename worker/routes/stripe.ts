@@ -18,12 +18,15 @@
 //     than that is a refund made in the Stripe dashboard: in the same transaction as the event row an admin email naming the
 //     charge and the amounts, and after commit the admin `order` event. The status, the credit note and the client email
 //     are left to a person.
+//   - refund.updated, refund.failed, charge.refund.updated with status `failed` (a refund Stripe accepted, then could not
+//     make): our refund row is marked failed (it stops counting against the total), the admins get the refund-attention
+//     email (`stripe-failed`) in the same transaction as the event row, and the order's status stays as it is.
 //   Other types: 200, nothing written.
 // 503 `unavailable` while STRIPE_SECRET_KEY or STRIPE_WEBHOOK_SECRET is missing (Stripe retries).
 import { Hono } from 'hono';
 import type Stripe from 'stripe';
 import type { AppEnv, Env } from '../env';
-import { publishAdmin } from '../lib/bus';
+import { publish, publishAdmin } from '../lib/bus';
 import { enqueue } from '../lib/jobs';
 import { fail, HttpError, json } from '../lib/http';
 import { markPaid, ORDER_COLUMNS, type Order } from '../lib/orders';
@@ -36,8 +39,14 @@ export const stripeRoutes = new Hono<AppEnv>();
 /** Stripe's default tolerance for the signature timestamp, in seconds. */
 export const WEBHOOK_TOLERANCE_S = 300;
 
+/** The events that carry a Refund whose status changed (a refund that failed after Stripe accepted it). */
+const REFUND_UPDATE_EVENTS: readonly string[] = ['refund.updated', 'refund.failed', 'charge.refund.updated'];
+
 /** Event types recorded in stripe_events; anything else is acknowledged and ignored. */
-const RECORDED = new Set(['checkout.session.completed', 'checkout.session.expired', 'payment_intent.payment_failed', 'charge.refunded']);
+const RECORDED = new Set([
+  'checkout.session.completed', 'checkout.session.expired', 'payment_intent.payment_failed', 'charge.refunded',
+  ...REFUND_UPDATE_EVENTS,
+]);
 
 export type WebhookAnswer = { status: 200 | 400 | 503; body: Record<string, unknown> };
 
@@ -136,6 +145,37 @@ async function chargeRefunded(env: Env, ev: Stripe.Event): Promise<WebhookAnswer
 }
 
 /**
+ * A refund Stripe accepted, then reports `failed` (refund.updated, refund.failed, charge.refund.updated: the same Refund
+ * object). Ours (the row with that Stripe refund id, not failed yet): in one transaction with the event row, the row is marked
+ * failed (it no longer counts against the order's total, and a run still under way stops) and the refund-attention email
+ * (reason `stripe-failed`) is queued; the order's status is left as it is. After commit: the admin `order` event and the
+ * owner's `{ type: 'order', change: 'refund' }`. Any other status, a refund not ours, or one already failed: the event row only.
+ */
+async function refundUpdated(env: Env, ev: Stripe.Event): Promise<WebhookAnswer> {
+  const refund = ev.data.object as Stripe.Refund;
+  const row = refund.id
+    ? await env.DB.prepare('select r.id, r.order_id as "orderId", o.user_id as "userId", o.status from refunds r join orders o on o.id = r.order_id where r.stripe_refund_id = ?')
+        .bind(refund.id).first<{ id: string; orderId: string; userId: string | null; status: Order['status'] }>()
+    : null;
+  const r = await env.DB.tx(async (db) => {
+    if (!(await recordEvent(db, ev, row?.orderId ?? null))) return 'duplicate' as const;
+    if (!row || refund.status !== 'failed') return 'recorded' as const;
+    const marked = await db.prepare("update refunds set steps = steps || ?::jsonb where id = ? and steps->'failed' is null")
+      .bind(JSON.stringify({ failed: { at: Date.now(), why: 'stripe-failed' } }), row.id).run();
+    if (marked.meta.changes !== 1) return 'recorded' as const;
+    await enqueue(db, 'email', { template: 'refund-attention', refundId: row.id, reason: 'stripe-failed' }, { dedupeKey: `email:refund-attention:${row.id}:stripe-failed:once` });
+    return 'failed' as const;
+  });
+  if (r === 'duplicate') return { status: 200, body: { duplicate: true } };
+  if (r === 'failed') {
+    console.error(`stripe refund ${refund.id} failed (refund ${row!.id} of order ${row!.orderId})`);
+    publishAdmin({ type: 'admin', change: 'order', orderId: row!.orderId });
+    if (row!.userId) publish(row!.userId, { type: 'order', orderId: row!.orderId, status: row!.status, change: 'refund' });
+  }
+  return { status: 200, body: { received: true } };
+}
+
+/**
  * Verifies and handles one delivery. `raw` is the exact request body, `signature` the Stripe-Signature header. Throws on a
  * handler error (the route answers 500); the test hook (POST /api/test/stripe-event) calls it too.
  */
@@ -158,6 +198,7 @@ export async function handleStripeWebhook(env: Env, raw: string, signature: stri
   if (!RECORDED.has(ev.type)) return { status: 200, body: { received: true } };
   if (ev.type === 'checkout.session.completed') return sessionCompleted(env, ev);
   if (ev.type === 'charge.refunded') return chargeRefunded(env, ev);
+  if (REFUND_UPDATE_EVENTS.includes(ev.type)) return refundUpdated(env, ev);
   const obj = ev.data.object as { metadata?: Record<string, string> | null; client_reference_id?: string | null };
   const order = await namedOrder(env, obj);
   return record(env, ev, order?.id ?? null);

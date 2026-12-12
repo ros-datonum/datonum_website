@@ -57,7 +57,7 @@ export type RefundSteps = {
   creditNote?: { id: string; number: string; at: number };
   status?: { at: number; full: boolean };
   email?: { at: number };
-  failed?: { at: number; why: 'stripe-refused' | 'no-payment' };
+  failed?: { at: number; why: 'stripe-refused' | 'no-payment' | 'stripe-failed' };
 };
 
 export type RefundRow = {

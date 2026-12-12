@@ -372,11 +372,14 @@ in this order. Every value goes into `.env.api` on the VPS (names only in `.env.
      session the API compares Stripe's total with the order's, and on any difference expires the session and answers
      502 `stripe_mismatch` (nothing is charged). A wrong rate therefore refuses every Spanish order until it is fixed.
    - Webhook: an endpoint `https://datonum.com/api/stripe/webhook`, API version
-     `2026-11-18.endive` (the one the bundled Stripe SDK uses), with exactly the four events the API handles
+     `2026-11-18.endive` (the one the bundled Stripe SDK uses), with exactly the five events the API handles
      (`worker/routes/stripe.ts`): `checkout.session.completed` (marks the order paid), `checkout.session.expired` and
      `payment_intent.payment_failed` (recorded), `charge.refunded` (a refund made in the Dashboard emails the admins; the
-     site's own refunds are already recorded). Other events are acknowledged and ignored. The endpoint's signing secret
-     (`whsec_…`) goes in `STRIPE_WEBHOOK_SECRET`.
+     site's own refunds are already recorded), `refund.updated` (a refund of ours that Stripe reports `failed` after
+     accepting it: the refund stops counting against the order, the order's status stays, and a "Refund needs attention"
+     email goes to the admins). The API reads `refund.failed` and `charge.refund.updated` the same way, so subscribing to
+     them too does no harm. Other events are acknowledged and ignored. The endpoint's signing secret (`whsec_…`) goes in
+     `STRIPE_WEBHOOK_SECRET`.
 2. **Cloudflare, for the webhook.** Stripe can't solve a challenge; the signature is the check. Security → WAF →
    Custom rules → a rule with the expression
    `(http.request.method eq "POST" and http.request.uri.path eq "/api/stripe/webhook")` and the action **Skip**: all
