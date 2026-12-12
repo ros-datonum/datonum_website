@@ -184,7 +184,7 @@ describe('migrations', () => {
     expect(names).toEqual(['0001_init.sql', '0002_orders.sql']);
     const tables = (await db.prepare("select table_name as t from information_schema.tables where table_schema = 'public' order by 1").all<{ t: string }>()).results.map((r) => r.t);
     expect(tables).toEqual([
-      'billing', 'claims', 'email_codes', 'fix_outcomes', 'funnel_events', 'identities', 'jobs', 'measurements', 'n8n_connections', 'order_events', 'order_files',
+      'billing', 'claims', 'email_codes', 'fix_outcomes', 'funnel_events', 'housekeeping_cursors', 'identities', 'jobs', 'measurements', 'n8n_connections', 'order_events', 'order_files',
       'order_lines', 'order_outcomes', 'orders', 'paid_sessions', 'pending_identities', 'quotes', 'rate_events', 'refunds', 'scan_facts', 'schema_migrations',
       'sessions', 'stripe_events', 'users', 'workflows',
     ]);
