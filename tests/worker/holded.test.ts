@@ -447,7 +447,7 @@ Your invoice F260001 is attached.
       // The client canceled (or the admin refunded) before the invoice job ran.
       await env.DB.prepare('update orders set status = ? where id = ?').bind(status, o.orderId).run();
       await runDueJobs(env);
-      const row = await orderRow(o.orderId);
+      const row = (await orderRow(o.orderId))!;
       const mails = testMailer.sent.filter((m) => m.to === o.email);
       expect(mails).toHaveLength(1);
       const mail = mails[0]!;

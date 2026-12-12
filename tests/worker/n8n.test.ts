@@ -83,7 +83,7 @@ vi.mock('../../worker/lib/n8nGuard', async (importOriginal) => {
   return { ...actual, guardedGet };
 });
 
-import { call as raw, env } from './env';
+import { call as raw, callWith, env, ORIGIN } from './env';
 import { call, signIn } from './helpers';
 import { account, startCheckout, stripe, useFakes, userIdOf, withOrder, type Body } from './orderSetup';
 import { guardedGet } from '../../worker/lib/n8nGuard';
@@ -91,7 +91,7 @@ import { openBus, subscribe, type LiveEvent } from '../../worker/lib/bus';
 import { runDueJobs } from '../../worker/lib/jobs';
 import { markPaid, transition } from '../../worker/lib/orders';
 import { hmacHex, reserveKeySlot } from '../../worker/lib/codes';
-import { PICK_DEADLINE } from '../../worker/routes/n8n';
+import { PICK_DEADLINE_MS } from '../../worker/routes/n8n';
 import { MAX_RUNS_COUNTED, openKey, sealKey } from '../../worker/lib/n8n';
 import { GUARD_COPY, KEY_REFUSED, n8nErrorText } from '../../src/lib/n8nView';
 
@@ -752,11 +752,13 @@ describe('inputs from n8n executions', () => {
   it('reading executions is bounded: past the deadline 504 with the timeout words, nothing stored, no further request', async () => {
     const o = await n8nOrder();
     await o.pay();
-    const saved = PICK_DEADLINE.ms;
-    PICK_DEADLINE.ms = 150;
+    // Below nginx's proxy_read_timeout (60 s), so the client sees our 504 and its words; the test injects a short one.
+    expect(PICK_DEADLINE_MS).toBe(45_000);
+    const short = callWith({ ...env, N8N_PICK_DEADLINE_MS: 150 });
+    const post = (path: string, body: unknown) => short(path, { method: 'POST', headers: { cookie: o.cookie, 'content-type': 'application/json', origin: ORIGIN }, body: JSON.stringify(body) });
     fake.delayMs = 60;
     try {
-      const res = await send(o.cookie, o.orderId, { executionIds: ids('wf-a', 10), confirmNoPersonalData: true });
+      const res = await post(`/api/orders/${o.orderId}/inputs/from-n8n`, { executionIds: ids('wf-a', 10), confirmNoPersonalData: true });
       expect(res.status).toBe(504);
       const b = (await res.json()) as Body;
       expect(b).toEqual({ error: 'n8n_unreachable', reason: 'timeout' });
@@ -767,9 +769,10 @@ describe('inputs from n8n executions', () => {
       expect(fake.calls.length).toBe(settled);
       expect(await env.DB.prepare('select count(*)::int as n from order_files where order_id = ?').bind(o.orderId).first('n')).toBe(0);
       expect((await env.FILES.list({ prefix: `u/${o.userId}/orders/${o.orderId}/` })).objects).toHaveLength(0);
-      expect((await check(o.cookie, o.orderId, { executionIds: ids('wf-a', 10) })).status).toBe(504);
+      expect((await post(`/api/orders/${o.orderId}/inputs/from-n8n/check`, { executionIds: ids('wf-a', 10) })).status).toBe(504);
+      // The default env has no override: the same read answers in time.
+      expect((await check(o.cookie, o.orderId, { executionIds: ids('wf-a', 10) })).status).toBe(200);
     } finally {
-      PICK_DEADLINE.ms = saved;
       fake.delayMs = 0;
     }
   });

@@ -16,7 +16,7 @@
 //          -> { files: [{ id, execution, name, items }], items, skipped }: reads the executions again and saves each one's
 //          input data as an input file (8 MiB at most, with its n8n execution id), the same status rule and first-upload
 //          path as uploads, `orders.uses_n8n`, `inputs_sent` (source n8n). Executions already stored on the order are
-//          skipped (`skipped`), so a retry stores and counts nothing twice. Reading is bounded at 60 s (504, nothing stored).
+//          skipped (`skipped`), so a retry stores and counts nothing twice. Reading is bounded at 45 s (504, nothing stored).
 // Connect and sync share 10 per hour per account; the executions list and the check 60 per hour together; the send takes
 // one slot of the shared upload limit (60 per hour). Without N8N_KEY_SECRET every route but DELETE answers 503 `unavailable`; a stored
 // key that does not open (wrong secret) is 503 too, and stays stored.
@@ -214,8 +214,11 @@ n8n.get('/executions', requireUser(), async (c) => {
   }
 });
 
-/** The longest one check or send may spend reading executions (QA41); `ms` is a setting, so a test can shorten it. */
-export const PICK_DEADLINE = { ms: 60_000 };
+/**
+ * The longest one check or send may spend reading executions (QA41): 45 s, under nginx's proxy_read_timeout (60 s), so the
+ * client gets the 504 with the timeout words rather than nginx's own 504. `env.N8N_PICK_DEADLINE_MS` replaces it (tests).
+ */
+export const PICK_DEADLINE_MS = 45_000;
 
 /** Execution ids one request takes (board: "10–20 needed"). */
 export const PICK_MIN = 10;
@@ -267,15 +270,15 @@ const enc = new TextEncoder();
  * when one belongs to a workflow not on the order. Nothing is written here.
  */
 async function readExecutions(c: Context<AppEnv>, p: Pick, ids: string[] = p.ids): Promise<Read[] | Response> {
-  // The whole read is bounded (QA41): past PICK_DEADLINE.ms the request answers 504 with the timeout words and no further
-  // request goes to n8n; nothing has been stored by then.
+  // The whole read is bounded (QA41): past the deadline (PICK_DEADLINE_MS) the request answers 504 with the timeout words
+  // and no further request goes to n8n; nothing has been stored by then.
   let expired = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<'expired'>((resolve) => {
     timer = setTimeout(() => {
       expired = true;
       resolve('expired');
-    }, PICK_DEADLINE.ms); // one-shot per request
+    }, c.env.N8N_PICK_DEADLINE_MS ?? PICK_DEADLINE_MS); // one-shot per request
   });
   try {
     const r = await Promise.race([readAll(c, p, ids, () => expired), deadline]);

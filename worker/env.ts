@@ -36,6 +36,11 @@ export type Env = {
   N8N_DENY_IPS: string[];
   /** From FEATURES (worker/lib/features.ts); a route behind a flag that is off answers 404. */
   FEATURES: { orders: boolean; billing: boolean; n8n: boolean };
+  /**
+   * The longest one n8n check or send may spend reading executions, in ms (worker/routes/n8n.ts). Unset in every deployed
+   * env: the default PICK_DEADLINE_MS (45 s, below nginx's 60 s proxy_read_timeout) applies. Tests inject a short one.
+   */
+  N8N_PICK_DEADLINE_MS?: number;
   /** Outbound HTTP (worker/lib/outbound.ts): base URLs and the fetch every outbound call uses (P43). */
   OUTBOUND: { stripe: string; holded: string; vies: string; fetch: typeof fetch };
 };
