@@ -6,9 +6,11 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { call as raw, env } from './env';
 import { call } from './helpers';
-import { admin, paidOrder, useFakes, withOrder, type Body } from './orderSetup';
+import { admin, paidOrder, startCheckout, stripe, useFakes, withOrder, type Body } from './orderSetup';
 import { openBus } from '../../worker/lib/bus';
-import { claimWindowOpen, deleteAccount, hasOpenOrder } from '../../worker/lib/accounts';
+import { testMailer } from '../../worker/lib/mailer';
+import type { Env } from '../../worker/env';
+import { accountDeletionStatements, claimWindowOpen, deleteAccount, hasOpenOrder } from '../../worker/lib/accounts';
 import { enqueue, runDueJobs } from '../../worker/lib/jobs';
 import { markPaid, transition, type OrderStatus } from '../../worker/lib/orders';
 import { replaceFixes, upsertOutcome } from '../../worker/lib/outcomes';
@@ -105,11 +107,8 @@ describe('deletion keeps tax records', () => {
     expect(await n('billing where user_id = ?', o.userId)).toBe(0);
   });
 
-  it('runs the batch in the P2 order: everything that finds the user\'s orders before orders lose user_id, users last', async () => {
-    const o = await doneOrder(130);
-    const batch = vi.spyOn(env.DB, 'batch');
-    expect(await deleteAccount(env, o.userId)).toBe(true);
-    const texts = (batch.mock.calls[0]![0] as (Stmt & { text: string })[]).map((s) => s.text.replace(/\s+/g, ' '));
+  it('runs the statements in the P2 order: everything that finds the user\'s orders before orders lose user_id, users last', async () => {
+    const texts = accountDeletionStatements(env.DB, 'u-x', 'x@acme.io', 1).map((s) => (s as Stmt & { text: string }).text.replace(/\s+/g, ' '));
     const at = (re: RegExp) => {
       const i = texts.findIndex((t) => re.test(t));
       expect(i, String(re)).toBeGreaterThanOrEqual(0);
@@ -124,14 +123,36 @@ describe('deletion keeps tax records', () => {
       at(/^delete from n8n_connections/),
       at(/^delete from billing/),
       at(/^delete from quotes where .*accepted_order_id is null/),
+      at(/^update quotes set user_id = null where .*accepted_order_id is not null/),
       at(/^update scan_facts/),
       at(/^update funnel_events/),
       at(/^delete from sessions/),
       at(/^delete from users/),
     ];
-    expect(order).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, texts.length - 1]);
+    expect(order).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, texts.length - 1]);
     // Only the statements before `update orders` may look the orders up by user.
     for (const t of texts.slice(5)) expect(t).not.toMatch(/from orders where user_id/);
+
+    // deleteAccount runs exactly these, in one transaction.
+    const o = await doneOrder(130);
+    const batch = vi.spyOn(env.DB, 'batch');
+    expect(await deleteAccount(env, o.userId)).toBe(true);
+    expect(batch).not.toHaveBeenCalled();
+    expect(await n('users where id = ?', o.userId)).toBe(0);
+  });
+
+  it('QA37: an accepted quote stays with the kept order, without the user; quotes never accepted go', async () => {
+    const o = await doneOrder(150);
+    const q = (id: string, accepted: string | null) =>
+      env.DB.prepare("insert into quotes (id, user_id, title, amount_minor, currency, valid_until, created_at, accepted_order_id) values (?, ?, 'Custom', 250000, 'USD', '2027-01-15', ?, ?)")
+        .bind(id, o.userId, Date.now(), accepted).run();
+    await q(`qa-${o.orderId}`, o.orderId);
+    await q(`qn-${o.orderId}`, null);
+    await env.DB.prepare('update orders set quote_id = ? where id = ?').bind(`qa-${o.orderId}`, o.orderId).run();
+    expect((await del(o.cookie)).status).toBe(204);
+    expect(await one('select user_id, accepted_order_id, amount_minor from quotes where id = ?', `qa-${o.orderId}`)).toEqual({ user_id: null, accepted_order_id: o.orderId, amount_minor: 250000 });
+    expect(await n('quotes where id = ?', `qn-${o.orderId}`)).toBe(0);
+    expect((await one('select quote_id from orders where id = ?', o.orderId))!.quote_id).toBe(`qa-${o.orderId}`);
   });
 
   it('a pending_payment order does not block deletion; its unpaid timer keeps running so the unpaid order still goes at day 30', async () => {
@@ -187,6 +208,59 @@ describe('R17: deletion refused while an order is active; the claim window needs
     const p = await withOrder();
     expect(await hasOpenOrder(env, p.userId)).toBe(false);
     expect(await claimWindowOpen(env, p.userId, Date.now())).toBe(false);
+  });
+});
+
+describe('QA37: the deletion race with a payment', () => {
+  it('the R17 checks run again under the order lock: an order that became active after the first check stops the deletion', async () => {
+    const o = await requested();
+    // The first check (before any file is touched) sees no active order, as if the payment had not committed yet; the
+    // check inside the transaction sees it.
+    let first = true;
+    const racing = { ...env, DB: {
+      prepare: (q: string) => {
+        if (first && q.includes('status in (')) {
+          first = false;
+          return { bind: () => ({ first: async () => null }) };
+        }
+        return env.DB.prepare(q);
+      },
+      tx: <T>(fn: (db: typeof env.DB) => Promise<T>) => env.DB.tx(fn),
+    } } as unknown as Env;
+    await expect(deleteAccount(racing, o.userId)).rejects.toMatchObject({ status: 409, code: 'active_order' });
+    expect(first).toBe(false);
+    expect(await n('users where id = ?', o.userId)).toBe(1);
+    expect((await one('select user_id from orders where id = ?', o.orderId))!.user_id).toBe(o.userId);
+    expect(await n('sessions where user_id = ?', o.userId)).toBeGreaterThan(0);
+    // Called directly, without the route, the same checks hold.
+    await expect(deleteAccount(env, o.userId)).rejects.toMatchObject({ code: 'active_order' });
+    const d = await doneOrder(60);
+    await expect(deleteAccount(env, d.userId)).rejects.toMatchObject({ code: 'claim_window_open' });
+    expect(await deleteAccount(env, d.userId, { forfeitClaim: true })).toBe(true);
+  });
+
+  it('a payment that lands after the account was deleted still marks the order paid and tells the admin to refund it; the client gets nothing', async () => {
+    const o = await withOrder();
+    const sid = await startCheckout(o.cookie, o.orderId);
+    stripe.pay(sid);
+    expect((await del(o.cookie)).status).toBe(204);
+    expect((await one('select user_id, status from orders where id = ?', o.orderId))).toEqual({ user_id: null, status: 'pending_payment' });
+    testMailer.reset();
+    expect(await markPaid(env, { orderId: o.orderId, sessionId: sid, paymentIntent: 'pi_late', via: 'webhook' })).toBe('paid');
+    expect((await one('select user_id, status, paid_at from orders where id = ?', o.orderId))).toMatchObject({ user_id: null, status: 'data_requested', paid_at: expect.any(Number) });
+    expect(await n("jobs where kind = 'email' and dedupe_key = ?", `email:paid-after-deletion:${o.orderId}`)).toBe(1);
+    await runDueJobs(env);
+    const num = Number((await one<{ number: number }>('select number from orders where id = ?', o.orderId))!.number);
+    const alert = testMailer.sent.filter((m) => m.to === 'hello@datonum.com' && m.subject === `Refund order #${num}: account deleted before payment`);
+    expect(alert).toHaveLength(1);
+    expect(alert[0]!.text).toContain(`Account deleted before the payment landed: refund order #${num}.`);
+    expect(testMailer.sent.filter((m) => m.to === o.email)).toHaveLength(0);
+    expect(testMailer.sent.filter((m) => m.to === 'ap@acme.example')).toHaveLength(0);
+  });
+
+  it('a normal payment queues no such alert', async () => {
+    const o = await requested();
+    expect(await n("jobs where dedupe_key = ?", `email:paid-after-deletion:${o.orderId}`)).toBe(0);
   });
 });
 

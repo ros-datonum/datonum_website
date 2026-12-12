@@ -22,7 +22,7 @@
 import type { Env } from '../env';
 import { publish } from './bus';
 import { adminAddresses, registerEmailTemplate } from './emailJob';
-import { invoiceAttentionEmail, orderConfirmedEmail, otherPaidSessionEmail } from './emails';
+import { invoiceAttentionEmail, orderConfirmedEmail, otherPaidSessionEmail, paidAfterDeletionEmail } from './emails';
 import { HoldedError, holdedFor } from './holded';
 import { enqueue, FailJobNow, registerJob } from './jobs';
 import type { MailMessage } from './mailer';
@@ -199,4 +199,13 @@ registerEmailTemplate('invoice-attention', async (env, p): Promise<MailMessage[]
     orderTotal: formatMinor(order.totalMinor, order.currency), holdedTotal,
   });
   return adminAddresses(env).map((to) => ({ to, subject: mail.subject, html: mail.html, text: mail.text, tags: ['admin', 'invoice-attention'] }));
+});
+
+// QA37: a payment landed on an order whose account was already deleted (queued by markPaid). Sent while the order still has
+// no account.
+registerEmailTemplate('paid-after-deletion', async (env, p): Promise<MailMessage[]> => {
+  const order = await env.DB.prepare('select id, number, user_id as "userId" from orders where id = ?').bind(String(p.orderId ?? '')).first<{ id: string; number: number; userId: string | null }>();
+  if (!order || order.userId) return [];
+  const mail = paidAfterDeletionEmail({ orderId: order.id, number: Number(order.number) });
+  return adminAddresses(env).map((to) => ({ to, subject: mail.subject, html: mail.html, text: mail.text, tags: ['admin', 'paid-after-deletion'] }));
 });

@@ -163,7 +163,9 @@ create index refunds_order_idx on refunds (order_id);
 
 create table quotes (
   id text primary key,
-  user_id text not null references users (id) on delete cascade,
+  -- Null once the account is deleted: an accepted quote stays with the order it became (QA37); the others are deleted
+  -- with the account.
+  user_id text references users (id) on delete set null,
   title text not null,
   workflows integer,
   ai_nodes integer,

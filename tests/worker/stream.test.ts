@@ -221,8 +221,9 @@ describe('review fixes (round 1)', () => {
       return env.FILES.list(o);
     };
     const db = Object.create(env.DB) as typeof env.DB;
-    db.batch = async (stmts) => {
-      const out = await env.DB.batch(stmts);
+    // The deletion's statements run in one transaction (QA37: under the order lock); the sweep after it fails.
+    db.tx = async (fn) => {
+      const out = await env.DB.tx(fn);
       afterBatch = true;
       return out;
     };

@@ -22,6 +22,7 @@ import { PRICES_V } from '../../src/lib/scanner/prices';
 import { SCANNER_V, scanWorkflow } from '../../src/lib/scanner/scan';
 import { callWith, createEnv, NO_NETWORK, ORIGIN, tempDir } from './env';
 import { markPaid } from '../../worker/lib/orders';
+import { deleteAccount } from '../../worker/lib/accounts';
 import { createStripeFake } from '../portal/stubs.mjs';
 
 const execFileP = promisify(execFile);
@@ -758,6 +759,71 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
       expect(await count('stripe_events where id = ?', c.eventId)).toBe(1);
     }
   });
+  it('QA37: account deletion racing a payment, under the order lock: either the deletion is refused (active_order) or the order is paid without a user and the admin is told to refund it', async () => {
+    const fake = createStripeFake();
+    Object.assign(target, {
+      STRIPE_SECRET_KEY: 'sk_test_del', STRIPE_TAX_RATE_ES: 'txr_test_es', FEATURES: { orders: true, billing: true, n8n: true },
+      OUTBOUND: { ...NO_NETWORK, fetch: (input: RequestInfo | URL, init?: RequestInit) => fake.fetch(input, init) },
+    });
+    const wf = JSON.parse(readFileSync(join(process.cwd(), 'tests/fixtures/demo-1-before.json'), 'utf8'));
+    let k = 0;
+    async function pendingPaid() {
+      const i = ++k;
+      const email = `delrace-${i}-${Date.now()}@acme.io`;
+      const ip = `192.0.2.${200 + (i % 50)}`;
+      await post('/api/auth/code', { email, purpose: 'sign-in' }, ip);
+      const m = /(\d{3}) (\d{3})/.exec(testMailer.sent.at(-1)!.text)!;
+      const v = await post('/api/auth/verify', { email, code: m[1]! + m[2]! }, ip);
+      const cookie = v.headers.get('set-cookie')!.split(';')[0]!;
+      const userId = (await target.DB.prepare('select id from users where email = ?').bind(email).first<string>('id'))!;
+      await target.DB.prepare(`insert into billing (user_id, company_name, billing_email, country, address_line1, city, postcode, currency, updated_at)
+        values (?, 'Acme Ltd', 'ap@acme.example', 'US', '1 Street', 'Town', '1000', 'USD', 1)`).bind(userId).run();
+      const as = (path: string, body: unknown) => call(path, { method: 'POST', headers: { Origin: ORIGIN, 'content-type': 'application/json', 'CF-Connecting-IP': ip, cookie }, body: JSON.stringify(body) });
+      const saved = await as('/api/workflows', { items: [{ fileName: 'a.json', workflow: { ...wf, id: `delrace-${i}` } }], source: 'upload' });
+      const wfId = ((await saved.json()) as { saved: { id: string }[] }).saved[0]!.id;
+      const { orderId } = (await (await as('/api/orders', { workflowIds: [wfId], currency: 'USD', acceptTerms: true })).json()) as { orderId: string };
+      const sessionId = ((await (await as(`/api/orders/${orderId}/checkout`, {})).json()) as { url: string }).url.split('/').at(-1)!;
+      fake.pay(sessionId);
+      const pay = () => markPaid(target, { orderId, sessionId, paymentIntent: `pi_del_${i}`, via: 'webhook' });
+      const del = () => deleteAccount(target, userId).then(() => 'deleted' as const, (e: { code?: string }) => e.code ?? 'error');
+      return { userId, orderId, pay, del };
+    }
+    const outcome = async (x: { userId: string; orderId: string }) => {
+      const order = (await target.DB.prepare('select user_id as "userId", status from orders where id = ?').bind(x.orderId).first<{ userId: string | null; status: string }>())!;
+      const user = await count('users where id = ?', x.userId);
+      const alert = await count("jobs where kind = 'email' and dedupe_key = ?", `email:paid-after-deletion:${x.orderId}`);
+      expect(order.status).toBe('data_requested');
+      // Never a paid order left without a user and without the alert; never an account deleted under a kept user link.
+      if (user === 1) {
+        expect(order.userId).toBe(x.userId);
+        expect(alert).toBe(0);
+        return 'refused';
+      }
+      expect(order.userId).toBeNull();
+      expect(alert).toBe(1);
+      return 'deleted-then-paid';
+    };
+
+    // Payment first: the deletion sees the active order and is refused.
+    const a = await pendingPaid();
+    expect(await a.pay()).toBe('paid');
+    expect(await a.del()).toBe('active_order');
+    expect(await outcome(a)).toBe('refused');
+    // Deletion first (allowed: the order is still unpaid): the payment lands on an order without a user and alerts.
+    const b = await pendingPaid();
+    expect(await b.del()).toBe('deleted');
+    expect(await b.pay()).toBe('paid');
+    expect(await outcome(b)).toBe('deleted-then-paid');
+    // Both at once: one of the two above, every round.
+    for (let round = 0; round < ROUNDS; round++) {
+      const c = await pendingPaid();
+      const [paid, deleted] = await Promise.all([c.pay(), c.del()]);
+      expect(paid).toBe('paid');
+      const r = await outcome(c);
+      expect(deleted).toBe(r === 'refused' ? 'active_order' : 'deleted');
+    }
+  });
+
   it('refunds never pass the total (Task 11): parallel admin refunds and a cancel race under the order lock', async () => {
     const fake = createStripeFake();
     Object.assign(target, {

@@ -348,6 +348,37 @@ describe('deleting inputs and spend proof', () => {
     expect(await timer(`proof:${o.orderId}:live`)).toMatchObject({ status: 'done' });
   });
 
+  it('QA37: while a claim is open the proof stays and the timer comes back every 30 days; once the claim is closed the proof goes', async () => {
+    const o = await requested(T0);
+    const proof = await seedFile(o, 'spend_proof');
+    await move(o.orderId, 'in_progress', T0 + DAY);
+    await move(o.orderId, 'delivered', T0 + 2 * DAY);
+    const live = T0 + 3 * DAY;
+    await move(o.orderId, 'measuring', live);
+    await env.DB.prepare("insert into claims (id, order_id, at, status) values (?, ?, ?, 'open')").bind(`claim-${o.orderId}`, o.orderId, live + 100 * DAY).run();
+    const later = () => sql<{ run_at: number; status: string; payload: Body }>('select run_at, status, payload from jobs where dedupe_key like ? order by run_at', `proof:${o.orderId}:live:claim:%`);
+
+    at(live + 150 * DAY);
+    await runDueJobs(env);
+    expect(await timer(`proof:${o.orderId}:live`)).toMatchObject({ status: 'done' });
+    expect(await stored(proof.key)).toBe(true);
+    expect((await fileRow(proof.id))!.deleted_at).toBeNull();
+    expect(await later()).toEqual([{ run_at: live + 180 * DAY, status: 'queued', payload: { action: 'delete-spend-proof', orderId: o.orderId, basis: 'live' } }]);
+
+    // Still open 30 days on: kept, and one more look queued under a key of its own.
+    at(live + 180 * DAY);
+    await runDueJobs(env);
+    expect(await stored(proof.key)).toBe(true);
+    expect((await later()).map((j) => [Number(j.run_at), j.status])).toEqual([[live + 180 * DAY, 'done'], [live + 210 * DAY, 'queued']]);
+
+    await env.DB.prepare("update claims set status = 'rejected', closed_at = ?, close_note = 'checked' where id = ?").bind(live + 190 * DAY, `claim-${o.orderId}`).run();
+    at(live + 210 * DAY);
+    await runDueJobs(env);
+    expect(await stored(proof.key)).toBe(false);
+    expect((await fileRow(proof.id))!.deleted_at).toEqual(expect.any(Number));
+    expect(await later()).toHaveLength(2);
+  });
+
   it('delete-spend-proof re-checks: the end timer does nothing for an order that is not refunded or cancelled; the delivery timer nothing before delivery', async () => {
     const o = await requested(T0);
     const proof = await seedFile(o, 'spend_proof');
@@ -382,6 +413,32 @@ describe('remove-unpaid', () => {
     expect(await one('select count(*) as n from funnel_events where order_id = ?', o.orderId)).toEqual({ n: 0 });
     expect(await one("select count(*) as n from funnel_events where kind = 'order_created' and user_id = ? and order_id is null", o.userId)).toEqual({ n: 1 });
     expect(await timer(`unpaid:${o.orderId}`)).toMatchObject({ status: 'done' });
+  });
+
+  it('QA37: after the removal the owner\'s streams get an order event (the open orders page refetches and drops it); a deleted account gets none', async () => {
+    const o = await withOrder();
+    const got: LiveEvent[] = [];
+    const off = subscribe({ userId: o.userId, sessionHash: `h-${o.userId}`, isAdmin: false }, (e) => got.push(e));
+    try {
+      await runOrderTimer(env, { action: 'remove-unpaid', orderId: o.orderId });
+    } finally {
+      off();
+    }
+    expect(await exists(o.orderId)).toBe(false);
+    expect(got).toEqual([{ type: 'order', orderId: o.orderId, status: 'pending_payment', change: 'status' }]);
+    expect((await call('GET', `/api/orders/${o.orderId}`, undefined, o.cookie)).status).toBe(404);
+
+    const gone = await withOrder();
+    expect((await call('DELETE', '/api/me', undefined, gone.cookie)).status).toBe(204);
+    const none: LiveEvent[] = [];
+    const off2 = subscribe({ userId: gone.userId, sessionHash: `h-${gone.userId}`, isAdmin: false }, (e) => none.push(e));
+    try {
+      await runOrderTimer(env, { action: 'remove-unpaid', orderId: gone.orderId });
+    } finally {
+      off2();
+    }
+    expect(await exists(gone.orderId)).toBe(false);
+    expect(none).toEqual([]);
   });
 
   it('an order whose checkout session expired is removed; a paid one is untouched', async () => {

@@ -551,3 +551,18 @@ export function inputs60DayEmail(o: { orderId: string; number: number }): Email 
   const html = layout(preheader, [p(esc(lines[0]!)), p(`Order: <span style="${MONO}">${esc(o.orderId)}</span>`), p(esc(lines[2]!))]);
   return { subject: `No inputs after 60 days: order #${o.number}`, preheader, html, text: `Datonum\n\n${lines.join('\n\n')}\n` };
 }
+
+/**
+ * Admin notice (QA37): a payment landed on an order whose account had been deleted. The order is marked paid (the money was
+ * received) and its invoice is issued as usual; nobody can receive the client emails, so Ros refunds it. Internal copy.
+ */
+export function paidAfterDeletionEmail(o: { orderId: string; number: number }): Email {
+  const lines = [
+    `Account deleted before the payment landed: refund order #${o.number}.`,
+    `Order: ${o.orderId}`,
+    'We recorded the payment and the order is paid, but its account no longer exists, so the client got no email. Refund it in full with reason "other" (POST /api/admin/orders/:id/refund, without amountMinor).',
+  ];
+  const preheader = 'The order is paid but has no account.';
+  const html = layout(preheader, [p(esc(lines[0]!)), p(`Order: <span style="${MONO}">${esc(o.orderId)}</span>`), p(esc(lines[2]!))]);
+  return { subject: `Refund order #${o.number}: account deleted before payment`, preheader, html, text: `Datonum\n\n${lines.join('\n\n')}\n` };
+}

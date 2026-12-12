@@ -8,7 +8,8 @@
 //                       admin event; nothing is refunded here
 //   delete-inputs       done / refunded / cancelled + 30 days: the order's input files
 //   delete-spend-proof  basis `live` (live_at + 150 days), `delivered` (delivered_at + 44 days, skipped when the order went
-//                       live within 14 days of delivery), `ended` (refunded / cancelled + 30 days): the spend-proof files
+//                       live within 14 days of delivery), `ended` (refunded / cancelled + 30 days): the spend-proof files;
+//                       while a claim on the order is open, the timer comes back in 30 days instead (QA37)
 //   n8n-key-cleanup     { userId }: the n8n connection, once a disconnect was asked for and no active order uses n8n
 //   remove-unpaid       created_at + 30 days: the order, if still pending_payment and its Checkout Session is not open (P4)
 import type { Env } from '../env';
@@ -23,6 +24,8 @@ import { retrieveSession } from './stripe';
 const DAY = 86_400_000;
 /** PF2: an order that goes live within this long after delivery keeps its proof until live_at + 150 days. */
 export const GO_LIVE_WINDOW_MS = 14 * DAY;
+/** A spend proof kept for an open claim is looked at again this long later (QA37). */
+export const CLAIM_RECHECK_MS = 30 * DAY;
 /** An open Checkout Session is looked at again this long after Stripe says it expires. */
 const AFTER_EXPIRY_MS = 60_000;
 
@@ -108,6 +111,13 @@ async function deleteSpendProof(env: Env, orderId: string, basis: string): Promi
   } else {
     throw new UnknownTimerError(`delete-spend-proof basis ${basis.slice(0, 20)}`);
   }
+  // QA37: an open guarantee claim still needs the proof. Look again in 30 days (a new key per attempt: this running job
+  // still holds its own); once no claim is open, the proof goes as usual.
+  if (await env.DB.prepare("select 1 as x from claims where order_id = ? and status = 'open' limit 1").bind(orderId).first()) {
+    const runAt = Date.now() + CLAIM_RECHECK_MS;
+    await env.DB.tx((db) => enqueue(db, 'order-timer', { action: 'delete-spend-proof', orderId, basis }, { runAt, dedupeKey: `proof:${orderId}:${basis}:claim:${runAt}` }));
+    return;
+  }
   await removeFiles(env, orderId, 'spend_proof', o);
 }
 
@@ -121,7 +131,8 @@ async function n8nKeyCleanup(env: Env, userId: string): Promise<void> {
 /**
  * P4: an unpaid order goes at day 30 unless Stripe still has its session open (then the timer comes back just after the
  * session expires) or completed (the payment is the webhook's to record; logged by id). It never goes while a refund or a
- * claim is on record. The order's rows go with it (lines, events, files by cascade; F rows to null by FK), then its files.
+ * claim is on record. The order's rows go with it (lines, events, files by cascade; F rows to null by FK); after commit the
+ * owner's streams hear of it (an `order` event; the page's refetch answers 404 and drops it), then its files go.
  */
 async function removeUnpaid(env: Env, orderId: string): Promise<void> {
   const o = await loadRow(env, orderId);
@@ -150,8 +161,13 @@ async function removeUnpaid(env: Env, orderId: string): Promise<void> {
     await db.prepare("delete from orders where id = ? and status = 'pending_payment'").bind(orderId).run();
     return files;
   });
-  // After commit; a file left behind by a failure here is removed by the daily sweep (sweepOrderFiles).
-  if (keys?.length) await env.FILES.delete(keys);
+  if (!keys) return;
+  // After commit, the owner's open orders page drops it (its refetch is a 404), if the account still exists (QA37).
+  if (o.userId && (await env.DB.prepare('select 1 as x from users where id = ?').bind(o.userId).first())) {
+    publish(o.userId, { type: 'order', orderId, status: 'pending_payment', change: 'status' });
+  }
+  // A file left behind by a failure here is removed by the daily sweep (sweepOrderFiles).
+  if (keys.length) await env.FILES.delete(keys);
 }
 
 /** The `order-timer` job. */

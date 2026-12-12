@@ -177,12 +177,13 @@ describe('0002 constraints', () => {
     expect(await count(db, "claims where order_id = 'o6'")).toBe(3);
   });
 
-  it('quotes keep valid_until as a YYYY-MM-DD text and cascade with the user', async () => {
+  it('quotes keep valid_until as a YYYY-MM-DD text and lose the user with it (QA37: deleteAccount deletes the ones never accepted)', async () => {
     await insertUser(db, 'u7');
     await db.prepare("insert into quotes (id, user_id, title, workflows, ai_nodes, amount_minor, currency, delivery_days, valid_until, created_at) values ('q1', 'u7', 'Custom', 3, 9, 250000, 'EUR', 10, '2027-01-15', 1)").run();
     expect(await db.prepare("select valid_until, amount_minor from quotes where id = 'q1'").first()).toEqual({ valid_until: '2027-01-15', amount_minor: 250000 });
     await db.prepare("delete from users where id = 'u7'").run();
-    expect(await count(db, 'quotes')).toBe(0);
+    expect(await db.prepare("select user_id from quotes where id = 'q1'").first()).toEqual({ user_id: null });
+    await db.prepare("delete from quotes where id = 'q1'").run();
   });
 
   it('billing and n8n connections go with the user; their checks hold', async () => {

@@ -122,7 +122,7 @@ describe('dormant accounts', () => {
     await seed('late-return', monthsAgo(14));
     await seed('still-dormant', monthsAgo(14));
     const realPrepare = env.DB.prepare.bind(env.DB);
-    const racing = { ...E, DB: { batch: (s: Stmt[]) => env.DB.batch(s), prepare: (sql: string) => {
+    const racing = { ...E, DB: { batch: (s: Stmt[]) => env.DB.batch(s), tx: <T>(fn: (db: Env['DB']) => Promise<T>) => env.DB.tx(fn), prepare: (sql: string) => {
       const st = realPrepare(sql);
       if (!sql.includes('limit ?')) return st;
       return { bind: (...a: unknown[]) => { const b = st.bind(...a); return { all: async () => { const r = await b.all(); await env.DB.prepare("update users set last_seen_at = ? where id = 'late-return'").bind(NOW).run(); return r; } }; } };
@@ -174,7 +174,7 @@ describe('scheduled run', () => {
     await code('old', 'a@acme.io', 'sign-in', NOW - 2 * DAY, NOW - 2 * DAY);
     await user('dormant-secret@acme.io', monthsAgo(14));
     const realPrepare = env.DB.prepare.bind(env.DB);
-    const failing = { ...E, DB: { prepare: (sql: string) => { if (sql.includes('delete from sessions where expires_at')) throw new Error('boom dormant-secret@acme.io'); return realPrepare(sql); }, batch: (s: Stmt[]) => env.DB.batch(s) } } as unknown as Env;
+    const failing = { ...E, DB: { prepare: (sql: string) => { if (sql.includes('delete from sessions where expires_at')) throw new Error('boom dormant-secret@acme.io'); return realPrepare(sql); }, batch: (s: Stmt[]) => env.DB.batch(s), tx: <T>(fn: (db: Env['DB']) => Promise<T>) => env.DB.tx(fn) } } as unknown as Env;
     const logs: string[] = [];
     const spy = vi.spyOn(console, 'error').mockImplementation((...a) => { logs.push(a.map(String).join(' ')); });
     const result = await runRetention(failing, NOW);
