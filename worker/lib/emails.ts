@@ -292,12 +292,6 @@ export function otherPaidSessionEmail(o: { orderId: string | null; number: numbe
   return { subject: o.number !== null ? `Extra payment on order #${o.number}` : 'Extra payment for an unknown order', preheader, html, text: `Datonum\n\n${lines.join('\n\n')}\n` };
 }
 
-/**
- * Admin notice (P8/PF3): the Holded invoice for an order needs a person, and the job stopped. `unknown`: a run started
- * creating it but never saved its id, so it may exist in Holded (the job never creates a second one). `draft-total`: the
- * Holded draft's total differs from the order's, so it was not approved (no number). `total`: an invoice already numbered
- * has a different total. In both total cases no payment was recorded and the client's order email waits. Internal copy.
- */
 /** Where the SQL for setting ids and re-queuing a stopped job is (it notifies the runner, which never polls). */
 const REQUEUE_HOWTO = 'The SQL for this, including the re-queue that wakes the job runner, is in docs/launch.md, section 6, step 3.';
 
@@ -308,6 +302,12 @@ const REQUEUE_HOWTO = 'The SQL for this, including the re-queue that wakes the j
 export const requeueSql = (dedupeKey: string): string =>
   `with j as (update jobs set status = 'queued', attempts = 0, locked_until = null, last_error = null, run_at = (extract(epoch from clock_timestamp()) * 1000)::bigint where id = (select max(id) from jobs where dedupe_key = '${dedupeKey}' and status = 'failed') and not exists (select 1 from jobs where dedupe_key = '${dedupeKey}' and status = 'queued') returning id) select pg_notify('jobs', id::text) from j;`;
 
+/**
+ * Admin notice (P8/PF3): the Holded invoice for an order needs a person, and the job stopped. `unknown`: a run started
+ * creating it but never saved its id, so it may exist in Holded (the job never creates a second one). `draft-total`: the
+ * Holded draft's total differs from the order's, so it was not approved (no number). `total`: an invoice already numbered
+ * has a different total. In both total cases no payment was recorded and the client's order email waits. Internal copy.
+ */
 export function invoiceAttentionEmail(o: {
   orderId: string; number: number; reason: 'unknown' | 'draft-total' | 'total'; invoiceNumber?: string | null; orderTotal?: string; holdedTotal?: string | null;
 }): Email {
@@ -626,7 +626,9 @@ export function paymentNotRecordedEmail(o: { orderId: string; number: number; se
 }
 
 /**
- * Email 9, "Custom quote" (board Emails #9, sent from the back-office). The board's sentence about the 90-day payback guarantee is left out (QA39): terms §9 covers S and M fixes only, and a custom line has no guarantee. `scope` is "14 workflows, 61 AI nodes", `amount` is formatMinor
+ * Email 9, "Custom quote" (board Emails #9, sent from the back-office). The board's "90-day payback guarantee" clause is left
+ * out of its "It includes…" sentence (QA39): terms §9 covers S and M fixes only, and a custom line has no guarantee.
+ * `scope` is "14 workflows, 61 AI nodes", `amount` is formatMinor
  * of the quote, `delivery` "15 working days", `validUntil` a date such as "20 Jan 2027". `workflows` is the count the quote covers
  * ("We scanned all 14 workflows"), or null when the quote has none.
  */
@@ -635,12 +637,14 @@ export function customQuoteEmail(o: { workflows: number | null; scope: string; a
   const scanned = n === null ? 'We scanned your workflows.' : n === 1 ? 'We scanned your workflow.' : `We scanned all ${n} workflows.`;
   const preheader = n === null ? 'Fixed price.' : `Fixed price for ${n} ${n === 1 ? 'workflow' : 'workflows'}.`;
   const intro = `Thanks for sending the files. ${scanned} Here is the quote:`;
+  const incl = 'It includes the same as a standard size: tested on your past inputs, cost checked on your invoice.';
   const rows: [string, string][] = [[o.scope || 'Custom fix', o.amount]];
   if (o.delivery) rows.push(['Delivery', o.delivery]);
   rows.push(['Valid until', o.validUntil]);
   const html = layout(preheader, [
     p(esc(intro)),
     { html: `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse;margin:0 0 16px;">${rows.map(([l, v]) => row(l, v)).join('')}</table>` },
+    p(esc(incl)),
     button('Accept and pay', o.quoteUrl),
   ]);
   const text = `Datonum
@@ -648,6 +652,8 @@ export function customQuoteEmail(o: { workflows: number | null; scope: string; a
 ${intro}
 
 ${rows.map(([l, v]) => `${l}: ${v}`).join('\n')}
+
+${incl}
 
 Accept and pay: ${o.quoteUrl}
 `;

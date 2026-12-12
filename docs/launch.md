@@ -397,8 +397,13 @@ in this order. Every value goes into `.env.api` on the VPS (names only in `.env.
      Spanish VAT (section 1).
    - Tax keys for the not-subject and reverse-charge lines (models 303 and 349). Today those lines carry no Holded
      tax key, only the printed legal note. List the account's keys with
-     `curl -s -H "Authorization: Bearer $HOLDED_API_KEY" 'https://api.holded.com/api/v2/taxes/keys-by-country?country=ES'`; if the gestor wants a key, it is a one-line
-     change per treatment in `TAX_KEYS` in `worker/lib/holded.ts` (`'reverse-charge': []`, `'not-subject': []`).
+
+     ```sh
+     curl -s -H "Authorization: Bearer $HOLDED_API_KEY" 'https://api.holded.com/api/v2/taxes/keys-by-country?country=ES'
+     ```
+
+     If the gestor wants a key, it is a one-line change per treatment in `TAX_KEYS` in `worker/lib/holded.ts`
+     (`'reverse-charge': []`, `'not-subject': []`).
    - Credit notes as facturas rectificativas. Holded's API has no field that links a credit note to its invoice, so
      the invoice number goes in the credit note's description ("Refund, order #1001, invoice F260001") and notes
      ("Corrects invoice F260001."). Confirm that is enough, and whether a separate series is needed
@@ -431,8 +436,11 @@ in this order. Every value goes into `.env.api` on the VPS (names only in `.env.
    select pg_notify('jobs', id::text) from j;
    ```
 
-   The query prints one row when it queued the job, and none when a job for that key is already queued. A "Refund needs attention" email works the same way with the dedupe
-   key `refund:<refund id>` (its "invoice-wait" text carries the query with the refund's key).
+   The query prints one row when it queued the job, and none when a job for that key is already queued. A "Refund
+   needs attention" email works the same way with the dedupe key `refund:<refund id>` (its "invoice-wait" text carries
+   the query with the refund's key). When it says the credit-note draft has a different total, the draft is in Holded,
+   unnumbered, with its id saved on the refund: correct it there, then queue the job again; it checks the total again
+   and numbers that same draft.
 4. **The n8n connection.** `N8N_KEY_SECRET` seals the stored n8n API keys (`openssl rand -base64 32`). Keep a copy in
    your password manager: the nightly dumps hold only sealed keys, so a restore needs it, and changing it makes every
    stored key unreadable (every client then reconnects). `N8N_DENY_IPS` is the VPS's own public IPv4 and IPv6,

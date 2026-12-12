@@ -155,6 +155,17 @@ export const PICK_COPY = {
   tooLarge: 'This execution is over 8 MB. Untick it and pick another one.',
 } as const;
 
+/** Not on the board: a send that stored nothing, because every picked execution was on the order already (a retry). */
+export const ALL_SENT = 'We already have these executions for this order. To add more, pick other ones.';
+
+/**
+ * What a send's answer means for the dialog: null when it stored something (done), else the words to show (QA41's skipped
+ * executions: an answer with no new file must not look like a success).
+ */
+export function sendOutcome(r: { files: readonly unknown[]; skipped: readonly string[] }): string | null {
+  return r.files.length === 0 && r.skipped.length > 0 ? ALL_SENT : null;
+}
+
 /** The hint under a picked execution (the upload hint's logic, worded for an execution). Not on the board. */
 export function executionWarning(hints: readonly ('email' | 'phone')[]): string | null {
   const what = hints.includes('email') && hints.includes('phone') ? 'email addresses and phone numbers' : hints.includes('email') ? 'email addresses' : hints.includes('phone') ? 'phone numbers' : null;

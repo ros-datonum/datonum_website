@@ -21,7 +21,8 @@
 // one slot of the shared upload limit (60 per hour). Without N8N_KEY_SECRET every route but DELETE answers 503 `unavailable`; a stored
 // key that does not open (wrong secret) is 503 too, and stays stored.
 // Errors: 400 bad_request | bad_n8n_url { reason } | n8n_key | confirm_required | not_on_order, 401, 404 not_found,
-// 409 not_connected | not_n8n | not_accepting_inputs, 413 too_large, 429 too_many, 502 n8n_unreachable { reason }, 503.
+// 409 not_connected | not_n8n | not_accepting_inputs, 413 too_large, 429 too_many, 502 n8n_unreachable { reason }, 503,
+// 504 n8n_unreachable { reason: 'timeout' } (the execution read's deadline, PICK_DEADLINE_MS).
 import { Hono, type Context } from 'hono';
 import type { AppEnv, Env } from '../env';
 import { publish, publishAdmin } from '../lib/bus';

@@ -244,7 +244,8 @@ class OrdersList extends HTMLElement {
         location.assign(url);
         return;
       } catch {
-        this.notes.set(id, { text: QUOTE_COPY.failed, err: true });
+        // The quote is an order now and its row goes on the reload: the note goes on the order's card.
+        this.notes.set(orderId, { text: QUOTE_COPY.failed, err: true });
         void this.load();
       }
     } catch (err) {
@@ -300,8 +301,8 @@ class OrdersList extends HTMLElement {
       this.cards.innerHTML = quotes.map((q) => this.quoteCard(q, q.id === primary)).join('') + cards.map((c) => this.card(c, c.id === primary)).join('');
     }
     if (active) this.restoreFocus(focusKey, focusOrder);
-    // A link to #order-{id} (payment banner, email 3) lands here once the card exists.
-    if (this.state === 'ready' && !this.scrolled && location.hash.startsWith('#order-')) {
+    // A link to #order-{id} (payment banner, email 3) or #quote-{id} (email 9) lands here once the card exists.
+    if (this.state === 'ready' && !this.scrolled && /^#(?:order|quote)-/.test(location.hash)) {
       this.scrolled = true;
       document.getElementById(location.hash.slice(1))?.scrollIntoView();
     }

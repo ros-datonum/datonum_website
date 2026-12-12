@@ -6,9 +6,11 @@
 // IV for every write, stored as `v1.{iv}.{ciphertext}.{tag}` (base64url). It is opened only to make a request, never
 // returned by an endpoint, never logged. A wrong secret fails closed: the key stays stored and nothing is sent.
 //
-// The sync (P18), one per account at a time (dedupe key `n8n-sync:{userId}`, P1): re-reads the connection (gone or
-// disconnecting: nothing happens), lists the workflows (pages of 100, at most 500), fetches each, sanitizes and scans
-// it. Workflows with no AI nodes are counted (`noAi`) and not stored. AI workflows are upserted by (user_id, n8n_id),
+// The sync (P18), one per connection at a time (dedupe key `n8n-sync:{userId}:{connectedAt}`, P1 within a connection, QA41;
+// a reconnect cancels the old connection's queued sync): re-reads the connection (gone, disconnecting or replaced since:
+// nothing happens; a run under way re-reads it before every request and stops, runSync), lists the workflows (pages of 100, at most 500), fetches
+// each, sanitizes and scans it. Workflows with no AI nodes are counted (`noAi`) and not stored. AI workflows are upserted by
+// (user_id, n8n_origin, n8n_id), the instance included (QA41),
 // each in its own short transaction (the network calls are outside any transaction): a new one gets a row (source
 // 'n8n'), the sanitized copy on the file volume and a scan_facts row (source 'n8n'); a stored one whose content changed
 // is only marked `n8n_changed_at` ("Changed in n8n after the scan. Scan again"): its stored copy and scan stay as they
@@ -256,7 +258,8 @@ async function storeWorkflow(env: Env, userId: string, origin: string, n8nId: st
       const n = Number((await db.prepare('select count(*) as n from workflows where user_id = ?').bind(userId).first<{ n: number }>())?.n ?? 0);
       if (n >= MAX_WORKFLOWS) return { kind: 'full' as const };
       const id = randomId();
-      // A sync running beside this one may have inserted it meanwhile (the unique index on (user_id, n8n_id)): no second row.
+      // A sync running beside this one may have inserted it meanwhile (the unique index on (user_id, n8n_origin, n8n_id)): no
+      // second row.
       const ins = await db.prepare(
         `insert into workflows (id, user_id, key, name, source, file_name, nodes, ai_nodes, size, hotspots, result_json, r2_key, scanned_at, created_at, n8n_id, n8n_origin)
          values (?, ?, ?, ?, 'n8n', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict do nothing returning id`,

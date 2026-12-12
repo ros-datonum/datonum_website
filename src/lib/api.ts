@@ -464,10 +464,10 @@ export async function checkN8nInputs(orderId: string, executionIds: string[]): P
   return fail(status, body);
 }
 
-/** POST /api/orders/:id/inputs/from-n8n: 10–20 executions as input files, after the consent box. */
-export async function sendN8nInputs(orderId: string, executionIds: string[]): Promise<{ files: N8nInputFile[]; items: number }> {
-  const { status, body } = await post<{ files?: N8nInputFile[]; items?: number; error?: string; reason?: string; retryAfter?: number }>(
+/** POST /api/orders/:id/inputs/from-n8n: 10–20 executions as input files, after the consent box; `skipped`: already on the order. */
+export async function sendN8nInputs(orderId: string, executionIds: string[]): Promise<{ files: N8nInputFile[]; items: number; skipped: string[] }> {
+  const { status, body } = await post<{ files?: N8nInputFile[]; items?: number; skipped?: string[]; error?: string; reason?: string; retryAfter?: number }>(
     `/api/orders/${encodeURIComponent(orderId)}/inputs/from-n8n`, { executionIds, confirmNoPersonalData: true });
-  if (status === 200 && Array.isArray(body.files)) return { files: body.files, items: body.items ?? 0 };
+  if (status === 200 && Array.isArray(body.files)) return { files: body.files, items: body.items ?? 0, skipped: Array.isArray(body.skipped) ? body.skipped : [] };
   return fail(status, body);
 }

@@ -260,6 +260,32 @@ test('inputs dialog: "Pick from n8n" — recent executions, 10–20 selected, th
   expect(log).toEqual(['GET /api/n8n', 'GET /api/n8n/executions']);
 });
 
+test('final fix 9: a send whose executions were all on the order already stays open and says so (not a success)', async ({ page }) => {
+  await signedIn(page);
+  const o = await paidOrder(page);
+  await linesFromN8n(page);
+  await fakeN8n(page, { 'GET /api/n8n': ok(CONNECTED), 'GET /api/n8n/executions': ok({ executions }) });
+  await page.route(`**/api/orders/${o.orderId}/inputs/from-n8n/check`, async (route) => {
+    const ids = (route.request().postDataJSON() as { executionIds: string[] }).executionIds;
+    await route.fulfill({ json: { executions: ids.map((id) => ({ id, size: 200, items: 1, hints: [], tooLarge: false })) } });
+  });
+  await page.route(`**/api/orders/${o.orderId}/inputs/from-n8n`, async (route) => {
+    const ids = (route.request().postDataJSON() as { executionIds: string[] }).executionIds;
+    await route.fulfill({ json: { files: [], items: 0, skipped: ids } });
+  });
+  await page.goto('/account/orders');
+  await page.locator(`#order-${o.orderId}`).getByRole('button', { name: 'Upload inputs' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Send past inputs for support-inbox' });
+  const boxes = dialog.getByTestId('n8n-executions').getByRole('checkbox');
+  for (let i = 0; i < 10; i++) await boxes.nth(i).check();
+  await dialog.getByRole('checkbox', { name: /I confirm these inputs/ }).check();
+  await dialog.getByRole('button', { name: 'Check for personal data' }).click();
+  await dialog.getByRole('button', { name: 'Send 10 inputs' }).click();
+  await expect(dialog.getByRole('status').filter({ hasText: 'We already have these executions for this order. To add more, pick other ones.' })).toBeVisible();
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByTestId('n8n-selected')).toHaveText('0 selected · 10–20 needed');
+});
+
 test('inputs dialog: the personal-data hints show before anything is sent; a changed selection needs a new check (QA40)', async ({ page }) => {
   await signedIn(page);
   const o = await paidOrder(page);

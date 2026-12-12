@@ -2,7 +2,7 @@
 // (src/lib/n8nView.ts). Board strings verbatim; the guard's refusals in the page's words.
 import { describe, expect, it } from 'vitest';
 import {
-  CHANGED_COPY, GUARD_COPY, KEY_REFUSED, N8N_COPY, PICK_COPY, SYNC_TOO_MANY, dayTime, executionLabel, executionWarning, lastSyncLine, n8nErrorText, pickReady,
+  CHANGED_COPY, GUARD_COPY, KEY_REFUSED, N8N_COPY, PICK_COPY, SYNC_TOO_MANY, dayTime, executionLabel, executionWarning, lastSyncLine, n8nErrorText, pickReady, sendOutcome,
   progressLine, readFromN8n, recentExecutions, reportRuns, runsToSave, selectedLine, syncFailedText,
 } from '../../src/lib/n8nView';
 import { rowsFor } from '../../src/lib/portalView';
@@ -72,6 +72,12 @@ describe('"Pick from n8n" (board Portal-Dialogs #1)', () => {
       expect(Date.now() - t).toBeLessThan(3_000);
     }
     expect(personalDataHints(`${'x'.repeat(100_000)} write to ana@example.org`)).toEqual(['email']);
+  });
+
+  it('final fix 9 (Task 15): a send that stored nothing because every execution was on the order already is not a success', () => {
+    expect(sendOutcome({ files: [], skipped: ['1', '2'] })).toBe('We already have these executions for this order. To add more, pick other ones.');
+    expect(sendOutcome({ files: [{ id: 'f' }], skipped: ['2'] })).toBeNull();
+    expect(sendOutcome({ files: [{ id: 'f' }], skipped: [] })).toBeNull();
   });
 
   it('10–20 per workflow, or none', () => {

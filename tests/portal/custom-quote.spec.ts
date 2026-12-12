@@ -87,3 +87,35 @@ test('a new quote appears from the event, then Accept and pay: billing first, th
   await expect(page.locator('[data-order]')).not.toContainText('Size custom');
   await expect(page.locator(`#quote-${quoteId}`)).toHaveCount(0);
 });
+
+test('final fix 9: a link to #quote-{id} scrolls to that quote; the payment page failing after Accept leaves the note on the new order', async ({ page, playwright }) => {
+  const email = `quote${++counter}-${Date.now()}@acme.io`;
+  await signIn(page, email);
+  const hdr = { Origin: new URL(page.url()).origin };
+  expect((await page.request.put('/api/billing', { headers: hdr, data: { companyName: 'Acme Automation Ltd', billingEmail: 'ap@acme.example', country: 'US', addressLine1: '1 High Street', city: 'Town', postcode: '1000' } })).status()).toBe(200);
+  const adm = await adminSession(playwright);
+  const ids: string[] = [];
+  for (let i = 0; i < 6; i++) {
+    const made = await adm.post('/api/admin/quotes', {
+      data: { email, title: `Custom fix ${i + 1}`, workflows: 3, aiNodes: 9, amountMinor: 120000 + i, currency: 'USD', deliveryDays: 10, validUntil: validUntil(14) },
+    });
+    expect(made.status()).toBe(201);
+    ids.push(((await made.json()) as { quoteId: string }).quoteId);
+  }
+  await page.setViewportSize({ width: 800, height: 500 });
+  // The row furthest down the list (the cards are drawn after the page loads, so the browser's own jump can't reach it).
+  await page.goto('/account/orders');
+  await expect(page.locator('[data-quote]')).toHaveCount(6);
+  const lastId = (await page.locator('[data-quote]').last().getAttribute('data-quote'))!;
+  await page.goto('/account');
+  await page.goto(`/account/orders#quote-${lastId}`);
+  const row = page.locator(`#quote-${lastId}`);
+  await expect(row).toBeInViewport();
+
+  await page.route('**/api/orders/*/checkout', (route) => route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'stripe_unavailable' }) }));
+  await row.getByRole('button', { name: 'Accept and pay' }).click();
+  // The quote became an order: its row goes, and the note is on the order's card.
+  await expect(page.locator('[data-order]')).toHaveCount(1);
+  await expect(row).toHaveCount(0);
+  await expect(page.locator('[data-order]').getByRole('alert')).toHaveText('We couldn’t start the payment. Try again in a minute.');
+});
