@@ -847,7 +847,9 @@ export function coveredLines<L extends ClaimLine>(o: Pick<ClaimOrder, 'spendProo
  *   - never-live / late-go-live: "you put the fixed workflow live within 14 days of delivery and clicked 'It's live'";
  *   - too-early / window-closed: "you ask for the refund within 30 days after day 90": from day 90 to day 120 after going live;
  *   - saved-enough: the saving (the §9 sum: cost per run before minus cost per run in each week, times that week's runs,
- *     added up) reached the price of the covered fixes, ex. VAT. No measurement yet counts as nothing saved.
+ *     added up) reached the price of the covered fixes, ex. VAT. No measurement yet counts as nothing saved. Only for an
+ *     order of one line (QA34): the measurement is per order and §9 per fix, so an order of several lines is never refused
+ *     on it; the admin checks the saving per fix (the claim email says so).
  * The conditions a page cannot check (the workflow left unchanged, the invoices sent) stay with the admin, who refunds by hand.
  * Every reason that applies is listed. Only an order measuring or done can be eligible (refunded and cancelled never are).
  */
@@ -869,7 +871,7 @@ export function claimEligibility(o: ClaimOrder, lines: readonly ClaimLine[], now
     else if (now > o.liveAt + CLAIM_CLOSES_DAYS * DAY_MS) reasons.push('window-closed');
   }
   const priced = covered.length ? covered : offered;
-  if (priced.length) {
+  if (priced.length && lines.length === 1) {
     const price = priced.reduce((a, l) => a + l.amountMinor, 0);
     if ((o.savedMinor ?? 0) >= price) reasons.push('saved-enough');
   }

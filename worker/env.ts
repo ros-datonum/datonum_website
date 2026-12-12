@@ -27,6 +27,8 @@ export type Env = {
   STRIPE_TAX_RATE_ES: string;
   HOLDED_API_KEY: string;
   HOLDED_SERIES_ID: string;
+  /** Optional (QA34): the Holded numbering series for credit notes; empty → Holded's default credit-note series. */
+  HOLDED_CREDIT_SERIES_ID: string;
   HOLDED_TREASURY_ID: string;
   /** 32 random bytes, base64: seals stored n8n API keys. */
   N8N_KEY_SECRET: string;

@@ -53,8 +53,8 @@ async function requested(country = 'US', n = 1, o: { vat?: string } = {}) {
  * A done order on day `day` after going live, as the admin leaves it: the M line carries the guarantee, the spend proof is
  * checked at `monthly` (minor units), and the measurement saved `saved` over the weeks (one week, 100 runs each side).
  */
-async function doneOrder(o: { day?: number; monthly?: number | null; checked?: boolean | null; saved?: number; offered?: boolean; country?: string; void?: string | null } = {}) {
-  const r = await requested(o.country ?? 'US');
+async function doneOrder(o: { day?: number; monthly?: number | null; checked?: boolean | null; saved?: number; offered?: boolean; country?: string; void?: string | null; lines?: number } = {}) {
+  const r = await requested(o.country ?? 'US', o.lines ?? 1);
   const now = Date.now();
   const liveAt = now - (o.day ?? 91) * DAY;
   await env.DB.prepare('update order_lines set guarantee_offered = ? where order_id = ?').bind(o.offered ?? true, r.orderId).run();
@@ -118,6 +118,7 @@ describe('POST /api/orders/:id/claim (terms §9, P29)', () => {
     expect(mail.subject).toBe(`Guarantee claim: order #${o.number}`);
     expect(mail.text).toContain('Volume went up in week 6.');
     expect(mail.text).toContain(o.orderId);
+    expect(mail.text).not.toContain('Mixed order');
     // The order shows the open claim.
     const detail = (await (await call('GET', `/api/orders/${o.orderId}`, undefined, o.cookie)).json()) as Body;
     expect(detail.claim).toMatchObject({ status: 'open' });
@@ -152,6 +153,16 @@ describe('POST /api/orders/:id/claim (terms §9, P29)', () => {
     expect(await count("jobs where kind = 'email' and payload->>'template' = 'claim-filed' and payload->>'orderId' = ?", o.orderId)).toBe(0);
   });
 
+  it('QA34: an order of several lines is never refused on the saving (more saved than the covered price); the admin email says to check it per fix', async () => {
+    const o = await doneOrder({ lines: 2, saved: 200_000 });
+    expect(o.net).toBe(138_000);
+    const res = await call('POST', `/api/orders/${o.orderId}/claim`, {}, o.cookie);
+    expect(res.status).toBe(200);
+    await runJobs();
+    const mail = testMailer.sent.find((m) => m.to === 'hello@datonum.com' && m.subject === `Guarantee claim: order #${o.number}`)!;
+    expect(mail.text).toContain('Mixed order: check the saving per fix.');
+  });
+
   it('the server re-checks: an order still in data_requested is never-live; another user\'s order is 404; a long message is 400', async () => {
     const r = await requested();
     const res = await call('POST', `/api/orders/${r.orderId}/claim`, {}, r.cookie);
@@ -171,6 +182,51 @@ describe('POST /api/orders/:id/claim (terms §9, P29)', () => {
     expect(await count('claims where order_id = ?', o.orderId)).toBe(1);
     expect(await count("funnel_events where kind = 'claim_filed' and order_id = ?", o.orderId)).toBe(0);
     expect(await count('order_outcomes where order_id = ?', o.orderId)).toBe(0);
+  });
+});
+
+describe('POST /api/admin/orders/:id/claim/close (QA34)', () => {
+  const close = (orderId: string, body: Body) => asAdmin('POST', `/api/admin/orders/${orderId}/claim/close`, body);
+
+  it('closes the open claim with the reason and an order_events note, no client email, the admin event; the client may file again', async () => {
+    const o = await doneOrder();
+    expect((await call('POST', `/api/orders/${o.orderId}/claim`, {}, o.cookie)).status).toBe(200);
+    await runJobs();
+    testMailer.reset();
+    let res!: Response;
+    const ev = await listen(o.userId, async () => {
+      res = await close(o.orderId, { note: 'The prompts were changed in week 4.' });
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ status: 'rejected' });
+    expect(await one('select status, close_note from claims where order_id = ?', o.orderId)).toEqual({ status: 'rejected', close_note: 'The prompts were changed in week 4.' });
+    expect(await rows('select actor, from_status, to_status, note from order_events where order_id = ? and note like ?', o.orderId, 'Guarantee claim closed%'))
+      .toEqual([{ actor: 'admin', from_status: 'done', to_status: 'done', note: 'Guarantee claim closed: The prompts were changed in week 4.' }]);
+    expect(ev.admins).toContainEqual({ type: 'admin', change: 'order', orderId: o.orderId });
+    expect(ev.own).toEqual([{ type: 'order', orderId: o.orderId, status: 'done', change: 'claim' }]);
+    idsOnly([...ev.own, ...ev.admins]);
+    await runJobs();
+    expect(testMailer.sent.filter((m) => m.to === o.email)).toHaveLength(0);
+    // The page no longer shows the request; a new claim is accepted while still eligible.
+    const detail = (await (await call('GET', `/api/orders/${o.orderId}`, undefined, o.cookie)).json()) as Body;
+    expect(detail.claim).toMatchObject({ status: 'rejected' });
+    expect(JSON.stringify(detail)).not.toContain('prompts were changed');
+    expect((await call('POST', `/api/orders/${o.orderId}/claim`, {}, o.cookie)).status).toBe(200);
+    expect(await count("claims where order_id = ? and status = 'open'", o.orderId)).toBe(1);
+  });
+
+  it('no open claim: 409 no_open_claim; the note is required and at most 2,000 characters; a client gets 404', async () => {
+    const o = await doneOrder();
+    const none = await close(o.orderId, { note: 'x' });
+    expect(none.status).toBe(409);
+    expect(await none.json()).toEqual({ error: 'no_open_claim' });
+    expect((await call('POST', `/api/orders/${o.orderId}/claim`, {}, o.cookie)).status).toBe(200);
+    expect((await close(o.orderId, {})).status).toBe(400);
+    expect((await close(o.orderId, { note: '   ' })).status).toBe(400);
+    expect((await close(o.orderId, { note: 'x'.repeat(2001) })).status).toBe(400);
+    expect((await call('POST', `/api/admin/orders/${o.orderId}/claim/close`, { note: 'x' }, o.cookie)).status).toBe(404);
+    expect((await one('select status from claims where order_id = ?', o.orderId))!.status).toBe('open');
+    expect((await close(o.orderId, { note: 'x'.repeat(2000) })).status).toBe(200);
   });
 });
 

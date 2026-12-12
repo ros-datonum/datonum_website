@@ -6,7 +6,7 @@ import { env } from './env';
 import { completed, count, deliver, holded, orderRow, paidOrder, useFakes, withOrder, type Body } from './orderSetup';
 import { openBus, subscribe, type LiveEvent } from '../../worker/lib/bus';
 import { runEmailJob } from '../../worker/lib/emailJob';
-import { holdedFor, HoldedError } from '../../worker/lib/holded';
+import { creditNet, holdedFor, HoldedError } from '../../worker/lib/holded';
 import { HttpError } from '../../worker/lib/http';
 import { runHoldedInvoice } from '../../worker/lib/invoiceJob';
 import { BACKOFF_MIN, enqueue, registerJob, runDueJobs, startJobRunner } from '../../worker/lib/jobs';
@@ -105,6 +105,41 @@ describe('creditNote (used by Task 11)', () => {
     expect(doc).toMatchObject({ id: cn.docId, contactId: order.holdedContactId, draft: false, total: order.totalMinor, currency: 'EUR' });
     expect(doc!.raw.items).toEqual([{ name: `Refund · order #${order.number}`, units: 1, price: (order.netMinor / 100).toFixed(2), taxes: ['s_iva_21'] }]);
     expect(doc!.description).toBe(`Refund, order #${order.number}, invoice ${order.holdedInvoiceNumber}`);
+    expect(doc!.notes).toBe(`Corrects invoice ${order.holdedInvoiceNumber}.`);
+  });
+
+  it('QA34: HOLDED_CREDIT_SERIES_ID numbers it in that series when set; empty sends no series (Holded\'s default)', async () => {
+    const o = await paid('US', 1);
+    await runDueJobs(env);
+    const order = (await loadOwnOrder(env, o.userId, o.orderId))!;
+    await holdedFor({ ...env, HOLDED_CREDIT_SERIES_ID: '' }).creditNote(order, { amountMinor: 10_000, at: Date.now() });
+    await holdedFor({ ...env, HOLDED_CREDIT_SERIES_ID: 'cn_series' }).creditNote(order, { amountMinor: 10_000, at: Date.now() });
+    const [plain, numbered] = holded.list('creditnote');
+    expect('number_line_id' in plain!.raw).toBe(false);
+    expect(plain!.series).toBeNull();
+    expect(numbered!.raw.number_line_id).toBe('cn_series');
+    // Both keep the invoice reference.
+    for (const d of [plain!, numbered!]) expect(d.notes).toBe(`Corrects invoice ${order.holdedInvoiceNumber}.`);
+  });
+
+  it('QA34: a partial credit note\'s net makes Holded\'s total the refund; when no net does, the nearest below, logged with the ids', async () => {
+    // 24,079 = 19,900 + 21%: exact. The plain formula is exact whenever an exact net exists at 21%.
+    expect(creditNet(24_079, 21)).toEqual({ net: 19_900, diff: 0 });
+    expect(creditNet(69_000, 0)).toEqual({ net: 69_000, diff: 0 });
+    // 10,000: round(10,000 × 100 / 121) = 8,264 gives 9,999 and 8,265 gives 10,001. Nearest, not more than refunded: 8,264.
+    expect(creditNet(10_000, 21)).toEqual({ net: 8_264, diff: -1 });
+    const o = await paid('ES', 1);
+    await runDueJobs(env);
+    const order = (await loadOwnOrder(env, o.userId, o.orderId))!;
+    const spy = quiet();
+    await holdedFor(env).creditNote(order, { amountMinor: 24_079, at: Date.now(), refundId: 'ref_exact' });
+    expect(spy).not.toHaveBeenCalled();
+    await holdedFor(env).creditNote(order, { amountMinor: 10_000, at: Date.now(), refundId: 'ref_odd' });
+    const [exact, odd] = holded.list('creditnote');
+    expect(exact!.total).toBe(24_079);
+    expect(odd!.raw.items[0].price).toBe('82.64');
+    expect(odd!.total).toBe(9_999);
+    expect(spy).toHaveBeenCalledWith(`holded credit note total differs from the refund by -1 (order ${order.id}, refund ref_odd)`);
   });
 });
 

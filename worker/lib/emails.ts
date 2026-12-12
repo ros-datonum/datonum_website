@@ -469,12 +469,17 @@ ${ask ? `\n${ask}\n` : ''}`;
   return { subject, preheader, html, text };
 }
 
-/** Admin notice (P29): a client asked for the guarantee refund. The server checked terms §9 first. Internal copy. */
-export function claimFiledEmail(o: { orderId: string; number: number; message: string | null; saved: string; price: string; refund: string }): Email {
+/**
+ * Admin notice (P29): a client asked for the guarantee refund. The server checked terms §9 first. `mixed`: the order has
+ * several lines, so the saving was not checked against the price (QA34). Internal copy.
+ */
+export function claimFiledEmail(o: { orderId: string; number: number; message: string | null; saved: string; price: string; refund: string; mixed: boolean }): Email {
   const lines = [
     `The client of order #${o.number} asked for the payback guarantee refund. The order passed the checks the site can make (sizes, spend proof, go-live, the 90 to 120 day window, the saving below the price).`,
     `Order: ${o.orderId}`,
     `Saved so far: ${o.saved}. Price of the covered fixes: ${o.price}. Refund if it applies: ${o.refund}, VAT included.`,
+    // QA34: the site measures the order, the terms guarantee each fix; with several lines the saving was not checked.
+    ...(o.mixed ? ['Mixed order: check the saving per fix.'] : []),
     'Check what the site can’t: the AI nodes, models, prompts and schedule unchanged, and the invoices sent. Then refund with reason "guarantee" (POST /api/admin/orders/:id/refund).',
     ...(o.message ? [`Their message: ${o.message}`] : ['No message.']),
   ];

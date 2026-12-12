@@ -29,6 +29,7 @@ export const BINDINGS = {
   STRIPE_TAX_RATE_ES: '',
   HOLDED_API_KEY: '',
   HOLDED_SERIES_ID: '',
+  HOLDED_CREDIT_SERIES_ID: '',
   HOLDED_TREASURY_ID: '',
   N8N_KEY_SECRET: '',
 } as const;

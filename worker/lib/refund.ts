@@ -182,7 +182,7 @@ export async function runRefund(env: Env, refundId: string): Promise<void> {
       }
       let made: { docId: string; number: string };
       try {
-        made = await holded.creditNote(o, { amountMinor: r.amountMinor, at: Date.now() });
+        made = await holded.creditNote(o, { amountMinor: r.amountMinor, at: Date.now(), refundId });
       } catch (err) {
         if (err instanceof InvoiceCreatedError) {
           await env.DB.prepare('update refunds set holded_credit_note_id = ? where id = ? and holded_credit_note_id is null').bind(err.docId, refundId).run();
@@ -294,6 +294,7 @@ registerEmailTemplate('claim-filed', async (env, p): Promise<MailMessage[]> => {
     saved: formatMinor(Math.max(0, m ? savingView(m, order.netMinor).savedMinor : 0), order.currency),
     price: formatMinor(covered.reduce((a, l) => a + l.amountMinor, 0), order.currency),
     refund: formatMinor(Math.min(covered.reduce((a, l) => a + l.amountMinor + l.taxMinor, 0), left), order.currency),
+    mixed: lines.length > 1,
   });
   return adminAddresses(env).map((to) => ({ to, subject: mail.subject, html: mail.html, text: mail.text, tags: ['admin', 'claim-filed'] }));
 });

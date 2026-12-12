@@ -90,6 +90,7 @@ export function buildEnv(source: Source, db: Db, dataDir: string): Env {
     STRIPE_TAX_RATE_ES: source.STRIPE_TAX_RATE_ES ?? '',
     HOLDED_API_KEY: source.HOLDED_API_KEY ?? '',
     HOLDED_SERIES_ID: source.HOLDED_SERIES_ID ?? '',
+    HOLDED_CREDIT_SERIES_ID: source.HOLDED_CREDIT_SERIES_ID ?? '',
     HOLDED_TREASURY_ID: source.HOLDED_TREASURY_ID ?? '',
     N8N_KEY_SECRET: source.N8N_KEY_SECRET ?? '',
     N8N_DENY_IPS: list(source.N8N_DENY_IPS),

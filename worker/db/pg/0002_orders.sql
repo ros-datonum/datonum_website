@@ -137,7 +137,10 @@ create table claims (
   order_id text not null references orders (id) on delete cascade,
   at bigint not null,
   message text,
-  status text not null check (status in ('open', 'refunded', 'rejected'))
+  status text not null check (status in ('open', 'refunded', 'rejected')),
+  -- Set when the admin closes the claim without a refund (QA34): when, and the admin's reason (never shown to the client).
+  closed_at bigint,
+  close_note text
 );
 -- One open claim per order (P29).
 create unique index claims_one_open on claims (order_id) where status = 'open';

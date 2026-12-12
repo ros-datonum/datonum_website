@@ -7,6 +7,7 @@
 //   POST  /orders/:id/status             { to: 'in_progress' | 'delivered' | 'done', note? } (refunds and cancels: below and Task 11)
 //   POST  /orders/:id/refund             { amountMinor?, reason: 'guarantee' | 'partial' | 'cancelled' | 'no_inputs' | 'other', note? }
 //                                        -> { refundId, amountMinor } (Task 11, P30: default = what is left of the total, VAT included)
+//   POST  /orders/:id/claim/close        { note } -> { status: 'rejected' } (QA34: the open guarantee claim closed without a refund)
 //   POST  /orders/:id/deliverables       multipart: kind=fixed (.json) | report (.pdf) + one file, 8 MiB at most
 //   POST  /orders/:id/testing            { testedOn, equalOn }
 //   POST  /orders/:id/measurement        { weekBeforeMinor, runsBefore, weeks: [{ costMinor, runs }] }
@@ -20,7 +21,7 @@
 // request's own writes (worker/lib/outcomes.ts), never failing the request and never for an account that objected.
 // Errors: 400 bad_request | note_required, 404 not_found, 409 invalid_transition | invalid_status | missing_deliverables |
 // missing_testing | results_differ | no_measurement | too_early | not_accepting_files | not_waiting | no_account | not_paid |
-// nothing_to_refund | exceeds_remaining, 413 too_large.
+// nothing_to_refund | exceeds_remaining | no_open_claim, 413 too_large.
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import type { AppEnv, Env } from '../env';
 import { isAdminEmail } from '../lib/admin';
@@ -137,7 +138,7 @@ admin.get('/orders/:id', async (c) => {
     `select id, amount_minor as "amountMinor", reason, note, steps, stripe_refund_id as "stripeRefundId", holded_credit_note_id as "holdedCreditNoteId",
        created_at as "createdAt", finished_at as "finishedAt" from refunds where order_id = ? order by created_at, id`,
   ).bind(o.id).all()).results;
-  const claims = (await c.env.DB.prepare('select id, at, message, status from claims where order_id = ? order by at, id').bind(o.id).all()).results;
+  const claims = (await c.env.DB.prepare('select id, at, message, status, closed_at as "closedAt", close_note as "closeNote" from claims where order_id = ? order by at, id').bind(o.id).all()).results;
   return json(c, {
     ...rest, email: user?.email ?? null, companyName: billingSnapshot.companyName, billingEmail: billingSnapshot.billingEmail, country: billingSnapshot.country,
     lines: await orderLines(c.env.DB, o.id), events, files, measurement, saving: m ? savingView(m, o.netMinor) : null, outcome, fixes, refunds, claims,
@@ -397,4 +398,35 @@ admin.post('/orders/:id/refund', async (c) => {
   if (typeof r === 'string') return fail(c, 409, r);
   touched(orderId);
   return json(c, r);
+});
+
+/** Longest reason for closing a claim. */
+const MAX_CLOSE_NOTE = 2000;
+
+// QA34: the admin closes the open guarantee claim without a refund (a condition the site cannot check failed). One
+// transaction with the order locked: the claim `rejected` with the reason, and an order_events note. No client email; the
+// owner's page reads the order again on its `claim` event, and the client may file again while still eligible.
+admin.post('/orders/:id/claim/close', async (c) => {
+  const b = await body(c);
+  if (b.note !== undefined && (typeof b.note !== 'string' || b.note.length > MAX_CLOSE_NOTE)) return fail(c, 400, 'bad_request');
+  const note = typeof b.note === 'string' ? b.note.trim() : '';
+  if (!note) return fail(c, 400, 'note_required');
+  const orderId = c.req.param('id')!;
+  if (!(await loadOrder(c.env, orderId))) return notFound(c);
+  const r = await c.env.DB.tx(async (db) => {
+    const o = await db.prepare('select status, user_id as "userId" from orders where id = ? for update').bind(orderId).first<{ status: OrderStatus; userId: string | null }>();
+    if (!o) return 'gone' as const;
+    const now = Date.now();
+    const closed = await db.prepare("update claims set status = 'rejected', closed_at = ?, close_note = ? where order_id = ? and status = 'open' returning id")
+      .bind(now, note, orderId).first<{ id: string }>();
+    if (!closed) return 'no_open_claim' as const;
+    await db.prepare("insert into order_events (order_id, at, actor, from_status, to_status, note) values (?, ?, 'admin', ?, ?, ?)")
+      .bind(orderId, now, o.status, o.status, `Guarantee claim closed: ${note}`).run();
+    return o;
+  });
+  if (r === 'gone') return notFound(c);
+  if (r === 'no_open_claim') return fail(c, 409, r);
+  if (r.userId) publish(r.userId, { type: 'order', orderId, status: r.status, change: 'claim' });
+  touched(orderId);
+  return json(c, { status: 'rejected' });
 });

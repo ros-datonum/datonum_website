@@ -512,8 +512,11 @@ describe('claimEligibility (terms §9, word for word)', () => {
     expect(check({ savedMinor: null }).eligible).toBe(true);
     // VAT is not part of the price the fix has to save.
     expect(check({ savedMinor: 19900 }, [S({ taxMinor: 4179 })]).reasons).toEqual(['saved-enough']);
-    // The price is the covered fixes' own: with spend $500, only the S line (not the M) is covered.
-    expect(check({ spendProofMonthlyMinor: 50_000, savedMinor: 20_000 }, [S(), M()]).reasons).toEqual(['saved-enough']);
+    // QA34: the measurement is per order, §9 per fix. An order of several lines is never refused on the saving, even when the
+    // order saved more than the covered fixes cost: the admin checks the saving per fix.
+    expect(check({ spendProofMonthlyMinor: 50_000, savedMinor: 20_000 }, [S(), M()])).toEqual({ eligible: true, reasons: [] });
+    expect(check({ spendProofMonthlyMinor: 100_000, savedMinor: 1_000_000 }, [M(), M()])).toEqual({ eligible: true, reasons: [] });
+    expect(check({ spendProofMonthlyMinor: 100_000, savedMinor: 1_000_000 }, [M(), L_()])).toEqual({ eligible: true, reasons: [] });
   });
 
   test('every reason that applies is listed; a refunded or cancelled order is never eligible', () => {

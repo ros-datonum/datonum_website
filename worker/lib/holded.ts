@@ -111,17 +111,37 @@ export interface Holded {
   /**
    * A credit note for a refund of `amountMinor` (VAT included) of the order, approved (Task 11). Holded API v2 (checked
    * December 2026): `POST /api/v2/credit-notes` has no field that links the credit note to the invoice it corrects, so the
-   * invoice number goes into `description` and `notes`; `number_line_id` is left out, so Holded numbers it in the account's
-   * default credit-note series, not the invoice series (launch check, docs/launch.md). Posting succeeded but approving or
-   * reading the number failed: InvoiceCreatedError with the id, so the caller finishes that one (finishCreditNote).
+   * invoice number goes into `description` and `notes`. Numbering: HOLDED_CREDIT_SERIES_ID as `number_line_id` when it is
+   * set, else Holded's default credit-note series (QA34). The line's net comes from creditNet. Posting succeeded but
+   * approving or reading the number failed: InvoiceCreatedError with the id, so the caller finishes that one (finishCreditNote).
    */
-  creditNote(order: Order, refund: { amountMinor: number; at: number }): Promise<{ docId: string; number: string }>;
+  creditNote(order: Order, refund: { amountMinor: number; at: number; refundId?: string }): Promise<{ docId: string; number: string }>;
   /** Approves the credit note if it is still a draft and returns its number. */
   finishCreditNote(docId: string): Promise<{ docId: string; number: string }>;
 }
 
+/**
+ * The net of a one-line credit note for a refund of `amountMinor` VAT included, at `ratePct` (QA34): Holded adds
+ * round(net × rate / 100) per line, so the net is the value whose total is exactly the refund, tried at
+ * round(amount × 100 / (100 + rate)) and one either side. Some totals have no such net (at 21%, 10,000 falls between 9,999
+ * and 10,001): then the nearest, and on a tie the one that does not credit more than was refunded; `diff` is its total
+ * minus the refund (−1, 0 or +1).
+ */
+export function creditNet(amountMinor: number, ratePct: number): { net: number; diff: number } {
+  if (!ratePct) return { net: amountMinor, diff: 0 };
+  const total = (n: number) => n + Math.round((n * ratePct) / 100);
+  const base = Math.round((amountMinor * 100) / (100 + ratePct));
+  const tries = [base, base - 1, base + 1].filter((n) => n >= 0);
+  const exact = tries.find((n) => total(n) === amountMinor);
+  if (exact !== undefined) return { net: exact, diff: 0 };
+  const [net] = tries.sort((a, b) => Math.abs(total(a) - amountMinor) - Math.abs(total(b) - amountMinor) || total(a) - total(b));
+  return { net: net!, diff: total(net!) - amountMinor };
+}
+
 /** The Holded client for this env; 503 `unavailable` while HOLDED_API_KEY, HOLDED_SERIES_ID or HOLDED_TREASURY_ID is unset. */
-export function holdedFor(env: Pick<Env, 'HOLDED_API_KEY' | 'HOLDED_SERIES_ID' | 'HOLDED_TREASURY_ID' | 'OUTBOUND'>): Holded {
+export function holdedFor(
+  env: Pick<Env, 'HOLDED_API_KEY' | 'HOLDED_SERIES_ID' | 'HOLDED_TREASURY_ID' | 'OUTBOUND'> & Partial<Pick<Env, 'HOLDED_CREDIT_SERIES_ID'>>,
+): Holded {
   if (!env.HOLDED_API_KEY || !env.HOLDED_SERIES_ID || !env.HOLDED_TREASURY_ID) throw new HttpError(503, 'unavailable');
   const base = `${env.OUTBOUND.holded.replace(/\/+$/, '')}/api/v2`;
 
@@ -288,10 +308,13 @@ export function holdedFor(env: Pick<Env, 'HOLDED_API_KEY' | 'HOLDED_SERIES_ID' |
     creditNote(order, refund) {
       if (!order.holdedContactId) throw new Error('order has no Holded contact');
       const tax = order.billingSnapshot.tax;
-      // The refund includes VAT; the credit note's line is the net amount at the order's rate, its tax computed by Holded.
-      const net = Math.round((refund.amountMinor * 100) / (100 + order.taxRatePct));
+      // The refund includes VAT; the credit note's line is the net at the order's rate whose total Holded makes the refund.
+      const { net, diff } = creditNet(refund.amountMinor, order.taxRatePct);
+      if (diff !== 0) console.error(`holded credit note total differs from the refund by ${diff} (order ${order.id}, refund ${refund.refundId ?? 'unknown'})`);
+      const series = env.HOLDED_CREDIT_SERIES_ID?.trim();
       return createDoc('creditnote', {
         contact_id: order.holdedContactId,
+        ...(series ? { number_line_id: series } : {}),
         date: madridDay(refund.at),
         currency: order.currency,
         language: 'en',
