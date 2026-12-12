@@ -19,7 +19,7 @@ describe('billing view', () => {
     const tax = (kind: 'not-subject' | 'reverse-charge' | 'spanish-vat') => ({ kind, ratePct: kind === 'spanish-vat' ? (21 as const) : (0 as const), note: null });
     expect(taxLine({ tax: tax('not-subject'), country: 'US', vatId: null, viesValid: null })).toMatch(/^No Spanish VAT/);
     expect(taxLine({ tax: tax('reverse-charge'), country: 'DE', vatId: 'DE1', viesValid: true })).toMatch(/is valid in VIES/);
-    expect(taxLine({ tax: tax('spanish-vat'), country: 'DE', vatId: 'DE1', viesValid: null })).toMatch(/’ll check it again when you order/);
+    expect(taxLine({ tax: tax('spanish-vat'), country: 'DE', vatId: 'DE1', viesValid: null })).toBe('We couldn’t check your VAT number just now. We’ll check it again when you place an order.');
     expect(taxLine({ tax: tax('spanish-vat'), country: 'DE', vatId: 'DE1', viesValid: false })).toMatch(/doesn’t list that VAT number/);
     expect(taxLine({ tax: tax('spanish-vat'), country: 'ES', vatId: 'ESB1', viesValid: null })).toBe('21% Spanish VAT applies.');
   });

@@ -77,7 +77,7 @@ test('VAT: a valid EU number is reverse charge, an invalid one is 21%, an unreac
 
   await page.getByLabel('VAT or tax ID').fill('DE123456999');
   await page.getByRole('button', { name: 'Save details' }).click();
-  await expect(page.getByText(/couldn’t check your VAT number just now, so 21% Spanish VAT applies/)).toBeVisible();
+  await expect(page.getByText('We couldn’t check your VAT number just now. We’ll check it again when you place an order.')).toBeVisible();
 });
 
 test('a missing company name is refused with a message and focus on the field', async ({ page }) => {

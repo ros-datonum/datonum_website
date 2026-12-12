@@ -5,6 +5,7 @@ import { NO_NETWORK } from './env';
 import { call, signIn } from './helpers';
 import { subscribe, type LiveEvent } from '../../worker/lib/bus';
 import type { Env } from '../../worker/env';
+import { BILLING_PUTS_PER_HOUR } from '../../worker/routes/billing';
 
 type Body = Record<string, unknown>;
 const GOOD = { companyName: 'Acme GmbH', vatId: 'de 123.456-789', billingEmail: 'ap@acme.example', country: 'DE', addressLine1: 'Hauptstr. 1', city: 'Berlin', postcode: '10115' };
@@ -253,5 +254,48 @@ describe('billing: outbound', () => {
     const { cookie } = await signIn();
     await put(cookie, GOOD);
     expect(urls).toEqual(['http://vies.stub/vies/check-vat-number']);
+  });
+});
+
+describe('final fix 2: VIES only when the number changes, and 10 saves an hour', () => {
+  it('an unchanged country and VAT id with a stored answer (true or false) is not sent to VIES again; null is asked again', async () => {
+    const { cookie } = await signIn();
+    expect((await put(cookie, GOOD)).status).toBe(200);
+    expect(viesCalls).toHaveLength(1);
+    viesAnswer = 'invalid';
+    const again = (await (await put(cookie, { ...GOOD, companyName: 'Acme Two GmbH', vatId: 'DE123456789' })).json()) as Body;
+    expect(viesCalls).toHaveLength(1);
+    expect(again).toMatchObject({ companyName: 'Acme Two GmbH', viesValid: true, tax: { kind: 'reverse-charge' } });
+    expect(again.viesCheckedAt).toBeGreaterThan(0);
+    // A new number is checked: false is stored, and kept on the next unchanged save.
+    expect(((await (await put(cookie, { ...GOOD, vatId: 'DE999999999' })).json()) as Body).viesValid).toBe(false);
+    expect(viesCalls).toHaveLength(2);
+    viesAnswer = 'valid';
+    expect(((await (await put(cookie, { ...GOOD, vatId: 'DE999999999', city: 'Hamburg' })).json()) as Body).viesValid).toBe(false);
+    expect(viesCalls).toHaveLength(2);
+    // No answer stored (VIES was down): asked again.
+    viesAnswer = 'down';
+    await put(cookie, { ...GOOD, vatId: 'DE111111111' });
+    expect(viesCalls).toHaveLength(3);
+    viesAnswer = 'valid';
+    expect(((await (await put(cookie, { ...GOOD, vatId: 'DE111111111' })).json()) as Body).viesValid).toBe(true);
+    expect(viesCalls).toHaveLength(4);
+  });
+
+  it('the 11th PUT in an hour is 429 too_many with Retry-After, and VIES is not called', async () => {
+    expect(BILLING_PUTS_PER_HOUR).toBe(10);
+    const { cookie } = await signIn();
+    const US = { ...GOOD, country: 'US', vatId: undefined };
+    for (let i = 0; i < 10; i++) expect((await put(cookie, { ...US, city: `City ${i}` })).status).toBe(200);
+    expect(viesCalls).toHaveLength(0);
+    const res = await put(cookie, GOOD);
+    expect(res.status).toBe(429);
+    const b = (await res.json()) as Body;
+    expect(b.error).toBe('too_many');
+    expect(res.headers.get('retry-after')).toBe(String(b.retryAfter));
+    expect(viesCalls).toHaveLength(0);
+    expect(((await (await get(cookie)).json()) as Body).city).toBe('City 9');
+    // Another account has its own limit.
+    expect((await put((await signIn()).cookie, GOOD)).status).toBe(200);
   });
 });

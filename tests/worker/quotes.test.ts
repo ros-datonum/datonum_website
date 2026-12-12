@@ -16,7 +16,9 @@ const today = () => madridDate(Date.now());
 const inDays = (n: number) => madridDate(Date.now() + n * DAY);
 
 let viesCalls = 0;
+let viesDown = false;
 beforeEach(() => {
+  viesDown = false;
   useFakes();
   openBus();
   testMailer.reset();
@@ -27,6 +29,7 @@ beforeEach(() => {
     fetch: async (input, init) => {
       if (String(input).endsWith('/check-vat-number')) {
         viesCalls += 1;
+        if (viesDown) throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
         return new Response(JSON.stringify({ valid: true }), { status: 200, headers: { 'content-type': 'application/json' } });
       }
       return fakes(input, init);
@@ -275,6 +278,24 @@ describe('POST /api/quotes/:id/accept', () => {
     await env.DB.prepare("update billing set vat_id = 'ESB12345678' where user_id = ?").bind(es.userId).run();
     expect((await accept(es.cookie, await quoteFor(es.email))).status).toBe(201);
     expect(viesCalls).toBe(1);
+  });
+
+  it('QA44: VIES unreachable on accept for an EU business with a VAT number: 503 vies_unavailable, no order, the quote still open', async () => {
+    const a = await account('DE');
+    await env.DB.prepare("update billing set vat_id = 'DE123456789', vies_valid = null where user_id = ?").bind(a.userId).run();
+    const id = await quoteFor(a.email);
+    viesDown = true;
+    const jobs = await count('jobs');
+    const res = await accept(a.cookie, id);
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'vies_unavailable' });
+    expect(await count('orders where quote_id = ?', id)).toBe(0);
+    expect(await count('jobs')).toBe(jobs);
+    expect(await one('select accepted_order_id as o from quotes where id = ?', id)).toEqual({ o: null });
+    expect(stripe.requests).toHaveLength(0);
+    viesDown = false;
+    expect((await accept(a.cookie, id)).status).toBe(201);
+    expect(await one('select tax_kind as k from orders where quote_id = ?', id)).toEqual({ k: 'reverse-charge' });
   });
 
   it('already accepted: 409 quote_accepted, and still one order', async () => {

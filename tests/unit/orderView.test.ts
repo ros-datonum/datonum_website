@@ -103,10 +103,10 @@ describe('orderDialogView', () => {
     expect(v.taxNote).toBeNull();
   });
 
-  test('spanish-vat for an EU number VIES could not check: says it is checked again on order', () => {
+  test('spanish-vat for an EU number VIES could not check: the preview has 21%, and says the VAT comes off if the number is valid (QA44)', () => {
     const v = orderDialogView(quote([line({ workflowId: 'a', size: 'M', unitMinor: 63900, taxMinor: 13419 })], VAT), rows, { companyName: 'Acme GmbH', country: 'DE', vatId: 'DE123456789', viesValid: null }, 'EUR');
     expect(v.vat!.label).toBe('VAT 21%');
-    expect(v.taxNote).toBe('We couldn’t check your VAT number just now, so 21% Spanish VAT applies. We’ll check it again when you order.');
+    expect(v.taxNote).toBe('We couldn’t check your VAT number just now, so this total includes 21% Spanish VAT. We check it again when you place the order. If the number is valid, the VAT comes off.');
   });
 
   test('reverse charge: no VAT row, the treatment note in small print', () => {
@@ -140,6 +140,7 @@ describe('fixed copy', () => {
     expect(quoteErrorText('server_error')).toBeTruthy();
     expect(quoteErrorText('not_orderable')).toBe('One of these workflows has no fix we can offer at a fixed price.');
     expect(quoteErrorText('currency_mismatch')).toBe('Prices changed since this page loaded. Reload to see them.');
+    expect(quoteErrorText('vies_unavailable')).toBe('We couldn’t check your VAT number just now. Try again in a few minutes.');
   });
   test('the stated-spend hint (QA21)', () => {
     expect(ORDER_COPY.spendLabel).toBe('Your monthly model spend');

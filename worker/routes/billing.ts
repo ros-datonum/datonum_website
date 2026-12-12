@@ -1,17 +1,23 @@
 // Billing details (plan 3, Task 4): one row per account, business clients only. GET /api/billing and PUT /api/billing.
-// VIES is asked on PUT and never on a read; when it does not answer, vies_valid stays null and order creation (Task 5)
-// asks once more (P43). Mounted behind requireFeature('billing').
+// VIES is asked on PUT and never on a read, and only when the country or VAT number changed or no answer is stored; when it
+// does not answer, vies_valid stays null and order creation (Task 5) asks once more (P43), refusing the order if VIES still
+// does not answer (QA44). PUT is limited to BILLING_PUTS_PER_HOUR per account (429 too_many). Mounted behind
+// requireFeature('billing').
 import { Hono } from 'hono';
 import type { AppEnv } from '../env';
 import { isCountryCode } from '../../src/lib/countries';
 import { currencyFor, EU_27 } from '../../src/lib/currency';
 import { publish } from '../lib/bus';
+import { reserveKeySlot } from '../lib/codes';
 import { fail, json } from '../lib/http';
 import { requireUser } from '../lib/session';
 import { checkVies, normalizeVatId, taxTreatment } from '../lib/tax';
 
 export const billing = new Hono<AppEnv>();
 
+/** Saves per account per hour (each may ask VIES). */
+export const BILLING_PUTS_PER_HOUR = 10;
+const HOUR_MS = 3_600_000;
 const NAME_MAX = 200;
 const LINE_MAX = 200;
 const PLAIN_EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -76,17 +82,32 @@ billing.put('/', requireUser(), async (c) => {
     }
   }
 
+  const userId = c.get('user')!.id;
+  // Per account, counted for a valid save only (a form error does not use up the hour); before VIES is asked.
+  const slot = await reserveKeySlot(c.env, `billing:${userId}`, BILLING_PUTS_PER_HOUR, HOUR_MS);
+  if (!slot.ok) {
+    c.header('Retry-After', String(slot.retryAfter));
+    return json(c, { error: 'too_many', retryAfter: slot.retryAfter }, 429);
+  }
+
   // VIES only for an EU business outside Spain with a number: Spanish clients pay IVA whatever the number says, and a
-  // client outside the EU is never subject. Nothing is stored for a call that did not happen.
+  // client outside the EU is never subject. Nothing is stored for a call that did not happen. The same country and number
+  // with a stored answer (valid or not) keep that answer: VIES is asked when the number changes, or had not answered.
   let viesValid: boolean | null = null;
   let viesCheckedAt: number | null = null;
   if (vatId && EU_27.has(country) && country !== 'ES') {
-    const r = await checkVies(c.env, vatId);
-    viesValid = r.valid;
-    viesCheckedAt = r.valid === null ? null : r.checkedAt;
+    const before = await c.env.DB.prepare('select country, vat_id as "vatId", vies_valid as "viesValid", vies_checked_at as "viesCheckedAt" from billing where user_id = ?')
+      .bind(userId).first<Pick<Row, 'country' | 'vatId' | 'viesValid' | 'viesCheckedAt'>>();
+    if (before && before.country.trim() === country && before.vatId === vatId && before.viesValid !== null) {
+      viesValid = before.viesValid;
+      viesCheckedAt = before.viesCheckedAt;
+    } else {
+      const r = await checkVies(c.env, vatId);
+      viesValid = r.valid;
+      viesCheckedAt = r.valid === null ? null : r.checkedAt;
+    }
   }
 
-  const userId = c.get('user')!.id;
   const now = Date.now();
   const currency = currencyFor(country);
   await c.env.DB.prepare(

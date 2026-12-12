@@ -86,7 +86,11 @@ export interface OrderDialogView {
   invoiceTo: string;
 }
 
-const VIES_PENDING = 'We couldn’t check your VAT number just now, so 21% Spanish VAT applies. We’ll check it again when you order.';
+// QA44: the preview (never VIES, P43) prices an unchecked number with 21%; placing the order checks it again and refuses the
+// order while VIES does not answer (VIES_UNAVAILABLE), so a valid number never pays Spanish VAT.
+const VIES_PENDING = 'We couldn’t check your VAT number just now, so this total includes 21% Spanish VAT. We check it again when you place the order. If the number is valid, the VAT comes off.';
+/** QA44: POST /api/orders or a quote's accept answered 503 vies_unavailable (no order was made). */
+export const VIES_UNAVAILABLE = 'We couldn’t check your VAT number just now. Try again in a few minutes.';
 const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
 
 export function orderDialogView(q: ServerQuote, rows: readonly DialogRow[], billing: DialogBilling, currency: Currency): OrderDialogView {
@@ -135,6 +139,7 @@ export function quoteErrorText(code: string): string {
   if (code === 'not_found') return 'We couldn’t find one of these workflows. It may have been removed.';
   if (code === 'not_orderable') return 'One of these workflows has no fix we can offer at a fixed price.';
   if (code === 'currency_mismatch') return 'Prices changed since this page loaded. Reload to see them.';
+  if (code === 'vies_unavailable') return VIES_UNAVAILABLE;
   if (code === 'create_failed') return 'We couldn’t create your order just now. Try again in a minute.';
   return 'We couldn’t price this order just now. Try again in a minute.';
 }

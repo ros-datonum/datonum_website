@@ -11,6 +11,8 @@ import type { Env } from '../../worker/env';
 import { jsonError } from '../../worker/lib/http';
 import { ALLOWED, OrderNotFoundError, TransitionError, loadOwnOrder, onTransition, transition } from '../../worker/lib/orders';
 import { serverQuote } from '../../worker/lib/pricing';
+import { hmacHex } from '../../worker/lib/codes';
+import { ORDERS_PER_HOUR, QUOTES_PER_HOUR } from '../../worker/routes/orders';
 import { taxForLines } from '../../worker/lib/tax';
 import { ORDER_STATUSES, type OrderStatus } from '../../worker/lib/orderStatus';
 import { estimatedMonthlySpend } from '../../src/lib/spend';
@@ -21,13 +23,15 @@ type Body = Record<string, any>;
 const fixture = (name: string) => JSON.parse(readFileSync(join(__dirname, '..', 'fixtures', `${name}.json`), 'utf8'));
 
 let viesCalls = 0;
-let viesAnswer: 'valid' | 'invalid' | 'down' = 'valid';
+let viesAnswer: 'valid' | 'invalid' | 'down' | 'timeout' = 'valid';
 const OUTBOUND: Env['OUTBOUND'] = {
   ...NO_NETWORK,
   fetch: async (input) => {
     if (!String(input).endsWith('/check-vat-number')) throw new Error(`unexpected outbound call: ${String(input)}`);
     viesCalls += 1;
     if (viesAnswer === 'down') return new Response('{}', { status: 503 });
+    // What AbortSignal.timeout(5 s) does to the fetch.
+    if (viesAnswer === 'timeout') throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
     return new Response(JSON.stringify({ valid: viesAnswer === 'valid' }), { status: 200, headers: { 'content-type': 'application/json' } });
   },
 };
@@ -370,13 +374,39 @@ describe('POST /api/orders', () => {
     expect(viesCalls).toBe(1);
   });
 
-  it('VIES still unavailable on create: stays null, IVA 21%', async () => {
+  it('QA44: VIES times out on create for an EU business with a VAT number: 503 vies_unavailable, no order, no job', async () => {
     const a = await account('FR', { vatId: 'FR12345678901', viesValid: null });
+    const id = await seed(a.cookie, 'demo-1-before');
+    viesAnswer = 'timeout';
+    const jobs = await env.DB.prepare('select count(*) as n from jobs').first<number>('n');
+    const res = await create(a.cookie, { workflowIds: [id], currency: 'EUR', acceptTerms: true });
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'vies_unavailable' });
+    expect(viesCalls).toBe(1);
+    expect(await env.DB.prepare('select count(*) as n from orders where user_id = ?').bind(a.userId).first<number>('n')).toBe(0);
+    expect(await env.DB.prepare('select count(*) as n from jobs').first<number>('n')).toBe(jobs);
+    expect(await env.DB.prepare('select vies_valid as v from billing where user_id = ?').bind(a.userId).first<boolean | null>('v')).toBeNull();
+    // A VIES that answers with an error status is the same.
     viesAnswer = 'down';
+    expect((await create(a.cookie, { workflowIds: [id], currency: 'EUR', acceptTerms: true })).status).toBe(503);
+    // The preview never calls VIES and still prices it with 21% (P43).
+    const q = (await (await quote(a.cookie, { workflowIds: [id], currency: 'EUR' })).json()) as Body;
+    expect(q.tax.kind).toBe('spanish-vat');
+    expect(viesCalls).toBe(2);
+    // VIES back and valid: the order is frozen without Spanish VAT.
+    viesAnswer = 'valid';
+    const made = await create(a.cookie, { workflowIds: [id], currency: 'EUR', acceptTerms: true });
+    expect(made.status).toBe(201);
+    const { orderId } = (await made.json()) as { orderId: string };
+    expect(await env.DB.prepare('select tax_kind as k, tax_minor as t, total_minor as total, net_minor as n from orders where id = ?').bind(orderId).first<Body>())
+      .toEqual({ k: 'reverse-charge', t: 0, total: q.netMinor, n: q.netMinor });
+  });
+
+  it('QA44: a VAT number VIES says is invalid still orders, with 21% Spanish VAT (only an unanswered check refuses)', async () => {
+    const a = await account('FR', { vatId: 'FR12345678901', viesValid: null });
+    viesAnswer = 'invalid';
     const id = await seed(a.cookie, 'demo-1-before');
     const { orderId } = (await (await create(a.cookie, { workflowIds: [id], currency: 'EUR', acceptTerms: true })).json()) as { orderId: string };
-    expect(viesCalls).toBe(1);
-    expect(await env.DB.prepare('select vies_valid as v from billing where user_id = ?').bind(a.userId).first<boolean | null>('v')).toBeNull();
     const o = await env.DB.prepare('select tax_kind as k, tax_minor as t from orders where id = ?').bind(orderId).first<Body>();
     expect(o).toEqual({ k: 'spanish-vat', t: 13419 });
   });
@@ -388,6 +418,41 @@ describe('POST /api/orders', () => {
       expect((await create(a.cookie, { workflowIds: [id], currency: currencyFor(country), acceptTerms: true })).status).toBe(201);
     }
     expect(viesCalls).toBe(0);
+  });
+});
+
+describe('final fix 2: per-account limits', () => {
+  it('POST /api/orders: 30 an hour per account, then 429 too_many with Retry-After; another account is not affected', async () => {
+    const a = await account();
+    const id = await seed(a.cookie, 'demo-1-before');
+    for (let i = 0; i < ORDERS_PER_HOUR; i++) expect((await create(a.cookie, { workflowIds: [id], currency: 'USD', acceptTerms: true })).status).toBe(201);
+    const res = await create(a.cookie, { workflowIds: [id], currency: 'USD', acceptTerms: true });
+    expect(res.status).toBe(429);
+    const b = (await res.json()) as Body;
+    expect(b.error).toBe('too_many');
+    expect(b.retryAfter).toBeGreaterThan(0);
+    expect(res.headers.get('retry-after')).toBe(String(b.retryAfter));
+    expect(await env.DB.prepare('select count(*) as n from orders where user_id = ?').bind(a.userId).first<number>('n')).toBe(ORDERS_PER_HOUR);
+    const other = await account();
+    const theirs = await seed(other.cookie, 'demo-1-before');
+    expect((await create(other.cookie, { workflowIds: [theirs], currency: 'USD', acceptTerms: true })).status).toBe(201);
+  });
+
+  it('POST /api/orders/quote: 300 an hour per account, then 429 too_many', async () => {
+    expect(ORDERS_PER_HOUR).toBe(30);
+    expect(QUOTES_PER_HOUR).toBe(300);
+    const a = await account();
+    const id = await seed(a.cookie, 'demo-1-before');
+    // 299 earlier quotes in the window (the stored key is the hmac of `quote:{userId}`, as reserveKeySlot writes it).
+    const key = await hmacHex(env.CODE_PEPPER, `quote:${a.userId}`);
+    const now = Date.now();
+    for (let i = 0; i < QUOTES_PER_HOUR - 1; i++) await env.DB.prepare('insert into rate_events (key, at) values (?, ?)').bind(key, now - 1000 - i).run();
+    expect((await quote(a.cookie, { workflowIds: [id], currency: 'USD' })).status).toBe(200);
+    const res = await quote(a.cookie, { workflowIds: [id], currency: 'USD' });
+    expect(res.status).toBe(429);
+    expect(((await res.json()) as Body).error).toBe('too_many');
+    // Orders keep their own limit.
+    expect((await create(a.cookie, { workflowIds: [id], currency: 'USD', acceptTerms: true })).status).toBe(201);
   });
 });
 

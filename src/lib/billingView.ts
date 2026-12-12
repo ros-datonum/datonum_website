@@ -36,7 +36,7 @@ export const currencyLine = (country: string): string => (country ? `Currency: $
 export function taxLine(b: Pick<Billing, 'tax' | 'country' | 'vatId' | 'viesValid'>): string {
   if (b.tax.kind === 'not-subject') return 'No Spanish VAT on your invoices.';
   if (b.tax.kind === 'reverse-charge') return 'No Spanish VAT on your invoices. Your VAT number is valid in VIES.';
-  if (b.country !== 'ES' && b.vatId && b.viesValid === null) return 'We couldn’t check your VAT number just now, so 21% Spanish VAT applies. We’ll check it again when you order.';
+  if (b.country !== 'ES' && b.vatId && b.viesValid === null) return 'We couldn’t check your VAT number just now. We’ll check it again when you place an order.';
   if (b.country !== 'ES' && b.vatId && b.viesValid === false) return 'VIES doesn’t list that VAT number, so 21% Spanish VAT applies. Correct it and save to check again.';
   return '21% Spanish VAT applies.';
 }

@@ -12,7 +12,7 @@
 import { ApiError, acceptQuote, cancelOrder, getOrder, listOrders, markLive, startCheckout, uploadOrderFile } from '../lib/api';
 import { iconSvg } from '../lib/icons';
 import { onLive } from '../lib/live';
-import { CANCEL_COPY, CLAIM_COPY, ORDERS_COPY, ORDER_COPY, PAYMENT_BANNER_EVENT, PAYMENT_COPY, QUOTE_COPY, orderCardView, pageActions, quoteCardView, uploadErrorText, type OrderCard, type OrderDetail, type QuoteCard, type QuoteItem } from '../lib/orderView';
+import { CANCEL_COPY, CLAIM_COPY, ORDERS_COPY, ORDER_COPY, PAYMENT_BANNER_EVENT, PAYMENT_COPY, QUOTE_COPY, VIES_UNAVAILABLE, orderCardView, pageActions, quoteCardView, uploadErrorText, type OrderCard, type OrderDetail, type QuoteCard, type QuoteItem } from '../lib/orderView';
 import { openClaimDialog } from './ClaimDialog';
 import { openInputsDialog } from './InputsDialog';
 
@@ -255,7 +255,11 @@ class OrdersList extends HTMLElement {
         if (q) q.expired = true;
       }
       if (code === 'quote_accepted') void this.load();
-      this.notes.set(id, { text: code === 'billing_required' ? QUOTE_COPY.billing : code === 'quote_expired' ? QUOTE_COPY.expired : code === 'quote_accepted' ? QUOTE_COPY.accepted : QUOTE_COPY.failed, err: true });
+      this.notes.set(id, {
+        text: code === 'billing_required' ? QUOTE_COPY.billing : code === 'quote_expired' ? QUOTE_COPY.expired : code === 'quote_accepted' ? QUOTE_COPY.accepted
+          : code === 'vies_unavailable' ? VIES_UNAVAILABLE : QUOTE_COPY.failed,
+        err: true,
+      });
     }
     this.busy.delete(id);
     this.draw();

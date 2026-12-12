@@ -194,7 +194,8 @@ class OrderDialog {
         this.render();
       } else {
         this.phase = 'ready';
-        this.setStatus(quoteErrorText('create_failed'), true);
+        // QA44: VIES did not answer, so no order was made; the client tries again in a few minutes.
+        this.setStatus(quoteErrorText(code === 'vies_unavailable' ? code : 'create_failed'), true);
         this.refresh();
       }
       return;

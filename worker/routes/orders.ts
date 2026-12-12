@@ -3,7 +3,9 @@
 //   POST /api/orders { workflowIds, currency, statedMonthlySpend?, acceptTerms: true } -> 201 { orderId } in pending_payment
 // `currency` must be the billing row's (QA19). Any other body field (price, amount, guarantee…) is ignored.
 // Errors: 400 bad_request | bad_currency | currency_mismatch | not_orderable |
-// terms_required, 404 not_found (a workflow that is not the caller's), 409 billing_required, 413 too_large (over 16 KiB).
+// terms_required, 404 not_found (a workflow that is not the caller's), 409 billing_required, 413 too_large (over 16 KiB),
+// 429 too_many (per account: QUOTES_PER_HOUR quotes, ORDERS_PER_HOUR orders), 503 vies_unavailable (QA44: an EU business
+// outside Spain with a VAT number VIES has not answered for, and VIES still does not answer: no order is made).
 // Payment (Task 6):
 //   POST /api/orders/:id/checkout                       -> { url } (Stripe Checkout; one open session per order, P4)
 //   POST /api/orders/:id/confirm-payment { sessionId }  -> { status: 'paid' | 'pending' | 'not_paid' | 'cancelled' | 'refunded' } (the return page, R25;
@@ -19,7 +21,7 @@
 //        here, 409 { error: 'not_eligible', reasons }; one open claim per order, 409 claim_open; message ≤ 2,000 characters)
 //   POST /api/orders/:id/cancel                         -> { status: 'cancelled', refundId } (terms §10: only paid or data_requested
 //        with no input, else 409 inputs_received | not_cancellable; the order, its refund row and the refund job in one transaction)
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import type { AppEnv, Env } from '../env';
 import { publish, publishAdmin } from '../lib/bus';
 import { reserveKeySlot } from '../lib/codes';
@@ -45,6 +47,7 @@ export const orders = new Hono<AppEnv>();
 const MAX_BODY = 16 * 1024;
 
 const TOO_LARGE = Symbol('too_large');
+const HOUR_MS = 3_600_000;
 
 /** The parsed body; `too_large` past MAX_BODY whatever Content-Length says (the read stops there); null when not JSON. */
 async function body(req: Request): Promise<unknown> {
@@ -57,11 +60,26 @@ async function body(req: Request): Promise<unknown> {
   }
 }
 
+/** Quote previews per account per hour (one per change in the order dialog). */
+export const QUOTES_PER_HOUR = 300;
+/** Orders created per account per hour. */
+export const ORDERS_PER_HOUR = 30;
+
+/** One slot of the account's `scope` limit; a full window answers 429 too_many with Retry-After (the shape every limit uses). */
+async function limited(c: Context<AppEnv>, scope: string, limit: number): Promise<Response | null> {
+  const slot = await reserveKeySlot(c.env, `${scope}:${c.get('user')!.id}`, limit, HOUR_MS);
+  if (slot.ok) return null;
+  c.header('Retry-After', String(slot.retryAfter));
+  return json(c, { error: 'too_many', retryAfter: slot.retryAfter }, 429);
+}
+
 // One request per change in the order dialog; QuoteError answers its own status through app.onError.
 orders.post('/quote', requireUser(), async (c) => {
   const b = await body(c.req.raw);
   if (b === TOO_LARGE) return fail(c, 413, 'too_large');
   const input = parseQuoteInput(b);
+  const refused = await limited(c, 'quote', QUOTES_PER_HOUR);
+  if (refused) return refused;
   return json(c, await serverQuote(c.env, c.get('user')!.id, input));
 });
 
@@ -70,6 +88,8 @@ orders.post('/', requireUser(), async (c) => {
   if (b === TOO_LARGE) return fail(c, 413, 'too_large');
   if (!b || typeof b !== 'object' || (b as Record<string, unknown>).acceptTerms !== true) return fail(c, 400, 'terms_required');
   const input = parseQuoteInput(b);
+  const refused = await limited(c, 'order', ORDERS_PER_HOUR);
+  if (refused) return refused;
   return json(c, await createOrder(c.env, c.get('user')!.id, input), 201);
 });
 
@@ -79,7 +99,6 @@ orders.post('/:id/checkout', requireUser(), async (c) => {
 
 /** Confirm calls per order per hour (one per return; the rest are reloads). */
 export const CONFIRM_LIMIT = 10;
-const HOUR_MS = 3_600_000;
 /** A Checkout Session id as Stripe issues them. */
 const SESSION_ID = /^cs_[A-Za-z0-9_]{1,250}$/;
 

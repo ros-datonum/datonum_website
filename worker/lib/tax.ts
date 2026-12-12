@@ -1,7 +1,9 @@
 // The VAT rule (terms §6) and the VIES check (plan 3, Task 4); Task 5 builds serverQuote on both.
 //   business outside the EU                          -> no Spanish VAT, invoice note "Operación no sujeta al IVA — Art. 69.Uno.1.° Ley 37/1992"
 //   EU business (not Spain) with a VIES-valid number -> no Spanish VAT, invoice note "Inversión del sujeto pasivo"
-//   business in Spain, or EU business without a valid number (invalid, or VIES unavailable) -> IVA 21%
+//   business in Spain, or EU business without a valid number (VIES says invalid)         -> IVA 21%
+// An EU number VIES has not answered for (vies_valid null) is priced at 21% on the preview only; an order is refused until
+// VIES answers (QA44, worker/lib/orders.ts ensureVies: 503 vies_unavailable).
 import type { Env } from '../env';
 import { EU_27 } from '../../src/lib/currency';
 

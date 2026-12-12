@@ -8,7 +8,7 @@
 //   'n8n'      — the same estimate with the runs read from n8n executions (workflows.n8n_runs_per_month, Task 15),
 //   'stated'   — the monthly spend the client states in the order dialog (proof uploaded later, Task 8).
 // The order currency is the billing row's (QA19). L is never offered. VIES is never called here: a stored vies_valid null counts as not valid (P43); order creation asks
-// VIES once (worker/lib/orders.ts).
+// VIES once and refuses the order while it does not answer (QA44, worker/lib/orders.ts).
 import type { Db, Env } from '../env';
 import { DISCOUNTS, PRICES } from '../../src/config/pricing';
 import { currencyFor, type Currency } from '../../src/lib/currency';

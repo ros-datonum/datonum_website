@@ -293,17 +293,21 @@ export const UNPAID_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 /**
  * The VIES re-check shared by every order path (createOrder, quote acceptance; P43): an EU (not Spanish) account with a VAT
  * number VIES has not answered for (vies_valid null) is asked once, before the order's transaction, and the answer is stored on
- * the billing row. Returns the billing row as it stands afterwards (QuoteError 409 `billing_required` if it vanished).
+ * the billing row. Returns the billing row as it stands afterwards (QuoteError 409 `billing_required` if it vanished). VIES
+ * still not answering: QuoteError 503 `vies_unavailable` and no order (QA44, terms §6).
  */
 export async function ensureVies(env: Env, userId: string, billing: BillingRow): Promise<BillingRow> {
   if (!(billing.vatId && billing.viesValid === null && EU_27.has(billing.country) && billing.country !== 'ES')) return billing;
   const r = await checkVies(env, billing.vatId);
-  const checkedAt = r.valid === null ? null : r.checkedAt;
+  // QA44 (terms §6): such a business with a valid number pays no Spanish VAT, so an order is never frozen on a check that
+  // did not happen. Nothing is written; the browser asks the client to try again in a few minutes.
+  if (r.valid === null) throw new QuoteError(503, 'vies_unavailable');
+  const checkedAt = r.checkedAt;
   // Only if the number is still the one checked: a save in between keeps its own answer.
   const res = await env.DB.prepare('update billing set vies_valid = ?, vies_checked_at = ? where user_id = ? and vat_id = ? and vies_valid is null')
     .bind(r.valid, checkedAt, userId, billing.vatId).run();
   // The billing page shows the VAT line: tell it the row changed (no field, no value).
-  if (r.valid !== null && res.meta.changes === 1) publish(userId, { type: 'billing', change: 'saved' });
+  if (res.meta.changes === 1) publish(userId, { type: 'billing', change: 'saved' });
   const again = await loadBilling(env.DB, userId);
   if (!again) throw new QuoteError(409, 'billing_required');
   return again;
