@@ -48,7 +48,8 @@
 .ord-meta{margin:0;font-size:13px;line-height:1.5;color:var(--tx3)}
 .ord-more{align-self:flex-start;min-height:40px}
 .ord .note{margin:0}
-.ord .btn[disabled]{opacity:.5;cursor:default;transform:none}
+.ord .btn[disabled],.ord .btn[aria-disabled='true']{opacity:.5;cursor:default;transform:none}
+orders-list:focus{outline:none}
 
 /* The inputs dialog */
 .idlg-pick{display:flex;flex-direction:column;gap:8px;align-items:flex-start}
@@ -76,6 +77,9 @@
 .inv-t tr{scroll-margin-top:24px}
 .inv-st{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:600;color:var(--acx)}
 .inv-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ac)}
+.inv-st-muted{color:var(--tx3)}
+.inv-st-muted .inv-dot{background:var(--line2)}
+invoice-list:focus{outline:none}
 .inv-pdf{display:inline-flex;gap:8px;align-items:center;font-size:14px}
 .inv-err{margin:6px 0 0;font-size:13px;font-weight:400;color:var(--tx);text-align:right}
 

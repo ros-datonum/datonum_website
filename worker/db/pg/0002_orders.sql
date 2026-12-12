@@ -118,7 +118,9 @@ create table order_files (
   items integer,
   created_at bigint not null,
   -- Set when retention removes the file; the row stays.
-  deleted_at bigint
+  deleted_at bigint,
+  -- Set when the file was counted in an `inputs_sent` funnel event, so a repeated "done" never counts it twice.
+  counted_at bigint
 );
 create index order_files_order_idx on order_files (order_id, kind);
 

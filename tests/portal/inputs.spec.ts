@@ -263,3 +263,51 @@ test('an upload refused by the API shows why, in the dialog', async ({ page }) =
   await expect(dialog.getByRole('status')).toHaveText('This order no longer takes new files.');
   await expect(dialog).toBeVisible();
 });
+
+const focusKey = (page: Page) => page.evaluate(() => (document.activeElement as HTMLElement | null)?.getAttribute('data-focus-key') ?? document.activeElement?.tagName ?? null);
+
+test('keyboard: after "Send N inputs" focus is on the order card or its "Upload more", never on <body> (QA30)', async ({ page }) => {
+  const ids = await setup(page);
+  const o = await order(page, ids);
+  await o.pay();
+  await page.goto('/account/orders');
+  const card = page.locator(`#order-${o.orderId}`);
+  const open = card.getByRole('button', { name: 'Upload inputs' });
+  await open.focus();
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Send past inputs for flow-0.json' });
+  await expect(dialog).toBeVisible();
+  await dialog.locator('[data-i-file]').setInputFiles([json('in.json', [1, 2, 3])]);
+  await dialog.getByRole('checkbox', { name: /I confirm these inputs/ }).focus();
+  await page.keyboard.press('Space');
+  await dialog.getByRole('button', { name: 'Send 3 inputs' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(dialog).toBeHidden();
+  await expect(card.getByTestId('inputs-sent')).toBeVisible();
+  await page.waitForTimeout(500); // any redraw from the order's event has happened
+  expect([`more-${o.orderId}`, `card-${o.orderId}`]).toContain(await focusKey(page));
+  expect(await focusKey(page)).not.toBe('BODY');
+});
+
+test('focus on a download link stays there when another order’s event redraws the list (QA30)', async ({ page }) => {
+  const ids = await setup(page, ['demo-1-before.json', 'demo-2-before.json']);
+  const a = await order(page, [ids[0]!]);
+  await a.pay();
+  const up = await page.request.post(`/api/orders/${a.orderId}/inputs`, {
+    headers: { Origin: origin(page) },
+    multipart: { file: { name: 'in.json', mimeType: 'application/json', buffer: Buffer.from('[1,2]') }, confirmNoPersonalData: 'true' },
+  });
+  expect(up.status()).toBe(200);
+  const b = await order(page, [ids[1]!]);
+  await page.goto('/account/orders');
+  const link = page.locator(`#order-${a.orderId}`).getByRole('link', { name: 'in.json' });
+  await link.focus();
+  const key = await link.getAttribute('data-focus-key');
+  expect(key).toMatch(/^file-[a-z2-7]{26}$/);
+  // An unrelated order changes on the server: the list redraws from its event.
+  await b.pay();
+  await expect(page.locator(`#order-${b.orderId}`).getByTestId('order-status')).toHaveText('Data requested');
+  await page.waitForTimeout(300);
+  expect(await focusKey(page)).toBe(key);
+  await expect(link).toBeFocused();
+});

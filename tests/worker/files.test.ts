@@ -7,6 +7,7 @@ import { call, ORIGIN } from './helpers';
 import { account, count, holded, orderRow, paidOrder, useFakes, withOrder, type Body } from './orderSetup';
 import { openBus, subscribe, type LiveEvent } from '../../worker/lib/bus';
 import { reserveKeySlot } from '../../worker/lib/codes';
+import { attachment } from '../../worker/routes/files';
 import { markPaid } from '../../worker/lib/orders';
 import { runHoldedInvoice } from '../../worker/lib/invoiceJob';
 import { addWorkdays, madridDate } from '../../worker/lib/workdays';
@@ -283,6 +284,21 @@ describe('POST /api/orders/:id/inputs', () => {
 });
 
 describe('POST /api/orders/:id/inputs/done', () => {
+  it('counts each file once: a repeated "done" records nothing new, and a mix counts only the new file (QA30)', async () => {
+    const o = await requested();
+    const a = ((await (await inputs(o.cookie, o.orderId, [jsonFile(6, 'b1.json'), CONFIRM])).json()) as Body).file.id;
+    const b = ((await (await inputs(o.cookie, o.orderId, [jsonFile(4, 'b2.json'), CONFIRM])).json()) as Body).file.id;
+    const done = (ids: string[]) => call('POST', `/api/orders/${o.orderId}/inputs/done`, { fileIds: ids }, o.cookie).then((r) => r.json());
+    expect(await done([a])).toEqual({ files: 1, items: 6 });
+    expect(await done([a])).toEqual({ files: 0, items: 0 });
+    expect(await done([a, b])).toEqual({ files: 1, items: 4 });
+    const events = (await env.DB.prepare("select props from funnel_events where kind = 'inputs_sent' and order_id = ? order by id").bind(o.orderId).all<Body>()).results;
+    expect(events.map((e) => e.props)).toEqual([
+      { orderId: o.orderId, files: 1, items: 6, source: 'upload' },
+      { orderId: o.orderId, files: 1, items: 4, source: 'upload' },
+    ]);
+  });
+
   it('records inputs_sent with the files and items of the files named (source upload), ids and counts only', async () => {
     const o = await requested();
     const a = ((await (await inputs(o.cookie, o.orderId, [jsonFile(6, 'b1.json'), CONFIRM])).json()) as Body).file.id;
@@ -331,6 +347,20 @@ describe('POST /api/orders/:id/spend-proof (P15)', () => {
     expect((await detail(o.cookie, o.orderId)).files.map((f: Body) => f.kind)).toEqual(['spend_proof', 'spend_proof', 'spend_proof']);
     await setStatus(o.orderId, 'in_progress');
     expect((await proof(o.cookie, o.orderId, { name: 'file', filename: 'b.pdf', data: PDF })).status).toBe(200);
+  });
+
+  it('at most 5 spend-proof files per order: the sixth → 409 too_many_files, and nothing is stored for it (QA30)', async () => {
+    const o = await withOrder();
+    await guaranteed(o.orderId);
+    for (let i = 0; i < 5; i++) expect((await proof(o.cookie, o.orderId, { name: 'file', filename: `inv-${i}.pdf`, data: PDF })).status).toBe(200);
+    const res = await proof(o.cookie, o.orderId, { name: 'file', filename: 'inv-6.pdf', data: PDF });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'too_many_files' });
+    expect(await files(o.orderId)).toHaveLength(5);
+    expect((await env.FILES.list({ prefix: `u/${o.userId}/orders/${o.orderId}/spend-proof/` })).objects).toHaveLength(5);
+    // A removed proof frees its place.
+    await env.DB.prepare("update order_files set deleted_at = 1 where id = (select id from order_files where order_id = ? limit 1)").bind(o.orderId).run();
+    expect((await proof(o.cookie, o.orderId, { name: 'file', filename: 'inv-7.pdf', data: PDF })).status).toBe(200);
   });
 
   it('refused after delivery and on a cancelled or refunded order (409); a file that is not a pdf/png/jpg → 400', async () => {
@@ -411,6 +441,14 @@ describe('file visibility (P24) and downloads', () => {
     const id = ((await (await inputs(b.cookie, b.orderId)).json()) as Body).file.id;
     // b's file id through b's cookie but a's order id (b does not own a), and through a's own order id.
     expect((await call('GET', `/api/orders/${a.orderId}/files/${id}`, undefined, a.cookie)).status).toBe(404);
+  });
+});
+
+describe('attachment()', () => {
+  it("an ASCII name as is; any other name also as filename*, with ' ( ) * encoded (RFC 5987, QA30)", () => {
+    expect(attachment('flow-0.fixed.json')).toBe('attachment; filename="flow-0.fixed.json"');
+    expect(attachment("it's (é)*.json")).toBe(`attachment; filename="it's (_)*.json"; filename*=UTF-8''it%27s%20%28%C3%A9%29%2A.json`);
+    expect(attachment('a"b\\c.json')).toBe('attachment; filename="a_b_c.json"; filename*=UTF-8\'\'a%22b%5Cc.json');
   });
 });
 

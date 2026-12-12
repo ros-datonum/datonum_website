@@ -40,6 +40,7 @@ class InputsDialog {
   constructor(
     private readonly order: OrderDetail,
     private readonly opener: HTMLElement | null,
+    private readonly onClosed: (() => void) | null = null,
   ) {
     this.el = document.createElement('dialog');
     this.el.className = 'odlg idlg';
@@ -56,7 +57,9 @@ class InputsDialog {
     this.el.addEventListener('close', () => {
       this.closed = true;
       this.el.remove();
-      this.opener?.focus();
+      // The page may have redrawn the opener away (the order's `files` event): the page decides where focus goes (QA30).
+      if (this.onClosed) this.onClosed();
+      else this.opener?.focus();
     });
     document.body.append(this.el);
     this.render();
@@ -167,8 +170,8 @@ class InputsDialog {
   }
 }
 
-/** Opens the inputs dialog for `order`; focus returns to `opener` when it closes. */
-export function openInputsDialog(order: OrderDetail, opener: HTMLElement | null = null): void {
+/** Opens the inputs dialog for `order`. When it closes, `onClosed` places focus (else focus returns to `opener`). */
+export function openInputsDialog(order: OrderDetail, opener: HTMLElement | null = null, onClosed: (() => void) | null = null): void {
   if (document.querySelector('dialog.idlg')) return;
-  new InputsDialog(order, opener);
+  new InputsDialog(order, opener, onClosed);
 }

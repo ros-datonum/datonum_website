@@ -286,6 +286,8 @@ export const INPUT_EXTS = ['json', 'csv', 'txt'] as const;
 export const PROOF_EXTS = ['pdf', 'png', 'jpg'] as const;
 export type InputExt = (typeof INPUT_EXTS)[number];
 export type ProofExt = (typeof PROOF_EXTS)[number];
+/** Spend-proof files per order at most (QA30). */
+export const MAX_PROOF_FILES = 5;
 /** Past inputs the fix is tested on, per workflow (board: "10–20 needed"). */
 export const INPUTS_NEEDED = { min: 10, max: 20 } as const;
 
@@ -359,6 +361,7 @@ export const UPLOAD_COPY = {
   badJson: 'This file isn’t valid JSON.',
   tooMany: 'You’ve sent a lot of files in the last hour. Try again later.',
   closed: 'This order no longer takes new files.',
+  tooManyProofs: 'You’ve added the maximum of 5 files to this order.',
   failed: 'We couldn’t send this file just now. Try again in a minute.',
 } as const;
 
@@ -367,6 +370,7 @@ export function uploadErrorText(code: string, kind: 'input' | 'proof' = 'input')
   if (code === 'too_large') return UPLOAD_COPY.tooLarge;
   if (code === 'bad_file') return kind === 'proof' ? UPLOAD_COPY.proofType : UPLOAD_COPY.inputType;
   if (code === 'too_many') return UPLOAD_COPY.tooMany;
+  if (code === 'too_many_files') return UPLOAD_COPY.tooManyProofs;
   if (code === 'not_accepting_inputs' || code === 'not_accepting_proof' || code === 'not_needed') return UPLOAD_COPY.closed;
   return UPLOAD_COPY.failed;
 }
@@ -572,7 +576,9 @@ export function invoiceRows(items: readonly InvoiceItem[]) {
     date: dayText(i.date, true),
     order: `#${i.orderNumber} · ${i.lines.length === 1 ? i.lines[0] : fixes(i.lines.length)}`,
     amount: formatMinor(i.netMinor, i.currency),
-    status: i.status === 'refunded' ? ORDERS_COPY.refunded : 'Paid',
+    // The order's state (QA30): a refunded or cancelled order's invoice is not shown as "Paid".
+    status: i.status === 'refunded' ? ORDERS_COPY.refunded : i.status === 'cancelled' ? ORDERS_COPY.cancelled : 'Paid',
+    tone: (i.status === 'refunded' || i.status === 'cancelled' ? 'muted' : 'ac') as 'ac' | 'muted',
     pdf: `/api/invoices/${encodeURIComponent(i.orderId)}/pdf`,
     pdfLabel: 'PDF',
   }));

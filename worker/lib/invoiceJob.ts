@@ -54,7 +54,8 @@ async function enqueueEmailOnce(db: Db, key: string, payload: Record<string, unk
 
 /**
  * One attention email per order, reason and occurrence: `unknown` once per marker (`holded_invoice_started_at`), so a run
- * re-queued by a person that hits the marker again emails again; `draft-total` and `total` once per Holded document.
+ * re-queued by a person that hits the marker again emails again; `draft-total` and `total` once per Holded document and
+ * attempt (the run's time: those stops never retry by themselves, so each hit is a run a person queued again, QA30).
  */
 const attention = (env: Env, orderId: string, reason: 'unknown' | 'draft-total' | 'total', occurrence: string | number, totals?: { order: number; holded: number }) =>
   env.DB.tx((db) => enqueueEmailOnce(db, `email:invoice-attention:${orderId}:${reason}:${occurrence}`, { template: 'invoice-attention', orderId, reason, ...(totals ? { holdedTotalMinor: totals.holded } : {}) }));
@@ -116,7 +117,7 @@ export async function runHoldedInvoice(env: Env, payload: Record<string, unknown
     const draft = await holded.getInvoice(docId);
     if (draft.draft && draft.totalMinor !== order.totalMinor) {
       console.error(`holded draft total differs from order ${order.id} (invoice ${docId}); not approved`);
-      await attention(env, order.id, 'draft-total', docId, { order: order.totalMinor, holded: draft.totalMinor });
+      await attention(env, order.id, 'draft-total', `${docId}:${Date.now()}`, { order: order.totalMinor, holded: draft.totalMinor });
       throw new InvoiceNeedsAttention();
     }
     const done = await holded.finishInvoice(docId);
@@ -128,7 +129,7 @@ export async function runHoldedInvoice(env: Env, payload: Record<string, unknown
   const inv = await holded.getInvoice(docId);
   if (inv.totalMinor !== order.totalMinor) {
     console.error(`holded invoice total differs from order ${order.id} (invoice ${docId})`);
-    await attention(env, order.id, 'total', docId, { order: order.totalMinor, holded: inv.totalMinor });
+    await attention(env, order.id, 'total', `${docId}:${Date.now()}`, { order: order.totalMinor, holded: inv.totalMinor });
     throw new InvoiceNeedsAttention();
   }
   if (!inv.paid) await holded.markPaid(docId, order.totalMinor, order.paidAt!, order.currency);

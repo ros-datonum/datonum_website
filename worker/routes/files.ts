@@ -2,7 +2,8 @@
 // account's order is a 404, like a missing one.
 //   POST /api/orders/:id/inputs        multipart: one file (.json, .csv, .txt) + confirmNoPersonalData=true
 //                                      -> { file: { id, name, items } }; only while data_requested or in_progress (P14/P25)
-//   POST /api/orders/:id/inputs/done   { fileIds } -> { files, items }; records `inputs_sent` (source upload)
+//   POST /api/orders/:id/inputs/done   { fileIds } -> { files, items }; records `inputs_sent` (source upload) for the files
+//                                      not counted before (order_files.counted_at), so a repeat records nothing
 //   POST /api/orders/:id/spend-proof   multipart: one file (.pdf, .png, .jpg) -> { file: { id, name } }; an order with an S or
 //                                      M line that carries the guarantee, from pending_payment until delivery (P15, QA28)
 //   GET  /api/orders/:id/files/:fileId the file as an attachment. Deliverables (`fixed`, `report`) only once the order is
@@ -14,9 +15,9 @@
 // by the admin in Task 9, under `.../delivery/`), so the user prefix removes them with the account. The client's file name
 // is kept only as a display field, cleaned. 60 uploads per hour per account, both kinds together.
 // Errors: 400 bad_request | bad_file | confirm_required, 401, 404 not_found, 409 not_accepting_inputs | not_accepting_proof |
-// not_needed, 413 too_large, 429 too_many.
+// not_needed | too_many_files (a sixth spend proof), 413 too_large, 429 too_many.
 import { Hono, type Context } from 'hono';
-import type { AppEnv } from '../env';
+import type { AppEnv, Db } from '../env';
 import { publish, publishAdmin } from '../lib/bus';
 import { reserveKeySlot } from '../lib/codes';
 import { readLimited, recordEvent } from '../lib/facts';
@@ -27,7 +28,7 @@ import { loadOwnOrder, orderLines, type OrderStatus } from '../lib/orders';
 import { requireUser } from '../lib/session';
 import { addWorkdays, dueDays, madridDate } from '../lib/workdays';
 import {
-  INPUT_EXTS, INPUT_STATUSES, MAX_UPLOAD_BYTES, PROOF_EXTS, PROOF_STATUSES, cleanFileName, countItems, fileExt, type InputExt,
+  INPUT_EXTS, INPUT_STATUSES, MAX_PROOF_FILES, MAX_UPLOAD_BYTES, PROOF_EXTS, PROOF_STATUSES, cleanFileName, countItems, fileExt, type InputExt,
 } from '../../src/lib/orderView';
 
 export const files = new Hono<AppEnv>();
@@ -116,6 +117,10 @@ function sniffProof(ext: string, bytes: Uint8Array): boolean {
 
 type Kind = 'input' | 'spend_proof';
 
+/** Spend-proof files the order holds now (removed ones don't count). */
+const proofCount = async (db: Db, orderId: string) =>
+  Number((await db.prepare("select count(*) as n from order_files where order_id = ? and kind = 'spend_proof' and deleted_at is null").bind(orderId).first<{ n: number }>())?.n ?? 0);
+
 /**
  * The common path of both uploads: owner, status, rate limit, body, then the file on the volume and its row in one
  * transaction with the order locked (the status checked again there, so a cancel in between wins and the file goes again).
@@ -130,6 +135,8 @@ async function upload(c: Context<AppEnv>, kind: Kind): Promise<Response> {
   if (!allowed.includes(order.status) || (kind === 'spend_proof' && order.deliveredAt !== null)) return fail(c, 409, closed);
   // The proof only counts for an S or M line that carries the guarantee (QA28); anything else has nothing to prove.
   if (kind === 'spend_proof' && !(await orderLines(c.env.DB, orderId)).some((l) => (l.size === 'S' || l.size === 'M') && l.guaranteeOffered)) return fail(c, 409, 'not_needed');
+  // At most MAX_PROOF_FILES proofs per order (QA30); checked again under the order lock below.
+  if (kind === 'spend_proof' && (await proofCount(c.env.DB, orderId)) >= MAX_PROOF_FILES) return fail(c, 409, 'too_many_files');
   const slot = await reserveKeySlot(c.env, `uploads:${user.id}`, UPLOAD_LIMIT, HOUR_MS);
   if (!slot.ok) {
     c.header('Retry-After', String(slot.retryAfter));
@@ -149,13 +156,14 @@ async function upload(c: Context<AppEnv>, kind: Kind): Promise<Response> {
   const fileId = randomId();
   const key = `u/${user.id}/orders/${orderId}/${kind === 'input' ? 'inputs' : 'spend-proof'}/${fileId}.${up.ext}`;
   await c.env.FILES.put(key, up.bytes);
-  let r: { status: OrderStatus; first: boolean } | 'gone' | 'closed';
+  let r: { status: OrderStatus; first: boolean } | 'gone' | 'closed' | 'full';
   try {
     r = await c.env.DB.tx(async (db) => {
       const o = await db.prepare('select status, delivered_at as "deliveredAt", inputs_received_at as "receivedAt", quote_id as "quoteId" from orders where id = ? and user_id = ? for update')
         .bind(orderId, user.id).first<{ status: OrderStatus; deliveredAt: number | null; receivedAt: number | null; quoteId: string | null }>();
       if (!o) return 'gone' as const;
       if (!allowed.includes(o.status) || (kind === 'spend_proof' && o.deliveredAt !== null)) return 'closed' as const;
+      if (kind === 'spend_proof' && (await proofCount(db, orderId)) >= MAX_PROOF_FILES) return 'full' as const;
       const now = Date.now();
       await db.prepare('insert into order_files (id, order_id, kind, name, file_key, size, items, created_at) values (?, ?, ?, ?, ?, ?, ?, ?)')
         .bind(fileId, orderId, kind, up.name, key, up.bytes.byteLength, items, now).run();
@@ -171,9 +179,9 @@ async function upload(c: Context<AppEnv>, kind: Kind): Promise<Response> {
     await c.env.FILES.delete(key).catch(() => undefined);
     throw err;
   }
-  if (r === 'gone' || r === 'closed') {
+  if (r === 'gone' || r === 'closed' || r === 'full') {
     await c.env.FILES.delete(key).catch(() => undefined);
-    return r === 'gone' ? fail(c, 404, 'not_found') : fail(c, 409, closed);
+    return r === 'gone' ? fail(c, 404, 'not_found') : fail(c, 409, r === 'full' ? 'too_many_files' : closed);
   }
   publish(user.id, { type: 'order', orderId, status: r.status, change: 'files' });
   if (r.first) publishAdmin({ type: 'admin', change: 'inputs_received', orderId });
@@ -202,13 +210,21 @@ files.post('/:id/inputs/done', requireUser(), async (c) => {
   }
   if (!Array.isArray(ids) || ids.length < 1 || ids.length > MAX_DONE_FILES || !ids.every((x) => typeof x === 'string' && x.length <= 64)) return fail(c, 400, 'bad_request');
   const unique = [...new Set(ids as string[])];
-  const rows = (await c.env.DB.prepare(
-    `select id, items from order_files where order_id = ? and kind = 'input' and deleted_at is null and id in (${unique.map(() => '?').join(', ')})`,
-  ).bind(orderId, ...unique).all<{ id: string; items: number | null }>()).results;
-  if (rows.length !== unique.length) return fail(c, 400, 'bad_request');
-  const items = rows.reduce((a, r) => a + (r.items ?? 0), 0);
-  await recordEvent(c.env, { kind: 'inputs_sent', userId: user.id, orderId, props: { orderId, files: rows.length, items, source: 'upload' } });
-  return json(c, { files: rows.length, items });
+  const marks = unique.map(() => '?').join(', ');
+  const known = (await c.env.DB.prepare(
+    `select id from order_files where order_id = ? and kind = 'input' and deleted_at is null and id in (${marks})`,
+  ).bind(orderId, ...unique).all<{ id: string }>()).results;
+  if (known.length !== unique.length) return fail(c, 400, 'bad_request');
+  // Only files not counted before (QA30): a repeated "done" records nothing new. Marked and recorded in one transaction.
+  const r = await c.env.DB.tx(async (db) => {
+    const fresh = (await db.prepare(
+      `update order_files set counted_at = ? where order_id = ? and kind = 'input' and counted_at is null and id in (${marks}) returning id, items`,
+    ).bind(Date.now(), orderId, ...unique).all<{ id: string; items: number | null }>()).results;
+    const items = fresh.reduce((a, f) => a + (f.items ?? 0), 0);
+    if (fresh.length) await recordEvent(c.env, { kind: 'inputs_sent', userId: user.id, orderId, props: { orderId, files: fresh.length, items, source: 'upload' } }, db);
+    return { files: fresh.length, items };
+  });
+  return json(c, r);
 });
 
 const TYPES: Record<string, string> = {
@@ -218,7 +234,9 @@ const TYPES: Record<string, string> = {
 /** `attachment; filename="…"` with an ASCII name, plus filename* when the real name is not plain ASCII. */
 export function attachment(name: string): string {
   const ascii = name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
-  return ascii === name ? `attachment; filename="${ascii}"` : `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`;
+  // RFC 5987: encodeURIComponent leaves ' ( ) * as they are; they are not attr-chars, so they are encoded too.
+  const ext = encodeURIComponent(name).replace(/['()*]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
+  return ascii === name ? `attachment; filename="${ascii}"` : `attachment; filename="${ascii}"; filename*=UTF-8''${ext}`;
 }
 
 files.get('/:id/files/:fileId', requireUser(), async (c) => {

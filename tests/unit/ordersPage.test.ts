@@ -2,7 +2,7 @@
 // invoices table (board Portal, Invoices and billing), plus the shared file checks the browser and the API both use.
 import { describe, expect, test } from 'vitest';
 import {
-  MAX_UPLOAD_BYTES, cleanFileName, countItems, fileExt, inputsDialogView, invoiceRows, orderCardView, personalDataHints, personalDataWarning,
+  MAX_PROOF_FILES, MAX_UPLOAD_BYTES, cleanFileName, uploadErrorText, countItems, fileExt, inputsDialogView, invoiceRows, orderCardView, personalDataHints, personalDataWarning,
   pageActions, type OrderDetail,
 } from '../../src/lib/orderView';
 
@@ -188,10 +188,13 @@ describe('invoiceRows (board Portal, Invoices and billing)', () => {
     const rows = invoiceRows([
       { number: 'INV-2026-0012', date: '2026-12-02', totalMinor: 83490, netMinor: 69000, currency: 'USD', orderId: 'o1', orderNumber: 1042, lines: ['support-inbox.json'], status: 'data_requested' },
       { number: 'INV-2026-0009', date: '2026-11-24', totalMinor: 19900, netMinor: 19900, currency: 'EUR', orderId: 'o2', orderNumber: 1038, lines: ['a.json', 'b.json'], status: 'refunded' },
+      { number: 'INV-2026-0010', date: '2026-11-25', totalMinor: 19900, netMinor: 19900, currency: 'EUR', orderId: 'o3', orderNumber: 1039, lines: ['c.json'], status: 'cancelled' },
     ]);
     expect(rows).toEqual([
-      { anchor: 'invoice-o1', number: 'INV-2026-0012', date: '2 Dec 2026', order: '#1042 · support-inbox.json', amount: '$690', status: 'Paid', pdf: '/api/invoices/o1/pdf', pdfLabel: 'PDF' },
-      { anchor: 'invoice-o2', number: 'INV-2026-0009', date: '24 Nov 2026', order: '#1038 · 2 fixes', amount: '€199', status: 'Refunded', pdf: '/api/invoices/o2/pdf', pdfLabel: 'PDF' },
+      { anchor: 'invoice-o1', number: 'INV-2026-0012', date: '2 Dec 2026', order: '#1042 · support-inbox.json', amount: '$690', status: 'Paid', tone: 'ac', pdf: '/api/invoices/o1/pdf', pdfLabel: 'PDF' },
+      { anchor: 'invoice-o2', number: 'INV-2026-0009', date: '24 Nov 2026', order: '#1038 · 2 fixes', amount: '€199', status: 'Refunded', tone: 'muted', pdf: '/api/invoices/o2/pdf', pdfLabel: 'PDF' },
+      // A cancelled order's invoice is not shown as paid (QA30).
+      { anchor: 'invoice-o3', number: 'INV-2026-0010', date: '25 Nov 2026', order: '#1039 · c.json', amount: '€199', status: 'Cancelled', tone: 'muted', pdf: '/api/invoices/o3/pdf', pdfLabel: 'PDF' },
     ]);
   });
 });
@@ -199,6 +202,9 @@ describe('invoiceRows (board Portal, Invoices and billing)', () => {
 describe('file checks shared by the dialog and the API', () => {
   test('MAX_UPLOAD_BYTES is 8 MiB; fileExt lower-cases and maps jpeg to jpg', () => {
     expect(MAX_UPLOAD_BYTES).toBe(8 * 1024 * 1024);
+    expect(MAX_PROOF_FILES).toBe(5);
+    expect(uploadErrorText('too_many_files', 'proof')).toBe('You’ve added the maximum of 5 files to this order.');
+    expect(uploadErrorText('not_accepting_inputs')).toBe('This order no longer takes new files.');
     expect(fileExt('a.JSON')).toBe('json');
     expect(fileExt('shot.jpeg')).toBe('jpg');
     expect(fileExt('noext')).toBeNull();

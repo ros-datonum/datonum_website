@@ -472,7 +472,16 @@ describe('money checks before numbering and payment (Task 8 carry-overs from the
     await runDueJobs(env, Date.now() + 24 * 60 * MIN);
     expect(kinds('invoice-approve')).toHaveLength(0);
 
-    // Ros corrects it (here: the order figure) and queues the job again: numbered, paid, email 3, no second attention email.
+    // Queued again without a correction: the same stop, and a new attention email for this attempt (QA30).
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 60 * MIN });
+    await enqueue(env.DB, 'holded-invoice', { orderId: o.orderId }, { dedupeKey: `invoice:${o.orderId}` });
+    await runDueJobs(env);
+    await runDueJobs(env);
+    expect(kinds('invoice-approve')).toHaveLength(0);
+    expect(attentionMails()).toHaveLength(2);
+    vi.useRealTimers();
+
+    // Ros corrects it (here: the order figure) and queues the job again: numbered, paid, email 3, no further attention email.
     await env.DB.prepare('update orders set total_minor = ? where id = ?').bind(row.total_minor, o.orderId).run();
     await enqueue(env.DB, 'holded-invoice', { orderId: o.orderId }, { dedupeKey: `invoice:${o.orderId}` });
     await runDueJobs(env);
@@ -481,7 +490,7 @@ describe('money checks before numbering and payment (Task 8 carry-overs from the
     expect(holded.list('invoice')[0]!.payments).toHaveLength(1);
     expect(confirmed(o.email)).toHaveLength(1);
     expect(kinds('invoice-create')).toHaveLength(1);
-    expect(attentionMails()).toHaveLength(1);
+    expect(attentionMails()).toHaveLength(2);
   });
 
   it('backstop: an invoice already numbered with a different total stops the same way (no payment, no email 3)', async () => {

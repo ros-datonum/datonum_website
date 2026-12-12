@@ -73,21 +73,33 @@ class InvoiceList extends HTMLElement {
     document.body.append(link);
     link.click();
     link.remove();
-    URL.revokeObjectURL(url);
+    // Revoked once the browser has started the download, not before it (QA30); fetches nothing.
+    setTimeout(() => URL.revokeObjectURL(url), 60_000); // timer-ok: one shot, frees the downloaded PDF's object URL, no request
   }
 
   private draw(): void {
+    // A redraw keeps focus on the same control (QA30): every focusable one has a stable key.
+    const active = document.activeElement instanceof HTMLElement && this.contains(document.activeElement) ? document.activeElement : null;
+    const focusKey = active?.getAttribute('data-focus-key') ?? null;
     const empty = document.querySelector<HTMLElement>('[data-invoices-empty]');
     if (empty) empty.hidden = this.items.length > 0;
     this.hidden = this.items.length === 0;
     if (!this.items.length) return void (this.innerHTML = '');
     const rows = invoiceRows(this.items).map((r) => `<tr id="${esc(r.anchor)}" data-testid="invoice-row">
         <td class="td mono">${esc(r.number)}</td><td class="td">${esc(r.date)}</td><td class="td">${esc(r.order)}</td>
-        <td class="td mono num">${esc(r.amount)}</td><td class="td"><span class="inv-st"><span class="inv-dot" aria-hidden="true"></span>${esc(r.status)}</span></td>
-        <td class="td num"><a class="lnk inv-pdf" href="${esc(r.pdf)}" data-pdf="${esc(r.anchor)}" download="invoice-${esc(r.number)}.pdf">${iconSvg('download', 16, 1.5)}${esc(r.pdfLabel)}<span class="sr"> ${esc(r.number)}</span></a>
+        <td class="td mono num">${esc(r.amount)}</td><td class="td"><span class="inv-st inv-st-${r.tone}"><span class="inv-dot" aria-hidden="true"></span>${esc(r.status)}</span></td>
+        <td class="td num"><a class="lnk inv-pdf" href="${esc(r.pdf)}" data-pdf="${esc(r.anchor)}" data-focus-key="pdf-${esc(r.anchor)}" download="invoice-${esc(r.number)}.pdf">${iconSvg('download', 16, 1.5)}${esc(r.pdfLabel)}<span class="sr"> ${esc(r.number)}</span></a>
           ${this.failed === r.anchor ? `<p class="inv-err" role="alert">${esc(PDF_FAILED)}</p>` : ''}</td></tr>`).join('');
     this.innerHTML = `<div class="card inv"><table class="inv-t"><thead><tr><th class="th">Invoice</th><th class="th">Date</th><th class="th">Order</th>
       <th class="th num">Amount</th><th class="th">Status</th><th class="th"><span class="sr">PDF</span></th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    if (active) {
+      const again = focusKey ? this.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(focusKey)}"]`) : null;
+      if (again) again.focus();
+      else {
+        this.tabIndex = -1;
+        this.focus();
+      }
+    }
     if (!this.scrolled && location.hash.startsWith('#invoice-')) {
       this.scrolled = true;
       document.getElementById(location.hash.slice(1))?.scrollIntoView();

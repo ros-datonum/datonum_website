@@ -24,11 +24,25 @@ class OrdersList extends HTMLElement {
   /** Per-card messages (a failed upload or payment page). */
   private notes = new Map<string, { text: string; err: boolean }>();
   private busy = new Set<string>();
+  /** Redrawn on every change; the picker below lives outside it, so an event while it is open loses no file. */
+  private cards!: HTMLDivElement;
+  /** One spend-proof picker for the page, kept across redraws; `proofFor` is the order it was opened for. */
+  private picker!: HTMLInputElement;
+  private proofFor: string | null = null;
   private scrolled = false;
 
   connectedCallback(): void {
+    this.cards = document.createElement('div');
+    this.cards.className = 'ords-cards';
+    this.picker = document.createElement('input');
+    this.picker.type = 'file';
+    this.picker.accept = '.pdf,.png,.jpg,.jpeg';
+    this.picker.hidden = true;
+    this.picker.setAttribute('aria-label', ORDERS_COPY.proofAction);
+    this.picker.setAttribute('data-proof-file', '');
+    this.replaceChildren(this.cards, this.picker);
     this.addEventListener('click', (e) => this.onClick(e));
-    this.addEventListener('change', (e) => this.onChange(e));
+    this.picker.addEventListener('change', () => this.onPicked());
     window.addEventListener(PAYMENT_BANNER_EVENT, () => this.draw());
     onLive((sig) => {
       if (sig.type === 'reconnect' || sig.type === 'quotes') return void this.load();
@@ -97,18 +111,29 @@ class OrdersList extends HTMLElement {
     const id = t.closest<HTMLElement>('[data-order]')?.dataset.order ?? null;
     const o = this.order(id);
     if (!o) return;
-    if (t.hasAttribute('data-inputs')) return openInputsDialog(o, t);
-    if (t.hasAttribute('data-proof')) return this.querySelector<HTMLInputElement>(`[data-proof-file="${CSS.escape(o.id)}"]`)?.click();
+    if (t.hasAttribute('data-inputs')) return openInputsDialog(o, t, () => this.afterInputs(o.id));
+    if (t.getAttribute('aria-disabled') === 'true') return;
+    if (t.hasAttribute('data-proof')) {
+      this.proofFor = o.id;
+      return this.picker.click();
+    }
     if (t.hasAttribute('data-pay')) void this.pay(o.id);
   }
 
-  private onChange(e: Event): void {
-    const t = e.target as HTMLInputElement;
-    const id = t.getAttribute('data-proof-file');
-    if (!id) return;
-    const file = t.files?.[0];
-    t.value = '';
-    if (file) void this.proof(id, file);
+  /** The inputs dialog closed (QA30): "Upload more" if the card shows it by now, else the button still there, else the card. */
+  private afterInputs(id: string): void {
+    const card = this.querySelector<HTMLElement>(`[data-order="${CSS.escape(id)}"]`);
+    const target = card?.querySelector<HTMLElement>(`[data-focus-key="more-${CSS.escape(id)}"]`)
+      ?? card?.querySelector<HTMLElement>(`[data-focus-key="inputs-${CSS.escape(id)}"]`) ?? card;
+    target?.focus();
+  }
+
+  private onPicked(): void {
+    const id = this.proofFor;
+    const file = this.picker.files?.[0];
+    this.picker.value = '';
+    this.proofFor = null;
+    if (id && file) void this.proof(id, file);
   }
 
   private async proof(id: string, file: File): Promise<void> {
@@ -143,27 +168,39 @@ class OrdersList extends HTMLElement {
   }
 
   private draw(): void {
-    const focusKey = (this.querySelector<HTMLElement>(':focus') ?? null)?.getAttribute('data-focus-key') ?? null;
+    // Where focus was, if inside the list (QA30): its stable key and its card, so a redraw never drops it to <body>.
+    const active = document.activeElement instanceof HTMLElement && this.cards.contains(document.activeElement) ? document.activeElement : null;
+    const focusKey = active?.getAttribute('data-focus-key') ?? null;
+    const focusOrder = active?.closest<HTMLElement>('[data-order]')?.dataset.order ?? null;
     const empty = document.querySelector<HTMLElement>('[data-orders-empty]');
     const banner = document.querySelector('payment-return:not([hidden]) .bp');
     if (this.state === 'loading') {
-      this.innerHTML = `<p class="ords-wait" role="status">${esc(ORDERS_COPY.loading)}</p>`;
-      return;
+      this.cards.innerHTML = `<p class="ords-wait" role="status">${esc(ORDERS_COPY.loading)}</p>`;
+    } else if (this.state === 'error') {
+      this.cards.innerHTML = `<p class="ords-msg" role="alert">${esc(ORDERS_COPY.loadFailed)} <button type="button" class="linkbtn" data-retry data-focus-key="retry">${esc(ORDERS_COPY.retry)}</button></p>`;
+    } else {
+      if (empty) empty.hidden = this.orders.length > 0 || !!document.querySelector('payment-return:not([hidden])');
+      const cards = this.orders.map((o) => orderCardView(o, { n8n: this.dataset.n8n === '1' }));
+      const primary = banner ? null : pageActions(cards).primary;
+      this.cards.innerHTML = cards.map((c) => this.card(c, c.id === primary)).join('');
     }
-    if (this.state === 'error') {
-      this.innerHTML = `<p class="ords-msg" role="alert">${esc(ORDERS_COPY.loadFailed)} <button type="button" class="linkbtn" data-retry>${esc(ORDERS_COPY.retry)}</button></p>`;
-      return;
-    }
-    if (empty) empty.hidden = this.orders.length > 0 || !!document.querySelector('payment-return:not([hidden])');
-    const cards = this.orders.map((o) => orderCardView(o, { n8n: this.dataset.n8n === '1' }));
-    const primary = banner ? null : pageActions(cards).primary;
-    this.innerHTML = cards.map((c) => this.card(c, c.id === primary)).join('');
-    if (focusKey) this.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus();
+    if (active) this.restoreFocus(focusKey, focusOrder);
     // A link to #order-{id} (payment banner, email 3) lands here once the card exists.
-    if (!this.scrolled && location.hash.startsWith('#order-')) {
+    if (this.state === 'ready' && !this.scrolled && location.hash.startsWith('#order-')) {
       this.scrolled = true;
       document.getElementById(location.hash.slice(1))?.scrollIntoView();
     }
+  }
+
+  /** The same control if it is still drawn; "Upload inputs" ↔ "Upload more" for the same order; else its card; else the list. */
+  private restoreFocus(key: string | null, orderId: string | null): void {
+    const byKey = (k: string) => this.cards.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(k)}"]`);
+    const swap = key?.startsWith('inputs-') ? `more-${key.slice(7)}` : key?.startsWith('more-') ? `inputs-${key.slice(5)}` : null;
+    const card = orderId ? this.cards.querySelector<HTMLElement>(`[data-order="${CSS.escape(orderId)}"]`) : null;
+    const target = (key && byKey(key)) || (swap && byKey(swap)) || card || this.cards.querySelector<HTMLElement>('[data-order]');
+    if (target) return target.focus();
+    this.tabIndex = -1;
+    this.focus();
   }
 
   private card(c: OrderCard, primary: boolean): string {
@@ -174,10 +211,10 @@ class OrdersList extends HTMLElement {
         <span class="tl-mark"><span class="tl-dot">${s.state === 'done' ? iconSvg('check', 12, 1.8) : ''}</span>${i < c.timeline.length - 1 ? '<span class="tl-bar"></span>' : ''}</span>
         <span class="tl-label">${esc(s.label)}</span><span class="mono tl-date">${esc(s.date ?? '')}</span></li>`).join('');
     const link = (f: { id: string; name: string; href: string }) =>
-      `<a class="lnk ord-file" href="${esc(f.href)}" download>${iconSvg('file', 18, 1.5)}<span class="mono">${esc(f.name)}</span></a>`;
+      `<a class="lnk ord-file" href="${esc(f.href)}" download data-focus-key="file-${esc(f.id)}">${iconSvg('file', 18, 1.5)}<span class="mono">${esc(f.name)}</span></a>`;
     const parts: string[] = [];
     if (c.pay) {
-      parts.push(`<div class="ord-act"><button type="button" class="${cls(true)}" data-pay data-focus-key="pay-${esc(c.id)}"${busy ? ' disabled' : ''}>${esc(c.pay.label)}</button></div>`);
+      parts.push(`<div class="ord-act"><button type="button" class="${cls(true)}" data-pay data-focus-key="pay-${esc(c.id)}" aria-disabled="${busy}">${esc(c.pay.label)}</button></div>`);
     }
     if (c.inputs) {
       parts.push(`<div class="ord-need" data-testid="inputs-card">${iconSvg('dropUp', 22, 1.5)}
@@ -197,11 +234,10 @@ class OrdersList extends HTMLElement {
     if (c.proof) {
       boxes.push(`<div class="ord-box" data-testid="spend-proof"><p class="ord-bt">${esc(c.proof.title)}</p><p class="ord-meta">${esc(c.proof.text)}</p>
         ${c.proof.files.map(link).join('')}
-        <button type="button" class="btn btnq ord-more" data-proof data-focus-key="proof-${esc(c.id)}"${busy ? ' disabled' : ''}>${iconSvg('upload', 18, 1.5)}${esc(c.proof.action)}</button>
-        <input type="file" accept=".pdf,.png,.jpg,.jpeg" data-proof-file="${esc(c.id)}" hidden aria-label="${esc(c.proof.action)}"></div>`);
+        <button type="button" class="btn btnq ord-more" data-proof data-focus-key="proof-${esc(c.id)}" aria-disabled="${busy}">${iconSvg('upload', 18, 1.5)}${esc(c.proof.action)}</button></div>`);
     }
     if (boxes.length) parts.push(`<div class="ord-boxes">${boxes.join('')}</div>`);
-    return `<article class="card ord" id="${esc(c.anchor)}" data-order="${esc(c.id)}" tabindex="-1" aria-labelledby="${esc(c.anchor)}-h">
+    return `<article class="card ord" id="${esc(c.anchor)}" data-order="${esc(c.id)}" data-focus-key="card-${esc(c.id)}" tabindex="-1" aria-labelledby="${esc(c.anchor)}-h">
       <div class="ord-head"><div class="ord-ht"><span class="mono ord-no">${esc(c.head)}</span><h2 id="${esc(c.anchor)}-h">${esc(c.title)}</h2>
         ${c.lines.length ? `<ul class="ord-lines">${c.lines.map((l) => `<li class="mono">${esc(l)}</li>`).join('')}</ul>` : ''}</div>
         <span class="ord-st ord-st-${c.status.tone}" data-testid="order-status"><span class="ord-dot" aria-hidden="true"></span>${esc(c.status.label)}</span></div>
