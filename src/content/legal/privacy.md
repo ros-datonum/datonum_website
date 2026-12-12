@@ -14,8 +14,10 @@ Last updated: [date]. The controller of your personal data is Rostyslav Bachyk (
 | Signed-in devices: browser and system, city and country | You sign in | To show your active sessions and let you end them | Contract (b) |
 | A keyed hash of your network address | You ask for a sign-in code or run a free scan | To limit code requests and automated scans | Legitimate interest (f) |
 | Billing name, address, VAT number, order history | You order | To deliver, invoice and keep tax records | Contract (b), legal obligation (c) |
-| n8n URL and API key, workflows and executions read through it | You connect n8n | To sync and scan your workflows | Contract (b) |
-| Past inputs you send | You fulfil an order | To test the fix | Contract (b); see the DPA |
+| Your n8n URL and API key, the workflows we read through it with how often each ran in the last 30 days, and the executions you pick as past inputs | You connect n8n | To sync and scan your workflows, and to collect inputs for an order | Contract (b) |
+| Past inputs you send or pick from your n8n executions. From an execution we keep only the data its trigger received | You fulfil an order | To test the fix | Contract (b); see the DPA |
+| Your model provider's invoice (the spend proof) and the monthly spend we read from it | You order a fix that carries the payback guarantee | To check the guarantee's conditions | Contract (b) |
+| Your message when you claim the payback guarantee | You claim | To decide the refund | Contract (b) |
 | Messages and request forms | You write to us | To answer you | Legitimate interest (f) |
 | Page visits, without cookies | Any visit | To count visits and improve the site | Legitimate interest (f) |
 | Marketing cookies | Only if you accept them | See the Cookies page | Consent (a) |
@@ -27,9 +29,9 @@ We never see your card number: Stripe handles payments.
 | Provider | Purpose | Location |
 | --- | --- | --- |
 | Hetzner Online GmbH | Hosting of the website and the account service, the database, file storage, and our own Umami visit counts | Germany (servers in the EU) |
-| Cloudflare | Network and security in front of the site: traffic to datonum.com passes through it. Off-site backups (R2) | Global network; backups in [R2 region] |
-| Stripe | Payments | EU and US |
-| Holded | Invoices | Spain |
+| Cloudflare | Network and security in front of the site: traffic to datonum.com passes through it. Off-site backups (R2), encrypted before upload | Global network; backups in Cloudflare R2 under EU jurisdiction |
+| Stripe Payments Europe, Ltd. (Ireland) | Payments | EU, with transfers to the US under the Data Privacy Framework |
+| Holded Technologies S.L. (Spain) | Invoices | Spain (EU) |
 | Brevo (Sendinblue SAS, France) | Sending sign-in codes, reports and account emails | EU |
 | Google, Microsoft | Sign-in, if you choose it | US and EU |
 | HubSpot | Contact records for people who leave an email | EU and US |
@@ -51,16 +53,23 @@ To object, write to legal@datonum.com. We then remove the links between your acc
 
 ## How long we keep it
 
-- Account data: while your account is active, and deleted 12 months after you last used your account.
+- Account data: while your account is active. We delete it 12 months after you last used your account, unless an order is still active or its payback guarantee can still be claimed.
 - Scans and reports: until you delete them or your account.
+- Workflows synced from n8n: until you delete the workflow or your account. Each keeps the URL of the n8n instance it came from, also after you disconnect.
 - Signed-in devices: 30 days after you last used them.
 - The hash of your network address: 24 hours.
 - Numbers from scans that are not linked to your account: without limit, as described above.
-- Backups: server database backups are kept for up to 7 days (nightly) and pre-deploy backups for up to 30 days; off-site backups for up to [n] days. Deleted data leaves backups when they expire.
-- Past inputs: deleted 30 days after the order is done or refunded.
-- n8n API key: deleted when you disconnect or the order ends, whichever comes later.
-- Invoices and payment records: 6 years, as Spanish commercial law requires.
+- Backups: server database backups are kept for up to 7 days (nightly) and pre-deploy backups for up to 30 days. Off-site backups are encrypted before they leave our server and kept for up to 30 days. Deleted data leaves backups when they expire.
+- Past inputs, uploaded or picked from n8n executions: deleted 30 days after the order is done, refunded or cancelled.
+- n8n API key: deleted when you disconnect, or when the last order that uses your n8n data ends if that is later. It always goes with your account.
+- Spend proof: deleted 30 days after the guarantee's claim window closes (120 days after go-live), 44 days after delivery if the order didn't go live within 14 days of delivery, or 30 days after a refund or cancellation. While a guarantee claim is open we keep it, and delete it within 30 days after the claim is closed.
+- Fixed workflows and their reports: until you delete your account, at most 6 years after the order.
+- Custom quotes: an accepted quote is part of its order's records and is kept with them. Other quotes: until you delete your account.
+- Orders never paid: deleted with their files 30 days after they were created.
+- Order and payment records (the order, the billing details on it, refunds and guarantee claims): 6 years after payment, or after the last refund if that is later, as Spanish commercial law requires. Invoices and credit notes are kept in Holded.
 - Messages: 2 years.
+
+You can delete your account from your profile. You can't delete it while an order is active: wait until the order is done, refunded or cancelled. If you delete it during the 120 days after an order went live, or while a guarantee claim is open, you lose the right to claim the payback guarantee, and we ask you to confirm first. When you delete your account, we delete its files: workflows, inputs, spend proofs, fixed workflows and reports. Order and payment records stay for the 6 years above, with no link to an account.
 
 ## Automated decisions
 

@@ -11,9 +11,13 @@ copy or UI.
   pages build to `/custom.html` and are served at `/custom`. Use `toRoutePath()` from
   `src/lib/routes.ts` rather than raw `Astro.url.pathname`.
 - The API is a Hono app (`worker/index.ts`) run by a Node 22 server (`worker/server.ts`) on Postgres 17
-  (`postgres` driver, schema in `worker/db/pg/`, applied at start). It answers `/api/*` (geo, sign-in,
-  scans, workflows, the account); files live on the `/data` volume and the retention and `pg_dump` jobs
-  run in-process with croner. In production it runs in its own container behind nginx, which serves
+  (`postgres` driver pinned to exactly 3.4.11 with a local fix in `patches/`, applied by `patch-package` on install;
+  an upgrade must redo the patch). Schema in `worker/db/pg/`, applied at start. It answers `/api/*` (geo, sign-in,
+  scans, workflows, the account, and since plan 3 orders, billing, invoices, quotes, the n8n connection, the Stripe
+  webhook and the live stream `/api/stream`); files live on the `/data` volume and the retention and `pg_dump` jobs
+  run in-process with croner. Payments go through Stripe Checkout (`worker/lib/stripe.ts`, webhook
+  `worker/routes/stripe.ts`), invoices and credit notes through Holded (`worker/lib/holded.ts`, Holded is the store),
+  background work through the jobs runner (`worker/lib/jobs.ts`). In production it runs in its own container behind nginx, which serves
   the static site and proxies `/api/*`; nothing else is deployed to Cloudflare. `npm run build:api`
   bundles it with esbuild into `dist-api/server.mjs` (+ `dist-api/migrations/`). Secrets are env vars
   in `.env.api` on the VPS only; steps in `docs/launch.md` "Accounts". `STATIC_DIR` (local and e2e
@@ -33,6 +37,37 @@ copy or UI.
   edit `.github/` or the Dockerfile as part of site work. `deploy/verify-site.mjs` checks the
   live routes after a deploy.
 - Launch and cutover steps: `docs/launch.md`.
+
+## Orders, billing and n8n (plan 3)
+- Feature flags: `PUBLIC_FEATURES` (site build, `src/config/features.ts`) and `FEATURES` (`.env.api`,
+  `worker/lib/features.ts`), each a comma list of `orders,billing,n8n`, empty in shipped config. An off flag hides the
+  portal part and its routes answer 404. Set both to the same list (`docs/launch.md` section 6); tests and the portal
+  e2e turn them on themselves. Never commit a flag on.
+- No polling. Nothing fetches on a timer, in the browser or on the server. Server changes reach the page over
+  `GET /api/stream` (SSE, `src/lib/live.ts`); a page refetches only the resource an event names, or once after a
+  reconnect. Jobs wake on `pg_notify`, an in-process kick after enqueue, a one-shot timer at the next due time, and at
+  startup or LISTEN reconnect; timed order actions are jobs queued in `onTransition` (`worker/lib/orders.ts`). Every
+  `setInterval(` and `setTimeout(` in `src/` carries `// timer-ok: <reason>` on its line
+  (`tests/unit/no-polling.test.ts`); a portal e2e checks idle pages send no `/api/` request but the stream.
+- API import rule: no module the API imports may import `src/config/features.ts` or `src/lib/portalView.ts` (they read
+  `import.meta.env`, which the esbuild bundle lacks). Shared browser and API logic lives in pure modules
+  (`src/lib/dollars.ts`, `spend.ts`, `orderView.ts`, `quoteView.ts`, `n8nView.ts`); `tests/worker/api-imports.test.ts`
+  checks the graph.
+- n8n guard: every fetch to a client's URL goes through `worker/lib/n8nGuard.ts` (own DNS check of every answer against
+  private, local and the VPS's own addresses, pinned connection, https on 443 only, no redirects, size and time limits).
+  Never call `fetch` on a client URL directly.
+- Money in integer minor units (`bigint`), shown with `formatMinor`; the browser never sends a price; tax per line
+  (`order_lines.tax_minor`), the same in Stripe and Holded. Emails go through the `email` job.
+- `.env.api` names added by plan 3 (values only on the VPS, names in `.env.api.example`): `STRIPE_SECRET_KEY`,
+  `STRIPE_WEBHOOK_SECRET`, `STRIPE_TAX_RATE_ES`, `HOLDED_API_KEY`, `HOLDED_SERIES_ID`, `HOLDED_CREDIT_SERIES_ID`
+  (optional), `HOLDED_TREASURY_ID`, `N8N_KEY_SECRET`, `N8N_DENY_IPS`, `FEATURES`. `STRIPE_API_URL`, `HOLDED_API_URL`
+  and `VIES_API_URL` are test-only, honoured only with `TEST_HOOKS=1`.
+- Migrations are additive (the previous API image must run on the new schema). `0001_init.sql` is never edited.
+  `0002_orders.sql` was edited in place on this branch; after its first deploy it never changes, and new schema goes
+  in `0003_…`.
+- Data: new fields go into `docs/data-catalogue.md` first (order files and the n8n connection are service data,
+  sections I and J); legal copy states the retention the code enforces (`worker/lib/orderTimers.ts`, `worker/cron.ts`,
+  `worker/lib/accounts.ts`).
 
 ## Design tokens
 - Tokens live in `src/styles/tokens.css` (from the design canvas and DESIGN.md: navy, teal,
@@ -112,7 +147,8 @@ real `title` and `description`. Site identity is `src/data/site.ts`, schema buil
 the sitemap comes from `@astrojs/sitemap`. Share card: `public/og.png`.
 
 ## Launch guard and tests
-- `npm run prelaunch` lists every open placeholder in shipped copy; it must pass before launch.
+- `npm run prelaunch` lists every open placeholder in shipped copy (legal pages, site and portal copy, the API's
+  emails); it must pass before launch.
 - `npm test` (Vitest, `tests/unit/`, excludes the launch guard), `npm run test:e2e`
   (Playwright against `astro preview`, installed Chrome), `node --test
   tests/deployment.test.mjs` (deploy scripts, run by CI).

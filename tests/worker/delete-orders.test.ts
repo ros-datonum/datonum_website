@@ -70,7 +70,8 @@ describe('deletion keeps tax records', () => {
     const files = [await seedFile(o, 'input'), await seedFile(o, 'fixed'), await seedFile(o, 'report'), await seedFile(o, 'spend_proof')];
     await upsertOutcome(env, o.orderId, { hoursSpent: 3 });
     await replaceFixes(env, o.orderId, [{ ruleId: 'reprocess', fixCode: 'dedupe', applied: true }, { ruleId: 'long-memory', fixCode: 'memory-window', applied: false }]);
-    await env.DB.prepare("insert into funnel_events (kind, at, user_id, order_id, props) values ('done', ?, ?, ?, '{}')").bind(Date.now(), o.userId, o.orderId).run();
+    await env.DB.prepare("insert into funnel_events (kind, at, user_id, order_id, props) values ('done', ?, ?, ?, ?::jsonb)")
+      .bind(Date.now(), o.userId, o.orderId, JSON.stringify({ orderId: o.orderId, quoteId: 'q-1', lines: 1 })).run();
     const before = (await one('select * from orders where id = ?', o.orderId))!;
     const funnel = (await sql<{ id: number }>('select id from funnel_events where order_id = ? order by id', o.orderId)).map((r) => r.id);
     const outcome = (await sql<{ id: number }>('select id from order_outcomes where order_id = ?', o.orderId)).map((r) => r.id);
@@ -101,6 +102,13 @@ describe('deletion keeps tax records', () => {
     }
     expect((await env.FILES.list({ prefix: `u/${o.userId}/` })).objects).toHaveLength(0);
     for (const id of funnel) expect(await one('select user_id, order_id from funnel_events where id = ?', id)).toEqual({ user_id: null, order_id: null });
+    // The order row stays (tax records), so no event keeps an id that leads to it (Task 16: the privacy page says the link goes).
+    for (const id of funnel) {
+      const props = (await one('select props from funnel_events where id = ?', id))!.props as Record<string, unknown>;
+      expect(props).not.toHaveProperty('orderId');
+      expect(props).not.toHaveProperty('quoteId');
+    }
+    expect((await one("select props from funnel_events where id = ? ", funnel.at(-1)))!.props).toEqual({ lines: 1 });
     for (const id of outcome) expect(await one('select order_id, hours_spent from order_outcomes where id = ?', id)).toEqual({ order_id: null, hours_spent: 3 });
     for (const id of fixes) expect((await one('select order_id from fix_outcomes where id = ?', id))!.order_id).toBeNull();
     for (const { id } of queued) expect((await one('select status from jobs where id = ?', id))!.status).toBe('cancelled');
@@ -343,11 +351,16 @@ describe('objection unlinks outcomes (docs/launch.md "Analytics objection")', ()
     }
     // An event linked to the order only (no user on it) goes too.
     await env.DB.prepare("insert into funnel_events (kind, at, order_id, props) values ('done', ?, ?, '{}')").bind(Date.now(), o.orderId).run();
+    // The ids in props lead to the order (and its billing snapshot) too: they go with the links.
+    const quoteEvent = (await env.DB.prepare("insert into funnel_events (kind, at, user_id, order_id, props) values ('custom_quote_accepted', ?, ?, ?, ?::jsonb) returning id")
+      .bind(Date.now(), o.userId, o.orderId, JSON.stringify({ quoteId: 'q-1', orderId: o.orderId, netMinor: 900 })).first<{ id: number }>())!;
     expect(await n('funnel_events where order_id = ?', o.orderId)).toBeGreaterThanOrEqual(2);
 
     await env.DB.exec(block.replaceAll('person@example.com', o.email));
 
     expect(await n('funnel_events where order_id = ?', o.orderId)).toBe(0);
+    expect(await n("funnel_events where props->>'orderId' = ?", o.orderId)).toBe(0);
+    expect((await one('select props from funnel_events where id = ?', quoteEvent.id))!.props).toEqual({ netMinor: 900 });
     expect(await n('order_outcomes where order_id = ?', o.orderId)).toBe(0);
     expect(await n('fix_outcomes where order_id = ?', o.orderId)).toBe(0);
     expect(await n('order_outcomes where order_id is null and hours_spent = 2')).toBeGreaterThanOrEqual(1);

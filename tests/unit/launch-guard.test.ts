@@ -33,17 +33,43 @@ const STRING_LITERAL = /'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*
 // src/config/legal.ts holds the code that fills in "[date]"; its own test is LEGAL_PUBLISHED below.
 const MECHANISM = new Set([join(ROOT, 'src/config/legal.ts')]);
 
+/**
+ * Blanks whole-line comments (a line that starts with `//`, and a block from a line that starts with `/*` to its `*\/`),
+ * so a comment that names a placeholder ("[n]" comes from DELIVERY_DAYS) is not read as copy. A comment after code on the
+ * same line is kept and still checked.
+ */
+function withoutComments(text: string): string {
+  let inBlock = false;
+  return text
+    .split('\n')
+    .map((line) => {
+      const t = line.trimStart();
+      if (inBlock) {
+        if (t.includes('*/')) inBlock = false;
+        return '';
+      }
+      if (t.startsWith('//')) return '';
+      if (t.startsWith('/*')) {
+        inBlock = !t.includes('*/');
+        return '';
+      }
+      return line;
+    })
+    .join('\n');
+}
+
+/** The text of `f` that can reach a reader: string literals (without `${...}`) in .ts files, the whole file otherwise. */
+function copyOf(f: string): string[] {
+  const text = readFileSync(f, 'utf8');
+  if (!f.endsWith('.ts')) return [text];
+  return [...withoutComments(text).matchAll(STRING_LITERAL)].map((lit) => lit[0].replace(INTERPOLATION, ''));
+}
+
 function open(dir: string): string[] {
   return files(dir).filter((f) => !MECHANISM.has(f)).flatMap((f) => {
-    const text = readFileSync(f, 'utf8');
     const where = `${relative(ROOT, f)}: `;
-    if (dir === 'src/content/legal') return [...text.matchAll(ANY_BRACKET)].map((m) => where + m[0]);
-    if (f.endsWith('.ts')) {
-      return [...text.matchAll(STRING_LITERAL)].flatMap((lit) =>
-        [...lit[0].replace(INTERPOLATION, '').matchAll(GLOBAL)].map((m) => where + m[0]),
-      );
-    }
-    return [...text.matchAll(GLOBAL)].map((m) => where + m[0]);
+    if (dir === 'src/content/legal') return [...readFileSync(f, 'utf8').matchAll(ANY_BRACKET)].map((m) => where + m[0]);
+    return copyOf(f).flatMap((t) => [...t.matchAll(GLOBAL)].map((m) => where + m[0]));
   });
 }
 
@@ -109,23 +135,17 @@ test('the volume discount is confirmed', () => {
   ).toBe(true);
 });
 
-// Live copy that promises what plans 1 and 2 do not have (the n8n API, a currency switch at the top
-// of the page, connected workflows as one job, inputs, delivery and the saving shown in the account). Wording is
-// Ros's call; see docs/launch.md §1 "Copy that promises plan 2/3 features".
+// Live copy that promises what the site does not have (a currency switch at the top of the page, connected workflows
+// as one job). Wording is Ros's call; see docs/launch.md §1 "Copy that promises features the site lacks".
+// Plan 3 built the n8n API connection, inputs, delivery, the measured weeks, "It's live" and custom quotes in the
+// account (behind PUBLIC_FEATURES / FEATURES, turned on at launch, docs/launch.md §6), so those phrases are no longer
+// guarded.
 const PROMISES: { phrase: RegExp }[] = [
   { phrase: /switch the currency at the top/i },
-  { phrase: /\bn8n API\b/i },
   { phrase: /count as one job/i },
-  // Plan 2 ships sign-in, saved scans, the report email and the profile, so "your account" alone is fine.
-  // These lines still promise plan 3 (inputs, delivery, the saving, ordering) and stay guarded until it ships.
-  { phrase: /inputs from your account/i },
-  { phrase: /both weeks in your account/i },
-  { phrase: /available in your account/i },
-  { phrase: /It.s live.{1,3}in your account/i },
-  { phrase: /accept it in your account/i },
 ];
 
-test('no copy promises the n8n API, ordering, delivery or other plan 3 features', () => {
+test('no copy promises features the site does not have', () => {
   const found = files('src', /\.(md|astro|ts)$/).flatMap((f) => {
     const rel = relative(ROOT, f);
     return readFileSync(f, 'utf8').split('\n').flatMap((line, i) =>
@@ -134,6 +154,25 @@ test('no copy promises the n8n API, ordering, delivery or other plan 3 features'
   });
   expect(
     found,
-    `Copy that promises plan 2/3 features (see docs/launch.md §1):\n  ${found.join('\n  ')}\n`,
+    `Copy that promises features the site lacks (see docs/launch.md §1):\n  ${found.join('\n  ')}\n`,
   ).toEqual([]);
+});
+
+// Portal copy (the account pages, their islands, the shared view modules) and the API's emails are board copy whose
+// placeholders are filled from code: "[n] working days" from DELIVERY_DAYS (or the quote's days), "[5]" from REFUND_DAYS,
+// "[$ amount]" from formatMinor and "[Exact terms to confirm]" from the guarantee copy (src/lib/quoteView.ts). None may ship.
+const PORTAL_PLACEHOLDER = /\[(?:n|5|\$ amount|Exact terms to confirm)\]/g;
+
+test('no portal copy or email ships a board placeholder', () => {
+  const sources = [
+    ...files('src/pages/account'),
+    ...files('src/islands'),
+    ...files('src/lib'),
+    join(ROOT, 'src/layouts/Portal.astro'),
+    ...files('worker', /\.ts$/),
+  ];
+  const found = sources.flatMap((f) =>
+    copyOf(f).flatMap((t) => [...t.matchAll(PORTAL_PLACEHOLDER)].map((m) => `${relative(ROOT, f)}: ${m[0]}`)),
+  );
+  expect(found, `Board placeholders in portal copy or emails:\n  ${found.join('\n  ')}\n`).toEqual([]);
 });

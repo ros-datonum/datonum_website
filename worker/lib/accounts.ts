@@ -79,8 +79,9 @@ export function accountDeletionStatements(db: Db, userId: string, email: string,
     db.prepare('delete from quotes where user_id = ? and accepted_order_id is null').bind(userId),
     db.prepare('update quotes set user_id = null where user_id = ? and accepted_order_id is not null').bind(userId),
     // Class B goes (data catalogue): the facts and events stay as de-identified rows, without the person or the workflow.
+    // An event's `orderId` and `quoteId` props go too: the order row stays 6 years with its billing snapshot (Task 16).
     db.prepare('update scan_facts set user_id = null, workflow_id = null where user_id = ? or workflow_id in (select id from workflows where user_id = ?)').bind(userId, userId),
-    db.prepare('update funnel_events set user_id = null, workflow_id = null, order_id = null where user_id = ? or workflow_id in (select id from workflows where user_id = ?)').bind(userId, userId),
+    db.prepare("update funnel_events set user_id = null, workflow_id = null, order_id = null, props = props - 'orderId' - 'quoteId' where user_id = ? or workflow_id in (select id from workflows where user_id = ?)").bind(userId, userId),
     db.prepare('delete from sessions where user_id = ?').bind(userId),
     db.prepare('delete from identities where user_id = ?').bind(userId),
     db.prepare('delete from workflows where user_id = ?').bind(userId),
