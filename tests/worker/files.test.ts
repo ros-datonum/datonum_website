@@ -78,6 +78,8 @@ async function requested(country = 'US', n = 1) {
   expect(await markPaid(env, { orderId: o.orderId, sessionId: o.sid, paymentIntent: 'pi_1', via: 'webhook' })).toBe('paid');
   return o;
 }
+/** Marks every line of the order as carrying the payback guarantee (as a quote with a stated spend would freeze it). */
+const guaranteed = (orderId: string) => env.DB.prepare('update order_lines set guarantee_offered = true where order_id = ?').bind(orderId).run();
 const setStatus = (orderId: string, status: string, extra = '') => env.DB.prepare(`update orders set status = ?${extra} where id = ?`).bind(status, orderId).run();
 const files = (orderId: string) => env.DB.prepare('select * from order_files where order_id = ? order by created_at, id').bind(orderId).all<Body>().then((r) => r.results);
 const detail = async (cookie: string, orderId: string) => (await call('GET', `/api/orders/${orderId}`, undefined, cookie)).json() as Promise<Body>;
@@ -218,6 +220,7 @@ describe('POST /api/orders/:id/inputs', () => {
 
   it('a 61st upload in an hour → 429 with Retry-After (60 per hour per account)', async () => {
     const o = await requested();
+    await guaranteed(o.orderId);
     for (let i = 0; i < 59; i++) expect((await reserveKeySlot(env, `uploads:${o.userId}`, 60, HOUR)).ok).toBe(true);
     expect((await inputs(o.cookie, o.orderId)).status).toBe(200);
     const res = await inputs(o.cookie, o.orderId);
@@ -315,6 +318,7 @@ describe('POST /api/orders/:id/inputs/done', () => {
 describe('POST /api/orders/:id/spend-proof (P15)', () => {
   it('accepted while pending_payment and up to delivery: pdf, png, jpg by their magic bytes; stored under spend-proof/', async () => {
     const o = await withOrder();
+    await guaranteed(o.orderId);
     const res = await proof(o.cookie, o.orderId, { name: 'file', filename: 'openai-nov.pdf', data: PDF });
     expect(res.status).toBe(200);
     const b = (await res.json()) as Body;
@@ -331,6 +335,7 @@ describe('POST /api/orders/:id/spend-proof (P15)', () => {
 
   it('refused after delivery and on a cancelled or refunded order (409); a file that is not a pdf/png/jpg → 400', async () => {
     const o = await withOrder();
+    await guaranteed(o.orderId);
     expect((await proof(o.cookie, o.orderId, { name: 'file', filename: 'inv.pdf', data: 'not a pdf' })).status).toBe(400);
     expect((await proof(o.cookie, o.orderId, { name: 'file', filename: 'inv.json', data: '[]' })).status).toBe(400);
     for (const s of ['delivered', 'measuring', 'done', 'cancelled', 'refunded']) {
@@ -342,12 +347,20 @@ describe('POST /api/orders/:id/spend-proof (P15)', () => {
     expect(await files(o.orderId)).toHaveLength(0);
   });
 
-  it("an order with no S or M line has no guarantee to prove → 409 not_needed; another user's order → 404", async () => {
+  it("nothing to prove → 409 not_needed: an S or M line the guarantee was not offered on, or an L line (QA28); another user's order → 404", async () => {
     const o = await withOrder();
-    await env.DB.prepare("update order_lines set size = 'L' where order_id = ?").bind(o.orderId).run();
-    const res = await proof(o.cookie, o.orderId, { name: 'file', filename: 'inv.pdf', data: PDF });
+    // An M line without the guarantee (no spend known when ordered), then an S line without it.
+    let res = await proof(o.cookie, o.orderId, { name: 'file', filename: 'inv.pdf', data: PDF });
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({ error: 'not_needed' });
+    await env.DB.prepare("update order_lines set size = 'S' where order_id = ?").bind(o.orderId).run();
+    expect((await proof(o.cookie, o.orderId, { name: 'file', filename: 'inv.pdf', data: PDF })).status).toBe(409);
+    // L carries no guarantee, even if a line were marked.
+    await env.DB.prepare("update order_lines set size = 'L', guarantee_offered = true where order_id = ?").bind(o.orderId).run();
+    res = await proof(o.cookie, o.orderId, { name: 'file', filename: 'inv.pdf', data: PDF });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'not_needed' });
+    expect(await files(o.orderId)).toHaveLength(0);
     const m = await withOrder();
     expect((await proof(o.cookie, m.orderId, { name: 'file', filename: 'inv.pdf', data: PDF })).status).toBe(404);
   });

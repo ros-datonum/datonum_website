@@ -114,6 +114,15 @@ Aggregates only, never execution payloads in analytics: runs per day, error rate
 - Price list history: every change to `src/lib/scanner/prices.ts` is versioned (`prices_v`) so old estimates stay explainable.
 - Monthly snapshot of the model mix and node popularity from class-A facts.
 
+## I. Order files (service data, plan 3)
+
+Service data that runs an order, not analytics: never part of classes A to C, never used for benchmarks or content, and never gated by an analytics objection. Stored on the API's file volume under the account's prefix (`u/{userId}/orders/{orderId}/…`, keys made of ids only), so deleting the account removes the files.
+
+- Order-file record (`order_files`), one row per file: `kind` (`input`, `spend_proof`, `fixed`, `report`), the display name (the client's file name, cleaned: last path part, no control or bidi characters, at most 200 characters), `size` in bytes, `items` (inputs counted in the file, inputs only), `created_at`, `deleted_at`. Purpose: list the files on the Orders page and in the back office, and count the inputs. Kept with the order (order and billing records, 6 years); `deleted_at` is set when retention removes the file, the row stays.
+- Past inputs (`input`, `.json`/`.csv`/`.txt`, uploaded by the client after confirming they hold no personal data, or read from n8n executions): to test the fixed copy against the original. Deleted 30 days after the order is done, refunded or cancelled.
+- Spend proof (`spend_proof`, `.pdf`/`.png`/`.jpg`): the model provider's invoice for the payback guarantee (terms §9); Ros checks the monthly spend on it (`orders.spend_proof_monthly_minor`, `orders.spend_provider`). Deleted 30 days after the claim window closes, 44 days after delivery if the order did not go live within 14 days, or 30 days after a refund or cancellation (R18, PF2).
+- Deliverables (`fixed`, `report`): the fixed workflow and its report, shown to the client only once the order is delivered. Kept until the account is deleted.
+
 ## Rules for using the data
 
 - Analysis and benchmarks use classes A and B; class C only after redaction (names, emails, phone numbers, URLs, numbers that look like ids are removed before any analysis or embedding).

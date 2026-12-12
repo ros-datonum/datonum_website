@@ -358,7 +358,7 @@ export const UPLOAD_COPY = {
   proofType: 'Use a PDF, PNG or JPG file.',
   badJson: 'This file isn’t valid JSON.',
   tooMany: 'You’ve sent a lot of files in the last hour. Try again later.',
-  closed: 'This order doesn’t take new files anymore.',
+  closed: 'This order no longer takes new files.',
   failed: 'We couldn’t send this file just now. Try again in a minute.',
 } as const;
 
@@ -408,7 +408,7 @@ export const ORDERS_COPY = {
   uploadMore: 'Upload more',
   /** Not on the board: the provider invoice for the payback guarantee (R7, P15). */
   proofTitle: 'Provider invoice for the payback guarantee',
-  proofText: 'Upload your model provider’s invoice from when you ordered. We check the monthly spend on it.',
+  proofText: 'Upload your model provider’s invoice for the month you ordered. We use it to confirm your monthly spend.',
   proofAction: 'Upload invoice',
   /** Not on the board: an order awaiting payment, cancelled or refunded. */
   waiting: 'Waiting for payment',
@@ -440,7 +440,7 @@ export interface OrderCard {
   /** The inputs sent so far; `action` while the order still takes inputs. */
   sent: { title: string; files: (FileLink & { meta: string })[]; total: string; due: string | null; action: string | null } | null;
   delivered: { title: string; files: FileLink[] } | null;
-  /** The spend proof (P15): an S or M line, before delivery. */
+  /** The spend proof (P15, QA28): an S or M line that carries the guarantee, before delivery. */
   proof: { title: string; text: string; files: FileLink[]; action: string } | null;
   pay: { label: string } | null;
 }
@@ -481,7 +481,8 @@ export function orderCardView(o: OrderDetail, opts: { n8n: boolean }): OrderCard
   const sum = inputFiles.reduce((a, f) => a + (f.items ?? 0), 0);
   const deliverables = o.deliveredAt !== null ? o.files.filter((f) => f.kind === 'fixed' || f.kind === 'report') : [];
   const proofs = o.files.filter((f) => f.kind === 'spend_proof');
-  const guaranteeSizes = o.lines.some((l) => l.size === 'S' || l.size === 'M');
+  // The proof only counts for a line that carries the payback guarantee (QA28).
+  const guaranteed = o.lines.some((l) => (l.size === 'S' || l.size === 'M') && l.guarantee.offered);
   return {
     id: o.id,
     anchor: `order-${o.id}`,
@@ -503,7 +504,7 @@ export function orderCardView(o: OrderDetail, opts: { n8n: boolean }): OrderCard
         }
       : null,
     delivered: deliverables.length ? { title: ORDERS_COPY.delivered, files: deliverables.map((f) => ({ id: f.id, name: f.name, href: fileHref(o.id, f.id) })) } : null,
-    proof: guaranteeSizes && PROOF_STATUSES.includes(o.status) && o.deliveredAt === null
+    proof: guaranteed && PROOF_STATUSES.includes(o.status) && o.deliveredAt === null
       ? { title: ORDERS_COPY.proofTitle, text: ORDERS_COPY.proofText, files: proofs.map((f) => ({ id: f.id, name: f.name, href: fileHref(o.id, f.id) })), action: ORDERS_COPY.proofAction }
       : null,
     pay: o.status === 'pending_payment' ? { label: PAYMENT_COPY.cont } : null,
@@ -545,7 +546,9 @@ export function inputsDialogView(o: Pick<OrderDetail, 'number' | 'lines'>, files
   const n = files.reduce((a, f) => a + f.items, 0);
   return {
     title: one ? `Send past inputs for ${one.name}` : `Send past inputs for order #${o.number}`,
-    sub: `Order #${o.number}. We test ${one ? 'the fixed copy' : 'each fixed copy'} on these and check it gives the same results.`,
+    sub: one
+      ? `Order #${o.number}. We test the fixed copy on these and check it gives the same results.`
+      : `Order #${o.number}. We run each fixed copy on these inputs and check it gives the same results.`,
     ready: `${n} ${n === 1 ? 'input' : 'inputs'} ready${n < INPUTS_NEEDED.min ? ` · ${INPUTS_NEEDED.min}–${INPUTS_NEEDED.max} needed` : ''}`,
     send: files.length ? `Send ${n} ${n === 1 ? 'input' : 'inputs'}` : 'Send inputs',
     consent: INPUTS_COPY.consent,

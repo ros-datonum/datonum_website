@@ -12,8 +12,8 @@
 // Enter in the spend field commits the figure and submits once its quote is shown. Closing the dialog (×, Cancel, Escape)
 // forgets a remembered press and drops any quote still in flight. While the order is being created the field is ignored.
 //
-// Spend proof (Task 8, P15): once the order exists and it has an S or M line, one optional step offers the provider invoice for
-// the payback guarantee (POST /api/orders/:id/spend-proof, one file) before payment; an L-only order goes straight on.
+// Spend proof (Task 8, P15, QA28): once the order exists and an S or M line carries the guarantee, one optional step offers the provider invoice for
+// the payback guarantee (POST /api/orders/:id/spend-proof, one file) before payment; any other order goes straight on.
 // Payment (Task 6): once the order exists, POST /api/orders/:id/checkout and go to Stripe (location.assign). If Stripe's page
 // cannot be opened, the order stays (pending payment) and "Try again" asks for the payment page again, never a second order.
 import { ApiError, createOrder, getBilling, quoteOrder, sendEvent, startCheckout, uploadOrderFile, type Billing } from '../lib/api';
@@ -28,7 +28,7 @@ import type { Currency } from '../lib/scanner/summary';
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const BAD_SPEND = 'Enter an amount, like 1,200.';
 /** The spend-proof step (Task 8; not on the board). */
-const PROOF_OPTIONAL = 'Optional. You can add it later on the Orders page, until we deliver.';
+const PROOF_OPTIONAL = 'Optional. You can add it later on the Orders page, any time before delivery.';
 const PROOF_SENDING = 'Sending your file.';
 
 type Phase = 'loading' | 'ready' | 'billing' | 'error' | 'creating' | 'proof' | 'payment_error' | 'already_paid';
@@ -179,8 +179,8 @@ class OrderDialog {
     try {
       const { orderId } = await createOrder({ workflowIds: this.rows.map((r) => r.id), currency: this.currency, ...this.spendBody() });
       this.orderId = orderId;
-      // P15: the provider invoice for the guarantee, offered once, only when an S or M line could carry it.
-      if (this.quote?.lines.some((l) => l.size === 'S' || l.size === 'M')) {
+      // P15/QA28: the provider invoice for the guarantee, offered once, only when an S or M line carries the guarantee.
+      if (this.quote?.lines.some((l) => (l.size === 'S' || l.size === 'M') && l.guarantee.offered)) {
         this.phase = 'proof';
         this.setStatus('');
         return this.render();

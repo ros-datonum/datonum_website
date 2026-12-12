@@ -143,19 +143,23 @@ test('inputs dialog (Portal-Dialogs #1): item counts, the email warning, Send di
   expect(paths(seen).sort()).toEqual([`GET /api/orders/${o.orderId}`, `POST /api/orders/${o.orderId}/inputs`, `POST /api/orders/${o.orderId}/inputs/done`]);
 });
 
-test('the order dialog’s spend-proof step uploads to the new order before payment; an L-only order skips it', async ({ page }) => {
-  await setup(page, ['demo-1-before.json', 'three-agents-l.json']);
+test('the order dialog’s spend-proof step: only with a line that carries the guarantee; it uploads to the new order before payment (P15, QA28)', async ({ page }) => {
+  await setup(page, ['demo-1-before.json', 'three-agents-l.json', 'demo-3-before.json']);
   await page.goto('/account');
   await page.getByRole('checkbox', { name: 'Select flow-0.json' }).check();
   await page.getByRole('button', { name: /^Order 1 fix/ }).click();
   let dialog = page.getByRole('dialog', { name: 'Order fix' });
+  // A stated spend over the M threshold: the line carries the guarantee.
+  await dialog.getByLabel('Your monthly model spend').fill('1,200');
+  await dialog.getByLabel('Your monthly model spend').press('Tab');
+  await expect(dialog.getByTestId('order-guarantee')).toHaveText('90-day payback guarantee');
   await dialog.getByRole('checkbox', { name: /I agree to the Terms/ }).check();
   const created = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/orders' && r.request().method() === 'POST');
   await dialog.getByRole('button', { name: 'Continue to payment' }).click();
   const { orderId } = await (await created).json();
   const step = dialog.getByTestId('proof-step');
   await expect(step.getByRole('heading', { name: 'Provider invoice for the payback guarantee' })).toBeVisible();
-  await expect(step).toContainText('Upload your model provider’s invoice from when you ordered. We check the monthly spend on it. Optional. You can add it later on the Orders page, until we deliver.');
+  await expect(step).toContainText('Upload your model provider’s invoice for the month you ordered. We use it to confirm your monthly spend. Optional. You can add it later on the Orders page, any time before delivery.');
   await expect(dialog.locator('.bp')).toHaveCount(1);
   await step.locator('[data-o-proof-file]').setInputFiles({ name: 'openai-nov.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n% invoice\n%%EOF\n') });
   await expect(step.getByText('openai-nov.pdf')).toBeVisible();
@@ -164,15 +168,18 @@ test('the order dialog’s spend-proof step uploads to the new order before paym
   await dialog.getByRole('button', { name: 'Continue to payment' }).click();
   await expect(page).toHaveURL(STRIPE_PAGE);
 
-  // L only: no guarantee to prove, so straight to Stripe.
-  await page.goto('/account');
-  await page.getByRole('checkbox', { name: 'Select flow-1.json' }).check();
-  await page.getByRole('button', { name: /^Order 1 fix/ }).click();
-  dialog = page.getByRole('dialog', { name: 'Order fix' });
-  await expect(dialog.getByText('flow-1.json · Size L')).toBeVisible();
-  await dialog.getByRole('checkbox', { name: /I agree to the Terms/ }).check();
-  await dialog.getByRole('button', { name: 'Continue to payment' }).click();
-  await expect(page).toHaveURL(STRIPE_PAGE);
+  // An S line without the guarantee (no spend stated, and the estimate is under the threshold), and an L line: no step.
+  for (const [name, size] of [['flow-2.json', 'S'], ['flow-1.json', 'L']] as const) {
+    await page.goto('/account');
+    await page.getByRole('checkbox', { name: `Select ${name}` }).check();
+    await page.getByRole('button', { name: /^Order 1 fix/ }).click();
+    dialog = page.getByRole('dialog', { name: 'Order fix' });
+    await expect(dialog.getByText(`${name} · Size ${size}`)).toBeVisible();
+    await expect(dialog.getByTestId('order-guarantee')).toHaveCount(0);
+    await dialog.getByRole('checkbox', { name: /I agree to the Terms/ }).check();
+    await dialog.getByRole('button', { name: 'Continue to payment' }).click();
+    await expect(page).toHaveURL(STRIPE_PAGE);
+  }
 });
 
 test('invoices table (board Portal): number, date, order, amount, Paid, the PDF; the banner’s "See the invoice" lands on the row', async ({ page }) => {
@@ -253,6 +260,6 @@ test('an upload refused by the API shows why, in the dialog', async ({ page }) =
   await page.route(`**/api/orders/${o.orderId}/inputs`, (route) => route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'not_accepting_inputs' }) }));
   await dialog.locator('[data-i-file]').setInputFiles([json('ok.json', [1, 2, 3])]);
   await dialog.getByRole('button', { name: 'Send 3 inputs' }).click();
-  await expect(dialog.getByRole('status')).toHaveText('This order doesn’t take new files anymore.');
+  await expect(dialog.getByRole('status')).toHaveText('This order no longer takes new files.');
   await expect(dialog).toBeVisible();
 });

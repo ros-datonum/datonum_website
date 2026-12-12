@@ -4,7 +4,7 @@
 //                                      -> { file: { id, name, items } }; only while data_requested or in_progress (P14/P25)
 //   POST /api/orders/:id/inputs/done   { fileIds } -> { files, items }; records `inputs_sent` (source upload)
 //   POST /api/orders/:id/spend-proof   multipart: one file (.pdf, .png, .jpg) -> { file: { id, name } }; an order with an S or
-//                                      M line, from pending_payment until delivery (P15)
+//                                      M line that carries the guarantee, from pending_payment until delivery (P15, QA28)
 //   GET  /api/orders/:id/files/:fileId the file as an attachment. Deliverables (`fixed`, `report`) only once the order is
 //                                      delivered; the client's own inputs and proofs always; removed files never (P24)
 // Uploads: one file per request, at most MAX_UPLOAD_BYTES. The body is read as it streams in and cut off past the cap,
@@ -128,7 +128,8 @@ async function upload(c: Context<AppEnv>, kind: Kind): Promise<Response> {
   const allowed = kind === 'input' ? INPUT_STATUSES : PROOF_STATUSES;
   const closed = kind === 'input' ? 'not_accepting_inputs' : 'not_accepting_proof';
   if (!allowed.includes(order.status) || (kind === 'spend_proof' && order.deliveredAt !== null)) return fail(c, 409, closed);
-  if (kind === 'spend_proof' && !(await orderLines(c.env.DB, orderId)).some((l) => l.size === 'S' || l.size === 'M')) return fail(c, 409, 'not_needed');
+  // The proof only counts for an S or M line that carries the guarantee (QA28); anything else has nothing to prove.
+  if (kind === 'spend_proof' && !(await orderLines(c.env.DB, orderId)).some((l) => (l.size === 'S' || l.size === 'M') && l.guaranteeOffered)) return fail(c, 409, 'not_needed');
   const slot = await reserveKeySlot(c.env, `uploads:${user.id}`, UPLOAD_LIMIT, HOUR_MS);
   if (!slot.ok) {
     c.header('Retry-After', String(slot.retryAfter));

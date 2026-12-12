@@ -121,18 +121,24 @@ describe('orderCardView: the order card (board Portal, Orders)', () => {
     expect(steps(order({ status: 'cancelled' }))).toEqual(['Paid:done:2 Dec', 'Data requested:done:2 Dec', 'In progress:todo:', 'Delivered:todo:', 'Measuring:todo:', 'Done:todo:']);
   });
 
-  test('the spend-proof block: with an S or M line until delivery; never on an L-only order; lists what was sent', () => {
-    const v = orderCardView(order({ files: [{ id: 'p1', kind: 'spend_proof', name: 'openai-nov.pdf', size: 1, items: null, createdAt: 1 }] }), { n8n: true });
+  test('the spend-proof block: with an S or M line that carries the guarantee, until delivery; lists what was sent (QA28)', () => {
+    const offered = (size: 'S' | 'M' | 'L'): OrderDetail['lines'][number] => ({ ...lineOf(size), guarantee: { offered: true, minMinor: 100000, basis: 'stated', monthlyMinor: 120000 } });
+    const g = (o: Partial<OrderDetail> = {}) => order({ lines: [offered('M')], ...o });
+    const v = orderCardView(g({ files: [{ id: 'p1', kind: 'spend_proof', name: 'openai-nov.pdf', size: 1, items: null, createdAt: 1 }] }), { n8n: true });
     expect(v.proof).toEqual({
       title: 'Provider invoice for the payback guarantee',
-      text: 'Upload your model provider’s invoice from when you ordered. We check the monthly spend on it.',
+      text: 'Upload your model provider’s invoice for the month you ordered. We use it to confirm your monthly spend.',
       files: [{ id: 'p1', name: 'openai-nov.pdf', href: '/api/orders/ord1/files/p1' }],
       action: 'Upload invoice',
     });
+    // An S or M line the guarantee was not offered on has nothing to prove; nor has an L line.
+    expect(orderCardView(order({ lines: [lineOf('S')] }), { n8n: true }).proof).toBeNull();
+    expect(orderCardView(order({ lines: [lineOf('M')] }), { n8n: true }).proof).toBeNull();
     expect(orderCardView(order({ lines: [lineOf('L')] }), { n8n: true }).proof).toBeNull();
-    expect(orderCardView(order({ status: 'delivered', deliveredAt: 1 }), { n8n: true }).proof).toBeNull();
-    expect(orderCardView(order({ status: 'pending_payment' }), { n8n: true }).proof).not.toBeNull();
-    expect(orderCardView(order({ status: 'cancelled' }), { n8n: true }).proof).toBeNull();
+    expect(orderCardView(g({ lines: [lineOf('S'), offered('M')] }), { n8n: true }).proof).not.toBeNull();
+    expect(orderCardView(g({ status: 'delivered', deliveredAt: 1 }), { n8n: true }).proof).toBeNull();
+    expect(orderCardView(g({ status: 'pending_payment' }), { n8n: true }).proof).not.toBeNull();
+    expect(orderCardView(g({ status: 'cancelled' }), { n8n: true }).proof).toBeNull();
   });
 
   test('pageActions: one primary per page: the first order waiting for inputs, else the first unpaid one', () => {
@@ -170,10 +176,10 @@ describe('the inputs dialog (board Portal-Dialogs #1)', () => {
     expect(inputsDialogView(order(), [{ items: 24 }]).ready).toBe('24 inputs ready');
     expect(inputsDialogView(order(), []).send).toBe('Send inputs');
   });
-  test('several workflows: the order in the title, "each fixed copy" in the sub', () => {
+  test('several workflows: the order in the title, "each fixed copy" in the sub (QA29 copy)', () => {
     const v = inputsDialogView(order({ lines: [lineOf('M', 'a.json'), lineOf('S', 'b.json')] }), []);
     expect(v.title).toBe('Send past inputs for order #1042');
-    expect(v.sub).toBe('Order #1042. We test each fixed copy on these and check it gives the same results.');
+    expect(v.sub).toBe('Order #1042. We run each fixed copy on these inputs and check it gives the same results.');
   });
 });
 

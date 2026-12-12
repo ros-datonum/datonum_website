@@ -77,9 +77,7 @@ test('pay through the stub: "Payment received" from one confirm call and one ord
   const dialog = page.getByRole('dialog', { name: 'Order 2 fixes' });
   await dialog.getByRole('checkbox', { name: /I agree to the Terms/ }).check();
   await dialog.getByRole('button', { name: 'Continue to payment' }).click();
-  // Task 8 (P15): the optional spend-proof step for the M lines, then on to Stripe.
-  await expect(dialog.getByTestId('proof-step')).toBeVisible();
-  await dialog.getByRole('button', { name: 'Continue to payment' }).click();
+  // No spend stated, so no line carries the guarantee: no spend-proof step (QA28), straight to Stripe.
   await expect(page).toHaveURL(STRIPE_PAGE);
   await expect(page.locator('[data-amount]')).toHaveText('138000 usd');
 
