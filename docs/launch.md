@@ -488,23 +488,27 @@ in this order. Every value goes into `.env.api` on the VPS (names only in `.env.
    **Changing a flag later.** A flag that is off answers 404 on its routes and the portal hides what uses it. The API
    reads `FEATURES` when it starts; the site has `PUBLIC_FEATURES` baked in at build. A re-run of the deploy workflow
    does not rebuild anything when the site and the API are already at the current commit, so rebuild the site by hand
-   (or let the next commit's deploy pick the new `.env` up). Edit both lists with `set_env` as above, then:
+   (or let the next commit's deploy pick the new `.env` up). Edit both lists with `set_env` as above. Turning a feature
+   on: run the API block first, then the site block (the portal never shows a part whose routes are off). Turning one
+   off: the site block first, then the API block. Undo a mistake the same way, with the list put back.
 
    ```sh
-   cd /path/to/datonum-website
-   git status --porcelain            # must print nothing: the site image is built from this working tree
-   project=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' datonum-website)
-   # Site: rebuild with the commit's id (the deploy script compares it), then replace the container.
-   docker compose --project-name "$project" build --build-arg "DEPLOY_SHA=$(git rev-parse HEAD)" datonum-website
-   docker compose --project-name "$project" up -d --no-deps --no-build datonum-website
-   docker exec datonum-website wget -qO- http://127.0.0.1/deployment.json   # the same commit as `git rev-parse HEAD`
    # API: restart with the new .env.api.
+   cd /path/to/datonum-website
+   project=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' datonum-website)
    docker compose --project-name "$project" up -d --force-recreate --no-deps datonum-api
    curl -s https://datonum.com/api/health                                   # {"ok":true,"db":true}
    ```
 
-   Turning a feature on: the API commands first, then the site (the portal never shows a part whose routes are off).
-   Turning one off: the site commands first, then the API. Undo a mistake the same way, with the list put back.
+   ```sh
+   # Site: rebuild with the commit's id (the deploy script compares it), then replace the container.
+   cd /path/to/datonum-website
+   git status --porcelain            # must print nothing: the site image is built from this working tree
+   project=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' datonum-website)
+   docker compose --project-name "$project" build --build-arg "DEPLOY_SHA=$(git rev-parse HEAD)" datonum-website
+   docker compose --project-name "$project" up -d --no-deps --no-build datonum-website
+   docker exec datonum-website wget -qO- http://127.0.0.1/deployment.json   # the same commit as `git rev-parse HEAD`
+   ```
 7. **A full test order in Stripe test mode** (card `4242 4242 4242 4242`, any future date, any CVC). While Stripe is
    in test mode, point `HOLDED_SERIES_ID` (and `HOLDED_CREDIT_SERIES_ID`) at a test series in Holded and agree with the
    gestor what happens to those test documents. Run at least one order with two or more lines for a Spanish business
@@ -541,6 +545,14 @@ in this order. Every value goes into `.env.api` on the VPS (names only in `.env.
 
    `0002_orders.sql` was edited in place on this branch; after its first deploy it never changes again, and new schema
    goes in `0003_…`. The nginx change (`location = /api/stream`, unbuffered) ships in the website image.
+
+   **After a rollback to the plan 2b API image.** That image's nightly retention run (03:17 UTC) deletes dormant accounts
+   without looking at orders, so it could delete an account with an active order or an open claim window. Until this
+   branch's image is deployed again, stop its housekeeping: `set_env .env.api JOBS off`, then
+   `docker compose --project-name "$project" up -d --force-recreate --no-deps datonum-api`. That also stops the API's
+   own nightly `pg_dump` (03:47 UTC); the off-site copy (03:40 UTC, section 4, "Backups") still takes its own. Once the
+   new image is back, remove the line (`grep -v '^JOBS=' .env.api > .env.api.new && mv .env.api.new .env.api`) and
+   recreate the API.
 10. **CI.** No new service: the existing `check` job runs the new tests (`npm test`, `npm run test:pg`,
     `npm run test:e2e:portal`). If the job hits its timeout, raise it (snippet in "CI steps for Ros" below).
 
