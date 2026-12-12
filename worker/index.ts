@@ -11,6 +11,7 @@ import { geo } from './routes/geo';
 import { me } from './routes/me';
 import { invoices, orders } from './routes/orders';
 import { files } from './routes/files';
+import { admin } from './routes/admin';
 import { scans } from './routes/scans';
 import { stream } from './routes/stream';
 import { stripeRoutes } from './routes/stripe';
@@ -19,6 +20,7 @@ import { testHooks } from './routes/test-hooks';
 // Registers the `email` and `holded-invoice` job handlers and the order email templates (the runner in server.ts runs them).
 import './lib/emailJob';
 import './lib/invoiceJob';
+import './lib/orderEmails';
 
 export type { AppEnv };
 
@@ -61,6 +63,8 @@ app.route('/api/orders', orders);
 app.use('/api/invoices', requireFeature('orders'));
 app.use('/api/invoices/*', requireFeature('orders'));
 app.route('/api/invoices', invoices);
+app.use('/api/admin/*', requireFeature('orders'));
+app.route('/api/admin', admin);
 app.route('/api/stream', stream);
 app.route('/api/test', testHooks);
 

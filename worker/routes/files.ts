@@ -25,96 +25,18 @@ import { fail, json } from '../lib/http';
 import { randomId } from '../lib/ids';
 import { cancelJobs } from '../lib/jobs';
 import { loadOwnOrder, orderLines, type OrderStatus } from '../lib/orders';
+import { downloadFile, readUpload, sniffInput, sniffProof, attachment } from '../lib/uploads';
 import { requireUser } from '../lib/session';
 import { addWorkdays, dueDays, madridDate } from '../lib/workdays';
-import {
-  INPUT_EXTS, INPUT_STATUSES, MAX_PROOF_FILES, MAX_UPLOAD_BYTES, PROOF_EXTS, PROOF_STATUSES, cleanFileName, countItems, fileExt, type InputExt,
-} from '../../src/lib/orderView';
+import { INPUT_STATUSES, MAX_PROOF_FILES, PROOF_EXTS, PROOF_STATUSES } from '../../src/lib/orderView';
 
 export const files = new Hono<AppEnv>();
+
+export { attachment };
 
 /** Uploads per account per hour (inputs and spend proofs together). */
 export const UPLOAD_LIMIT = 60;
 const HOUR_MS = 3_600_000;
-/** Room for the multipart headers and the consent field around the one file. */
-const ENVELOPE = 64 * 1024;
-
-/** The body's bytes, or null once they pass `max` (Content-Length is checked first, then every chunk as it arrives). */
-async function readBytes(req: Request, max: number): Promise<Uint8Array<ArrayBuffer> | null> {
-  if (Number(req.headers.get('content-length') ?? 0) > max) return null;
-  if (!req.body) return new Uint8Array(0);
-  const reader = req.body.getReader();
-  const parts: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > max) {
-      await reader.cancel().catch(() => undefined);
-      return null;
-    }
-    parts.push(value);
-  }
-  const all = new Uint8Array(size);
-  let at = 0;
-  for (const p of parts) (all.set(p, at), (at += p.byteLength));
-  return all;
-}
-
-type Upload = { name: string; ext: string; bytes: Uint8Array<ArrayBuffer>; fields: Map<string, string> };
-type UploadError = { status: 400 | 413; code: 'bad_request' | 'too_large' };
-
-/** The request's one file and its other fields; an error for anything else. */
-async function readUpload(req: Request): Promise<Upload | UploadError> {
-  const type = req.headers.get('content-type') ?? '';
-  if (!/^multipart\/form-data;/i.test(type)) return { status: 400, code: 'bad_request' };
-  const body = await readBytes(req, MAX_UPLOAD_BYTES + ENVELOPE);
-  if (!body) return { status: 413, code: 'too_large' };
-  let form: FormData;
-  try {
-    form = await new Response(body, { headers: { 'content-type': type } }).formData();
-  } catch {
-    return { status: 400, code: 'bad_request' };
-  }
-  const found: File[] = [];
-  const fields = new Map<string, string>();
-  for (const [k, v] of form.entries()) {
-    if (typeof v === 'string') fields.set(k, v);
-    else found.push(v as File);
-  }
-  if (found.length !== 1) return { status: 400, code: 'bad_request' };
-  const file = found[0]!;
-  if (file.size > MAX_UPLOAD_BYTES) return { status: 413, code: 'too_large' };
-  const name = cleanFileName(file.name ?? '');
-  return { name, ext: fileExt(name) ?? '', bytes: new Uint8Array(await file.arrayBuffer()), fields };
-}
-
-const startsWith = (b: Uint8Array, magic: number[]) => magic.every((x, i) => b[i] === x);
-const utf8 = (b: Uint8Array): string | null => {
-  try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(b);
-  } catch {
-    return null;
-  }
-};
-
-/** Past inputs: the item count when the content matches its extension, else null. */
-function sniffInput(ext: string, bytes: Uint8Array): number | null {
-  if (!(INPUT_EXTS as readonly string[]).includes(ext)) return null;
-  const text = utf8(bytes);
-  if (text === null || text.includes('\u0000')) return null;
-  return countItems(ext as InputExt, text);
-}
-
-/** A spend proof: true when the bytes are the PDF, PNG or JPG its extension says. */
-function sniffProof(ext: string, bytes: Uint8Array): boolean {
-  if (ext === 'pdf') return startsWith(bytes, [0x25, 0x50, 0x44, 0x46, 0x2d]);
-  if (ext === 'png') return startsWith(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-  if (ext === 'jpg') return startsWith(bytes, [0xff, 0xd8, 0xff]);
-  return false;
-}
-
 type Kind = 'input' | 'spend_proof';
 
 /** Spend-proof files the order holds now (removed ones don't count). */
@@ -227,18 +149,6 @@ files.post('/:id/inputs/done', requireUser(), async (c) => {
   return json(c, r);
 });
 
-const TYPES: Record<string, string> = {
-  json: 'application/json', csv: 'text/csv; charset=utf-8', txt: 'text/plain; charset=utf-8', pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg',
-};
-
-/** `attachment; filename="…"` with an ASCII name, plus filename* when the real name is not plain ASCII. */
-export function attachment(name: string): string {
-  const ascii = name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
-  // RFC 5987: encodeURIComponent leaves ' ( ) * as they are; they are not attr-chars, so they are encoded too.
-  const ext = encodeURIComponent(name).replace(/['()*]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
-  return ascii === name ? `attachment; filename="${ascii}"` : `attachment; filename="${ascii}"; filename*=UTF-8''${ext}`;
-}
-
 files.get('/:id/files/:fileId', requireUser(), async (c) => {
   const user = c.get('user')!;
   const order = await loadOwnOrder(c.env, user.id, c.req.param('id'));
@@ -247,19 +157,6 @@ files.get('/:id/files/:fileId', requireUser(), async (c) => {
     `select name, file_key as "fileKey" from order_files
      where id = ? and order_id = ? and deleted_at is null and (kind in ('input', 'spend_proof') or ?)`,
   ).bind(c.req.param('fileId'), order.id, order.deliveredAt !== null).first<{ name: string; fileKey: string }>();
-  const obj = row ? await c.env.FILES.get(row.fileKey) : null;
-  if (!row || !obj) return fail(c, 404, 'not_found');
-  return downloadResponse(row.name, row.fileKey, new Uint8Array(await obj.arrayBuffer()));
+  const res = row ? await downloadFile(c.env, row.name, row.fileKey) : null;
+  return res ?? fail(c, 404, 'not_found');
 });
-
-function downloadResponse(name: string, key: string, bytes: Uint8Array<ArrayBuffer>): Response {
-  const ext = key.split('.').pop() ?? '';
-  return new Response(bytes, {
-    headers: {
-      'content-type': TYPES[ext] ?? 'application/octet-stream',
-      'content-disposition': attachment(name),
-      'x-content-type-options': 'nosniff',
-      'content-security-policy': "default-src 'none'; sandbox",
-    },
-  });
-}

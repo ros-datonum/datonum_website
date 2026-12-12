@@ -108,3 +108,35 @@ export function deliver(ev: Body, o: { body?: string; signature?: string | null;
 
 export const orderRow = (id: string) => env.DB.prepare('select * from orders where id = ?').bind(id).first<Body>();
 export const count = (sql: string, ...args: unknown[]) => env.DB.prepare(`select count(*) as n from ${sql}`).bind(...args).first<number>('n');
+
+/* ---------- multipart bodies and the admin session (Task 9) ---------- */
+
+export type Part = { name: string; filename?: string; type?: string; data: string | Uint8Array };
+
+/** A multipart/form-data body built by hand, so a test can send odd shapes (two files, no kind). */
+export function multipart(parts: Part[]): { body: Uint8Array<ArrayBuffer>; type: string } {
+  const enc = new TextEncoder();
+  const boundary = `----t9${Math.random().toString(36).slice(2)}`;
+  const chunks: Uint8Array[] = [];
+  for (const p of parts) {
+    const head = `--${boundary}\r\nContent-Disposition: form-data; name="${p.name}"${p.filename !== undefined ? `; filename="${p.filename}"` : ''}\r\n${p.filename !== undefined ? `Content-Type: ${p.type ?? 'application/octet-stream'}\r\n` : ''}\r\n`;
+    chunks.push(enc.encode(head), typeof p.data === 'string' ? enc.encode(p.data) : p.data, enc.encode('\r\n'));
+  }
+  chunks.push(enc.encode(`--${boundary}--\r\n`));
+  const body = new Uint8Array(chunks.reduce((a, c) => a + c.byteLength, 0));
+  let at = 0;
+  for (const c of chunks) (body.set(c, at), (at += c.byteLength));
+  return { body, type: `multipart/form-data; boundary=${boundary}` };
+}
+
+/** POSTs a multipart body as a signed-in session. */
+export function postMultipart(path: string, cookie: string | undefined, parts: Part[]) {
+  const { body, type } = multipart(parts);
+  const headers: Record<string, string> = { Origin: 'https://datonum.com', 'content-type': type };
+  if (cookie) headers.cookie = cookie;
+  return raw(path, { method: 'POST', headers, body });
+}
+
+let adminSession: Promise<{ email: string; cookie: string }> | null = null;
+/** A session for the ADMIN_EMAILS address of the test env (one per test file: the database is per file). */
+export const admin = () => (adminSession ??= signIn('hello@datonum.com'));

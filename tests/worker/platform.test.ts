@@ -207,6 +207,26 @@ describe('migrations', () => {
 });
 
 describe('files', () => {
+  it('stream: the size and the bytes in chunks, never the whole file at once; null when missing', async () => {
+    const files = openFiles(tempDir());
+    const data = new Uint8Array(1024 * 1024).fill(7);
+    await files.put('u/a/big.bin', data);
+    const s = await files.stream('u/a/big.bin');
+    expect(s!.size).toBe(data.byteLength);
+    const reader = s!.body.getReader();
+    const first = await reader.read();
+    expect(first.value!.byteLength).toBeLessThan(data.byteLength);
+    let total = first.value!.byteLength;
+    for (;;) {
+      const r = await reader.read();
+      if (r.done) break;
+      total += r.value.byteLength;
+    }
+    expect(total).toBe(data.byteLength);
+    expect(await files.stream('u/a/nope.bin')).toBeNull();
+    await expect(files.stream('../x')).rejects.toBeInstanceOf(FileKeyError);
+  });
+
   it('put, get, overwrite, delete; no temp files left behind', async () => {
     const root = tempDir();
     const files = openFiles(root);

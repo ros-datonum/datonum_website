@@ -583,3 +583,40 @@ export function invoiceRows(items: readonly InvoiceItem[]) {
     pdfLabel: 'PDF',
   }));
 }
+
+/* ---------- delivery outcomes and the saving (Task 9, catalogue section F) ---------- */
+
+/** The fix taxonomy of the data catalogue (`fix_outcomes.fix_code`). */
+export const FIX_CODES = ['memory-window', 'tool-description-trim', 'model-downgrade', 'prompt-caching', 'batching', 'trigger-debounce', 'dedupe', 'output-cap', 'routing', 'other'] as const;
+export type FixCode = (typeof FIX_CODES)[number];
+/** Model providers the spend proof names (`orders.spend_provider`). */
+export const SPEND_PROVIDERS = ['openai', 'anthropic', 'google', 'other'] as const;
+export type SpendProvider = (typeof SPEND_PROVIDERS)[number];
+
+/** The measurement Ros enters: the week before go-live, then one entry per week after. Money in minor units of the order's currency. */
+export type MeasurementInput = { weekBeforeMinor: number; runsBefore: number; weeks: { costMinor: number; runs: number }[] };
+
+export interface SavingView {
+  /** Terms §9 total over the weeks measured, rounded once to minor units. */
+  savedMinor: number;
+  /** The total averaged over the weeks measured (0 with none). */
+  savedPerWeekMinor: number;
+  /** Weeks until the saving pays back `netMinor`, rounded up; null when nothing is saved. */
+  paybackWeeks: number | null;
+  weeksMeasured: number;
+}
+
+/**
+ * The saving as terms §9 measures it: Σ (cost per run before − cost per run in the week) × runs in that week, where cost per
+ * run = cost ÷ runs in floating point; the sum is rounded once. A week with no runs adds nothing. Without runs before there is
+ * no cost per run to compare with, so nothing is saved.
+ */
+export function savingView(m: MeasurementInput, netMinor: number): SavingView {
+  const before = m.runsBefore > 0 ? m.weekBeforeMinor / m.runsBefore : null;
+  let sum = 0;
+  if (before !== null) for (const w of m.weeks) if (w.runs > 0) sum += (before - w.costMinor / w.runs) * w.runs;
+  const n = m.weeks.length;
+  const savedMinor = Math.round(sum) + 0;
+  const savedPerWeekMinor = n ? Math.round(sum / n) + 0 : 0;
+  return { savedMinor, savedPerWeekMinor, paybackWeeks: savedPerWeekMinor > 0 ? Math.max(1, Math.ceil(netMinor / savedPerWeekMinor)) : null, weeksMeasured: n };
+}

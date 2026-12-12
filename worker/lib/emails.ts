@@ -312,3 +312,100 @@ export function invoiceAttentionEmail(o: {
   const html = layout(preheader, [p(esc(lines[0]!)), p(`Order: <span style="${MONO}">${esc(o.orderId)}</span>`), ...lines.slice(2).map((l) => p(esc(l)))]);
   return { subject: `Invoice needs attention: order #${o.number}`, preheader, html, text: `Datonum\n\n${lines.join('\n\n')}\n` };
 }
+
+/* ---------- plan 3, Task 9: emails 4, 5 and 7 (board Emails) ---------- */
+
+/** "a", "a and b", "a, b and c". */
+const nameList = (names: string[]): string => (names.length <= 2 ? names.join(' and ') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
+const bold = (names: string[]): string => nameList(names.map((n) => `<b>${esc(n)}</b>`));
+
+/**
+ * Email 4, "Inputs reminder" (board Emails #4), three days after the request or when the admin sends it again. `days` is the
+ * "[n]" of "Delivery takes [n] working days" (null leaves the sentence out when no figure is known).
+ */
+export function inputsReminderEmail(o: { number: number; names: string[]; days: string | null; inputsUrl: string }): Email {
+  const many = o.names.length > 1;
+  const preheader = `Order #${o.number} starts when they arrive.`;
+  const delivery = o.days ? ` Delivery takes ${o.days} working days from the day they arrive.` : '';
+  const need = `until we have 10–20 past inputs${many ? ' for each' : ''}.`;
+  const tip = 'Not sure which ones to pick? A mix of typical cases and a few unusual ones works best. Remove personal data first.';
+  const html = layout(preheader, [
+    p(`We can’t start the fix for ${bold(o.names)} ${need}${esc(delivery)}`),
+    button('Send past inputs', o.inputsUrl),
+    small(esc(tip)),
+  ]);
+  const text = `Datonum
+
+We can’t start the fix for ${nameList(o.names)} ${need}${delivery}
+
+Send past inputs: ${o.inputsUrl}
+
+${tip}
+`;
+  return { subject: 'Reminder: we’re waiting for your inputs', preheader, html, text };
+}
+
+/** Email 5, "Delivered" (board Emails #5), when the order's status is set to Delivered. */
+export function deliveredEmail(o: { names: string[]; tested: number; orderUrl: string }): Email {
+  const many = o.names.length > 1;
+  const preheader = 'Import it, then tell us it’s live.';
+  const list = nameList(o.names);
+  const intro = many
+    ? `The fixed copies of ${list} are ready. We tested them on ${o.tested} of your past inputs, and they gave the same results on all ${o.tested}.`
+    : `The fixed copy of ${list} is ready. We tested it on ${o.tested} of your past inputs, and it gave the same results on all ${o.tested}.`;
+  const introHtml = many
+    ? `The fixed copies of ${bold(o.names)} are ready. We tested them on ${o.tested} of your past inputs, and they gave the same results on all ${o.tested}.`
+    : `The fixed copy of ${bold(o.names)} is ready. We tested it on ${o.tested} of your past inputs, and it gave the same results on all ${o.tested}.`;
+  const steps = 'Importing takes a few minutes: the steps are on the order page. When the new workflow is live, click “It’s live”. The measurement week starts then.';
+  const keep = 'Keep the old workflow for a week, switched off, in case you want to go back.';
+  const html = layout(preheader, [p(introHtml), button('Download and import', o.orderUrl), p(esc(steps)), small(esc(keep))]);
+  const text = `Datonum
+
+${intro}
+
+Download and import: ${o.orderUrl}
+
+${steps}
+
+${keep}
+`;
+  return { subject: many && o.names.length > 2 ? 'Your fixed workflows are ready' : `Your fixed ${list} ${many ? 'are' : 'is'} ready`, preheader, html, text };
+}
+
+/**
+ * Email 7, "Done" (board Emails #7). Amounts are already formatted with formatMinor. `paybackWeeks` null (no saving measured)
+ * swaps the board's payback sentences for a plain statement.
+ */
+export function resultEmail(o: {
+  names: string[]; weekBefore: string; weekAfter: string; savedPerWeek: string; price: string; paybackWeeks: number | null; saving: boolean; orderUrl: string;
+}): Email {
+  const list = nameList(o.names);
+  const weeks = o.paybackWeeks === null ? '' : `${o.paybackWeeks} ${o.paybackWeeks === 1 ? 'week' : 'weeks'}`;
+  const subject = o.saving ? `The result for ${list}: ${o.savedPerWeek} saved a week` : `The result for ${list}`;
+  const preheader = o.saving ? `It pays back its ${o.price} in about ${weeks}.` : 'Here are the numbers from the week we measured.';
+  const body = o.saving
+    ? `At this rate the fix pays back its price in about ${weeks}. The numbers come from your provider’s invoice for the same model and API key.`
+    : 'We didn’t measure a saving in the week after the change. The numbers come from your provider’s invoice for the same model and API key.';
+  const scan = 'Other workflows to look at? Scanning is free.';
+  const html = layout(preheader, [
+    {
+      html: `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse;margin:0 0 16px;">${row('Week before', o.weekBefore)}${row('Week after', o.weekAfter)}${row('Saved per week', o.savedPerWeek)}</table>`,
+    },
+    p(esc(body)),
+    button('See the full result', o.orderUrl),
+    small(esc(scan)),
+  ]);
+  const text = `Datonum
+
+Week before  ${o.weekBefore}
+Week after  ${o.weekAfter}
+Saved per week  ${o.savedPerWeek}
+
+${body}
+
+See the full result: ${o.orderUrl}
+
+${scan}
+`;
+  return { subject, preheader, html, text };
+}

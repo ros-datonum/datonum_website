@@ -1,6 +1,6 @@
 // The order dialog's view (board Portal-Dialogs #2), pure: amounts through formatMinor, "[n]" from DELIVERY_DAYS, the guarantee per line.
 import { describe, expect, test } from 'vitest';
-import { MAX_STATED_SPEND, ORDER_COPY, PAYMENT_COPY, orderHref, paymentStateFor, paymentView, readPaymentReturn, type OrderDetail, parseSpend, deliveryDaysText, orderDialogView, orderTitle, quoteErrorText, type ServerQuote } from '../../src/lib/orderView';
+import { savingView, FIX_CODES, MAX_STATED_SPEND, ORDER_COPY, PAYMENT_COPY, orderHref, paymentStateFor, paymentView, readPaymentReturn, type OrderDetail, parseSpend, deliveryDaysText, orderDialogView, orderTitle, quoteErrorText, type ServerQuote } from '../../src/lib/orderView';
 
 type Line = ServerQuote['lines'][number];
 const line = (o: Partial<Line> & Pick<Line, 'workflowId' | 'size' | 'unitMinor'>): Line => ({
@@ -237,5 +237,51 @@ describe('the return from Stripe (board Portal-Payment)', () => {
     expect(readPaymentReturn('?paid=ord1')).toBeNull();
     expect(readPaymentReturn('?paid=<x>&session_id=cs_1')).toBeNull();
     expect(readPaymentReturn('')).toBeNull();
+  });
+});
+
+describe('savingView (terms §9: (cost per run before − cost per run in the week) × runs in the week, summed)', () => {
+  // The Emails board's example: $84.10 the week before, $31.60 the week after, $52.50 saved a week, a $199 fix pays back in about 4 weeks.
+  const board = { weekBeforeMinor: 8410, runsBefore: 100, weeks: [{ costMinor: 3160, runs: 100 }] };
+
+  test('one week: saved per week, the total and the payback in weeks', () => {
+    expect(savingView(board, 19900)).toEqual({ savedMinor: 5250, savedPerWeekMinor: 5250, paybackWeeks: 4, weeksMeasured: 1 });
+  });
+
+  test('doubling the runs at the same cost per run gives the same saving per run', () => {
+    const doubled = savingView({ weekBeforeMinor: 16820, runsBefore: 200, weeks: [{ costMinor: 6320, runs: 200 }] }, 19900);
+    const single = savingView(board, 19900);
+    expect(doubled.savedMinor / 200).toBeCloseTo(single.savedMinor / 100, 10);
+    expect(doubled.savedMinor).toBe(single.savedMinor * 2);
+  });
+
+  test('the cost per run is used, so a week with more runs saves more in total', () => {
+    // 100 runs before at 84.1 each; the week has 300 runs at 31.6 each: (84.1 − 31.6) × 300 = 15,750.
+    expect(savingView({ ...board, weeks: [{ costMinor: 9480, runs: 300 }] }, 19900).savedMinor).toBe(15750);
+  });
+
+  test('a week with runs = 0 contributes 0 and still counts as a week', () => {
+    const r = savingView({ ...board, weeks: [{ costMinor: 3160, runs: 100 }, { costMinor: 0, runs: 0 }] }, 19900);
+    expect(r).toMatchObject({ savedMinor: 5250, savedPerWeekMinor: 2625, weeksMeasured: 2 });
+  });
+
+  test('the sum is rounded once, not per week', () => {
+    // 1/3 saved in each of two weeks: 2/3 rounds to 1 once; rounded per week it would be 0 + 0.
+    const thirds = { weekBeforeMinor: 1, runsBefore: 3, weeks: [{ costMinor: 0, runs: 1 }, { costMinor: 0, runs: 1 }] };
+    expect(savingView(thirds, 100).savedMinor).toBe(1);
+  });
+
+  test('no saving or a loss: no payback weeks; no weeks measured yet: nothing saved', () => {
+    expect(savingView({ ...board, weeks: [{ costMinor: 8410, runs: 100 }] }, 19900)).toMatchObject({ savedMinor: 0, paybackWeeks: null });
+    expect(savingView({ ...board, weeks: [{ costMinor: 9410, runs: 100 }] }, 19900)).toMatchObject({ savedMinor: -1000, paybackWeeks: null });
+    expect(savingView({ ...board, weeks: [] }, 19900)).toEqual({ savedMinor: 0, savedPerWeekMinor: 0, paybackWeeks: null, weeksMeasured: 0 });
+  });
+
+  test('runsBefore = 0 has no cost per run: nothing saved', () => {
+    expect(savingView({ weekBeforeMinor: 500, runsBefore: 0, weeks: [{ costMinor: 100, runs: 10 }] }, 19900).savedMinor).toBe(0);
+  });
+
+  test('fix codes are the catalogue list', () => {
+    expect(FIX_CODES).toEqual(['memory-window', 'tool-description-trim', 'model-downgrade', 'prompt-caching', 'batching', 'trigger-debounce', 'dedupe', 'output-cap', 'routing', 'other']);
   });
 });

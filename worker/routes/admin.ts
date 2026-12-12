@@ -1,0 +1,334 @@
+// Admin API (plan 3, Task 9), mounted at /api/admin behind requireFeature('orders'). Every route needs a session whose email
+// passes isAdminEmail; anyone else (signed out, a client, a lookalike address) gets 404, never 401 or 403. No admin screen
+// yet (plan 4): these are one-shot reads and writes; the screens refresh from stream events, never on a timer.
+//   GET   /orders?status=                list, newest first (200 at most)
+//   GET   /orders/:id                    the whole order: lines, events, every file, testing, measurement, outcome rows
+//   GET   /orders/:id/files/:fileId      any stored file of the order, streamed
+//   POST  /orders/:id/status             { to: 'in_progress' | 'delivered' | 'done', note? } (refunds and cancels: Task 11)
+//   POST  /orders/:id/deliverables       multipart: kind=fixed (.json) | report (.pdf) + one file, 8 MiB at most
+//   POST  /orders/:id/testing            { testedOn, equalOn }
+//   POST  /orders/:id/measurement        { weekBeforeMinor, runsBefore, weeks: [{ costMinor, runs }] }
+//   POST  /orders/:id/spend-proof        { checked, monthlySpendMinor, provider }
+//   POST  /orders/:id/hours              { hours }
+//   POST  /orders/:id/fixes              { fixes: [{ ruleId, fixCode, applied }] }
+//   POST  /orders/:id/reminder           email 4 again
+//   PATCH /orders/:id                    { dueDate?, note? }
+// Every status change goes through transition() (order_events, actor `admin`), queues its client email in the same
+// transaction and publishes the owner's `order` event after commit. The entries write the section F outcome rows after the
+// request's own writes (worker/lib/outcomes.ts), never failing the request and never for an account that objected.
+// Errors: 400 bad_request | note_required, 404 not_found, 409 invalid_transition | invalid_status | missing_deliverables |
+// missing_testing | results_differ | no_measurement | too_early | not_accepting_files | not_waiting | no_account, 413 too_large.
+import { Hono, type Context, type MiddlewareHandler } from 'hono';
+import type { AppEnv, Env } from '../env';
+import { isAdminEmail } from '../lib/admin';
+import { publish } from '../lib/bus';
+import { readLimited } from '../lib/facts';
+import { fail, HttpError, json } from '../lib/http';
+import { randomId } from '../lib/ids';
+import { enqueue } from '../lib/jobs';
+import { loadMeasurement } from '../lib/orderEmails';
+import { ALLOWED, ORDER_COLUMNS, OrderNotFoundError, orderLines, transition, TransitionError, type Order } from '../lib/orders';
+import { ORDER_STATUSES, type OrderStatus } from '../lib/orderStatus';
+import { replaceFixes, spendBand, upsertOutcome, type FixEntry } from '../lib/outcomes';
+import { downloadFile, readUpload, sniffJson, sniffProof } from '../lib/uploads';
+import { RULES } from '../../src/lib/scanner/features';
+import { FIX_CODES, SPEND_PROVIDERS, savingView, type MeasurementInput, type FixCode, type SpendProvider } from '../../src/lib/orderView';
+
+export const admin = new Hono<AppEnv>();
+
+const notFound = (c: Context) => fail(c, 404, 'not_found');
+
+/** 404 for everyone but the admin addresses: the routes do not exist for anyone else. */
+const adminOnly: MiddlewareHandler<AppEnv> = async (c, next) => {
+  const user = c.get('user');
+  if (!user || !isAdminEmail(c.env, user.email)) return notFound(c);
+  await next();
+};
+admin.use('*', adminOnly);
+
+const DAY_MS = 86_400_000;
+/** `delivered → done` (never live) waits this long after delivery (PF2). */
+const NEVER_LIVE_MS = 14 * DAY_MS;
+const MAX_BODY = 16 * 1024;
+const MAX_NOTE = 500;
+const MAX_ADMIN_NOTE = 2000;
+/** The statuses an admin may move an order into here; `measuring` is the client's ("It's live"), refunds and cancels are Task 11's. */
+const ADMIN_TARGETS: readonly OrderStatus[] = ['in_progress', 'delivered', 'done'];
+/** Entries (testing, measurement, spend proof, hours, fixes) apply to a paid order, whatever its stage. */
+const PAID: readonly OrderStatus[] = ['paid', 'data_requested', 'in_progress', 'delivered', 'measuring', 'done'];
+/** Deliverables are uploaded or replaced from the start of the work until the order is done. */
+const DELIVERY_STATUSES: readonly OrderStatus[] = ['in_progress', 'delivered', 'measuring'];
+const MAX_WEEKS = 52;
+const MAX_FIXES = 50;
+
+const bad = (code = 'bad_request'): never => {
+  throw new HttpError(400, code);
+};
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+const wholeNumber = (v: unknown, min: number, max: number): v is number => typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max;
+
+/** The JSON object body: 413 over MAX_BODY (whatever Content-Length says), 400 when it is not a JSON object. */
+async function body(c: Context<AppEnv>): Promise<Record<string, unknown>> {
+  const text = await readLimited(c.req.raw, MAX_BODY);
+  if (text === null) throw new HttpError(413, 'too_large');
+  let v: unknown;
+  try {
+    v = JSON.parse(text);
+  } catch {
+    return bad();
+  }
+  return isObject(v) ? v : bad();
+}
+
+const loadOrder = (env: Env, id: string) => env.DB.prepare(`select ${ORDER_COLUMNS} from orders where id = ?`).bind(id).first<Order>();
+
+/** The order, or a 404 response. */
+async function orderOr404(c: Context<AppEnv>): Promise<Order | Response> {
+  return (await loadOrder(c.env, c.req.param('id')!)) ?? notFound(c);
+}
+
+/** The order for an entry: 404, or 409 `invalid_status` when it is not paid (or was cancelled or refunded). */
+async function entryOrder(c: Context<AppEnv>): Promise<Order | Response> {
+  const o = await orderOr404(c);
+  if (o instanceof Response) return o;
+  return PAID.includes(o.status) ? o : fail(c, 409, 'invalid_status');
+}
+
+/* ---------- reads ---------- */
+
+admin.get('/orders', async (c) => {
+  const s = c.req.query('status');
+  if (s !== undefined && !ORDER_STATUSES.includes(s as OrderStatus)) return fail(c, 400, 'bad_request');
+  const rows = (await c.env.DB.prepare(
+    `select o.id, o.number, o.status, o.currency, o.net_minor as "netMinor", o.created_at as "createdAt", o.paid_at as "paidAt", o.due_date as "dueDate",
+       o.delivered_at as "deliveredAt", u.email, o.billing_snapshot->>'companyName' as "companyName",
+       (select count(*) from order_lines l where l.order_id = o.id) as lines
+     from orders o left join users u on u.id = o.user_id
+     where (?::text is null or o.status = ?) order by o.created_at desc, o.number desc limit 200`,
+  ).bind(s ?? null, s ?? null).all<Record<string, unknown>>()).results;
+  return json(c, { orders: rows.map((r) => ({ ...r, lines: Number(r.lines) })) });
+});
+
+admin.get('/orders/:id', async (c) => {
+  const o = await orderOr404(c);
+  if (o instanceof Response) return o;
+  const { billingSnapshot, ...rest } = o;
+  const user = o.userId ? await c.env.DB.prepare('select email from users where id = ?').bind(o.userId).first<{ email: string }>() : null;
+  const events = (await c.env.DB.prepare('select at, actor, from_status as "from", to_status as "to", note from order_events where order_id = ? order by at, id').bind(o.id).all()).results;
+  const files = (await c.env.DB.prepare('select id, kind, name, size, items, created_at as "createdAt", deleted_at as "deletedAt" from order_files where order_id = ? order by created_at, id').bind(o.id).all()).results;
+  const measurement = await c.env.DB.prepare('select week_before_minor as "weekBeforeMinor", runs_before as "runsBefore", weeks, entered_at as "enteredAt" from measurements where order_id = ?').bind(o.id).first<Record<string, unknown>>();
+  const outcome = await c.env.DB.prepare(
+    `select hours_spent as "hoursSpent", inputs_tested as "inputsTested", inputs_equal as "inputsEqual", week_before_minor as "weekBeforeMinor", runs_before as "runsBefore",
+       weeks_after as "weeksAfter", saved_minor as "savedMinor", guarantee_offered as "guaranteeOffered", claimed, refunded, spend_band as "spendBand",
+       spend_provider as "spendProvider", country from order_outcomes where order_id = ?`,
+  ).bind(o.id).first<Record<string, unknown>>();
+  const fixes = (await c.env.DB.prepare('select rule_id as "ruleId", fix_code as "fixCode", applied from fix_outcomes where order_id = ? order by id').bind(o.id).all()).results;
+  const m = await loadMeasurement(c.env, o.id);
+  return json(c, {
+    ...rest, email: user?.email ?? null, companyName: billingSnapshot.companyName, billingEmail: billingSnapshot.billingEmail, country: billingSnapshot.country,
+    lines: await orderLines(c.env.DB, o.id), events, files, measurement, saving: m ? savingView(m, o.netMinor) : null, outcome, fixes,
+  });
+});
+
+admin.get('/orders/:id/files/:fileId', async (c) => {
+  const row = await c.env.DB.prepare('select name, file_key as "fileKey" from order_files where id = ? and order_id = ? and deleted_at is null')
+    .bind(c.req.param('fileId'), c.req.param('id')).first<{ name: string; fileKey: string }>();
+  return (row && (await downloadFile(c.env, row.name, row.fileKey))) || notFound(c);
+});
+
+/* ---------- status ---------- */
+
+admin.post('/orders/:id/status', async (c) => {
+  const b = await body(c);
+  const to = b.to;
+  if (typeof to !== 'string' || !ORDER_STATUSES.includes(to as OrderStatus)) return fail(c, 400, 'bad_request');
+  if (b.note !== undefined && (typeof b.note !== 'string' || b.note.length > MAX_NOTE)) return fail(c, 400, 'bad_request');
+  const note = typeof b.note === 'string' && b.note.trim() ? b.note.trim() : undefined;
+  const target = to as OrderStatus;
+  const orderId = c.req.param('id')!;
+  if (!(await loadOrder(c.env, orderId))) return notFound(c);
+
+  const r = await c.env.DB.tx(async (db) => {
+    const o = await db.prepare(`select ${ORDER_COLUMNS} from orders where id = ? for update`).bind(orderId).first<Order>();
+    if (!o) throw new OrderNotFoundError(orderId);
+    if (!ADMIN_TARGETS.includes(target) || !ALLOWED[o.status].includes(target)) throw new TransitionError(o.status, target);
+    let measured = false;
+    if (target === 'delivered') {
+      const kinds = (await db.prepare("select distinct kind from order_files where order_id = ? and kind in ('fixed', 'report') and deleted_at is null").bind(orderId).all<{ kind: string }>()).results;
+      if (kinds.length < 2) throw new HttpError(409, 'missing_deliverables');
+      if (o.testedOn === null || o.equalOn === null) throw new HttpError(409, 'missing_testing');
+      // P40: the fixed copy must give the same results on every input tested.
+      if (o.equalOn !== o.testedOn) throw new HttpError(409, 'results_differ');
+    } else if (target === 'done' && o.status === 'measuring') {
+      const m = await db.prepare('select weeks from measurements where order_id = ?').bind(orderId).first<{ weeks: unknown[] | string }>();
+      const weeks = typeof m?.weeks === 'string' ? (JSON.parse(m.weeks) as unknown[]) : m?.weeks;
+      if (!weeks?.length) throw new HttpError(409, 'no_measurement');
+      measured = true;
+    } else if (target === 'done') {
+      // PF2: delivered, never put live: done only 14+ days after delivery, with a reason, and the payback guarantee is void.
+      if (o.deliveredAt === null || Date.now() < o.deliveredAt + NEVER_LIVE_MS) throw new HttpError(409, 'too_early');
+      if (!note) throw new HttpError(400, 'note_required');
+    }
+    const after = await transition(db, orderId, target, 'admin', note);
+    if (target === 'done' && !measured) await db.prepare("update orders set guarantee_void = 'never_live' where id = ?").bind(orderId).run();
+    if (o.userId && target === 'delivered') await enqueue(db, 'email', { template: 'order-delivered', orderId }, { dedupeKey: `email:order-delivered:${orderId}` });
+    if (o.userId && measured) await enqueue(db, 'email', { template: 'order-result', orderId }, { dedupeKey: `email:order-result:${orderId}` });
+    return { userId: o.userId, netMinor: after.netMinor, measured };
+  });
+  if (r.userId) publish(r.userId, { type: 'order', orderId, status: target, change: 'status' });
+  if (r.measured) {
+    const m = await loadMeasurement(c.env, orderId);
+    if (m) await upsertOutcome(c.env, orderId, { savedMinor: savingView(m, r.netMinor).savedMinor });
+  }
+  return json(c, { status: target });
+});
+
+/* ---------- deliverables ---------- */
+
+const DELIVERABLE_EXT = { fixed: 'json', report: 'pdf' } as const;
+
+admin.post('/orders/:id/deliverables', async (c) => {
+  const orderId = c.req.param('id')!;
+  const order = await loadOrder(c.env, orderId);
+  if (!order) return notFound(c);
+  if (!DELIVERY_STATUSES.includes(order.status)) return fail(c, 409, 'not_accepting_files');
+  if (!order.userId) return fail(c, 409, 'no_account');
+  const up = await readUpload(c.req.raw);
+  if ('code' in up) return fail(c, up.status, up.code);
+  const kind = up.fields.get('kind');
+  if (kind !== 'fixed' && kind !== 'report') return fail(c, 400, 'bad_request');
+  const ext = DELIVERABLE_EXT[kind];
+  if (up.ext !== ext || !(kind === 'fixed' ? sniffJson(up.bytes) : sniffProof('pdf', up.bytes))) return fail(c, 400, 'bad_file');
+
+  const fileId = randomId();
+  const key = `u/${order.userId}/orders/${orderId}/delivery/${kind}-${fileId}.${ext}`;
+  await c.env.FILES.put(key, up.bytes);
+  let r: { status: OrderStatus; old: string[] } | 'closed';
+  try {
+    r = await c.env.DB.tx(async (db) => {
+      const o = await db.prepare('select status from orders where id = ? for update').bind(orderId).first<{ status: OrderStatus }>();
+      if (!o || !DELIVERY_STATUSES.includes(o.status)) return 'closed' as const;
+      const now = Date.now();
+      // One live version per kind: the earlier file's row is marked removed, the file itself goes after commit.
+      const old = (await db.prepare("update order_files set deleted_at = ? where order_id = ? and kind = ? and deleted_at is null returning file_key as \"fileKey\"")
+        .bind(now, orderId, kind).all<{ fileKey: string }>()).results.map((x) => x.fileKey);
+      await db.prepare('insert into order_files (id, order_id, kind, name, file_key, size, created_at) values (?, ?, ?, ?, ?, ?, ?)')
+        .bind(fileId, orderId, kind, up.name, key, up.bytes.byteLength, now).run();
+      return { status: o.status, old };
+    });
+  } catch (err) {
+    await c.env.FILES.delete(key).catch(() => undefined);
+    throw err;
+  }
+  if (r === 'closed') {
+    await c.env.FILES.delete(key).catch(() => undefined);
+    return fail(c, 409, 'not_accepting_files');
+  }
+  // Best effort: a file that stays behind is only unreferenced bytes under the account's prefix.
+  if (r.old.length) await Promise.resolve(c.env.FILES.delete(r.old)).catch(() => undefined);
+  if (r.status !== 'in_progress') publish(order.userId, { type: 'order', orderId, status: r.status, change: 'files' });
+  return json(c, { file: { id: fileId, kind, name: up.name } });
+});
+
+/* ---------- entries ---------- */
+
+admin.post('/orders/:id/testing', async (c) => {
+  const b = await body(c);
+  if (!wholeNumber(b.testedOn, 1, 100_000) || !wholeNumber(b.equalOn, 0, 100_000) || b.equalOn > b.testedOn) return fail(c, 400, 'bad_request');
+  const o = await entryOrder(c);
+  if (o instanceof Response) return o;
+  await c.env.DB.prepare('update orders set tested_on = ?, equal_on = ? where id = ?').bind(b.testedOn, b.equalOn, o.id).run();
+  await upsertOutcome(c.env, o.id, { inputsTested: b.testedOn, inputsEqual: b.equalOn });
+  return json(c, { testedOn: b.testedOn, equalOn: b.equalOn });
+});
+
+function parseMeasurement(b: Record<string, unknown>): MeasurementInput {
+  const weeks = b.weeks;
+  if (!wholeNumber(b.weekBeforeMinor, 0, 1e12) || !wholeNumber(b.runsBefore, 1, 1e9) || !Array.isArray(weeks) || weeks.length > MAX_WEEKS) return bad();
+  const clean = weeks.map((w) => {
+    if (!isObject(w) || !wholeNumber(w.costMinor, 0, 1e12) || !wholeNumber(w.runs, 0, 1e9)) return bad();
+    return { costMinor: w.costMinor as number, runs: w.runs as number };
+  });
+  return { weekBeforeMinor: b.weekBeforeMinor, runsBefore: b.runsBefore, weeks: clean };
+}
+
+admin.post('/orders/:id/measurement', async (c) => {
+  const m = parseMeasurement(await body(c));
+  const o = await entryOrder(c);
+  if (o instanceof Response) return o;
+  await c.env.DB.prepare(
+    `insert into measurements (order_id, week_before_minor, runs_before, weeks, entered_at) values (?, ?, ?, ?::jsonb, ?)
+     on conflict (order_id) do update set week_before_minor = excluded.week_before_minor, runs_before = excluded.runs_before, weeks = excluded.weeks, entered_at = excluded.entered_at`,
+  ).bind(o.id, m.weekBeforeMinor, m.runsBefore, JSON.stringify(m.weeks), Date.now()).run();
+  const s = savingView(m, o.netMinor);
+  await upsertOutcome(c.env, o.id, { weekBeforeMinor: m.weekBeforeMinor, runsBefore: m.runsBefore, weeksAfter: m.weeks, savedMinor: s.savedMinor });
+  return json(c, { saving: s });
+});
+
+admin.post('/orders/:id/spend-proof', async (c) => {
+  const b = await body(c);
+  if (typeof b.checked !== 'boolean' || !wholeNumber(b.monthlySpendMinor, 0, 1e12) || !(SPEND_PROVIDERS as readonly unknown[]).includes(b.provider)) return fail(c, 400, 'bad_request');
+  const o = await entryOrder(c);
+  if (o instanceof Response) return o;
+  const provider = b.provider as SpendProvider;
+  await c.env.DB.prepare('update orders set spend_proof_checked = ?, spend_proof_monthly_minor = ?, spend_provider = ? where id = ?')
+    .bind(b.checked, b.monthlySpendMinor, provider, o.id).run();
+  // The outcome keeps the band and the provider only, and only for a proof that checked out.
+  await upsertOutcome(c.env, o.id, { spendBand: b.checked ? spendBand(b.monthlySpendMinor) : null, spendProvider: b.checked ? provider : null });
+  return json(c, { checked: b.checked });
+});
+
+admin.post('/orders/:id/hours', async (c) => {
+  const b = await body(c);
+  if (typeof b.hours !== 'number' || !Number.isFinite(b.hours) || b.hours <= 0 || b.hours > 200) return fail(c, 400, 'bad_request');
+  const o = await entryOrder(c);
+  if (o instanceof Response) return o;
+  const hours = Math.round(b.hours * 100) / 100;
+  await upsertOutcome(c.env, o.id, { hoursSpent: hours });
+  return json(c, { hours });
+});
+
+admin.post('/orders/:id/fixes', async (c) => {
+  const b = await body(c);
+  if (!Array.isArray(b.fixes) || b.fixes.length > MAX_FIXES) return fail(c, 400, 'bad_request');
+  const fixes: FixEntry[] = b.fixes.map((f: unknown) => {
+    if (!isObject(f) || !(RULES as readonly unknown[]).includes(f.ruleId) || !(FIX_CODES as readonly unknown[]).includes(f.fixCode) || typeof f.applied !== 'boolean') return bad();
+    return { ruleId: f.ruleId as string, fixCode: f.fixCode as FixCode, applied: f.applied };
+  });
+  const o = await entryOrder(c);
+  if (o instanceof Response) return o;
+  await replaceFixes(c.env, o.id, fixes);
+  return json(c, { fixes: fixes.length });
+});
+
+/* ---------- reminder and due date ---------- */
+
+admin.post('/orders/:id/reminder', async (c) => {
+  const o = await orderOr404(c);
+  if (o instanceof Response) return o;
+  if (o.status !== 'data_requested' || o.inputsReceivedAt !== null || !o.userId) return fail(c, 409, 'not_waiting');
+  // A second click while the first is still queued adds nothing; once it is sent, another can follow.
+  await c.env.DB.tx((db) => enqueue(db, 'email', { template: 'inputs-reminder', orderId: o.id }, { dedupeKey: `email:inputs-reminder:${o.id}:manual` }));
+  return json(c, { queued: true });
+});
+
+const isMadridDate = (s: string): boolean => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  return !!m && new Date(Date.UTC(+m[1]!, +m[2]! - 1, +m[3]!)).toISOString().slice(0, 10) === s;
+};
+
+admin.patch('/orders/:id', async (c) => {
+  const b = await body(c);
+  const hasDue = b.dueDate !== undefined;
+  const hasNote = b.note !== undefined;
+  if (!hasDue && !hasNote) return fail(c, 400, 'bad_request');
+  if (hasDue && (typeof b.dueDate !== 'string' || !isMadridDate(b.dueDate))) return fail(c, 400, 'bad_request');
+  if (hasNote && (typeof b.note !== 'string' || b.note.length > MAX_ADMIN_NOTE)) return fail(c, 400, 'bad_request');
+  const o = await orderOr404(c);
+  if (o instanceof Response) return o;
+  const note = hasNote ? ((b.note as string).trim() || null) : o.adminNote;
+  const dueDate = hasDue ? (b.dueDate as string) : o.dueDate;
+  await c.env.DB.prepare('update orders set due_date = ?, admin_note = ? where id = ?').bind(dueDate, note, o.id).run();
+  if (hasDue && o.userId) publish(o.userId, { type: 'order', orderId: o.id, status: o.status, change: 'due' });
+  return json(c, { dueDate, note });
+});
