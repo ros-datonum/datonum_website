@@ -9,6 +9,7 @@ import {
 } from './orderSetup';
 import { openBus, subscribe, type LiveEvent } from '../../worker/lib/bus';
 import { registerJob, runDueJobs } from '../../worker/lib/jobs';
+import { markPaid } from '../../worker/lib/orders';
 import { testMailer } from '../../worker/lib/mailer';
 import '../../worker/lib/invoiceJob';
 import { runEmailJob } from '../../worker/lib/emailJob';
@@ -290,6 +291,79 @@ describe('other paid session alerts', () => {
     expect(await invoiceJobs(o.orderId)).toBe(0);
     await runDueJobs(env);
     expect(adminMail()).toHaveLength(1);
+  });
+
+  it('the order moves between the webhook\'s read and the lock: the alert is queued with the event row, once, even if the code after markPaid fails (QA26)', async () => {
+    const o = await paidOrder();
+    // Cancel the order right after the webhook has read it (still pending_payment), before markPaid takes the lock.
+    let moved = false;
+    let txAfter = 0;
+    const db = new Proxy(env.DB, {
+      get(t, k) {
+        // After the move, the first transaction (markPaid's) runs; any later one fails: the code after markPaid breaks.
+        if (k === 'tx') return (fn: (d: unknown) => unknown) => {
+          if (moved && txAfter++ >= 1) throw new Error('boom');
+          return t.tx(fn as never);
+        };
+        if (k === 'prepare') {
+          return (sql: string) => {
+            const st = t.prepare(sql);
+            if (moved || !/^select .* from orders where id = \?$/s.test(sql.trim())) return st;
+            return new Proxy(st, {
+              get(st2, k2) {
+                if (k2 === 'bind') return (...a: unknown[]) => {
+                  const b = st2.bind(...a);
+                  return new Proxy(b, {
+                    get(b2, k3) {
+                      if (k3 === 'first') return async () => {
+                        const r = await b2.first();
+                        moved = true;
+                        await t.prepare("update orders set status = 'cancelled' where id = ?").bind(o.orderId).run();
+                        return r;
+                      };
+                      const v = Reflect.get(b2, k3);
+                      return typeof v === 'function' ? v.bind(b2) : v;
+                    },
+                  });
+                };
+                const v = Reflect.get(st2, k2);
+                return typeof v === 'function' ? v.bind(st2) : v;
+              },
+            });
+          };
+        }
+        const v = Reflect.get(t, k);
+        return typeof v === 'function' ? v.bind(t) : v;
+      },
+    });
+    const { handleStripeWebhook } = await import('../../worker/routes/stripe');
+    const ev = completed(o.sid);
+    const payload = JSON.stringify(ev);
+    const sig = signStripePayload(payload, env.STRIPE_WEBHOOK_SECRET);
+    // Any transaction after markPaid's fails: the delivery errors (500), Stripe would redeliver.
+    const answer = await handleStripeWebhook({ ...env, DB: db as typeof env.DB }, payload, sig).catch((e: Error) => e);
+    void answer;
+    expect(moved).toBe(true);
+    expect((await orderRow(o.orderId))!.status).toBe('cancelled');
+    expect(await stripeEvents(ev.id)).toBe(1);
+    const alerts = () => count("jobs where kind = 'email' and payload->>'template' = 'other-paid-session' and payload->>'orderId' = ?", o.orderId);
+    expect(await alerts()).toBe(1);
+    // The redelivery is a duplicate; the alert is not queued again.
+    expect(await (await deliver(ev)).json()).toEqual({ duplicate: true });
+    expect(await alerts()).toBe(1);
+    await runDueJobs(env);
+    expect(adminMail()).toHaveLength(1);
+    expect(adminMail()[0]!.text).toContain(o.sid);
+  });
+
+  it('markPaid with alertIfNotPending queues the alert in its own transaction; without it (the return page) nothing is queued', async () => {
+    const o = await paidOrder();
+    await env.DB.prepare("update orders set status = 'cancelled' where id = ?").bind(o.orderId).run();
+    const alerts = () => count("jobs where kind = 'email' and payload->>'template' = 'other-paid-session' and payload->>'orderId' = ?", o.orderId);
+    expect(await markPaid(env, { orderId: o.orderId, sessionId: o.sid, paymentIntent: null, via: 'return' })).toBe('not_pending');
+    expect(await alerts()).toBe(0);
+    expect(await markPaid(env, { orderId: o.orderId, sessionId: o.sid, paymentIntent: null, via: 'webhook', stripeEvent: { id: 'evt_np', type: 'checkout.session.completed' }, alertIfNotPending: true })).toBe('not_pending');
+    expect(await alerts()).toBe(1);
   });
 
   it('a paid session naming no order we have: one admin alert by session id, 200', async () => {

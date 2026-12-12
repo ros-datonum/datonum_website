@@ -10,7 +10,8 @@
 //   - checkout.session.completed with payment_status `paid`: the order's current, matching session → markPaid (`already`
 //     means the return page got there first: nothing more). Any other paid session for an order (not the current one, a
 //     different amount, or an order no longer waiting for payment) moves nothing: the event row, an admin email naming the
-//     order and the session (Ros refunds by hand) and, after commit, the admin `other_paid_session` event (P4).
+//     order and the session (Ros refunds by hand) and, after commit, the admin `other_paid_session` event (P4). The event row
+//     and the alert email always commit in one transaction, also when markPaid finds the order moved on (QA26).
 //   - checkout.session.expired (the order stays pending_payment), payment_intent.payment_failed and charge.refunded (Task 11
 //     adds its effect): recorded. Other types: 200, nothing written.
 // 503 `unavailable` while STRIPE_SECRET_KEY or STRIPE_WEBHOOK_SECRET is missing (Stripe retries).
@@ -80,12 +81,12 @@ async function sessionCompleted(env: Env, ev: Stripe.Event): Promise<WebhookAnsw
     }
     const r = await markPaid(env, {
       orderId: order.id, sessionId: session.id, paymentIntent: paymentIntentOf(session), via: 'webhook', stripeEvent: { id: ev.id, type: ev.type },
+      alertIfNotPending: true,
     });
     if (r === 'duplicate_event') return { status: 200, body: { duplicate: true } };
     if (r !== 'not_pending') return { status: 200, body: { received: true } };
-    // The order's current session paid an order that has moved on (cancelled meanwhile): the event row is kept by
-    // markPaid; queue the alert in its own transaction (keyed by session, so once).
-    await env.DB.tx((db) => enqueue(db, 'email', { template: 'other-paid-session', orderId: order.id, sessionId: session.id }, { dedupeKey: `email:other-paid-session:${session.id}` }));
+    // The order moved on between our read and markPaid's lock (cancelled meanwhile): markPaid committed the event row and
+    // queued the alert email in the same transaction (QA26); only the admin event is left, after commit.
     console.error(`stripe paid session ${session.id} for order ${order.id}, which is no longer waiting for payment`);
     publishAdmin({ type: 'admin', change: 'other_paid_session', orderId: order.id });
     return { status: 200, body: { received: true } };

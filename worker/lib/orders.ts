@@ -169,6 +169,12 @@ export type MarkPaidInput = {
   via: 'webhook' | 'return';
   /** The webhook's event: recorded in stripe_events in this same transaction (P3). */
   stripeEvent?: { id: string; type: string };
+  /**
+   * The webhook (QA26): on `'not_pending'`, queue the admin's other-paid-session email in this same transaction, so the
+   * stripe_events row and the alert commit together and a redelivery (`duplicate_event`) never loses it. The caller still
+   * publishes the admin event after commit. The return page leaves it off: the webhook alerts.
+   */
+  alertIfNotPending?: boolean;
 };
 
 /**
@@ -201,6 +207,9 @@ export async function markPaid(env: Env, p: MarkPaidInput): Promise<MarkPaidResu
     if (!order) throw new OrderNotFoundError(p.orderId);
     if (order.status !== 'pending_payment') {
       await db.prepare('delete from paid_sessions where session_id = ?').bind(p.sessionId).run();
+      if (p.alertIfNotPending) {
+        await enqueue(db, 'email', { template: 'other-paid-session', orderId: order.id, sessionId: p.sessionId }, { dedupeKey: `email:other-paid-session:${p.sessionId}` });
+      }
       return { result: 'not_pending' as const, status: order.status };
     }
     await transition(db, order.id, 'paid', 'stripe');

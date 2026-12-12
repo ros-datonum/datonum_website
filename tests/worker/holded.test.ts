@@ -385,6 +385,30 @@ Your invoice F260001 is attached.
     expect(mail!.html).toContain('90-day payback guarantee: see the <a href="https://datonum.com/terms"');
   });
 
+  it('the billing email differs from the account email: one email 3, to the account, cc the billing address (QA26)', async () => {
+    const o = await paid();
+    await runDueJobs(env);
+    const [mail] = confirmed(o.email);
+    expect(testMailer.sent.filter((m) => /confirmed$/.test(m.subject))).toHaveLength(1);
+    expect(mail!.cc).toEqual(['ap@acme.example']);
+    expect(mail!.attachments).toHaveLength(1);
+  });
+
+  it('the billing email is the account email (any case): one email 3, no cc (QA26)', async () => {
+    const o = await withOrder();
+    await env.DB.prepare('update orders set billing_snapshot = jsonb_set(billing_snapshot, \'{billingEmail}\', to_jsonb(?::text)) where id = ?')
+      .bind(o.email.toUpperCase(), o.orderId).run();
+    const sid = (await import('./orderSetup')).startCheckout;
+    const s = await sid(o.cookie, o.orderId);
+    (await import('./orderSetup')).stripe.pay(s);
+    expect(await markPaid(env, { orderId: o.orderId, sessionId: s, paymentIntent: null, via: 'webhook' })).toBe('paid');
+    await runDueJobs(env);
+    const sent = testMailer.sent.filter((m) => /confirmed$/.test(m.subject));
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.to).toBe(o.email);
+    expect(sent[0]!.cc).toBeUndefined();
+  });
+
   it('a whole amount has no decimals ($690), as formatMinor gives it', async () => {
     const o = await paid('US', 2);
     await runDueJobs(env);

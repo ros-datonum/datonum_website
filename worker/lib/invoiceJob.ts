@@ -136,7 +136,7 @@ registerJob('holded-invoice', runHoldedInvoice);
 /** A file-name-safe invoice number ("F260001"; anything else becomes "-"). */
 const safeName = (s: string) => s.replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 60);
 
-// Email 3 to the account's email, with the invoice PDF fetched from Holded now and never stored (R16). A removed order or
+// Email 3 to the account's email (cc the billing email when it differs, QA26), with the invoice PDF fetched from Holded now and never stored (R16). A removed order or
 // a deleted account sends nothing.
 registerEmailTemplate('order-confirmed', async (env, p): Promise<MailMessage[]> => {
   const order = await loadOrder(env.DB, String(p.orderId ?? ''));
@@ -155,8 +155,11 @@ registerEmailTemplate('order-confirmed', async (env, p): Promise<MailMessage[]> 
     invoiceNumber: order.holdedInvoiceNumber,
     guarantee: lines.some((l) => l.guaranteeOffered),
   });
+  // Finance needs the invoice (QA26): the billing address is copied when it is not the account's own.
+  const billing = order.billingSnapshot.billingEmail?.trim();
+  const cc = billing && billing.toLowerCase() !== user.email.toLowerCase() ? [billing] : undefined;
   return [{
-    to: user.email, subject: mail.subject, html: mail.html, text: mail.text, tags: ['order-confirmed'],
+    to: user.email, ...(cc ? { cc } : {}), subject: mail.subject, html: mail.html, text: mail.text, tags: ['order-confirmed'],
     attachments: [{ name: `invoice-${safeName(order.holdedInvoiceNumber)}.pdf`, contentBase64: Buffer.from(pdf).toString('base64') }],
   }];
 });
