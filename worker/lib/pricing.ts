@@ -1,0 +1,174 @@
+// The server quote (plan 3, Task 5). Every order amount comes from here, in the order's currency and in minor units; the
+// browser never sends a price. POST /api/orders/quote shows it, POST /api/orders freezes it on the order.
+//
+// Per line: list price (PRICES) → volume discount (DISCOUNTS by line count) → tax per line (P7). The payback guarantee is
+// offered when the monthly model spend reaches the size's threshold (GUARANTEE_MIN_SPEND, the same number in the order's
+// currency, QA1); the spend is the largest of
+//   'estimate' — the dollar view's estimate from the runs and model the client entered (workflows.runs_per_month),
+//   'n8n'      — the same estimate with the runs read from n8n executions (workflows.n8n_runs_per_month, Task 15),
+//   'stated'   — the monthly spend the client states in the order dialog (proof uploaded later, Task 8).
+// The order currency is the billing row's (QA19). L is never offered. VIES is never called here: a stored vies_valid null counts as not valid (P43); order creation asks
+// VIES once and refuses the order while it does not answer (QA44, worker/lib/orders.ts).
+import type { Db, Env } from '../env';
+import { DISCOUNTS, PRICES } from '../../src/config/pricing';
+import { currencyFor, type Currency } from '../../src/lib/currency';
+import { MAX_STATED_SPEND, type ServerQuote, type ServerQuoteLine, type SpendBasis } from '../../src/lib/orderView';
+import { availableCurrencies, guaranteeCovered, guaranteeMinSpend, lineAmount, toMinor } from '../../src/lib/quoteView';
+import type { N8nWorkflow, ScanResult } from '../../src/lib/scanner/scan';
+import { estimatedMonthlySpend } from '../../src/lib/spend';
+import { HttpError } from './http';
+import { taxForLines, taxTreatment } from './tax';
+
+export type { ServerQuote, ServerQuoteLine };
+
+/** A refused quote or order request: 400 (bad input, not orderable), 404 (not the caller's workflow), 409 (no billing). */
+export class QuoteError extends HttpError {
+  override name = 'QuoteError';
+}
+
+export type QuoteInput = { workflowIds: string[]; currency: Currency; statedMonthlySpend?: number };
+
+/** Most workflows in one order (the same cap as one upload). */
+export const MAX_ORDER_WORKFLOWS = 50;
+/** Largest stated monthly spend accepted, in major units (the dialog's field uses the same cap). */
+export { MAX_STATED_SPEND };
+
+/**
+ * Reads `{ workflowIds, currency, statedMonthlySpend? }` from a request body. Any other field (a price, an amount, a
+ * guarantee) is ignored. Throws QuoteError 400 `bad_currency` or `bad_request`.
+ */
+export function parseQuoteInput(body: unknown): QuoteInput {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new QuoteError(400, 'bad_request');
+  const b = body as Record<string, unknown>;
+  if (typeof b.currency !== 'string' || !(availableCurrencies() as string[]).includes(b.currency)) throw new QuoteError(400, 'bad_currency');
+  const ids = b.workflowIds;
+  if (!Array.isArray(ids) || ids.length < 1 || ids.length > MAX_ORDER_WORKFLOWS) throw new QuoteError(400, 'bad_request');
+  if (!ids.every((id) => typeof id === 'string' && id.length > 0 && id.length <= 64)) throw new QuoteError(400, 'bad_request');
+  if (new Set(ids).size !== ids.length) throw new QuoteError(400, 'bad_request');
+  const input: QuoteInput = { workflowIds: ids as string[], currency: b.currency as Currency };
+  const s = b.statedMonthlySpend;
+  if (s !== undefined && s !== null) {
+    if (typeof s !== 'number' || !Number.isFinite(s) || s < 0 || s > MAX_STATED_SPEND) throw new QuoteError(400, 'bad_request');
+    input.statedMonthlySpend = s;
+  }
+  return input;
+}
+
+/** The billing row as the quote and the order snapshot need it. */
+export type BillingRow = {
+  /** The order currency (QA19): the billing row's currency, set from the country. */
+  currency: Currency;
+  companyName: string; vatId: string | null; viesValid: boolean | null; viesCheckedAt: number | null; billingEmail: string; country: string;
+  addressLine1: string | null; addressLine2: string | null; city: string | null; postcode: string | null; region: string | null;
+};
+const BILLING_COLUMNS =
+  'company_name as "companyName", vat_id as "vatId", vies_valid as "viesValid", vies_checked_at as "viesCheckedAt", billing_email as "billingEmail", ' +
+  'country, address_line1 as "addressLine1", address_line2 as "addressLine2", city, postcode, region, currency';
+
+export async function loadBilling(db: Db, userId: string): Promise<BillingRow | null> {
+  const row = await db.prepare(`select ${BILLING_COLUMNS} from billing where user_id = ?`).bind(userId).first<Omit<BillingRow, 'currency'> & { currency: Currency | null }>();
+  if (!row) return null;
+  const country = row.country.trim();
+  return { ...row, country, currency: row.currency ?? currencyFor(country) };
+}
+
+/**
+ * QA19: an order is priced, charged and invoiced in one currency, the billing row's. A request in another currency (a page
+ * loaded before the billing details changed) is 400 `currency_mismatch`, so no mixed order can be created.
+ */
+export function checkCurrency(input: QuoteInput, billing: BillingRow): void {
+  if (input.currency !== billing.currency) throw new QuoteError(400, 'currency_mismatch');
+}
+
+type WorkflowRow = {
+  id: string; name: string; fileName: string | null; size: string | null; hotspots: number | null; resultJson: string | null; r2Key: string | null;
+  runs: number | null; agentModel: string | null; n8nRuns: number | null;
+};
+
+/** One of the caller's workflows that can be ordered at a fixed price (S, M or L with at least one hotspot). */
+export type OrderableRow = WorkflowRow & { size: 'S' | 'M' | 'L' };
+
+/**
+ * The caller's workflows for `ids`, in order. Any id that is not the caller's (another account's, or gone) is 404 for the
+ * whole request; a custom-size, no-AI or hotspot-free workflow is 400 `not_orderable`.
+ */
+export async function orderableRows(env: Env, userId: string, ids: string[]): Promise<OrderableRow[]> {
+  const marks = ids.map(() => '?').join(', ');
+  const { results } = await env.DB.prepare(
+    `select id, name, file_name as "fileName", size, hotspots, result_json as "resultJson", r2_key as "r2Key", runs_per_month as "runs",
+       agent_model as "agentModel", n8n_runs_per_month as "n8nRuns" from workflows where user_id = ? and id in (${marks})`,
+  ).bind(userId, ...ids).all<WorkflowRow>();
+  const byId = new Map(results.map((r) => [r.id, r]));
+  const rows = ids.map((id) => byId.get(id));
+  if (rows.some((r) => !r)) throw new QuoteError(404, 'not_found');
+  for (const r of rows as WorkflowRow[]) {
+    if ((r.size !== 'S' && r.size !== 'M' && r.size !== 'L') || (r.hotspots ?? 0) < 1) throw new QuoteError(400, 'not_orderable');
+  }
+  return rows as OrderableRow[];
+}
+
+/**
+ * The quote for `input` with the given billing row (order creation passes the row it froze in the snapshot, and the rows it
+ * has already checked).
+ */
+export async function quoteWith(env: Env, userId: string, input: QuoteInput, billing: BillingRow, checked?: OrderableRow[]): Promise<ServerQuote> {
+  checkCurrency(input, billing);
+  const rows = checked ?? (await orderableRows(env, userId, input.workflowIds));
+
+  const discountPct = DISCOUNTS.reduce((p, d) => (rows.length >= d.from ? d.pct : p), 0);
+  const tax = taxTreatment({ country: billing.country, vatId: billing.vatId, viesValid: billing.viesValid });
+  const priced = await Promise.all(rows.map(async (r) => {
+    const size = r.size;
+    const unitMinor = toMinor(PRICES[size][input.currency] as number);
+    return { r, size, unitMinor, amountMinor: lineAmount(unitMinor, discountPct), guarantee: await guaranteeFor(env, r, size, input) };
+  }));
+  const { perLine, total: taxMinor } = taxForLines(priced.map((p) => p.amountMinor), tax.ratePct);
+  const lines: ServerQuoteLine[] = priced.map((p, i) => ({
+    workflowId: p.r.id, name: p.r.fileName || p.r.name, size: p.size, unitMinor: p.unitMinor, discountPct, amountMinor: p.amountMinor,
+    taxMinor: perLine[i]!, guarantee: p.guarantee,
+  }));
+  const subtotalMinor = lines.reduce((s, l) => s + l.unitMinor, 0);
+  const netMinor = lines.reduce((s, l) => s + l.amountMinor, 0);
+  return { lines, subtotalMinor, discountPct, netMinor, tax, taxMinor, totalMinor: netMinor + taxMinor };
+}
+
+/** The guarantee of one line: the largest known spend and where it came from (estimate, then n8n, then stated on a tie). */
+async function guaranteeFor(env: Env, r: WorkflowRow, size: 'S' | 'M' | 'L', input: QuoteInput): Promise<ServerQuoteLine['guarantee']> {
+  const min = guaranteeMinSpend(size);
+  const candidates: [SpendBasis, number | null][] = [];
+  if (r.runs !== null || r.n8nRuns !== null) {
+    const scan = await scanOf(env, r);
+    if (scan) {
+      candidates.push(['estimate', estimatedMonthlySpend(scan.wf, scan.result, r.runs, r.agentModel)]);
+      candidates.push(['n8n', estimatedMonthlySpend(scan.wf, scan.result, r.n8nRuns, r.agentModel)]);
+    }
+  }
+  candidates.push(['stated', input.statedMonthlySpend ?? null]);
+  let best: [SpendBasis, number] | null = null;
+  for (const [basis, v] of candidates) if (v !== null && (best === null || v > best[1])) best = [basis, v];
+  return {
+    minMinor: min === null ? null : toMinor(min),
+    offered: best !== null && guaranteeCovered(size, best[1]),
+    basis: best ? best[0] : null,
+    monthlyMinor: best ? toMinor(best[1]) : null,
+  };
+}
+
+/** The stored sanitized workflow and scan of a row; null when either is missing or unreadable (no estimate then). */
+async function scanOf(env: Env, r: WorkflowRow): Promise<{ wf: N8nWorkflow; result: ScanResult } | null> {
+  if (!r.r2Key || !r.resultJson) return null;
+  try {
+    const obj = await env.FILES.get(r.r2Key);
+    if (!obj) return null;
+    return { wf: await obj.json<N8nWorkflow>(), result: JSON.parse(r.resultJson) as ScanResult };
+  } catch {
+    return null;
+  }
+}
+
+/** POST /api/orders/quote: the quote for the caller's own workflows. Throws QuoteError (404, 400 incl. `currency_mismatch`, 409 `billing_required`). */
+export async function serverQuote(env: Env, userId: string, input: QuoteInput): Promise<ServerQuote> {
+  const billing = await loadBilling(env.DB, userId);
+  if (!billing) throw new QuoteError(409, 'billing_required');
+  return quoteWith(env, userId, input, billing);
+}

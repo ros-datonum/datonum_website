@@ -111,7 +111,7 @@ async function retryAfterFor(env: Env, addrKey: string, netKey: string, now: num
   return Math.max(1, Math.ceil(Math.max(0, ...candidates) / 1000));
 }
 
-type Reservation = { ok: true } | { ok: false; reason: 'too_many'; retryAfter: number };
+export type Reservation = { ok: true } | { ok: false; reason: 'too_many'; retryAfter: number };
 
 /**
  * Reserves one code request against the per-address and per-network limits. Count and insert run in one transaction
@@ -140,13 +140,14 @@ export async function reserveCodeSlots(env: Env, email: string, ip: string): Pro
 }
 
 /**
- * Reserves one event against a per-network limit of `limit` per `windowMs` (V10: anonymous scan facts). Same pattern as
- * `reserveCodeSlots`: the key's advisory lock, count and insert in one transaction, pruning after commit. `scope` keeps
- * different limits apart in the shared `rate_events` table.
+ * Reserves one event against a limit of `limit` per `windowMs` for `rawKey` (P13). The key is stored only as
+ * hmac(CODE_PEPPER, rawKey). Same pattern as `reserveCodeSlots`: the key's advisory lock, count and insert in one
+ * transaction, pruning after commit. Callers prefix the raw key with a scope (`confirm:{orderId}`, `scans:{network}`) so
+ * different limits stay apart in the shared `rate_events` table.
  */
-export async function reserveNetworkSlot(env: Env, scope: string, ip: string, limit: number, windowMs: number): Promise<Reservation> {
+export async function reserveKeySlot(env: Env, rawKey: string, limit: number, windowMs: number): Promise<Reservation> {
   const now = Date.now();
-  const key = await hmacHex(env.CODE_PEPPER, `${scope}:${networkId(ip)}`);
+  const key = await hmacHex(env.CODE_PEPPER, rawKey);
   const retry = await env.DB.tx(async (db) => {
     await db.prepare('select pg_advisory_xact_lock(hashtext(?))').bind(key).run();
     const rows = (await db.prepare('select at from rate_events where key = ? and at > ? order by at asc').bind(key, now - windowMs).all<{ at: number }>()).results;
@@ -156,6 +157,11 @@ export async function reserveNetworkSlot(env: Env, scope: string, ip: string, li
   });
   await env.DB.prepare('delete from rate_events where at <= ?').bind(now - DAY_MS).run().catch(() => undefined);
   return retry === 0 ? { ok: true } : { ok: false, reason: 'too_many', retryAfter: retry };
+}
+
+/** Reserves one event against a per-network limit (V10: anonymous scan facts): `reserveKeySlot` on `{scope}:{networkId(ip)}`. */
+export function reserveNetworkSlot(env: Env, scope: string, ip: string, limit: number, windowMs: number): Promise<Reservation> {
+  return reserveKeySlot(env, `${scope}:${networkId(ip)}`, limit, windowMs);
 }
 
 /** `change-email` codes are kept per account (stored purpose "change-email:{userId}"), so another account can neither use, replace nor burn them. */

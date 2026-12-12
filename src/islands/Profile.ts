@@ -7,8 +7,8 @@ import {
 } from '../lib/api';
 import { clearCode, codeValue, wireCodeInput } from '../lib/codeInput';
 import { iconSvg } from '../lib/icons';
-import { FEATURES } from '../config/features';
-import { COPY, PROVIDERS, codeSent, emailChangeError, linkError, providerLine, sessionLine, type EmailChangeError } from '../lib/profileView';
+import { expectSignOut } from '../lib/live';
+import { COPY, PROVIDERS, codeSent, deleteText, dialogText, emailChangeError, linkError, providerLine, sessionLine, type EmailChangeError } from '../lib/profileView';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
@@ -21,6 +21,8 @@ class ProfileView extends HTMLElement {
   private change: Change = { step: 'closed' };
   private dialog: HTMLDialogElement | null = null;
   private busy = new Set<string>();
+  /** Set once the API said a claim window is open and the warning shows: the next "Delete account" confirms it (R17). */
+  private forfeitClaim = false;
 
   private $<T extends HTMLElement>(sel: string): T | null {
     return this.querySelector<T>(sel);
@@ -100,7 +102,7 @@ class ProfileView extends HTMLElement {
       ${this.sessionsCard()}
     </div>
     <section class="danger-zone" aria-labelledby="del-h">
-      <div><h2 id="del-h">${COPY.delete}</h2><p>${esc(FEATURES.n8n ? COPY.deleteTextN8n : COPY.deleteText)}</p></div>
+      <div><h2 id="del-h">${COPY.delete}</h2><p>${esc(deleteText())}</p></div>
       <button type="button" class="btn danger sm" data-delete data-focus-key="delete">${COPY.delete}</button>
     </section>`;
   }
@@ -367,10 +369,13 @@ class ProfileView extends HTMLElement {
     if (this.busy.has('signout')) return;
     this.busy.add('signout');
     this.draw();
+    // The stream's signed_out must not send this page to /sign-in: it goes home itself.
+    const failed = expectSignOut();
     try {
       await signOutEverywhere();
       location.assign('/');
     } catch {
+      failed();
       this.busy.delete('signout');
       this.status(COPY.signOutFailed, true);
       this.draw('signout-all');
@@ -387,8 +392,9 @@ class ProfileView extends HTMLElement {
       d.setAttribute('aria-describedby', 'dlg-t');
       d.innerHTML = `<form method="dialog" class="dlg-box">
         <h2 id="dlg-h">${COPY.dialogTitle}</h2>
-        <p id="dlg-t">${esc(FEATURES.n8n ? COPY.dialogTextN8n : COPY.dialogText)}</p>
-        <p class="err" role="alert" data-dlg-err hidden>${COPY.deleteFailed}</p>
+        <p id="dlg-t">${esc(dialogText())}</p>
+        <p class="err" role="alert" data-dlg-warn hidden>${esc(COPY.deleteClaimWarning)}</p>
+        <p class="err" role="alert" data-dlg-err hidden></p>
         <div class="acts"><button type="submit" value="cancel" class="btn btnq" autofocus data-dlg-cancel>${COPY.cancel}</button>
           <button type="button" class="btn danger" data-dlg-confirm>${COPY.delete}</button></div></form>`;
       d.querySelector('[data-dlg-confirm]')!.addEventListener('click', () => void this.confirmDelete());
@@ -396,6 +402,8 @@ class ProfileView extends HTMLElement {
       this.dialog = d;
     }
     this.dialog.querySelector<HTMLElement>('[data-dlg-err]')!.hidden = true;
+    this.dialog.querySelector<HTMLElement>('[data-dlg-warn]')!.hidden = true;
+    this.forfeitClaim = false;
     this.dialog.showModal();
   }
 
@@ -403,12 +411,26 @@ class ProfileView extends HTMLElement {
     const d = this.dialog!;
     const btn = d.querySelector<HTMLButtonElement>('[data-dlg-confirm]')!;
     btn.disabled = true;
+    const failed = expectSignOut();
+    const err = d.querySelector<HTMLElement>('[data-dlg-err]')!;
+    err.hidden = true;
     try {
-      await deleteAccount();
+      await deleteAccount({ forfeitClaim: this.forfeitClaim });
       location.assign('/');
-    } catch {
+    } catch (e) {
+      failed();
       btn.disabled = false;
-      d.querySelector<HTMLElement>('[data-dlg-err]')!.hidden = false;
+      const code = e instanceof ApiError ? e.code : null;
+      if (code === 'claim_window_open') {
+        // The warning stays up; deleting now means giving up the claim, so the next click confirms that.
+        this.forfeitClaim = true;
+        d.querySelector<HTMLElement>('[data-dlg-warn]')!.hidden = false;
+        // Focus goes to the safe choice, so a second Enter never confirms by accident (QA38); the warning is announced.
+        d.querySelector<HTMLElement>('[data-dlg-cancel]')!.focus();
+        return;
+      }
+      err.textContent = code === 'active_order' ? COPY.deleteActiveOrder : COPY.deleteFailed;
+      err.hidden = false;
     }
   }
 }

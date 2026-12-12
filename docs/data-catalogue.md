@@ -60,10 +60,31 @@ Per AI node with a prompt or system message:
 - Runs per month and agent model entered in the dollar view (already stored per workflow).
 - **What the workflow does** — classified by us from the workflow structure (node types, trigger, tools, prompt structure), never asked of the client; stored as a derived class-A enum once the classifier exists (plan 5). For signed-in scans the classifier may also use redacted prompt text (class C rules apply). Target labels: support inbox, lead qualification, sales outreach, content generation, research/summarisation, data extraction/enrichment, internal assistant/chat, document processing, monitoring/alerts, other.
 - Monthly model spend and provider from the guarantee proof (plan 3), company name and country from billing (plan 3) — kept in their own tables; class-A facts get only the spend band and the country.
+- Spend band (`order_outcomes.spend_band`): the monthly model spend from the guarantee proof, in whole units of the order's currency (the row's `currency`), as one of `under_300`, `300_999`, `1000_2999`, `3000_plus`. The amount itself stays on the order (`orders.spend_proof_monthly_minor`, service data).
+- Spend provider (`orders.spend_provider`, `order_outcomes.spend_provider`): `openai`, `anthropic`, `google`, `other`.
 
 ## E. Funnel and commercial (class B; plan 2 records the first steps, plan 3 the rest)
 
 Event rows with time: scan done, code requested, code confirmed / provider sign-in, report opened, dollar view used, order dialog opened, checkout started, paid, inputs sent, delivered, live, done, refunded, claim filed, custom quote requested/accepted. Each event carries only ids, size, price, currency, discount and counts, and may also carry these enum or boolean props: sign-in `provider`, `created` (new account), code `purpose`, workflow `origin`, `replaced`. Marketing source (UTM) stays in HubSpot and is joined there.
+
+Plan 3 event kinds (`funnel_events.kind`; `funnel_events.order_id` links the order, set null when the order goes; on account deletion and on objection the column goes to null and the `orderId` and `quoteId` props are removed, since the order row and its billing snapshot stay 6 years): `order_dialog_opened`, `checkout_started`, `paid`, `inputs_sent`, `delivered`, `live`, `done`, `refunded`, `claim_filed`, `custom_quote_requested`, `custom_quote_accepted`. Their props, and nothing else:
+
+| Prop | Type | Meaning |
+|---|---|---|
+| `orderId` | id | The order |
+| `quoteId` | id | The custom quote |
+| `lines` | count | Order lines |
+| `s`, `m`, `l` | count | Lines per size |
+| `netMinor` | integer | Net amount in minor units, ex. VAT |
+| `amountMinor` | integer | On `refunded` only: the amount refunded, in minor units, VAT included |
+| `currency` | enum | `USD`, `EUR`, `GBP` |
+| `discountPct` | integer | Discount applied, percent |
+| `files` | count | Files sent |
+| `items` | count | Inputs in those files |
+| `source` | enum | Where the inputs came from: `upload`, `n8n` |
+| `reason` | enum | Refund reason: `guarantee`, `partial`, `cancelled`, `no_inputs`, `other` |
+| `guaranteeOffered` | boolean | The order carries the payback guarantee |
+| `via` | enum | On `paid` only: `webhook`, `return` |
 
 Note: an anonymous scan and a later signed-in save of the same workflow share `content_hash`, so analysis deduplicates by it.
 
@@ -78,6 +99,13 @@ The most valuable part: what actually happened.
 - Guarantee result at 90 days: saved amount, claimed yes/no, refunded yes/no.
 - Optional one-question rating after "Done".
 
+Stored in two tables, each linked to the order with `order_id … on delete set null` (unlinked on account deletion and on objection; the facts stay as class A). An account with `users.analytics_objected` gets no new rows.
+
+- `order_outcomes`, one row per order (`unique (order_id)`): `id`, `order_id`, `at`, `size_s`, `size_m`, `size_l` (lines per size), `currency`, `net_minor`, `hours_spent` (numeric 6,2), `inputs_tested`, `inputs_equal`, `week_before_minor`, `runs_before`, `weeks_after` (jsonb, the measured weeks after), `saved_minor`, `guarantee_offered`, `claimed`, `refunded`, `spend_band` and `spend_provider` (section D enums), `country` (ISO 3166 alpha-2, from billing).
+- `fix_outcomes`, one row per applied or considered fix: `id`, `order_id`, `at`, `rule_id` (the scanner rule that found the hotspot), `fix_code` (`memory-window`, `tool-description-trim`, `model-downgrade`, `prompt-caching`, `batching`, `trigger-debounce`, `dedupe`, `output-cap`, `routing`, `other`), `applied` (boolean).
+
+Not built in plan 3 (stays here for plan 4): tokens in/out per AI node, error rate, average duration, corrections requested, the one-question rating, and the section G aggregates.
+
 ## G. Execution data through the n8n API (class B, plan 3)
 
 Aggregates only, never execution payloads in analytics: runs per day, error rate, duration percentiles, token usage per AI node where n8n stores it (LangChain nodes report token usage), share of runs that reach each AI node.
@@ -87,10 +115,31 @@ Aggregates only, never execution payloads in analytics: runs per day, error rate
 - Price list history: every change to `src/lib/scanner/prices.ts` is versioned (`prices_v`) so old estimates stay explainable.
 - Monthly snapshot of the model mix and node popularity from class-A facts.
 
+## I. Order files (service data, plan 3)
+
+Service data that runs an order, not analytics: never part of classes A to C, never used for benchmarks or content, and never gated by an analytics objection. Stored on the API's file volume under the account's prefix (`u/{userId}/orders/{orderId}/…`, keys made of ids only), so deleting the account removes the files.
+
+- Order-file record (`order_files`), one row per file: `kind` (`input`, `spend_proof`, `fixed`, `report`), the display name (the client's file name, cleaned: last path part, no control or bidi characters, at most 200 characters), `size` in bytes, `items` (inputs counted in the file, inputs only), `created_at`, `deleted_at`, `counted_at` (when the file was counted in an `inputs_sent` event, so it is never counted twice). Purpose: list the files on the Orders page and in the back office, and count the inputs. Kept with the order (order and billing records, 6 years); `deleted_at` is set when retention removes the file, the row stays.
+- Past inputs (`input`, `.json`/`.csv`/`.txt`, uploaded by the client after confirming they hold no personal data, or read from n8n executions): to test the fixed copy against the original. Deleted 30 days after the order is done, refunded or canceled.
+- Spend proof (`spend_proof`, `.pdf`/`.png`/`.jpg`): the model provider's invoice for the payback guarantee (terms §9); Ros checks the monthly spend on it (`orders.spend_proof_monthly_minor`, `orders.spend_provider`). At most 5 per order. Deleted 30 days after the claim window closes, 44 days after delivery if the order did not go live within 14 days, or 30 days after a refund or cancellation (R18, PF2); on an order never paid, deleted with the unpaid order (30 days after it was created).
+- Deliverables (`fixed`, `report`): the fixed workflow and its report, shown to the client only once the order is delivered. Kept until the account is deleted, at most 6 years after payment, or after the last refund if that is later (the 6-year prune removes them with the order).
+- Guarantee claims (`claims`, Task 11): when the client asked for the payback guarantee refund (terms §9), the optional message they wrote (at most 2,000 characters), its state (`open`, `refunded`, `rejected`) and, when we close it without a refund, when and our reason (at most 2,000 characters, not shown to the client). Purpose: decide and pay the refund. Kept with the order (6 years). The message is read only by us; it never goes into analytics or a stream event.
+- Custom quotes (`quotes`, Task 13): the title we write, workflow and AI-node counts, amount and currency, delivery days, the last day it can be accepted, and the order it became. Purpose: offer and sell a custom fix. An accepted quote is part of its order's records: kept with the order (6 years), also after account deletion (unlinked, `user_id` null); a quote never accepted is deleted with the account.
+- Housekeeping cursor (`housekeeping_cursors`): for the daily sweep of stray order files, the id of the last account it finished and when. Purpose: the next run goes on from there, so every account is reached. One row, overwritten every run (an id of a deleted account is replaced at the next run).
+- Refunds (`refunds`, Task 11): amount (minor units, VAT included), reason (`guarantee`, `partial`, `cancelled`, `no_inputs`, `other`), our internal note, the Stripe refund id, the Holded credit-note id and the progress of the refund's steps. Purpose: return the money once and issue the credit note once. Kept with the order and billing records (6 years).
+
+## J. The n8n connection (service data, plan 3, Task 15)
+
+Service data that runs the n8n sync, not analytics; never gated by an analytics objection (the scan facts a sync writes are, as for uploads).
+
+- Connection record (`n8n_connections`), one row per account: the n8n base URL the client entered (as normalized by the fetch guard), the API key sealed with AES-256-GCM (`key_sealed`; never returned by the API, never logged), `connected_at`, `disconnect_requested_at`, and the last sync's result (`last_sync`: `at`, `syncId`, `total` (workflows read), `added`, `changed`, `noAi`, `failed`, `reason` (an enum), `runsCapped` (workflows whose runs hit the cap) and `listCapped` (more than 500 workflows listed); `last_sync_at`). Purpose: read the client's workflows and executions on their request. Deleted on disconnect, or when the last order that uses n8n data ends if that is later (privacy page), and with the account.
+- Synced workflows: the sanitized copy and its scan, stored like an uploaded workflow (`workflows`, `source` `n8n`), plus `n8n_id` (the workflow's id in the client's n8n), `n8n_origin` (the instance it came from: the connection's normalized URL, so ids match only within one instance), `n8n_changed_at` (n8n changed it after its scan), `n8n_runs_per_month` (executions started in the last 30 days, at most 50,000) and `n8n_runs_at` (when that count was read). Workflows without AI nodes are counted in `last_sync`, never stored. Kept until the client deletes the workflow or the account.
+- Execution reads: only the executions the client picks as past inputs are read in full, and only their start nodes' output (the trigger items) is kept, as input files (section I), with the execution's n8n id on the order-file record (`order_files.n8n_execution_id`, so a retry never stores one twice). The execution list in the inputs dialog (ids and start times) is shown and not stored.
+
 ## Rules for using the data
 
 - Analysis and benchmarks use classes A and B; class C only after redaction (names, emails, phone numbers, URLs, numbers that look like ids are removed before any analysis or embedding).
 - **Content:** never quote a client's prompt or describe a workflow so it can be recognised without written permission. Publish aggregates ("in N of M workflows…") only with at least 30 workflows behind the number and at least 5 accounts, or rewritten examples labelled "Example".
-- The privacy notice states these purposes (service improvement, benchmarks, publishing aggregated findings) under legitimate interest, and that anyone can object by writing to us; an objection removes their class-B links (`user_id`, `workflow_id`, `order_id` set to null, and `content_hash` and `instance_hash` on their `scan_facts` rows), stops new collection for that account (`users.analytics_objected`) and excludes that account's stored workflows (class C) from any analysis. The sanitized copies stay as service data (report, orders) until the user deletes the workflow or the account.
+- The privacy notice states these purposes (service improvement, benchmarks, publishing aggregated findings) under legitimate interest, and that anyone can object by writing to us; an objection removes their class-B links (`user_id`, `workflow_id`, `order_id` set to null and the `orderId`/`quoteId` event props removed, including `order_outcomes.order_id` and `fix_outcomes.order_id` for that account's orders, and `content_hash` and `instance_hash` on their `scan_facts` rows), stops new collection for that account (`users.analytics_objected`) and excludes that account's stored workflows (class C) from any analysis. The sanitized copies stay as service data (report, orders) until the user deletes the workflow or the account.
 - Terms and the DPA allow Datonum to create and use de-identified and aggregated data from the service.
 - Feature extraction is versioned. Class-A rows from anonymous scans can't be recomputed later, so extraction collects generously from the start; saved workflows (class C) can be re-extracted when `features_v` changes.

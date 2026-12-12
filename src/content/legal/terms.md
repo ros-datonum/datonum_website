@@ -31,7 +31,7 @@ The scan sets each workflow's size (S, M or L) from the number of AI nodes, and 
 
 ## 6. Payment, VAT and invoices
 
-You pay the full price upfront by card through Stripe, and we issue an invoice for each payment. Businesses outside the EU pay no Spanish VAT. EU businesses with a valid VAT number don't pay it either: the invoice is issued under reverse charge, and you account for the VAT in your own country. Businesses in Spain, and EU businesses without a valid VAT number, pay Spanish VAT at the current rate. Each invoice states which rule applies.
+You pay the full price upfront by card through Stripe, and we issue an invoice for each payment. Businesses outside the EU pay no Spanish VAT. EU businesses with a valid VAT number don't pay it either: the invoice is issued under reverse charge, and you account for the VAT in your own country. Businesses in Spain, and EU businesses without a valid VAT number, pay Spanish VAT at the current rate. Each invoice states which rule applies. When we refund all or part of a payment, we issue a credit note.
 
 ## 7. Your inputs and timing
 
@@ -41,11 +41,11 @@ You must remove personal and sensitive data from inputs before sending them, as 
 
 ## 8. Delivery and corrections
 
-An order is delivered when the fixed files are available in your account. You import the workflow into your n8n and add your credentials. If, within 14 days of delivery, the fixed workflow gives different results from the original on the inputs we tested, we correct it at no charge.
+An order is delivered when the fixed files are available in your account. You import the workflow into your n8n and add your credentials. If, within 14 days of delivery, the fixed workflow gives different results from the original on the inputs we tested, we correct it at no charge. If you haven't clicked “It's live” 14 days after delivery, we may close the order.
 
 ## 9. 90-day payback guarantee
 
-If an S or M fix does not save its price within 90 days of going live, we refund the price of that fix. L fixes have no payback guarantee. These conditions apply:
+If an S or M fix does not save its price within 90 days of going live, we refund the price of that fix. L fixes and fixes under a custom quote have no payback guarantee. These conditions apply:
 
 - Your model spend, shown by a provider invoice when you ordered, was $300 or more a month for an S fix, or $1,000 or more a month for an M fix (or the same in EUR or GBP).
 - You put the fixed workflow live within 14 days of delivery and clicked “It's live” in your account.
@@ -55,7 +55,9 @@ If an S or M fix does not save its price within 90 days of going live, we refund
 
 How we measure the saving: cost per run in the 7 days before go-live, minus cost per run in each week after, multiplied by the runs in that week, added up over the 90 days. Using cost per run keeps the result fair when your volume goes up or down. You keep the fixed workflow after a refund.
 
-## 10. Cancelling
+If you delete your account during the 120 days after go-live, or while a claim is open, you can no longer claim the refund.
+
+## 10. Canceling
 
 You can cancel an order until you send your inputs and get a full refund. After that, refunds are only given under section 8 or the guarantee in section 9.
 

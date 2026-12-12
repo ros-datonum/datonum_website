@@ -198,7 +198,7 @@ class SignInFlow extends HTMLElement {
 
   private tickTimer(on: boolean): void {
     if (on && this.timer === undefined) {
-      this.timer = window.setInterval(() => this.send({ type: 'tick' }), 1000);
+      this.timer = window.setInterval(() => this.send({ type: 'tick' }), 1000); // timer-ok: resend countdown, local only, fetches nothing
     } else if (!on && this.timer !== undefined) {
       window.clearInterval(this.timer);
       this.timer = undefined;

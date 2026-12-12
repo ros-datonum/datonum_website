@@ -6,6 +6,7 @@ import { priceOf } from '../../src/lib/scanner/prices';
 import type { ClassAFacts } from '../../src/lib/scanner/features';
 import { scanWorkflow, type ScanResult } from '../../src/lib/scanner/scan';
 import { formatPrice } from '../../src/lib/quoteView';
+import { publish } from '../lib/bus';
 import { fullReportEmail, fullReportsEmail } from '../lib/emails';
 import { factStatement, isObjected, readBrowserFacts, recordEvent, savedFacts } from '../lib/facts';
 import { fail, json } from '../lib/http';
@@ -14,6 +15,10 @@ import { clientHints } from '../platform/request';
 import { randomId } from '../lib/ids';
 import { MailError, mailerFor } from '../lib/mailer';
 import { requireUser } from '../lib/session';
+import { MAX_WORKFLOWS } from '../lib/workflowLimits';
+import { RescanError, loadConnection, rescanFromN8n, usable } from '../lib/n8n';
+import { reserveKeySlot } from '../lib/codes';
+import { N8N_LIMIT, n8nFailure } from './n8n';
 
 export const workflows = new Hono<AppEnv>();
 
@@ -22,8 +27,8 @@ const MAX_BODY = 8 * 1024 * 1024;
 const CURRENCIES = ['USD', 'EUR', 'GBP'] as const;
 type Currency = (typeof CURRENCIES)[number];
 
-/** Most workflows one account keeps. */
-export const MAX_WORKFLOWS = 200;
+/** Most workflows one account keeps (worker/lib/workflowLimits.ts, shared with the n8n sync). */
+export { MAX_WORKFLOWS };
 
 type Prices = Record<Currency, number | null>;
 
@@ -31,14 +36,18 @@ type Prices = Record<Currency, number | null>;
 export type WorkflowRow = {
   id: string; name: string; source: string; fileName: string; nodes: number; aiNodes: number;
   size: string | null; hotspots: number; price: Prices; scannedAt: number; duplicateOf: string | null;
+  /** Synced from n8n (Task 15): n8n changed it after its scan ("Changed in n8n after the scan. Scan again"). */
+  n8nChanged: boolean;
+  /** Synced from n8n: when the last sync read it (its runs), else null. */
+  syncedAt: number | null;
 };
 
 type DbRow = {
   id: string; key: string; name: string; source: string | null; fileName: string | null; nodes: number | null; aiNodes: number | null;
-  size: string | null; hotspots: number | null; scannedAt: number | null; createdAt: number;
+  size: string | null; hotspots: number | null; scannedAt: number | null; createdAt: number; n8nChangedAt?: number | null; n8nRunsAt?: number | null;
 };
 // Postgres folds unquoted names to lower case: camelCase aliases are quoted.
-const COLUMNS = 'id, key, name, source, file_name as "fileName", nodes, ai_nodes as "aiNodes", size, hotspots, scanned_at as "scannedAt", created_at as "createdAt"';
+const COLUMNS = 'id, key, name, source, file_name as "fileName", nodes, ai_nodes as "aiNodes", size, hotspots, scanned_at as "scannedAt", created_at as "createdAt", n8n_changed_at as "n8nChangedAt", n8n_runs_at as "n8nRunsAt"';
 
 /** The size's price in every currency; custom size and no-AI workflows have none. */
 function pricesFor(size: string | null): Prices {
@@ -69,6 +78,7 @@ function toRow(r: DbRow, dup: Map<string, string>): WorkflowRow {
   return {
     id: r.id, name: r.name, source: r.source ?? 'upload', fileName: r.fileName ?? r.name, nodes: r.nodes ?? 0, aiNodes: r.aiNodes ?? 0,
     size: r.size, hotspots: r.hotspots ?? 0, price: pricesFor(r.size), scannedAt: r.scannedAt ?? r.createdAt, duplicateOf: dup.get(r.id) ?? null,
+    n8nChanged: (r.n8nChangedAt ?? null) !== null, syncedAt: r.source === 'n8n' ? (r.n8nRunsAt ?? null) : null,
   };
 }
 
@@ -226,7 +236,10 @@ workflows.post('/', requireUser(), async (c) => {
       }
     }
   }
-  const dup = duplicates(await accountRows(c.env.DB, user.id));
+  const all = await accountRows(c.env.DB, user.id);
+  // Live update (Task 3): the account's other open pages refetch the list. `count` is the account's workflows now.
+  if (saved.length) publish(user.id, { type: 'workflows', change: 'saved', count: all.length });
+  const dup = duplicates(all);
   return json(c, { saved: saved.map((r) => ({ ...toRow(r, dup), key: r.key })), replaced });
 });
 
@@ -240,8 +253,8 @@ workflows.get('/', requireUser(), async (c) => {
 
 export const MAX_RUNS_PER_MONTH = 10_000_000;
 
-type Detail = { runsPerMonth: number | null; agentModel: string | null; resultJson: string | null; r2Key: string | null };
-const DETAIL = 'runs_per_month as "runsPerMonth", agent_model as "agentModel", result_json as "resultJson", r2_key as "r2Key"';
+type Detail = { runsPerMonth: number | null; agentModel: string | null; resultJson: string | null; r2Key: string | null; n8nRunsPerMonth: number | null; n8nRunsAt: number | null };
+const DETAIL = 'runs_per_month as "runsPerMonth", agent_model as "agentModel", result_json as "resultJson", r2_key as "r2Key", n8n_runs_per_month as "n8nRunsPerMonth", n8n_runs_at as "n8nRunsAt"';
 
 /** GET /api/workflows/:id: the row, its sanitized workflow, the stored scan and the saved dollar inputs. Owner only. */
 workflows.get('/:id', requireUser(), async (c) => {
@@ -260,7 +273,8 @@ workflows.get('/:id', requireUser(), async (c) => {
   } catch {
     return fail(c, 404, 'not_found');
   }
-  return json(c, { ...toRow(mine, duplicates(rows)), runsPerMonth: d.runsPerMonth, agentModel: d.agentModel, workflow, result });
+  // n8nRunsPerMonth: runs read from n8n executions (Task 15), shown when the client has not entered their own.
+  return json(c, { ...toRow(mine, duplicates(rows)), runsPerMonth: d.runsPerMonth, agentModel: d.agentModel, n8nRunsPerMonth: d.n8nRunsPerMonth, n8nRunsAt: d.n8nRunsAt, workflow, result });
 });
 
 /** PATCH /api/workflows/:id { runsPerMonth?: 1..10,000,000 | null, agentModel?: a model with a list price | null }. */
@@ -290,9 +304,10 @@ workflows.patch('/:id', requireUser(), async (c) => {
   return json(c, { id: row.id, runsPerMonth: d!.runsPerMonth, agentModel: d!.agentModel });
 });
 
-type Owned = { id: string; r2Key: string | null };
+type Owned = { id: string; r2Key: string | null; source: string | null; n8nId: string | null; n8nChangedAt: number | null; n8nOrigin: string | null };
 const owned = (c: { env: AppEnv['Bindings'] }, userId: string, id: string) =>
-  c.env.DB.prepare('select id, r2_key as "r2Key" from workflows where id = ? and user_id = ?').bind(id, userId).first<Owned>();
+  c.env.DB.prepare('select id, r2_key as "r2Key", source, n8n_id as "n8nId", n8n_changed_at as "n8nChangedAt", n8n_origin as "n8nOrigin" from workflows where id = ? and user_id = ?')
+    .bind(id, userId).first<Owned>();
 
 /** DELETE /api/workflows/:id: the row and its stored copy. Another account's id is a 404. */
 workflows.delete('/:id', requireUser(), async (c) => {
@@ -301,13 +316,49 @@ workflows.delete('/:id', requireUser(), async (c) => {
   if (!row) return fail(c, 404, 'not_found');
   if (row.r2Key) await c.env.FILES.delete(row.r2Key);
   await c.env.DB.prepare('delete from workflows where id = ? and user_id = ?').bind(row.id, user.id).run();
+  const left = await c.env.DB.prepare('select count(*)::int as n from workflows where user_id = ?').bind(user.id).first<{ n: number }>();
+  publish(user.id, { type: 'workflows', change: 'deleted', count: left?.n ?? 0 });
   return c.body(null, 204);
 });
 
-/** POST /api/workflows/:id/rescan: scans the stored copy again with the current rules. Sends no email. */
+/**
+ * POST /api/workflows/:id/rescan: scans the stored copy again with the current rules. Sends no email. A workflow synced from
+ * n8n that n8n changed after its scan ("Scan again", Task 15, QA40) is fetched from n8n instead: the new copy is stored and
+ * scanned and the mark cleared together (rescanFromN8n); 409 `not_connected` without a usable connection, 503 without the
+ * key secret, the n8n errors as the n8n routes answer them.
+ */
 workflows.post('/:id/rescan', requireUser(), async (c) => {
   const user = c.get('user')!;
   const row = await owned(c, user.id, c.req.param('id'));
+  // A row synced from another instance than the connected one is not n8n-linked (QA41): its stored copy is scanned below,
+  // and the mark goes (the change cannot be fetched from here).
+  let otherInstance = false;
+  if (row && row.n8nId && row.n8nChangedAt !== null) {
+    const conn = c.env.FEATURES?.n8n ? await loadConnection(c.env.DB, user.id) : null;
+    if (!usable(conn)) return fail(c, 409, 'not_connected');
+    otherInstance = conn.baseUrl !== row.n8nOrigin;
+  }
+  if (row && row.n8nId && row.n8nChangedAt !== null && !otherInstance) {
+    // Fetching from n8n takes a slot of the shared connect and sync limit (10 per hour).
+    const slot = await reserveKeySlot(c.env, `n8n:${user.id}`, N8N_LIMIT, 3_600_000);
+    if (!slot.ok) {
+      c.header('Retry-After', String(slot.retryAfter));
+      return json(c, { error: 'too_many', retryAfter: slot.retryAfter }, 429);
+    }
+    let result: ScanResult;
+    try {
+      result = await rescanFromN8n(c.env, user.id, { id: row.id, n8nId: row.n8nId, n8nOrigin: row.n8nOrigin ?? '', r2Key: row.r2Key });
+    } catch (err) {
+      if (err instanceof RescanError) return err.code === 'unavailable' ? fail(c, 503, 'unavailable') : fail(c, 409, err.code === 'other_instance' ? 'not_connected' : err.code);
+      return n8nFailure(c, err);
+    }
+    if (!(await isObjected(c.env, user.id))) {
+      await recordEvent(c.env, { kind: 'scan_done', userId: user.id, workflowId: row.id, props: { origin: 'rescan', size: result.size ?? 'none', hotspots: result.hotspots.length, aiNodes: result.sizePoints, replaced: true } });
+    }
+    const rows = await accountRows(c.env.DB, user.id);
+    publish(user.id, { type: 'workflows', change: 'rescanned', count: rows.length });
+    return json(c, toRow(rows.find((r) => r.id === row.id)!, duplicates(rows)));
+  }
   const obj = row?.r2Key ? await c.env.FILES.get(row.r2Key) : null;
   if (!row || !obj) return fail(c, 404, 'not_found');
   let result: ScanResult;
@@ -320,7 +371,7 @@ workflows.post('/:id/rescan', requireUser(), async (c) => {
   } catch {
     return fail(c, 404, 'not_found');
   }
-  await c.env.DB.prepare('update workflows set nodes = ?, ai_nodes = ?, size = ?, hotspots = ?, result_json = ?, scanned_at = ? where id = ? and user_id = ?')
+  await c.env.DB.prepare(`update workflows set nodes = ?, ai_nodes = ?, size = ?, hotspots = ?, result_json = ?, scanned_at = ?${otherInstance ? ', n8n_changed_at = null' : ''} where id = ? and user_id = ?`)
     .bind(nodes, result.sizePoints, result.size, result.hotspots.length, JSON.stringify(result), Date.now(), row.id, user.id)
     .run();
   if (!(await isObjected(c.env, user.id))) {
@@ -330,14 +381,16 @@ workflows.post('/:id/rescan', requireUser(), async (c) => {
     const meta = await c.env.DB.prepare('select runs_per_month as runs from workflows where id = ?').bind(row.id).first<{ runs: number | null }>();
     const hints = clientHints(c.req.raw);
     try {
-      const f = savedFacts(wf, result, { source: 'upload', currency: 'USD', page: 'portal', country: hints.country, runsPerMonth: meta?.runs ?? null, errorWorkflowSet: prev?.errorSet === true });
-      await factStatement(c.env, Date.now(), { facts: f, source: 'upload', country: hints.country, userId: user.id, workflowId: row.id, instanceHash: prev?.instanceHash ?? null }).run();
+      const source = row.source === 'n8n' ? 'n8n' : 'upload';
+      const f = savedFacts(wf, result, { source, currency: 'USD', page: 'portal', country: hints.country, runsPerMonth: meta?.runs ?? null, errorWorkflowSet: prev?.errorSet === true });
+      await factStatement(c.env, Date.now(), { facts: f, source, country: hints.country, userId: user.id, workflowId: row.id, instanceHash: prev?.instanceHash ?? null }).run();
     } catch (err) {
       console.error('scan facts not recorded', err instanceof Error ? err.name : 'error');
     }
     await recordEvent(c.env, { kind: 'scan_done', userId: user.id, workflowId: row.id, props: { origin: 'rescan', size: result.size ?? 'none', hotspots: result.hotspots.length, aiNodes: result.sizePoints, replaced: true } });
   }
   const rows = await accountRows(c.env.DB, user.id);
+  publish(user.id, { type: 'workflows', change: 'rescanned', count: rows.length });
   const mine = rows.find((r) => r.id === row.id)!;
   return json(c, toRow(mine, duplicates(rows)));
 });

@@ -2,8 +2,8 @@
 // Workflows (board Portal; empty state: board Portal-Empty). The <portal-app> island loads GET /api/workflows and renders into [data-list].
 import Portal from '../../layouts/Portal.astro';
 import Ico from '../../components/v2/Ico.astro';
-import { FEATURES } from '../../config/features';
-import { workflowsSub } from '../../lib/portalView';
+import { syncN8nLink, workflowsSub } from '../../lib/portalView';
+const sync = syncN8nLink();
 ---
 
 <Portal title="Workflows" active="workflows">
@@ -13,7 +13,7 @@ import { workflowsSub } from '../../lib/portalView';
       <p>{workflowsSub()}</p>
     </div>
     <div class="head-acts" data-head-acts hidden>
-      {FEATURES.n8n && <a href="/account/n8n" class="btn btnq"><Ico name="sync" size={18} stroke={1.5} />Sync n8n</a>}
+      {sync && <a href={sync.href} class="btn btnq"><Ico name="sync" size={18} stroke={1.5} />{sync.label}</a>}
       <button type="button" class="btn bp" data-upload><Ico name="upload" size={18} stroke={1.5} />Upload files</button>
     </div>
   </div>

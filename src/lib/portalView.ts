@@ -1,13 +1,12 @@
 // Pure view logic for the portal (boards Portal and Portal-Empty): table rows, the selection line, empty states and the
 // side navigation. No DOM here, so it is unit-tested; the <portal-app> island renders it.
 import type { WorkflowRow } from './api';
-import { hotspotCards, hotspotLabel, type Entry } from './scanView';
-import type { Estimate } from './scanner/estimate';
+import { hotspotLabel } from './scanView';
 import { quote, type Currency, type Quote } from './scanner/summary';
 import type { ScanResult } from './scanner/scan';
 import { DISCOUNTS, DISCOUNTS_CONFIRMED } from '../config/pricing';
 import { FEATURES } from '../config/features';
-import { formatPrice } from './quoteView';
+import { GUARANTEE, formatPrice } from './quoteView';
 
 export interface RowView {
   id: string; name: string; nodes: string; source: string; found: string; hasHotspots: boolean; size: string | null; price: string;
@@ -15,6 +14,8 @@ export interface RowView {
   selectable: boolean;
   /** Set when the row is the same workflow as an older one: `of` is that one's name. */
   duplicate: { of: string } | null;
+  /** Synced from n8n and changed there after its scan: "Changed in n8n after the scan. Scan again" (board). */
+  n8nChanged: boolean;
   reportHref: string;
 }
 
@@ -41,13 +42,14 @@ function view(r: WorkflowRow, byId: Map<string, WorkflowRow>, currency: Currency
     id: r.id,
     name: label(r),
     nodes: `${r.nodes} ${plural(r.nodes, 'node', 'nodes')}`,
-    source: `${r.source === 'n8n' ? 'n8n · synced' : 'Uploaded'} ${shortDate(r.scannedAt)}`,
+    source: `${r.source === 'n8n' ? 'n8n · synced' : 'Uploaded'} ${shortDate(r.source === 'n8n' && r.syncedAt ? r.syncedAt : r.scannedAt)}`,
     found: noAi ? 'No AI nodes' : r.hotspots > 0 ? hotspotLabel(r.hotspots) : 'No cost hotspots',
     hasHotspots: r.hotspots > 0,
     size: noAi ? null : r.size === 'custom' ? 'Custom' : r.size,
     price: !fixable ? DASH : r.size === 'custom' ? 'Custom' : text,
     selectable: fixable && !original,
     duplicate: original ? { of: label(original) } : null,
+    n8nChanged: r.source === 'n8n' && r.n8nChanged === true,
     reportHref: `/account/report?id=${encodeURIComponent(r.id)}`,
   };
 }
@@ -135,47 +137,42 @@ export const workflowsSub = (features: { orders: boolean; n8n: boolean } = FEATU
   `${features.n8n ? 'From your n8n and from uploads.' : 'The workflows you uploaded.'}${canSelect(features) ? ' Select several to order the fixes together.' : ''}`;
 
 
+/* ---------- feature-gated links (P12): the islands and pages render these; unit tests inject FEATURES ---------- */
+
+type Flags = { orders: boolean; billing: boolean; n8n: boolean };
+export type Link = { href: string; label: string };
+
+/** The second button on the Workflows empty state ("Connect n8n"), or null while n8n is off. */
+export const n8nEmptyLink = (features: Pick<Flags, 'n8n'> = FEATURES): Link | null =>
+  features.n8n ? { href: '/account/n8n', label: EMPTY.workflows.second } : null;
+/** "Sync n8n" in the Workflows header, or null while n8n is off. */
+export const syncN8nLink = (features: Pick<Flags, 'n8n'> = FEATURES): Link | null => (features.n8n ? { href: '/account/n8n', label: 'Sync n8n' } : null);
+/** The order button on the selection bar, or null while ordering is off. */
+export const orderBarLink = (selected: number, q: Quote, currency: Currency, features: Pick<Flags, 'orders'> = FEATURES): Link | null =>
+  features.orders ? { href: '/account/orders', label: orderLabel(selected, q, currency) } : null;
+/** "Add billing details" on the invoices empty state, or null while billing is off. */
+export const billingDetailsLink = (features: Pick<Flags, 'billing'> = FEATURES): Link | null =>
+  features.billing ? { href: '#billing-details', label: EMPTY.billing.action } : null;
+/**
+ * The Invoices and billing page: the details form exists only with FEATURES.billing; without it the page keeps the plan-2
+ * empty state (board Portal-Empty, billing-free text) and no "Add billing details" button.
+ */
+export const billingPageView = (features: Pick<Flags, 'billing'> = FEATURES): { form: boolean; empty: { title: string; text: string; link: Link | null } } => ({
+  form: features.billing,
+  empty: { title: EMPTY.billing.title, text: emptyText('billing', { orders: false, n8n: false, ...features }), link: billingDetailsLink(features) },
+});
+/** "Order fix · $690" on the report's fix card, or null while ordering is off. */
+export const reportOrderLink = (priceText: string, features: Pick<Flags, 'orders'> = FEATURES): Link | null =>
+  features.orders ? { href: '/account/orders', label: `Order fix · ${priceText}` } : null;
+/** "Connect n8n" under the report's dollars card, or null while n8n is off. */
+export const reportConnectN8n = (features: Pick<Flags, 'n8n'> = FEATURES): Link | null => (features.n8n ? { href: '/account/n8n', label: 'Connect n8n' } : null);
+/** The dollars card text: it mentions n8n only while n8n is on. */
+export const dollarsText = (features: Pick<Flags, 'n8n'> = FEATURES): string => (features.n8n ? REPORT.dollarsText : REPORT.dollarsTextNoN8n);
+
 /* ---------- report in dollars (board Portal-Report-Dollars) ---------- */
 
-export interface DollarRow { title: string; found: string; change: string; now: number | null; after: number | null }
-/** `priced`: hotspots with a dollar figure. `estimated`: hotspots the estimate could price at all (a fix that saves nothing still counts). */
-export interface Dollars { rows: DollarRow[]; totalNow: number; totalAfter: number; saved: number; priced: number; estimated: number }
-
-/**
- * One row per hotspot, in card order. A node's monthly cost is shared between its hotspots in proportion to what each fix
- * saves, so the rows add up to the node's cost now and after all its fixes. A hotspot the estimate cannot price
- * (no model price, no run count, or a rule that needs execution data) has null `now` and `after`.
- */
-export function dollarRows(entry: Entry, estimate: Estimate): Dollars {
-  const cards = hotspotCards(entry);
-  const hs = entry.result.hotspots;
-  const figures = new Map<number, { now: number; after: number }>();
-  const used = new Set<number>();
-  let estimated = 0;
-  for (const n of estimate.nodes) {
-    if (n.nowPerMonth === undefined || n.afterPerMonth === undefined || !n.hotspots) continue;
-    const mine = n.hotspots.map((h) => {
-      const i = hs.findIndex((x, k) => !used.has(k) && x.rule === h.rule && x.node === h.node);
-      if (i >= 0) used.add(i);
-      return { i, save: h.savePerMonth };
-    }).filter((h) => h.i >= 0);
-    const sum = mine.reduce((a, h) => a + h.save, 0);
-    estimated += n.hotspots.filter((h) => !h.needs).length;
-    if (sum <= 0) continue;
-    for (const h of mine) {
-      if (h.save <= 0) continue;
-      const now = (n.nowPerMonth * h.save) / sum;
-      figures.set(h.i, { now, after: now - h.save });
-    }
-  }
-  const rows = cards.map((c, i): DollarRow => {
-    const f = figures.get(i);
-    return { title: c.title, found: c.found, change: c.fix, now: f ? f.now : null, after: f ? f.after : null };
-  });
-  const totalNow = rows.reduce((a, r) => a + (r.now ?? 0), 0);
-  const totalAfter = rows.reduce((a, r) => a + (r.after ?? 0), 0);
-  return { rows, totalNow, totalAfter, saved: totalNow - totalAfter, priced: figures.size, estimated };
-}
+// dollarRows and withAgentModel live in the pure src/lib/dollars.ts, which the API can import (P10).
+export { dollarRows, withAgentModel, type DollarRow, type Dollars } from './dollars';
 
 /** "about 4 weeks" up to 12 weeks, else "about 19 months"; null when nothing is saved or the payback is longer than 24 months (Ruling Z). */
 export function paybackText(price: number, savedPerMonth: number): string | null {
@@ -200,12 +197,6 @@ export function paybackSentence(price: number, savedPerMonth: number): string | 
 /** Whole dollars; under a dollar reads "under $1" rather than "$0". */
 export const usd = (n: number): string => (n > 0 && n < 0.5 ? 'under $1' : formatPrice(Math.round(n), 'USD'));
 
-/** The scan with `model` as the model of its agent roots (the field "Agent model"); null keeps the workflow's own. */
-export function withAgentModel(result: ScanResult, model: string | null): ScanResult {
-  if (!model) return result;
-  return { ...result, roots: result.roots.map((r) => (/agent/i.test(r.type) ? { ...r, model } : r)) };
-}
-
 /** The estimate caveat, verbatim from the board. */
 export const ESTIMATE_CAVEAT =
   'This is an estimate from token counts in the workflow, your run count and list prices. Your provider’s invoice is the real number, and that is what we measure after the fix.';
@@ -229,7 +220,7 @@ export const REPORT = {
     'Tested on 10–20 of your past inputs',
     'Cost before and after, on your invoice',
   ],
-  guarantee: '90-day payback guarantee',
+  guarantee: GUARANTEE.label,
   terms: (days: string | undefined) => (days ? `One-time, ex. VAT. Delivery in ${days} working days.` : 'One-time, ex. VAT.'),
   dollarsTitle: 'Want numbers in dollars?',
   dollarsText: 'Connect n8n or add your monthly runs, and the report estimates cost per hotspot.',

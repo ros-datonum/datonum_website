@@ -1,9 +1,11 @@
 // Browser client for the API's /api/auth routes. Same origin: the API serves /api on datonum.com.
 import { safeReturnPath } from './authView';
+import type { InvoiceItem, OrderDetail, QuoteItem, ServerQuote } from './orderView';
+import type { N8nState } from './n8nView';
 
 export type SessionUser = { id: string; email: string; name: string | null; company: string | null };
 
-export type ApiErrorCode = 'bad_email' | 'too_many' | 'mail_failed' | 'wrong_code' | 'expired' | 'signed_out' | 'too_many_workflows' | 'too_large' | 'not_found' | 'bad_request' | 'email_in_use' | 'same_email' | 'not_linked' | 'network' | 'server_error';
+export type ApiErrorCode = 'bad_email' | 'too_many' | 'mail_failed' | 'wrong_code' | 'expired' | 'signed_out' | 'too_many_workflows' | 'too_large' | 'not_found' | 'bad_request' | 'email_in_use' | 'same_email' | 'not_linked' | 'company_required' | 'bad_country' | 'bad_vat_id' | 'billing_required' | 'not_orderable' | 'terms_required' | 'bad_currency' | 'currency_mismatch' | 'not_payable' | 'already_paid' | 'busy' | 'session_mismatch' | 'stripe_unavailable' | 'unavailable' | 'bad_file' | 'confirm_required' | 'not_accepting_inputs' | 'not_accepting_proof' | 'not_needed' | 'too_many_files' | 'not_delivered' | 'claim_open' | 'not_eligible' | 'inputs_received' | 'not_cancellable' | 'active_order' | 'claim_window_open' | 'quote_accepted' | 'quote_expired' | 'bad_n8n_url' | 'n8n_key' | 'n8n_unreachable' | 'not_connected' | 'not_n8n' | 'not_on_order' | 'vies_unavailable' | 'network' | 'server_error';
 
 /** A failed API call. `network` covers an unreachable API (offline, or the static nginx-only preview that has no /api). */
 export class ApiError extends Error {
@@ -11,6 +13,8 @@ export class ApiError extends Error {
     readonly code: ApiErrorCode,
     readonly status: number,
     readonly retryAfter?: number,
+    /** The n8n guard's reason with `bad_n8n_url` and `n8n_unreachable` (src/lib/n8nView.ts words it). */
+    readonly reason?: string,
   ) {
     super(code);
     this.name = 'ApiError';
@@ -38,11 +42,11 @@ function post<T>(path: string, data?: unknown) {
   });
 }
 
-const KNOWN: ApiErrorCode[] = ['bad_email', 'too_many', 'mail_failed', 'wrong_code', 'expired', 'signed_out', 'too_many_workflows', 'too_large', 'not_found', 'bad_request', 'email_in_use', 'same_email', 'not_linked'];
+const KNOWN: ApiErrorCode[] = ['bad_email', 'too_many', 'mail_failed', 'wrong_code', 'expired', 'signed_out', 'too_many_workflows', 'too_large', 'not_found', 'bad_request', 'email_in_use', 'same_email', 'not_linked', 'company_required', 'bad_country', 'bad_vat_id', 'billing_required', 'not_orderable', 'terms_required', 'bad_currency', 'currency_mismatch', 'not_payable', 'already_paid', 'busy', 'session_mismatch', 'stripe_unavailable', 'unavailable', 'bad_file', 'confirm_required', 'not_accepting_inputs', 'not_accepting_proof', 'not_needed', 'too_many_files', 'not_delivered', 'claim_open', 'not_eligible', 'inputs_received', 'not_cancellable', 'active_order', 'claim_window_open', 'quote_accepted', 'quote_expired', 'bad_n8n_url', 'n8n_key', 'n8n_unreachable', 'not_connected', 'not_n8n', 'not_on_order', 'vies_unavailable'];
 
-function fail(status: number, body: { error?: string; retryAfter?: number }): never {
+function fail(status: number, body: { error?: string; retryAfter?: number; reason?: string }): never {
   const code = KNOWN.find((k) => k === body.error) ?? 'server_error';
-  throw new ApiError(code, status, typeof body.retryAfter === 'number' ? body.retryAfter : undefined);
+  throw new ApiError(code, status, typeof body.retryAfter === 'number' ? body.retryAfter : undefined, typeof body.reason === 'string' ? body.reason : undefined);
 }
 
 /** Asks for a sign-in code by email. Resolves with the seconds to wait before another request. */
@@ -90,6 +94,10 @@ export async function requireSession(): Promise<SessionUser> {
 export type WorkflowRow = {
   id: string; name: string; fileName: string; source: string; nodes: number; aiNodes: number; size: string | null; hotspots: number;
   price: Record<'USD' | 'EUR' | 'GBP', number | null>; scannedAt: number; duplicateOf: string | null;
+  /** Synced from n8n and changed there after its scan (Task 15). */
+  n8nChanged?: boolean;
+  /** Synced from n8n: when the last sync read it. */
+  syncedAt?: number | null;
 };
 
 export async function listWorkflows(): Promise<WorkflowRow[]> {
@@ -99,7 +107,11 @@ export async function listWorkflows(): Promise<WorkflowRow[]> {
 }
 
 /** GET /api/workflows/:id: the row, the sanitized workflow, the stored scan and the saved dollar inputs. */
-export type WorkflowDetail = WorkflowRow & { runsPerMonth: number | null; agentModel: string | null; workflow: unknown; result: unknown };
+export type WorkflowDetail = WorkflowRow & {
+  runsPerMonth: number | null; agentModel: string | null; workflow: unknown; result: unknown;
+  /** Runs per month read from n8n executions (Task 15) and when; the client's own runsPerMonth wins over it. */
+  n8nRunsPerMonth?: number | null; n8nRunsAt?: number | null;
+};
 
 export async function getWorkflow(id: string): Promise<WorkflowDetail> {
   const { status, body } = await call<WorkflowDetail & { error?: string }>(`/api/workflows/${encodeURIComponent(id)}`, { headers: { accept: 'application/json' } });
@@ -107,8 +119,8 @@ export async function getWorkflow(id: string): Promise<WorkflowDetail> {
   return fail(status, body);
 }
 
-/** Saves the dollar inputs of one workflow. `null` clears a value. */
-export async function saveEstimateInputs(id: string, inputs: { runsPerMonth: number | null; agentModel: string | null }): Promise<{ runsPerMonth: number | null; agentModel: string | null }> {
+/** Saves the dollar inputs of one workflow. `null` clears a value; a field left out is not changed. */
+export async function saveEstimateInputs(id: string, inputs: { runsPerMonth?: number | null; agentModel: string | null }): Promise<{ runsPerMonth: number | null; agentModel: string | null }> {
   const { status, body } = await call<{ runsPerMonth?: number | null; agentModel?: string | null; error?: string }>(`/api/workflows/${encodeURIComponent(id)}`, {
     method: 'PATCH',
     headers: { 'content-type': 'application/json' },
@@ -192,9 +204,9 @@ export async function sendAnonymousScan(facts: readonly unknown[]): Promise<void
 }
 
 /** Funnel events only the page can see. Best effort: a failure is ignored. */
-export async function sendEvent(kind: 'report_opened' | 'dollars_used', workflowId: string): Promise<void> {
+export async function sendEvent(kind: 'report_opened' | 'dollars_used' | 'order_dialog_opened' | 'custom_quote_requested', workflowId?: string): Promise<void> {
   try {
-    await post('/api/events', { kind, workflowId });
+    await post('/api/events', workflowId === undefined ? { kind } : { kind, workflowId });
   } catch {
     /* nobody waits for it */
   }
@@ -254,7 +266,208 @@ export async function disconnectProvider(provider: 'google' | 'microsoft'): Prom
   if (status !== 204) fail(status, body);
 }
 
-export async function deleteAccount(): Promise<void> {
-  const { status, body } = await call<{ error?: string }>('/api/me', { method: 'DELETE' });
+/**
+ * Deletes the account. 409 `active_order` while an order is in progress; 409 `claim_window_open` while a done order can still
+ * claim the payback guarantee, unless `forfeitClaim` confirms that deleting ends that right (R17).
+ */
+export async function deleteAccount(o: { forfeitClaim?: boolean } = {}): Promise<void> {
+  const init: RequestInit = o.forfeitClaim
+    ? { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ forfeitClaim: true }) }
+    : { method: 'DELETE' };
+  const { status, body } = await call<{ error?: string }>('/api/me', init);
   if (status !== 204) fail(status, body);
+}
+
+/** GET and PUT /api/billing: the account's billing details and the tax treatment they give (worker/lib/tax.ts). */
+export type Billing = {
+  companyName: string; vatId: string | null; viesValid: boolean | null; viesCheckedAt: number | null; billingEmail: string; country: string;
+  addressLine1: string | null; addressLine2: string | null; city: string | null; postcode: string | null; region: string | null;
+  currency: 'USD' | 'EUR' | 'GBP' | null; updatedAt: number | null;
+  tax: { kind: 'not-subject' | 'reverse-charge' | 'spanish-vat'; ratePct: 0 | 21; note: string | null };
+};
+export type BillingInput = {
+  companyName: string; vatId?: string; billingEmail: string; country: string; addressLine1: string; addressLine2?: string; city: string; postcode: string; region?: string;
+};
+
+/** The saved details, or null before the first save. */
+export async function getBilling(): Promise<Billing | null> {
+  const { status, body } = await call<(Billing & { error?: string }) | null>('/api/billing', { headers: { accept: 'application/json' } });
+  if (status === 200) return body && body.companyName ? body : null;
+  return fail(status, body ?? {});
+}
+
+export async function saveBilling(input: BillingInput): Promise<Billing> {
+  const { status, body } = await call<Billing & { error?: string }>('/api/billing', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  if (status === 200 && body.companyName) return body;
+  return fail(status, body);
+}
+
+/** POST /api/orders/quote: the server's prices for these workflows (src/lib/orderView.ts ServerQuote). Sends no price. */
+export async function quoteOrder(input: { workflowIds: string[]; currency: 'USD' | 'EUR' | 'GBP'; statedMonthlySpend?: number }): Promise<ServerQuote> {
+  const { status, body } = await post<ServerQuote & { error?: string }>('/api/orders/quote', input);
+  if (status === 200 && Array.isArray(body.lines)) return body;
+  return fail(status, body);
+}
+
+/** POST /api/orders: freezes the server's quote as an order awaiting payment. */
+export async function createOrder(input: { workflowIds: string[]; currency: 'USD' | 'EUR' | 'GBP'; statedMonthlySpend?: number }): Promise<{ orderId: string }> {
+  const { status, body } = await post<{ orderId?: string; error?: string }>('/api/orders', { ...input, acceptTerms: true });
+  if (status === 201 && body.orderId) return { orderId: body.orderId };
+  return fail(status, body);
+}
+
+/** GET /api/orders/:id: the owner's view of one order. */
+export async function getOrder(id: string): Promise<OrderDetail> {
+  const { status, body } = await call<OrderDetail & { error?: string }>(`/api/orders/${encodeURIComponent(id)}`, { headers: { accept: 'application/json' } });
+  if (status === 200 && body.id) return body;
+  return fail(status, body);
+}
+
+/** POST /api/orders/:id/checkout: a Stripe Checkout page for the order (any earlier open one is expired). */
+export async function startCheckout(id: string): Promise<{ url: string }> {
+  const { status, body } = await post<{ url?: string; error?: string }>(`/api/orders/${encodeURIComponent(id)}/checkout`);
+  if (status === 200 && body.url) return { url: body.url };
+  return fail(status, body);
+}
+
+/** POST /api/orders/:id/live: "It's live". The order's `status` event then updates the page; 409 `not_delivered` when it already went live. */
+export async function markLive(id: string): Promise<void> {
+  const { status, body } = await post<{ status?: string; error?: string }>(`/api/orders/${encodeURIComponent(id)}/live`);
+  if (status === 200 && body.status === 'measuring') return;
+  return fail(status, body);
+}
+
+/**
+ * POST /api/orders/:id/confirm-payment: the server asks Stripe about this session (one call per return from Stripe). A paid
+ * order cancelled or refunded since answers `cancelled` / `refunded`: the banner's `order_cancelled` / `order_refunded`.
+ */
+export async function confirmPayment(id: string, sessionId: string): Promise<'paid' | 'pending' | 'not_paid' | 'order_cancelled' | 'order_refunded'> {
+  const { status, body } = await post<{ status?: 'paid' | 'pending' | 'not_paid' | 'cancelled' | 'refunded'; error?: string; retryAfter?: number }>(
+    `/api/orders/${encodeURIComponent(id)}/confirm-payment`, { sessionId });
+  if (status === 200 && body.status) return body.status === 'cancelled' ? 'order_cancelled' : body.status === 'refunded' ? 'order_refunded' : body.status;
+  return fail(status, body);
+}
+
+/** POST /api/orders/:id/cancel: cancels a paid order before its inputs and refunds it (409 `inputs_received` once they arrived). */
+export async function cancelOrder(id: string): Promise<void> {
+  const { status, body } = await post<{ status?: string; error?: string }>(`/api/orders/${encodeURIComponent(id)}/cancel`);
+  if (status === 200 && body.status === 'cancelled') return;
+  return fail(status, body);
+}
+
+/** POST /api/orders/:id/claim: asks for the payback guarantee refund (409 `not_eligible` or `claim_open`). */
+export async function fileClaim(id: string, message: string): Promise<void> {
+  const { status, body } = await post<{ claimId?: string; error?: string }>(`/api/orders/${encodeURIComponent(id)}/claim`, message.trim() ? { message } : {});
+  if (status === 200 && body.claimId) return;
+  return fail(status, body);
+}
+
+/** GET /api/orders: every order of the account with its details, newest first, and its open custom quotes (the Orders page, Tasks 8 and 13). */
+export async function listOrders(): Promise<{ orders: OrderDetail[]; quotes: QuoteItem[] }> {
+  const { status, body } = await call<{ orders?: OrderDetail[]; quotes?: QuoteItem[]; error?: string }>('/api/orders', { headers: { accept: 'application/json' } });
+  if (status === 200 && Array.isArray(body.orders)) return { orders: body.orders, quotes: Array.isArray(body.quotes) ? body.quotes : [] };
+  return fail(status, body);
+}
+
+/** POST /api/quotes/:id/accept: the order for a custom quote, priced by the server at the quote. The caller then starts checkout. */
+export async function acceptQuote(id: string): Promise<{ orderId: string }> {
+  const { status, body } = await post<{ orderId?: string; error?: string }>(`/api/quotes/${encodeURIComponent(id)}/accept`);
+  if (status === 201 && body.orderId) return { orderId: body.orderId };
+  if (status === 410) throw new ApiError('quote_expired', 410);
+  return fail(status, body);
+}
+
+/**
+ * Uploads one file to an order: past inputs (POST /api/orders/:id/inputs, with the consent box) or the provider invoice for
+ * the payback guarantee (POST /api/orders/:id/spend-proof). One file per request (the API refuses more).
+ */
+export async function uploadOrderFile(orderId: string, kind: 'inputs' | 'spend-proof', file: File): Promise<{ id: string; name: string; items?: number }> {
+  const form = new FormData();
+  form.append('file', file, file.name);
+  if (kind === 'inputs') form.append('confirmNoPersonalData', 'true');
+  const { status, body } = await call<{ file?: { id: string; name: string; items?: number }; error?: string; retryAfter?: number }>(
+    `/api/orders/${encodeURIComponent(orderId)}/${kind}`, { method: 'POST', body: form });
+  if (status === 200 && body.file) return body.file;
+  return fail(status, body);
+}
+
+/** POST /api/orders/:id/inputs/done: the files just sent (records `inputs_sent`). */
+export async function inputsDone(orderId: string, fileIds: string[]): Promise<{ files: number; items: number }> {
+  const { status, body } = await post<{ files?: number; items?: number; error?: string }>(`/api/orders/${encodeURIComponent(orderId)}/inputs/done`, { fileIds });
+  if (status === 200 && typeof body.files === 'number') return { files: body.files, items: body.items ?? 0 };
+  return fail(status, body);
+}
+
+/** GET /api/invoices: the account's issued invoices (Invoices and billing). */
+export async function listInvoices(): Promise<InvoiceItem[]> {
+  const { status, body } = await call<{ invoices?: InvoiceItem[]; error?: string }>('/api/invoices', { headers: { accept: 'application/json' } });
+  if (status === 200 && Array.isArray(body.invoices)) return body.invoices;
+  return fail(status, body);
+}
+
+/* ---------- the n8n connection (Task 15): the API key goes in once and never comes back ---------- */
+
+/** GET /api/n8n: the connection and the last sync's result. */
+export async function getN8n(): Promise<N8nState> {
+  const { status, body } = await call<N8nState & { error?: string }>('/api/n8n', { headers: { accept: 'application/json' } });
+  if (status === 200 && typeof body.connected === 'boolean') return body;
+  return fail(status, body);
+}
+
+/** PUT /api/n8n: tests the key, stores it sealed and starts the first sync. */
+export async function connectN8n(url: string, apiKey: string): Promise<{ syncId: string; url: string }> {
+  const { status, body } = await call<{ syncId?: string; url?: string; error?: string; reason?: string; retryAfter?: number }>('/api/n8n', {
+    method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url, apiKey }),
+  });
+  if (status === 200 && body.syncId) return { syncId: body.syncId, url: body.url ?? url };
+  return fail(status, body);
+}
+
+/** POST /api/n8n/sync: 202 with the queued sync (the one already waiting, if any). */
+export async function syncN8n(): Promise<{ syncId: string }> {
+  const { status, body } = await post<{ syncId?: string; error?: string; retryAfter?: number }>('/api/n8n/sync');
+  if (status === 202 && body.syncId) return { syncId: body.syncId };
+  return fail(status, body);
+}
+
+/** DELETE /api/n8n: `deleted` false while an order still uses the n8n data (the key goes when it ends). */
+export async function disconnectN8n(): Promise<{ deleted: boolean }> {
+  const { status, body } = await call<{ deleted?: boolean; error?: string }>('/api/n8n', { method: 'DELETE' });
+  if (status === 200 && typeof body.deleted === 'boolean') return { deleted: body.deleted };
+  return fail(status, body);
+}
+
+export type ExecutionItem = { id: string; startedAt: number | null };
+
+/** GET /api/n8n/executions: the last 50 executions of one synced workflow (id and start time). */
+export async function listExecutions(workflowId: string): Promise<ExecutionItem[]> {
+  const { status, body } = await call<{ executions?: ExecutionItem[]; error?: string; reason?: string }>(
+    `/api/n8n/executions?workflowId=${encodeURIComponent(workflowId)}`, { headers: { accept: 'application/json' } });
+  if (status === 200 && Array.isArray(body.executions)) return body.executions;
+  return fail(status, body);
+}
+
+export type N8nInputFile = { id: string; execution: string; name: string; items: number };
+
+/** What the send would store for one picked execution (QA40): its size, items and the personal-data hints. */
+export type N8nCheckItem = { id: string; size: number; items: number; hints: ('email' | 'phone')[]; tooLarge: boolean };
+
+/** POST /api/orders/:id/inputs/from-n8n/check: reads the picked executions and stores nothing. */
+export async function checkN8nInputs(orderId: string, executionIds: string[]): Promise<N8nCheckItem[]> {
+  const { status, body } = await post<{ executions?: N8nCheckItem[]; error?: string; reason?: string; retryAfter?: number }>(
+    `/api/orders/${encodeURIComponent(orderId)}/inputs/from-n8n/check`, { executionIds });
+  if (status === 200 && Array.isArray(body.executions)) return body.executions;
+  return fail(status, body);
+}
+
+/** POST /api/orders/:id/inputs/from-n8n: 10–20 executions as input files, after the consent box; `skipped`: already on the order. */
+export async function sendN8nInputs(orderId: string, executionIds: string[]): Promise<{ files: N8nInputFile[]; items: number; skipped: string[] }> {
+  const { status, body } = await post<{ files?: N8nInputFile[]; items?: number; skipped?: string[]; error?: string; reason?: string; retryAfter?: number }>(
+    `/api/orders/${encodeURIComponent(orderId)}/inputs/from-n8n`, { executionIds, confirmNoPersonalData: true });
+  if (status === 200 && Array.isArray(body.files)) return { files: body.files, items: body.items ?? 0, skipped: Array.isArray(body.skipped) ? body.skipped : [] };
+  return fail(status, body);
 }

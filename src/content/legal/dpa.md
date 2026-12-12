@@ -33,7 +33,7 @@ Only Rostyslav Bachyk, and anyone working for Datonum under a written duty of co
 
 ## 5. Sub-processors
 
-You authorise the sub-processors listed in the Privacy Policy (Hetzner Online GmbH for hosting, the database and files, Cloudflare for network and security and off-site backups (R2, [R2 region]), Brevo for sending emails). We tell you by email at least 14 days before adding or replacing one, and you can object. Each sub-processor is bound by data protection terms at least as strict as these.
+You authorise the sub-processors listed in the Privacy Policy (Hetzner Online GmbH for hosting, the database and files, Cloudflare for network and security and off-site backups (R2, under EU jurisdiction, encrypted before upload), Brevo for sending emails). Stripe (payments) and Holded (invoices) get only billing data, such as company name, billing email, address, VAT number and amounts, and never your workflows, prompts or inputs. We tell you by email at least 14 days before adding or replacing one, and you can object. Each sub-processor is bound by data protection terms at least as strict as these.
 
 ## 6. Helping you
 
@@ -41,7 +41,7 @@ We help you answer requests from people exercising their rights, and with securi
 
 ## 7. Deletion
 
-We delete past inputs and execution data 30 days after the order is done or refunded, and the API key when you disconnect or the order ends. You can ask us to delete them earlier. Invoices are kept as the law requires; they hold no data from your workflows.
+We delete past inputs, including those picked from n8n executions, 30 days after the order is done, refunded or canceled. We delete the API key when you disconnect, or when the last order that uses it ends if that is later. You can ask us to delete them earlier. The fixed workflow and its report stay in your account until you delete the account, at most 6 years after payment, or after the last refund if that is later. Invoices are kept as the law requires; they hold no data from your workflows.
 
 ## 8. Transfers
 

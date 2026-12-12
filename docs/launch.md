@@ -42,26 +42,23 @@ the browser and only the counts are sent (`/custom`). Also decided that day:
   day, paid plans later). `privacy.md` and `dpa.md` §5 name it.
 
 **Data use (V8, V9, `docs/data-catalogue.md`)**
-- Open in `privacy.md` and `dpa.md` §5: `[R2 region]` (where the off-site backups sit) and `[n]` (days off-site backups are kept). Set them with the R2 bucket and its lifecycle rule, then replace the placeholders.
+- Off-site backups (decided 12 Dec 2026): the R2 bucket `datonum-backup-eu` is under EU jurisdiction and the copies are kept
+  30 days (`restic forget --keep-within 30d`, encrypted before upload; section 4, step 4). `privacy.md` and `dpa.md` §5 say
+  so. Installing the script is a launch blocker.
 - `privacy.md`, `terms.md` §12, `dpa.md` §2, the FAQ, Safety, `llms.txt` and the scan note all say: before
   the visitor confirms an email or signs in, only numbers leave the browser; after, a sanitized copy is saved to
   the account. Hosting is stated as Hetzner Online GmbH (Germany, EU servers) with Cloudflare in front.
 - `dpa.md` §4 says files are encrypted in transit only. If the VPS disk is encrypted (LUKS or Hetzner volume
   encryption), add "at rest" back.
 
-**Copy that promises plan 2/3 features** (guard test "no copy promises accounts, the n8n API,
-emailed reports or other plan 2/3 features")
+**Copy that promises features the site lacks** (guard test "no copy promises features the site does not have")
 
-The boards describe the full product; plan 1 ships less. These phrases are verbatim from the
-boards and stay until you choose the wording. The guard lists every file and line:
-- Plan 2 ships sign-in, saved scans, the report email and the profile, so "your account" is
-  no longer guarded as a whole. These lines still promise plan 3 and stay guarded: "inputs from
-  your account" (Safety), "both weeks in your account" (FAQ), "available in your account" and
-  "It's live in your account" (Terms §8, §9), "accept it in your account" (`/custom`).
-- "n8n API": the site has no n8n API connection yet; work runs from exported files (FAQ,
-  Safety, `dpa.md`, `privacy.md`).
-- "comes to your email" and "to your inbox" are true since plan 2: the API emails the
-  report after the code step.
+Still guarded: "switch the currency at the top" and "count as one job". Plan 3 built what the other phrases promised,
+so the guard no longer lists them: the n8n API connection (FAQ, Safety, `dpa.md`, `privacy.md`), "inputs from your
+account" (Safety), "both weeks in your account" (FAQ), "available in your account" and "It's live in your account"
+(Terms §8, §9), "accept it in your account" (`/custom`). They are true only once the features are on (section 6,
+step 6): turn the features on before or with the launch, never after it. The guard also checks that no portal copy or
+email ships a board placeholder (`[n]`, `[5]`, `[$ amount]`, `[Exact terms to confirm]`).
 
 **Insights**
 - New Insights articles on the n8n AI cost topic (to write).
@@ -125,7 +122,9 @@ The API (`datonum-api`, Node 22) and the database (`datonum-db`, Postgres 17) ru
 Hetzner VPS, behind the shared Caddy and Cloudflare. nginx serves the static site and proxies `/api/*` to the API
 over `datonum_internal`; `/api/geo` stays in nginx. Files (sanitized workflows) are on the `datonum-api-data` volume.
 Retention (03:17 UTC, in the API): accounts unused for 12 months are deleted with their workflows and files; expired
-codes, sessions and rate events are pruned. A daily `pg_dump` goes to `/data/backups` (the newest 7, none older than 7 days).
+codes, sessions and rate events are pruned; order records go 6 years after payment (or the last refund), and client uploads that no
+order file row lists are swept. Timed order actions (reminders, file deletions, unpaid orders) are queued jobs, each run when
+it is due. A daily `pg_dump` goes to `/data/backups` (the newest 7, none older than 7 days).
 No secret goes into Git.
 
 ### Launch blockers
@@ -136,8 +135,11 @@ and step 2 says not to start the API by hand. Do the first list before merging a
 **Before merge** (tick every line before merging `site-v2` into `main`):
 
 - [ ] Caddy accepts only Cloudflare's IP ranges for datonum.com (`ai_stack_infra` project, step 3).
-- [ ] The dumps leave the box: the server backup to Cloudflare R2 includes `datonum-api-data`
-  (the `/data/backups` dumps and the files), and `datonum-db-data` only with `datonum-db` stopped (step 4).
+- [ ] The off-site backup is installed: `scripts/backup-offsite-datonum.sh` from `ai_stack_infra` PR #49, merged and
+  set up as that repo's `host/README.md` says (nightly at 03:40 UTC, restic into the EU-jurisdiction R2 bucket
+  `datonum-backup-eu`, `--keep-within 30d`, encrypted before upload), and its first run has finished (step 4).
+- [ ] A copy of `.env.api` is in your password manager, outside the backup: without `CODE_PEPPER` and `N8N_KEY_SECRET`
+  a restored database has codes and n8n keys nobody can use. Update the copy whenever `.env.api` changes.
 - [ ] The pre-deploy dump clean-up is installed for the deploy user: the daily cron line in step 4 (the privacy page
   promises pre-deploy dumps are gone after 30 days, and the deploy script only prunes while a deploy runs).
 - [ ] Cloudflare "Add visitor location headers" is on (step 3).
@@ -152,7 +154,12 @@ and step 2 says not to start the API by hand. Do the first list before merging a
 
   BuildKit reuses the `npm ci` layer when the deploy builds the same lockfile. Remove the image afterwards if you
   like (`docker image rm datonum-api:warm`).
-- [ ] `LEGAL_PUBLISHED` is set to the launch date (section 1) and `npm run prelaunch` passes.
+- [ ] Section 6, steps 1 to 6 are done (Stripe, the Cloudflare webhook rule, Holded, the n8n secret, the values in
+  `.env.api`, and `PUBLIC_FEATURES` in `.env` and `FEATURES` in `.env.api` set to `orders,billing,n8n`; nothing is
+  restarted before the merge), and the Holded tax keys and credit-note series are confirmed with the gestor (step 3).
+  The site copy promises orders, inputs and the n8n connection, so the first deploy must turn them on.
+- [ ] `LEGAL_PUBLISHED` is set to the launch date (section 1), Ros has approved the legal pages (the Task 16 proposal
+  in the commit `docs: orders launch steps, processors and copy guard`), and `npm run prelaunch` passes.
 
 **After the first deploy** (the deploy itself is the safety net: if the API is not healthy, the deploy fails and the
 old site keeps serving; with no previous API image the deploy fails before the website is rolled out, the API is
@@ -166,6 +173,14 @@ stopped, and the current site keeps serving unchanged):
 - [ ] The `datonum-api-data` volume is owned by the `node` user, uid 1000:
   `docker run --rm -v datonum-api-data:/data alpine stat -c '%u' /data` prints `1000`.
 - [ ] After the first 03:47 UTC run, `/data/backups/last-success` holds that day's time (see "Checking the backups" below).
+- [ ] The live stream works through Cloudflare and Caddy: signed in, open `/account/orders`, and in the browser's
+  network tab `/api/stream` (type `eventsource`) gets its first event at once and stays open for 5 minutes or more (the
+  API sends a comment line every 25 s, under Cloudflare's 100 s idle limit). Save your billing details in a second tab:
+  the first tab's page updates without a reload. Or from a shell with a session cookie:
+  `curl -sN -H 'Cookie: <your session cookie>' https://datonum.com/api/stream` prints `: hb` every 25 s.
+- [ ] The features are on (section 6, step 6): `/api/orders` answers 401 signed out (not 404), and the Orders page shows
+  when signed in.
+- [ ] Section 6, step 7: a full test order in Stripe test mode, then one small live order, refunded.
 
 ### One-time setup
 
@@ -206,6 +221,9 @@ stopped, and the current site keeps serving unchanged):
    already exists from an earlier manual run as root, fix its owner once, before the first deploy:
    `docker run --rm -v datonum-api-data:/data alpine chown -R 1000:1000 /data`.
 3. Cloudflare and Caddy.
+   - Done on 12 Dec 2026 (Ros approved): SSL/TLS mode Full (strict) and minimum TLS 1.2 for datonum.com; datonum.com,
+     lab.datonum.com and llm.datonum.com load through Cloudflare afterwards (no 525/526). A WAF custom rule blocks
+     paths that start with `//` (an open redirect on v1). Nothing to do here; keep them when changing the zone.
    - In the Cloudflare dashboard for datonum.com, turn on the Managed Transform "Add visitor location
      headers" (Rules, Settings, Managed Transforms). Without it `CF-IPCity` is never sent.
    - Rate limits. In Security, WAF, Rate limiting rules, add two rules for `datonum.com` (the API also limits
@@ -229,16 +247,20 @@ stopped, and the current site keeps serving unchanged):
 
    (or `trusted_proxies` plus a firewall rule on the VPS for ports 80 and 443). Refresh the ranges when
    Cloudflare changes them.
-4. Backups. The server backup (Ros's off-box target is Cloudflare R2) must include the `datonum-api-data` volume
-   (the nightly dumps in `/data/backups` and the workflow files) and `datonum-db-data`. Prefer the dumps for the
-   database: a file copy of `datonum-db-data` while Postgres runs is inconsistent, so copy that volume only with
-   `datonum-db` stopped. To ship the dumps on their own, from a daily cron:
+4. Backups. The API writes a nightly `pg_dump` to `/data/backups` on the `datonum-api-data` volume (03:47 UTC, the
+   newest 7 kept). The off-site copy is `scripts/backup-offsite-datonum.sh` in the `ai_stack_infra` repo (PR #49, not
+   yet merged or installed): nightly at 03:40 UTC it takes a fresh `pg_dump -Fc` of `datonum-db` (checked with
+   `pg_restore --list` before upload) and backs it up with the `datonum-api-data` user files (workflows, order inputs,
+   spend proofs, deliverables) to the Cloudflare R2 bucket `datonum-backup-eu` (EU jurisdiction) with restic, encrypted
+   before upload, then runs `restic forget --keep-within 30d --prune`. It leaves out `/data/backups` (the fresh dump
+   replaces it), `datonum-db-data` and the `.env.*` files. The bucket has no lifecycle rule: age-based deletion breaks a
+   restic repository, so restic's `forget` is the only expiry. The privacy page says off-site copies are kept up to 30
+   days. Install it as that repo's `host/README.md` says ("Datonum off-host backup"): the R2 token for that bucket,
+   `/etc/datonum-offsite-backup.env`, `init`, `dry-run`, one real run, then the cron file. That is a launch blocker.
 
-   ```sh
-   docker run --rm -v datonum-api-data:/data:ro -v "$PWD":/out alpine tar czf /out/datonum-backups.tgz -C /data backups
-   ```
-
-   The dumps and files hold user data: keep the R2 bucket private and encrypted.
+   Not in any backup: `.env.api`, `.env.db` and the restic password. Keep all three in your password manager. A restore
+   without `CODE_PEPPER` and `N8N_KEY_SECRET` leaves the sign-in code hashes and the sealed n8n keys unusable (every
+   n8n client reconnects), and without the restic password the repository can't be read.
 
    Pre-deploy dumps (`~/.local/state/datonum-website-deploy/<commit>/pre-deploy*.dump`) are only pruned while a deploy
    runs, but the privacy page promises they are gone after 30 days. Install this daily clean-up in the deploy user's
@@ -248,8 +270,7 @@ stopped, and the current site keeps serving unchanged):
    23 4 * * * find "$HOME/.local/state/datonum-website-deploy" -mindepth 2 -maxdepth 2 -type f -name 'pre-deploy*.dump' -mtime +28 -delete
    ```
 
-   Check it with `crontab -l | grep pre-deploy`. The server's off-box copy of the nightly dumps must also expire
-   within 7 days.
+   Check it with `crontab -l | grep pre-deploy`.
 
    **Checking the backups.** The API keeps the newest 7 nightly dumps, none older than 7 days. After each good run it
    writes an ISO timestamp to `/data/backups/last-success`:
@@ -295,7 +316,8 @@ stopped, and the current site keeps serving unchanged):
    accounts"; redirect URI (Web) `https://datonum.com/api/auth/microsoft/callback`. Under Token
    configuration add the optional ID-token claim `xms_edov`. Without it, work-tenant users always
    take the email-code step. Put the id and secret in `.env.api` as `MICROSOFT_CLIENT_ID` and `MICROSOFT_CLIENT_SECRET`.
-9. One-time check on the VPS after the first deploy (the site's own container is `datonum-website`):
+9. Stripe, Holded and the n8n connection: section 6.
+10. One-time check on the VPS after the first deploy (the site's own container is `datonum-website`):
    - `curl -s https://datonum.com/api/health` returns `{"ok":true,"db":true}`.
    - Sign in with your own address, run a scan, and check the report email arrives.
    - `docker stop datonum-api`: `curl -s -o /dev/null -w '%{http_code}\n' https://datonum.com/` prints 200, and
@@ -331,6 +353,216 @@ Then watch the first deploy and tick the "After the first deploy" list. If the A
 deploy fails before the website is rolled out, the API is stopped and the current site keeps serving unchanged
 (main's nginx has no `/api` locations and v1 has no code step); fix the cause and re-run the workflow for the same commit. Until you merge, keep
 `site-v2` unmerged.
+
+## 6. Orders and the n8n connection
+
+Plan 3 (orders, billing, the n8n connection) ships off: every route behind a flag answers 404 and the portal hides it
+until step 6. Steps 1 to 6 set values before the merge and are launch blockers ("Before merge" in section 4); the first
+deploy of the merged branch applies them, and step 7 follows it. Do them
+in this order. Every value goes into `.env.api` on the VPS (names only in `.env.api.example`), never into Git.
+
+1. **Stripe, in test mode first.**
+   - API key: a restricted key with **Checkout Sessions: Write** and **Refunds: Write** (write includes read). That is
+     everything the API calls: `checkout.sessions.create`, `retrieve` and `expire` (`worker/lib/stripe.ts`), and
+     `refunds.list` on the order's payment intent and `refunds.create` (`worker/lib/refund.ts`). Payment intents and
+     charges are only read from webhook events, so the key needs no access to them. If Stripe refuses the first test
+     checkout with a permission error, add the one permission its message names. Put the key in `STRIPE_SECRET_KEY`.
+   - Tax rate: Products → Tax rates → a Spanish IVA rate, **exclusive, 21%** (not inclusive, no other percentage). Its
+     `txr_…` id goes in `STRIPE_TAX_RATE_ES`. The orders add 21% per line on top of the net amounts; after creating a
+     session the API compares Stripe's total with the order's, and on any difference expires the session and answers
+     502 `stripe_mismatch` (nothing is charged). A wrong rate therefore refuses every Spanish order until it is fixed.
+   - Webhook: an endpoint `https://datonum.com/api/stripe/webhook`, API version
+     `2026-11-18.endive` (the one the bundled Stripe SDK uses), with exactly the five events the API handles
+     (`worker/routes/stripe.ts`): `checkout.session.completed` (marks the order paid), `checkout.session.expired` and
+     `payment_intent.payment_failed` (recorded), `charge.refunded` (a refund made in the Dashboard emails the admins; the
+     site's own refunds are already recorded), `refund.updated` (a refund of ours that Stripe reports `failed` after
+     accepting it: the refund stops counting against the order, the order's status stays, and a "Refund needs attention"
+     email goes to the admins). The API reads `refund.failed` and `charge.refund.updated` the same way, so subscribing to
+     them too does no harm. Other events are acknowledged and ignored. The endpoint's signing secret (`whsec_…`) goes in
+     `STRIPE_WEBHOOK_SECRET`.
+2. **Cloudflare, for the webhook.** Stripe can't solve a challenge; the signature is the check. Security → WAF →
+   Custom rules → a rule with the expression
+   `(http.request.method eq "POST" and http.request.uri.path eq "/api/stripe/webhook")` and the action **Skip**: all
+   remaining custom rules, rate limiting rules and managed rules (and Super Bot Fight Mode, on a paid plan). Put it
+   first in the list. **Bot Fight Mode** (the free plan's setting, Security → Bots) cannot be skipped by any WAF rule;
+   it only stays out of a request that an IP Access rule matched first. If it is on, either turn it off for datonum.com
+   or add IP Access rules that allow Stripe's webhook addresses (the list on docs.stripe.com/ips). Check it in step 7:
+   in Stripe, the endpoint's deliveries answer 200. `/api/stream` needs no rule: Cloudflare passes
+   `text/event-stream` through, and the 25 s heartbeat keeps it under Cloudflare's 100 s idle limit.
+3. **Holded.** An API key in `HOLDED_API_KEY`; the id of the invoice numbering series in
+   `HOLDED_SERIES_ID`; the id of the treasury account that Stripe payouts reach in `HOLDED_TREASURY_ID`; optionally the
+   credit-note (factura rectificativa) series in `HOLDED_CREDIT_SERIES_ID` (empty: Holded's default credit-note series).
+   With the gestor, before the first real invoice:
+   - ROI registration (modelo 036) before the first EU invoice; without it, EU businesses must be invoiced with
+     Spanish VAT (section 1).
+   - Tax keys for the not-subject and reverse-charge lines (models 303 and 349). Today those lines carry no Holded
+     tax key, only the printed legal note. List the account's keys with
+
+     ```sh
+     curl -s -H "Authorization: Bearer $HOLDED_API_KEY" 'https://api.holded.com/api/v2/taxes/keys-by-country?country=ES'
+     ```
+
+     If the gestor wants a key, it is a one-line change per treatment in `TAX_KEYS` in `worker/lib/holded.ts`
+     (`'reverse-charge': []`, `'not-subject': []`).
+   - Credit notes as facturas rectificativas. Holded's API has no field that links a credit note to its invoice, so
+     the invoice number goes in the credit note's description ("Refund, order #1001, invoice F260001") and notes
+     ("Corrects invoice F260001."). Confirm that is enough, and whether a separate series is needed
+     (`HOLDED_CREDIT_SERIES_ID`).
+
+   **When an "Invoice needs attention" email arrives.** Holded's API has no searchable document reference (checked in
+   Task 7), so the invoice job (`worker/lib/invoiceJob.ts`) sets a marker (`orders.holded_invoice_started_at`) before
+   it creates the invoice and never creates one blindly a second time. It stops, with that email, when the marker is
+   set but no invoice id was saved ("It may or may not be in Holded"), or when Holded's total differs from the order's
+   (the draft is left unnumbered, or the numbered invoice gets no payment). The job does not retry on its own, no
+   payment is recorded in Holded and the client gets no order email until a person resolves it. In `psql` on
+   `datonum-db` (`docker exec -it datonum-db psql -U datonum datonum`), with the order id from the email:
+
+   ```sql
+   -- "It may or may not be in Holded": search Holded for "Order #<number>" (the invoice's description).
+   -- Found: save Holded's id for that invoice (the job then numbers it if it is still a draft, and records the payment).
+   update orders set holded_invoice_id = '<holded invoice id>' where id = '<order id>' and holded_invoice_id is null;
+   -- Not found: clear the marker, so the job creates it.
+   update orders set holded_invoice_started_at = null where id = '<order id>' and holded_invoice_id is null;
+   -- A different total: correct the draft (or the invoice, with a corrective invoice if it was sent) in Holded first.
+
+   -- Then queue the job again. The notification wakes the runner at once; nothing polls, so without it the job would
+   -- wait for the next unrelated wake-up.
+   with j as (
+     update jobs set status = 'queued', attempts = 0, locked_until = null, last_error = null,
+       run_at = (extract(epoch from clock_timestamp()) * 1000)::bigint
+     where id = (select max(id) from jobs where dedupe_key = 'invoice:<order id>' and status = 'failed')
+       and not exists (select 1 from jobs where dedupe_key = 'invoice:<order id>' and status = 'queued')
+     returning id)
+   select pg_notify('jobs', id::text) from j;
+   ```
+
+   The query prints one row when it queued the job, and none when a job for that key is already queued. A "Refund
+   needs attention" email works the same way with the dedupe key `refund:<refund id>` (its "invoice-wait" text carries
+   the query with the refund's key). When it says the credit-note draft has a different total, the draft is in Holded,
+   unnumbered, with its id saved on the refund: correct it there, then queue the job again; it checks the total again
+   and numbers that same draft.
+4. **The n8n connection.** `N8N_KEY_SECRET` seals the stored n8n API keys (`openssl rand -base64 32`). Keep a copy in
+   your password manager: the nightly dumps hold only sealed keys, so a restore needs it, and changing it makes every
+   stored key unreadable (every client then reconnects). `N8N_DENY_IPS` is the VPS's own public IPv4 and IPv6,
+   comma-separated: the fetch guard never connects to them. Entries are single addresses or CIDR subnets, IPv4 or
+   IPv6. For IPv6, list the VPS's whole /64 (Hetzner gives each server one, shown in the Hetzner console, for example
+   `2a01:4f8:c012:3456::/64`): any address in it reaches the VPS.
+5. **Add the names to `.env.api`** on the VPS, before the merge. Only the files change here: until the merged branch is
+   deployed, `main`'s compose has no `datonum-api`, so nothing is restarted now. Secrets are typed at a hidden prompt,
+   so they stay out of the shell history. `set_env FILE NAME VALUE` replaces a name that is already there (an empty one
+   from `.env.api.example`) instead of adding a second line. An existing `N8N_KEY_SECRET` is never replaced: a new one
+   would make every stored n8n key unreadable.
+
+   ```sh
+   cd /path/to/datonum-website
+   umask 077
+   set_env() { { grep -v "^$2=" "$1" || true; printf '%s=%s\n' "$2" "$3"; } > "$1.new" && mv "$1.new" "$1"; }
+   read -rsp 'STRIPE_SECRET_KEY: ' v; echo; set_env .env.api STRIPE_SECRET_KEY "$v"
+   read -rsp 'STRIPE_WEBHOOK_SECRET: ' v; echo; set_env .env.api STRIPE_WEBHOOK_SECRET "$v"
+   read -rp 'STRIPE_TAX_RATE_ES (txr_...): ' v; set_env .env.api STRIPE_TAX_RATE_ES "$v"
+   read -rsp 'HOLDED_API_KEY: ' v; echo; set_env .env.api HOLDED_API_KEY "$v"
+   read -rp 'HOLDED_SERIES_ID: ' v; set_env .env.api HOLDED_SERIES_ID "$v"
+   read -rp 'HOLDED_CREDIT_SERIES_ID (Enter for none): ' v; set_env .env.api HOLDED_CREDIT_SERIES_ID "$v"
+   read -rp 'HOLDED_TREASURY_ID: ' v; set_env .env.api HOLDED_TREASURY_ID "$v"
+   grep -q '^N8N_KEY_SECRET=.' .env.api || set_env .env.api N8N_KEY_SECRET "$(openssl rand -base64 32 | tr -d '\n')"
+   set_env .env.api N8N_DENY_IPS "$(curl -4s ifconfig.co),$(curl -6s ifconfig.co | cut -d: -f1-4)::/64"
+   unset v
+   stat -c '%a' .env.api                                      # 600
+   grep -c '^[A-Z0-9_]*=' .env.api                            # one line per name
+   grep -o '^[A-Z0-9_]*=' .env.api | sort | uniq -d           # prints nothing (no name twice)
+   grep '^N8N_DENY_IPS=' .env.api                             # the IPv4 and the IPv6 /64 (check it in the Hetzner console);
+                                                              # no IPv6: keep only the IPv4 address
+   ```
+
+   Then copy `N8N_KEY_SECRET` (and the new `.env.api`) into the password manager. Missing values never stop the API:
+   the routes that need them answer 503 `{"error":"unavailable"}`.
+6. **Turn the features on, together, with the first deploy.** Before the merge, set both lists; the first deploy of the
+   merged branch then builds the site with `PUBLIC_FEATURES` (the Dockerfile copies `.env` into the build) and starts
+   the API with `FEATURES` from `.env.api`:
+
+   ```sh
+   cd /path/to/datonum-website
+   umask 077
+   set_env() { { grep -v "^$2=" "$1" || true; printf '%s=%s\n' "$2" "$3"; } > "$1.new" && mv "$1.new" "$1"; }
+   set_env .env PUBLIC_FEATURES orders,billing,n8n
+   set_env .env.api FEATURES orders,billing,n8n
+   grep '^PUBLIC_FEATURES=' .env; grep '^FEATURES=' .env.api
+   ```
+
+   After that first deploy (section 4, "After the first deploy"): `curl -s https://datonum.com/api/health` returns
+   `{"ok":true,"db":true}`, `curl -s -o /dev/null -w '%{http_code}\n' https://datonum.com/api/orders` prints 401 (on;
+   404 means `FEATURES` did not reach the API), and `/account/orders` shows the Orders page when signed in.
+
+   **Changing a flag later.** A flag that is off answers 404 on its routes and the portal hides what uses it. The API
+   reads `FEATURES` when it starts; the site has `PUBLIC_FEATURES` baked in at build. A re-run of the deploy workflow
+   does not rebuild anything when the site and the API are already at the current commit, so rebuild the site by hand
+   (or let the next commit's deploy pick the new `.env` up). Edit both lists with `set_env` as above. Turning a feature
+   on: run the API block first, then the site block (the portal never shows a part whose routes are off). Turning one
+   off: the site block first, then the API block. Undo a mistake the same way, with the list put back.
+
+   ```sh
+   # API: restart with the new .env.api.
+   cd /path/to/datonum-website
+   project=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' datonum-website)
+   docker compose --project-name "$project" up -d --force-recreate --no-deps datonum-api
+   curl -s https://datonum.com/api/health                                   # {"ok":true,"db":true}
+   ```
+
+   ```sh
+   # Site: rebuild with the commit's id (the deploy script compares it), then replace the container.
+   cd /path/to/datonum-website
+   git status --porcelain            # must print nothing: the site image is built from this working tree
+   project=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' datonum-website)
+   docker compose --project-name "$project" build --build-arg "DEPLOY_SHA=$(git rev-parse HEAD)" datonum-website
+   docker compose --project-name "$project" up -d --no-deps --no-build datonum-website
+   docker exec datonum-website wget -qO- http://127.0.0.1/deployment.json   # the same commit as `git rev-parse HEAD`
+   ```
+7. **A full test order in Stripe test mode** (card `4242 4242 4242 4242`, any future date, any CVC). While Stripe is
+   in test mode, point `HOLDED_SERIES_ID` (and `HOLDED_CREDIT_SERIES_ID`) at a test series in Holded and agree with the
+   gestor what happens to those test documents. Run at least one order with two or more lines for a Spanish business
+   (Spanish VAT), plus one reverse-charge and one not-subject order. For each, check:
+   - Pay, and the orders page moves to "Payment received" without a reload (the live stream).
+   - Holded: the contact and the invoice exist; the draft was numbered through `/approve` in the series you set
+     (`number_line_id`); the invoice shows as paid; Holded's answer for the invoice always carried `payments_pending`
+     (an approved invoice without it makes the job fail and retry, never count as paid); the invoice PDF attached to
+     the order email opens (the PDF answer form Holded returns).
+   - Per-line tax: Stripe's tax on each line (the payment's line items), Holded's per line and the order's are the same
+     (`select kind, size, amount_minor, tax_minor from order_lines where order_id = '<order id>' order by id;`).
+   - The reverse-charge and not-subject invoices print their legal note, with the tax keys the gestor chose.
+   - Inputs (an upload, and one picked from an n8n execution), delivery, "It's live", the measurement and done.
+   - A partial refund (credit note for that amount; the order status stays) and a full refund (credit note, status
+     `refunded`, refund email with the credit-note PDF).
+
+   Then switch the three Stripe values (`STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` of a live endpoint set up as in
+   step 1, `STRIPE_TAX_RATE_ES` of a live rate) and the Holded series to the real ones, recreate the API, and repeat
+   one small real order, refunded.
+8. **Backups.** The API's nightly `pg_dump` (7 days) and the off-site copy's fresh dump hold every order table, the
+   billing snapshots, the queued jobs (so scheduled reminders and deletions survive a restore) and the sealed n8n keys.
+   The off-site copy also holds the `datonum-api-data` files: inputs, spend proofs and deliverables. Invoices and credit
+   notes themselves live in Holded. Deleted files leave the off-site copy when its snapshots expire (30 days).
+9. **Deploy.** Nothing new in `deploy/github-deploy.sh`. The first deploy with this branch takes the usual pre-migration
+   `pg_dump`, the API applies `0002_orders.sql` at start, and a failed health check restarts the previous API image on
+   the new schema: 0002 only adds tables, columns, indexes and one foreign key, on `funnel_events.order_id`. If the
+   plan 2 schema is already live when 0002 is first deployed, check before that deploy (both must print 0):
+
+   ```sql
+   select count(*) from funnel_events where order_id is not null;   -- the new foreign key needs it
+   select (select count(*) from scan_facts where jsonb_typeof(facts) = 'string')
+        + (select count(*) from funnel_events where jsonb_typeof(props) = 'string');   -- JSON stored as strings (QA10)
+   ```
+
+   `0002_orders.sql` was edited in place on this branch; after its first deploy it never changes again, and new schema
+   goes in `0003_…`. The nginx change (`location = /api/stream`, unbuffered) ships in the website image.
+
+   **After a rollback to the plan 2b API image.** That image's nightly retention run (03:17 UTC) deletes dormant accounts
+   without looking at orders, so it could delete an account with an active order or an open claim window. Until this
+   branch's image is deployed again, stop its housekeeping: `set_env .env.api JOBS off`, then
+   `docker compose --project-name "$project" up -d --force-recreate --no-deps datonum-api`. That also stops the API's
+   own nightly `pg_dump` (03:47 UTC); the off-site copy (03:40 UTC, section 4, "Backups") still takes its own. Once the
+   new image is back, remove the line (`grep -v '^JOBS=' .env.api > .env.api.new && mv .env.api.new .env.api`) and
+   recreate the API.
+10. **CI.** No new service: the existing `check` job runs the new tests (`npm test`, `npm run test:pg`,
+    `npm run test:e2e:portal`). If the job hits its timeout, raise it (snippet in "CI steps for Ros" below).
 
 ## Changes from the boards
 
@@ -391,9 +623,16 @@ drop their own databases there.
 ```
 
 `npm run test:e2e:portal` builds the site and the API bundle itself, so `npm run build:api` before it is a
-separate check that the bundle builds (drop it if you prefer). The `check` job's 15-minute timeout may be tight once
-Postgres, `npm run test:pg`, `npm run test:e2e:portal` and the API image build are added; raise `timeout-minutes` on that job
-(for example to 25) if a run is cancelled. The portal specs use `channel: 'chrome'`, which
+separate check that the bundle builds (drop it if you prefer). Plan 3 adds no service and no step: the same `check` job
+runs the new unit and worker tests (`npm test`), the real-Postgres tests (`npm run test:pg`) and the portal e2e
+(`npm run test:e2e:portal`, now about 120 tests). The job's 15-minute timeout is likely too short for all of it; if a run
+is cancelled, raise it under `check:`:
+
+```yaml
+  check:
+    timeout-minutes: 30
+```
+ The portal specs use `channel: 'chrome'`, which
 the `ubuntu-latest` runner already has. The site e2e (`npm run test:e2e`) is not in the workflow today; add
 `- run: npm run test:e2e` if you want it there.
 
@@ -401,21 +640,26 @@ the `ubuntu-latest` runner already has. The site e2e (`npm run test:e2e`) is not
 ## Analytics objection (V9, by hand)
 
 The privacy page says: write to legal@datonum.com to object. An objection does three things (ruling AQ2): it removes the
-links from the person's class-B facts and events, it stops new collection for the account, and it keeps the account's
-stored workflows out of any analysis. It does not delete the sanitized copies: they stay as service data (report,
-orders) until the person deletes the workflow or the account. Reply by email once done; we answer within one month.
+links from the person's class-B facts, events and delivery outcomes (data catalogue section F: `order_outcomes`,
+`fix_outcomes`), it stops new collection for the account, and it keeps the account's stored workflows out of any
+analysis. It does not delete the sanitized copies: they stay as service data (report, orders) until the person deletes the workflow or the account. Reply by email once done; we answer within one month.
 
 For the account with that email, in `psql` on `datonum-db` (`docker exec -it datonum-db psql -U datonum datonum`):
 
 ```sql
 begin;
 update users set analytics_objected = true where email = 'person@example.com';
--- class B: remove the links and the two fingerprints; the rows stay as de-identified numbers
+-- class B: remove the links (columns and the orderId/quoteId props) and the two fingerprints; the rows stay as de-identified numbers
 update scan_facts    set user_id = null, workflow_id = null, content_hash = null, instance_hash = null where user_id = (select id from users where email = 'person@example.com');
-update funnel_events set user_id = null, workflow_id = null, order_id = null where user_id = (select id from users where email = 'person@example.com');
+update funnel_events set user_id = null, workflow_id = null, order_id = null, props = props - 'orderId' - 'quoteId' where user_id = (select id from users where email = 'person@example.com')
+  or order_id in (select id from orders where user_id = (select id from users where email = 'person@example.com'));
+-- section F: the delivery outcomes lose the link to the person's orders; the rows stay as de-identified numbers
+update order_outcomes set order_id = null where order_id in (select id from orders where user_id = (select id from users where email = 'person@example.com'));
+update fix_outcomes   set order_id = null where order_id in (select id from orders where user_id = (select id from users where email = 'person@example.com'));
 commit;
 ```
 
-From then on the API writes no `scan_facts` or `funnel_events` for that account. Every analysis query over stored
+From then on the API writes no `scan_facts`, `funnel_events`, `order_outcomes` or `fix_outcomes` for that account. Orders,
+their files, measurements, claims and refunds are service data and stay as they are. Every analysis query over stored
 workflows (class C, prompt text) must join `users` and filter `not analytics_objected`. The saved workflows, the report
 and rescans keep working. The text goes only when the person deletes the account or the workflow.

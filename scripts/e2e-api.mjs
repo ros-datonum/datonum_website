@@ -1,13 +1,16 @@
 // Portal e2e server: the production bundle (dist-api/server.mjs) on a fresh Postgres database, serving the built site
 // from dist/ on the same origin. Needs TEST_DATABASE_URL (a server where the user may create databases, as for
 // `npm run test:pg`). Creates `datonum_e2e_<random>`, drops it (and any older leftovers) and its temp data directory
-// on exit. TEST_HOOKS and BREVO_API_KEY=test live only here, never in production config.
+// on exit. TEST_HOOKS and BREVO_API_KEY=test live only here, never in production config. Every feature is on
+// (FEATURES here, PUBLIC_FEATURES for the site build in playwright.portal.config.ts), and Stripe, Holded and VIES point at
+// the stub server in tests/portal/stubs.mjs, started here on a free port.
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import postgres from 'postgres';
+import { startStubs } from '../tests/portal/stubs.mjs';
 
 const admin = process.env.TEST_DATABASE_URL;
 if (!admin) {
@@ -20,11 +23,13 @@ const dataDir = mkdtempSync(join(tmpdir(), 'datonum-e2e-'));
 const sql = postgres(admin, { max: 1, onnotice: () => {} });
 
 let child;
+let stubs;
 let done = false;
 async function cleanup() {
   if (done) return;
   done = true;
   rmSync(dataDir, { recursive: true, force: true });
+  await stubs?.close().catch(() => undefined);
   try {
     await sql.unsafe(`drop database if exists ${name} with (force)`);
   } finally {
@@ -49,6 +54,14 @@ try {
   process.exit(1);
 }
 
+try {
+  stubs = await startStubs({ port: 0 });
+} catch (err) {
+  console.error(`e2e-api: cannot start the stub server (${err instanceof Error ? err.message : 'error'})`);
+  await cleanup().catch(() => undefined);
+  process.exit(1);
+}
+
 const url = new URL(admin);
 url.pathname = `/${name}`;
 child = spawn('node', ['dist-api/server.mjs'], {
@@ -64,6 +77,20 @@ child = spawn('node', ['dist-api/server.mjs'], {
     CODE_PEPPER: 'e2e-pepper',
     SITE_URL: `http://localhost:${port}`,
     MAIL_FROM: 'Datonum <hello@example.test>',
+    FEATURES: 'orders,billing,n8n',
+    // The admin address of the delivery specs (tests/portal/delivery.spec.ts signs in with it).
+    ADMIN_EMAILS: 'admin@acme-e2e.io,claims-admin@acme-e2e.io,quotes-admin@acme-e2e.io',
+    // Test-only values for the Stripe stub (tests/portal/stubs.mjs knows txr_e2e_es as 21%); no real key exists here.
+    STRIPE_SECRET_KEY: 'sk_test_e2e_stub',
+    STRIPE_WEBHOOK_SECRET: 'whsec_e2e_stub',
+    STRIPE_TAX_RATE_ES: 'txr_e2e_es',
+    // Test-only values for the Holded stub (any key is accepted there); no real key exists here.
+    HOLDED_API_KEY: 'holded_e2e_stub',
+    HOLDED_SERIES_ID: 'series_e2e',
+    HOLDED_TREASURY_ID: 'treasury_e2e',
+    STRIPE_API_URL: `${stubs.url}/stripe`,
+    HOLDED_API_URL: `${stubs.url}/holded`,
+    VIES_API_URL: `${stubs.url}/vies`,
   },
 });
 child.on('exit', (code) => stop(code ?? 1));

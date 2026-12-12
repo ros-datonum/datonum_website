@@ -2,6 +2,8 @@ import type { Env } from '../env';
 
 export type MailMessage = {
   to: string;
+  /** Copied recipients (Brevo `cc`), e.g. the billing address on email 3. */
+  cc?: string[];
   subject: string;
   html: string;
   text: string;
@@ -45,6 +47,7 @@ export class BrevoMailer implements Mailer {
     const body: Record<string, unknown> = {
       sender: parseSender(this.from),
       to: [{ email: m.to }],
+      ...(m.cc?.length ? { cc: m.cc.map((email) => ({ email })) } : {}),
       subject: m.subject,
       htmlContent: m.html,
       textContent: m.text,

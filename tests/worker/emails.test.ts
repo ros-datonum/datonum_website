@@ -137,6 +137,17 @@ describe('BrevoMailer', () => {
     });
   });
 
+  it('sends cc as Brevo cc recipients (and none without it)', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ messageId: '<m2>' }), { status: 201 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await new BrevoMailer('key-1', 'hello@datonum.com').send({ ...msg, cc: ['ap@acme.example'] });
+    await new BrevoMailer('key-1', 'hello@datonum.com').send(msg);
+    const bodies = (fetchMock.mock.calls as unknown as [string, RequestInit][]).map(([, init]) => JSON.parse(init.body as string));
+    expect(bodies[0].cc).toEqual([{ email: 'ap@acme.example' }]);
+    expect(bodies[0].to).toEqual([{ email: 'a@b.co' }]);
+    expect('cc' in bodies[1]).toBe(false);
+  });
+
   it('throws MailError on non-2xx without leaking the key', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{"message":"bad"}', { status: 401 })));
     const err = await new BrevoMailer('secret-key', 'hello@datonum.com').send(msg).catch((x) => x);

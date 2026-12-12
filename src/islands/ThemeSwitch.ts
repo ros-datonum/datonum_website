@@ -28,7 +28,7 @@ class ThemeSwitch extends HTMLElement {
     const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (!reduce) {
       root.style.transition = 'background-color .2s ease-out, color .2s ease-out';
-      window.setTimeout(() => (root.style.transition = ''), 250);
+      window.setTimeout(() => (root.style.transition = ''), 250); // timer-ok: ends the theme transition, one shot
     }
     root.classList.remove('t-dark', 't-light');
     root.classList.add(`t-${next}`);

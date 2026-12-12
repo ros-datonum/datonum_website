@@ -1,0 +1,258 @@
+diff --git a/node_modules/postgres/cjs/src/connection.js b/node_modules/postgres/cjs/src/connection.js
+index ed8e9a8..8157308 100644
+--- a/node_modules/postgres/cjs/src/connection.js
++++ b/node_modules/postgres/cjs/src/connection.js
+@@ -255,6 +255,19 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+   }
+ 
+   function nextWrite(fn) {
++    // Patched (Datonum, QA9/QA13), a backstop: the transaction and reserve scopes stop writing to a closed connection
++    // (index.js), so this should no longer be reached. A write with no socket used to throw outside any promise (an
++    // uncaughtException that ends the process). Drop the bytes and fail the statements written to this dead connection
++    // (query, sent), never `initial`: that one is another request waiting for the reconnect.
++    if (socket === null) {
++      nextWriteTimer !== null && clearImmediate(nextWriteTimer)
++      chunk = nextWriteTimer = null
++      const err = Errors.connection('CONNECTION_CLOSED', options)
++      query && queryError(query, err)
++      while (sent.length)
++        queryError(sent.shift(), err)
++      return false
++    }
+     const x = socket.write(chunk, fn)
+     nextWriteTimer !== null && clearImmediate(nextWriteTimer)
+     chunk = nextWriteTimer = null
+diff --git a/node_modules/postgres/cjs/src/index.js b/node_modules/postgres/cjs/src/index.js
+index d331a4b..a095900 100644
+--- a/node_modules/postgres/cjs/src/index.js
++++ b/node_modules/postgres/cjs/src/index.js
+@@ -202,6 +202,9 @@ function Postgres(a, b) {
+ 
+   async function reserve() {
+     const queue = Queue()
++    // Patched (Datonum, QA13): once the reserved connection closes, this handle is dead. Its statements reject at once and
++    // it never touches that Connection again: the pool reconnects the same object for other requests.
++    let dead = null
+     const c = open.length
+       ? open.shift()
+       : await new Promise((resolve, reject) => {
+@@ -211,6 +214,7 @@ function Postgres(a, b) {
+       })
+ 
+     move(c, reserved)
++    c.onclose = markDead
+     c.reserved = () => queue.length
+       ? c.execute(queue.shift())
+       : move(c, reserved)
+@@ -218,34 +222,64 @@ function Postgres(a, b) {
+ 
+     const sql = Sql(handler)
+     sql.release = () => {
++      // A dead handle's connection already went back through the pool's closed path.
++      if (dead)
++        return
++      c.onclose === markDead && (c.onclose = null)
+       c.reserved = null
+       onopen(c)
+     }
+ 
+     return sql
+ 
++    function markDead(e) {
++      dead = e || closedError()
++      while (queue.length)
++        queue.shift().reject(dead)
++    }
++
+     function handler(q) {
++      if (dead)
++        return q.reject(dead)
+       c.queue === full
+         ? queue.push(q)
+         : c.execute(q) || move(c, full)
+     }
+   }
+ 
++  function closedError() {
++    return Object.assign(new Error('write CONNECTION_CLOSED'), { code: 'CONNECTION_CLOSED', errno: 'CONNECTION_CLOSED' })
++  }
++
+   async function begin(options, fn) {
+     !fn && (fn = options, options = '')
+     const queries = Queue()
+     let savepoints = 0
+       , connection
+       , prepare = null
++      // Patched (Datonum, QA13): set when the transaction's connection closes. From then on every statement of this
++      // transaction, and its own commit or rollback, rejects at once and never reaches that Connection, which the pool
++      // reconnects for other requests (before the patch they ran inside another request's transaction).
++      , dead = null
++      , onDead = null
+ 
+     try {
+       await sql.unsafe('begin ' + options.replace(/[^a-z ]/ig, ''), [], { onexecute }).execute()
+       return await Promise.race([
+         scope(connection, fn),
+-        new Promise((_, reject) => connection.onclose = reject)
++        new Promise((_, reject) => dead ? reject(dead) : (onDead = reject))
+       ])
+     } catch (error) {
+       throw error
++    } finally {
++      connection && connection.onclose === markDead && (connection.onclose = null)
++    }
++
++    function markDead(e) {
++      dead = e || closedError()
++      while (queries.length)
++        queries.shift().reject(dead)
++      onDead && onDead(dead)
+     }
+ 
+     async function scope(c, fn, name) {
+@@ -290,6 +324,8 @@ function Postgres(a, b) {
+ 
+       function handler(q) {
+         q.catch(e => uncaughtError || (uncaughtError = e))
++        if (dead)
++          return q.reject(dead)
+         c.queue === full
+           ? queries.push(q)
+           : c.execute(q) || move(c, full)
+@@ -298,6 +334,7 @@ function Postgres(a, b) {
+ 
+     function onexecute(c) {
+       connection = c
++      c.onclose = markDead
+       move(c, reserved)
+       c.reserved = () => queries.length
+         ? c.execute(queries.shift())
+diff --git a/node_modules/postgres/src/connection.js b/node_modules/postgres/src/connection.js
+index bceefe8..8f1c42e 100644
+--- a/node_modules/postgres/src/connection.js
++++ b/node_modules/postgres/src/connection.js
+@@ -255,6 +255,19 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+   }
+ 
+   function nextWrite(fn) {
++    // Patched (Datonum, QA9/QA13), a backstop: the transaction and reserve scopes stop writing to a closed connection
++    // (index.js), so this should no longer be reached. A write with no socket used to throw outside any promise (an
++    // uncaughtException that ends the process). Drop the bytes and fail the statements written to this dead connection
++    // (query, sent), never `initial`: that one is another request waiting for the reconnect.
++    if (socket === null) {
++      nextWriteTimer !== null && clearImmediate(nextWriteTimer)
++      chunk = nextWriteTimer = null
++      const err = Errors.connection('CONNECTION_CLOSED', options)
++      query && queryError(query, err)
++      while (sent.length)
++        queryError(sent.shift(), err)
++      return false
++    }
+     const x = socket.write(chunk, fn)
+     nextWriteTimer !== null && clearImmediate(nextWriteTimer)
+     chunk = nextWriteTimer = null
+diff --git a/node_modules/postgres/src/index.js b/node_modules/postgres/src/index.js
+index 734c595..7a6edac 100644
+--- a/node_modules/postgres/src/index.js
++++ b/node_modules/postgres/src/index.js
+@@ -202,6 +202,9 @@ function Postgres(a, b) {
+ 
+   async function reserve() {
+     const queue = Queue()
++    // Patched (Datonum, QA13): once the reserved connection closes, this handle is dead. Its statements reject at once and
++    // it never touches that Connection again: the pool reconnects the same object for other requests.
++    let dead = null
+     const c = open.length
+       ? open.shift()
+       : await new Promise((resolve, reject) => {
+@@ -211,6 +214,7 @@ function Postgres(a, b) {
+       })
+ 
+     move(c, reserved)
++    c.onclose = markDead
+     c.reserved = () => queue.length
+       ? c.execute(queue.shift())
+       : move(c, reserved)
+@@ -218,34 +222,64 @@ function Postgres(a, b) {
+ 
+     const sql = Sql(handler)
+     sql.release = () => {
++      // A dead handle's connection already went back through the pool's closed path.
++      if (dead)
++        return
++      c.onclose === markDead && (c.onclose = null)
+       c.reserved = null
+       onopen(c)
+     }
+ 
+     return sql
+ 
++    function markDead(e) {
++      dead = e || closedError()
++      while (queue.length)
++        queue.shift().reject(dead)
++    }
++
+     function handler(q) {
++      if (dead)
++        return q.reject(dead)
+       c.queue === full
+         ? queue.push(q)
+         : c.execute(q) || move(c, full)
+     }
+   }
+ 
++  function closedError() {
++    return Object.assign(new Error('write CONNECTION_CLOSED'), { code: 'CONNECTION_CLOSED', errno: 'CONNECTION_CLOSED' })
++  }
++
+   async function begin(options, fn) {
+     !fn && (fn = options, options = '')
+     const queries = Queue()
+     let savepoints = 0
+       , connection
+       , prepare = null
++      // Patched (Datonum, QA13): set when the transaction's connection closes. From then on every statement of this
++      // transaction, and its own commit or rollback, rejects at once and never reaches that Connection, which the pool
++      // reconnects for other requests (before the patch they ran inside another request's transaction).
++      , dead = null
++      , onDead = null
+ 
+     try {
+       await sql.unsafe('begin ' + options.replace(/[^a-z ]/ig, ''), [], { onexecute }).execute()
+       return await Promise.race([
+         scope(connection, fn),
+-        new Promise((_, reject) => connection.onclose = reject)
++        new Promise((_, reject) => dead ? reject(dead) : (onDead = reject))
+       ])
+     } catch (error) {
+       throw error
++    } finally {
++      connection && connection.onclose === markDead && (connection.onclose = null)
++    }
++
++    function markDead(e) {
++      dead = e || closedError()
++      while (queries.length)
++        queries.shift().reject(dead)
++      onDead && onDead(dead)
+     }
+ 
+     async function scope(c, fn, name) {
+@@ -290,6 +324,8 @@ function Postgres(a, b) {
+ 
+       function handler(q) {
+         q.catch(e => uncaughtError || (uncaughtError = e))
++        if (dead)
++          return q.reject(dead)
+         c.queue === full
+           ? queries.push(q)
+           : c.execute(q) || move(c, full)
+@@ -298,6 +334,7 @@ function Postgres(a, b) {
+ 
+     function onexecute(c) {
+       connection = c
++      c.onclose = markDead
+       move(c, reserved)
+       c.reserved = () => queries.length
+         ? c.execute(queries.shift())

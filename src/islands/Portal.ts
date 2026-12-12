@@ -2,20 +2,27 @@
 // Checks the session (signed-out visitors go to /sign-in), fills the user chip and the Workflows count, and on the Workflows page
 // lists the account's workflows, takes uploads and saves them through POST /api/workflows (sanitized here, sanitized and scanned
 // again by the API). Pure view logic lives in src/lib/portalView.ts.
-import { ApiError, deleteWorkflow, listWorkflows, requireSession, saveWorkflows, signOut, type SessionUser, type WorkflowRow } from '../lib/api';
+// It opens the page's one live stream (src/lib/live.ts) once the session is known and re-dispatches every event on `window`
+// (`datonum:live`) for the page's own island. The workflow list loads on the first `hello`, then again on a `workflows` event
+// and once per reconnect. The selection bar's order button opens the order dialog (src/islands/OrderDialog.ts). A workflow
+// synced from n8n and changed there after its scan carries "Changed in n8n after the scan. Scan again" (Task 15).
+import { ApiError, deleteWorkflow, listWorkflows, requireSession, rescanWorkflow, saveWorkflows, signOut, type SessionUser, type WorkflowRow } from '../lib/api';
+import { CHANGED_COPY, n8nErrorText } from '../lib/n8nView';
 import { MAX_FILE_BYTES, parseWorkflowFiles, type ParsedFile } from '../lib/scanner/parse';
 import { attachFacts } from '../lib/factsClient';
 import { collect, saveItems, skippedLine } from '../lib/scanView';
 import { currentCurrency, initCurrency, onCurrencyChange } from '../lib/currencyChoice';
 import { iconSvg } from '../lib/icons';
-import { FEATURES } from '../config/features';
-import { EMPTY, canSelect, emptyText, orderLabel, quoteFor, rowsFor, selectionLine, toggleLabel, type RowView } from '../lib/portalView';
+import { connectLive, dispatchLive, expectSignOut } from '../lib/live';
+import { openOrderDialog } from './OrderDialog';
+import { EMPTY, canSelect, emptyText, n8nEmptyLink, orderBarLink, quoteFor, rowsFor, selectionLine, toggleLabel, type RowView } from '../lib/portalView';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const LOAD_FAILED = 'We couldn’t load your workflows. Try again in a minute.';
 const SAVE_FAILED = 'We couldn’t save your files just now. Try again in a minute.';
 const TOO_MANY = 'You can keep 200 workflows. Remove some, then upload again.';
 const REMOVE_FAILED = 'We couldn’t remove that upload just now. Try again in a minute.';
+const RESCAN_FAILED = 'We couldn’t scan this workflow again just now. Try again in a minute.';
 
 class PortalApp extends HTMLElement {
   private rows: WorkflowRow[] = [];
@@ -24,6 +31,9 @@ class PortalApp extends HTMLElement {
   private loaded: 'loading' | 'ready' | 'error' = 'loading';
   private busy = false;
   private user: SessionUser | null = null;
+  private stopLive: (() => void) | null = null;
+  /** Uploads and removals in flight: they reload the list themselves, so their own `workflows` events are skipped. */
+  private mutating = 0;
 
   private get page(): string {
     return this.dataset.page ?? '';
@@ -36,6 +46,7 @@ class PortalApp extends HTMLElement {
     for (const b of this.querySelectorAll<HTMLButtonElement>('[data-sign-out]')) {
       b.addEventListener('click', async () => {
         b.disabled = true;
+        expectSignOut();
         await signOut().catch(() => {});
         location.assign('/');
       });
@@ -53,8 +64,29 @@ class PortalApp extends HTMLElement {
     void requireSession().then((user) => {
       this.user = user;
       this.renderChip();
-      void this.load();
+      // The list loads on the stream's first hello (or its first failure), so a change between this load and the
+      // subscription cannot be missed.
+      this.stopLive ??= connectLive({
+        onReady: () => {
+          // The page's own island (report, later orders) loads on this first signal too.
+          dispatchLive({ type: 'reconnect' });
+          void this.load();
+        },
+        onEvent: (e) => {
+          dispatchLive(e);
+          if (e.type === 'workflows' && !this.mutating) void this.load();
+        },
+        onReconnect: () => {
+          dispatchLive({ type: 'reconnect' });
+          void this.load();
+        },
+      });
     });
+  }
+
+  disconnectedCallback(): void {
+    this.stopLive?.();
+    this.stopLive = null;
   }
 
   private renderChip(): void {
@@ -121,13 +153,14 @@ class PortalApp extends HTMLElement {
     }
     if (!this.rows.length) {
       if (acts) acts.hidden = true;
+      const second = n8nEmptyLink();
       host.innerHTML = `<section class="card empty">
         <span class="tile">${iconSvg('grid', 24, 1.5)}</span>
         <h2>${esc(EMPTY.workflows.title)}</h2>
         <p>${esc(emptyText('workflows'))}</p>
         <div class="acts">
           <button type="button" class="btn bp" data-upload${this.busy ? ' disabled' : ''}>${iconSvg('upload', 18, 1.5)}${esc(EMPTY.workflows.action)}</button>
-          ${FEATURES.n8n ? `<a href="/account/n8n" class="btn btnq">${iconSvg('plug', 18, 1.5)}${esc(EMPTY.workflows.second)}</a>` : ''}
+          ${second ? `<a href="${esc(second.href)}" class="btn btnq">${iconSvg('plug', 18, 1.5)}${esc(second.label)}</a>` : ''}
         </div></section>`;
       return;
     }
@@ -145,8 +178,9 @@ class PortalApp extends HTMLElement {
     if (noAi.length) html += `<div class="more"><button type="button" class="linkbtn" data-toggle-noai data-focus-key="toggle-noai" aria-expanded="${this.noAiOpen}">${esc(toggleLabel(noAi.length, this.noAiOpen))}</button></div>`;
     if (picked.length) {
       const q = quoteFor(picked, currency);
+      const order = orderBarLink(picked.length, q, currency);
       html += `<div class="bar"><span data-selection>${selectionLineHtml(selectionLine(picked.length, q, currency))}</span>${
-        FEATURES.orders ? `<a class="btn bp" href="/account/orders">${esc(orderLabel(picked.length, q, currency))}</a>` : ''
+        order ? `<button type="button" class="btn bp" data-order data-focus-key="order">${esc(order.label)}</button>` : ''
       }</div>`;
     }
     html += '</div>';
@@ -162,6 +196,10 @@ class PortalApp extends HTMLElement {
         dup
           ? `<p class="dup">${iconSvg('alert', 15, 1.5)}Same workflow as <span class="mono">${esc(dup.of)}</span>. <button type="button" class="linkbtn" data-remove="${esc(r.id)}">Remove this upload</button></p>`
           : ''
+      }${
+        r.n8nChanged
+          ? `<p class="dup changed" data-testid="n8n-changed">${iconSvg('sync', 15, 1.5)}${esc(CHANGED_COPY.text)} <button type="button" class="linkbtn" data-rescan="${esc(r.id)}" data-focus-key="rescan-${esc(r.id)}">${esc(CHANGED_COPY.action)}<span class="sr"> ${esc(r.name)}</span></button></p>`
+          : ''
       }</td>
       <td class="c-src nw"><span class="src">${iconSvg(icon, 16, 1.5)}${esc(r.source)}</span></td>
       <td class="c-found nw"><span class="found${r.hasHotspots ? '' : ' none'}">${esc(r.found)}</span></td>
@@ -173,9 +211,13 @@ class PortalApp extends HTMLElement {
   /* ---------- events ---------- */
 
   private onClick(e: Event): void {
-    const t = (e.target as HTMLElement).closest<HTMLElement>('[data-upload],[data-toggle-noai],[data-remove],[data-retry]');
+    const t = (e.target as HTMLElement).closest<HTMLElement>('[data-upload],[data-toggle-noai],[data-remove],[data-retry],[data-order],[data-rescan]');
     if (!t) return;
-    if (t.hasAttribute('data-upload')) this.$<HTMLInputElement>('[data-file]')?.click();
+    if (t.hasAttribute('data-order')) {
+      // The order dialog prices the selection on the server (src/islands/OrderDialog.ts).
+      const picked = this.rows.filter((r) => this.selected.has(r.id));
+      openOrderDialog(picked.map((r) => ({ id: r.id, name: r.fileName || r.name, nodes: r.nodes, hotspots: r.hotspots })), t);
+    } else if (t.hasAttribute('data-upload')) this.$<HTMLInputElement>('[data-file]')?.click();
     else if (t.hasAttribute('data-toggle-noai')) {
       this.noAiOpen = !this.noAiOpen;
       this.renderList();
@@ -183,6 +225,24 @@ class PortalApp extends HTMLElement {
       this.loaded = 'loading';
       void this.load();
     } else if (t.dataset.remove) void this.removeWorkflow(t.dataset.remove);
+    else if (t.dataset.rescan) void this.rescan(t.dataset.rescan);
+  }
+
+  /** "Scan again" on a workflow n8n changed after its scan (Task 15, QA40): the API fetches it from n8n, stores and scans it, the mark goes. */
+  private async rescan(id: string): Promise<void> {
+    this.mutating += 1;
+    try {
+      await rescanWorkflow(id);
+      this.status([{ text: 'Scanned again with the current rules.' }]);
+    } catch (err) {
+      // A workflow changed in n8n is fetched from n8n (QA40): say why when the connection or n8n is the reason.
+      const n8n = err instanceof ApiError && ['not_connected', 'n8n_key', 'bad_n8n_url', 'n8n_unreachable', 'unavailable'].includes(err.code);
+      this.status([{ text: n8n ? n8nErrorText((err as ApiError).code, (err as ApiError).reason) : RESCAN_FAILED, error: true }]);
+    } finally {
+      this.mutating -= 1;
+    }
+    await this.load();
+    this.$<HTMLElement>('[data-list]')?.focus();
   }
 
   private onChange(e: Event): void {
@@ -194,6 +254,7 @@ class PortalApp extends HTMLElement {
   }
 
   private async removeWorkflow(id: string): Promise<void> {
+    this.mutating += 1;
     try {
       await deleteWorkflow(id);
     } catch (err) {
@@ -201,6 +262,8 @@ class PortalApp extends HTMLElement {
         this.status([{ text: REMOVE_FAILED, error: true }]);
         return;
       }
+    } finally {
+      this.mutating -= 1;
     }
     this.selected.delete(id);
     this.status([{ text: 'Upload removed.' }]);
@@ -213,6 +276,7 @@ class PortalApp extends HTMLElement {
   private async upload(files: File[]): Promise<void> {
     if (!files.length || this.busy) return;
     this.busy = true;
+    this.mutating += 1;
     this.renderList();
     const lines: { text: string; error?: boolean }[] = [];
     try {
@@ -236,6 +300,7 @@ class PortalApp extends HTMLElement {
       lines.push({ text: SAVE_FAILED, error: true });
     } finally {
       this.busy = false;
+      this.mutating -= 1;
     }
     this.status(lines);
     await this.load();

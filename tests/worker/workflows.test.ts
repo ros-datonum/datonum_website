@@ -57,7 +57,7 @@ describe('GET /api/workflows', () => {
     expect(hot.price).toEqual(PRICES.M);
     expect(hot.nodes).toBeGreaterThan(0);
     expect(hot.scannedAt).toBeGreaterThan(0);
-    expect(Object.keys(hot).sort()).toEqual(['aiNodes', 'duplicateOf', 'fileName', 'hotspots', 'id', 'name', 'nodes', 'price', 'scannedAt', 'size', 'source']);
+    expect(Object.keys(hot).sort()).toEqual(['aiNodes', 'duplicateOf', 'fileName', 'hotspots', 'id', 'n8nChanged', 'name', 'nodes', 'price', 'scannedAt', 'size', 'source', 'syncedAt']);
     const calm = rows.find((r) => r.fileName === 'calm.json')!;
     expect(calm.hotspots).toBe(0);
     expect((await list(b.cookie)).map((r) => r.fileName)).toEqual(['other.json']);

@@ -2,7 +2,11 @@ import { describe, expect, test } from 'vitest';
 import { quote } from '../../src/lib/scanner/summary';
 import type { ScanResult } from '../../src/lib/scanner/scan';
 import type { WorkflowRow } from '../../src/lib/api';
-import { EMPTY, emptyText, NAV, canSelect, workflowsSub, navItems, orderLabel, quoteFor, rowsFor, selectionLine, shortDate, toggleLabel } from '../../src/lib/portalView';
+import {
+  EMPTY, emptyText, NAV, REPORT, billingDetailsLink, billingPageView, canSelect, dollarsText, n8nEmptyLink, orderBarLink, reportConnectN8n, reportOrderLink, syncN8nLink,
+  workflowsSub, navItems, orderLabel, quoteFor, rowsFor, selectionLine, shortDate, toggleLabel,
+} from '../../src/lib/portalView';
+import { deleteText, dialogText } from '../../src/lib/profileView';
 import { FEATURES } from '../../src/config/features';
 
 const T = Date.UTC(2026, 11, 4, 10, 0);
@@ -139,5 +143,62 @@ describe('empty-state copy follows FEATURES (Ruling AK)', () => {
     expect(emptyText('orders', { orders: false, billing: false, n8n: false })).toBe(EMPTY.orders.text);
     expect(emptyText('workflows')).toBe(emptyText('workflows', { ...FEATURES }));
     expect(emptyText('billing')).toBe(emptyText('billing', { ...FEATURES }));
+  });
+});
+
+// The portal e2e build has every flag on (P12), so what the pages show with a flag off is checked here, with FEATURES injected.
+describe('feature-off states with FEATURES injected (P12)', () => {
+  const OFF = { orders: false, billing: false, n8n: false } as const;
+  const ON = { orders: true, billing: true, n8n: true } as const;
+  const q = quote(entries([m('a'), s('b')]), 'USD');
+  test('Workflows page: no Connect n8n, no Sync n8n, no n8n nav item, no order button while their flags are off', () => {
+    expect(n8nEmptyLink(OFF)).toBeNull();
+    expect(syncN8nLink(OFF)).toBeNull();
+    expect(navItems(OFF).map((n) => n.label)).not.toContain('n8n connection');
+    expect(orderBarLink(2, q, 'USD', OFF)).toBeNull();
+    expect(canSelect(OFF)).toBe(false);
+    expect(workflowsSub(OFF)).toBe('The workflows you uploaded.');
+    expect(emptyText('workflows', OFF)).not.toMatch(/n8n/i);
+  });
+  test('Workflows page with the flags on: the board links', () => {
+    expect(n8nEmptyLink(ON)).toEqual({ href: '/account/n8n', label: EMPTY.workflows.second });
+    expect(syncN8nLink(ON)).toEqual({ href: '/account/n8n', label: 'Sync n8n' });
+    expect(orderBarLink(2, q, 'USD', ON)).toEqual({ href: '/account/orders', label: orderLabel(2, q, 'USD') });
+    expect(orderBarLink(2, q, 'USD', ON)!.label).toMatch(/^Order 2 fix/);
+  });
+  test('Invoices page view (P37): with billing off it is the plan-2 empty state and has no form; with it on, the form and the board text', () => {
+    const off = billingPageView(OFF);
+    expect(off.form).toBe(false);
+    expect(off.empty).toEqual({ title: 'No invoices yet', text: 'Invoices appear here after your first payment.', link: null });
+    const on = billingPageView(ON);
+    expect(on.form).toBe(true);
+    expect(on.empty).toEqual({ title: 'No invoices yet', text: EMPTY.billing.text, link: { href: '#billing-details', label: 'Add billing details' } });
+    // The build's own flags are off in shipped config.
+    expect(billingPageView().form).toBe(false);
+  });
+  test('Invoices page: no "Add billing details" while billing is off', () => {
+    expect(billingDetailsLink(OFF)).toBeNull();
+    expect(billingDetailsLink(ON)).toEqual({ href: '#billing-details', label: 'Add billing details' });
+    expect(emptyText('billing', OFF)).toBe('Invoices appear here after your first payment.');
+  });
+  test('Report page: no Order fix and no Connect n8n while their flags are off; the dollars text without n8n', () => {
+    expect(reportOrderLink('$690', OFF)).toBeNull();
+    expect(reportConnectN8n(OFF)).toBeNull();
+    expect(dollarsText(OFF)).toBe(REPORT.dollarsTextNoN8n);
+    expect(reportOrderLink('$690', ON)).toEqual({ href: '/account/orders', label: 'Order fix · $690' });
+    expect(reportConnectN8n(ON)).toEqual({ href: '/account/n8n', label: 'Connect n8n' });
+    expect(dollarsText(ON)).toBe(REPORT.dollarsText);
+  });
+  test('Profile page: the delete copy names the n8n connection only while n8n is on', () => {
+    expect(deleteText(OFF)).toBe('Removes your scans and reports. Invoices stay on file, as tax law requires.');
+    expect(dialogText(OFF)).not.toMatch(/n8n/);
+    expect(deleteText(ON)).toMatch(/n8n connection/);
+    expect(dialogText(ON)).toMatch(/n8n connection/);
+  });
+  test('the defaults follow today\'s FEATURES (all off)', () => {
+    expect(n8nEmptyLink()).toBe(n8nEmptyLink({ ...FEATURES }));
+    expect(reportOrderLink('$1')).toBe(reportOrderLink('$1', { ...FEATURES }));
+    expect(billingDetailsLink()).toBeNull();
+    expect(deleteText()).toBe(deleteText({ ...FEATURES }));
   });
 });

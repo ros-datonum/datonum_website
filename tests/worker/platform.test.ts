@@ -6,7 +6,7 @@ import type { Env } from '../../worker/env';
 import { testMailer } from '../../worker/lib/mailer';
 import { openFiles, FileKeyError } from '../../worker/platform/files';
 import { migrate } from '../../worker/platform/migrate';
-import { isUniqueViolation, openPg, toPg, type Db } from '../../worker/platform/pg';
+import { isUniqueViolation, JOBS_LOCK, openPg, toPg, type Db } from '../../worker/platform/pg';
 import demo1 from '../fixtures/demo-1-before.json';
 import { callWith, createEnv, env, ORIGIN, tempDir } from './env';
 
@@ -90,15 +90,104 @@ describe('adapter (PGlite)', () => {
   });
 });
 
+describe('tryLock (PGlite: an in-process set of held keys, P27)', () => {
+  it('runs fn and returns its value; the same key held in-process is refused, another key is not', async () => {
+    const db = openPg(new PGlite());
+    const calls: string[] = [];
+    const out = await db.tryLock(JOBS_LOCK, async () => {
+      calls.push('outer');
+      const inner = await db.tryLock(JOBS_LOCK, async () => { calls.push('inner'); return 1; });
+      const other = await db.tryLock(JOBS_LOCK + 1, async () => 'other');
+      // A transaction's Db shares the same held keys.
+      const inTx = await db.tx((t) => t.tryLock(JOBS_LOCK, async () => 'tx'));
+      return { inner, other, inTx };
+    });
+    expect(out).toEqual({ ran: true, value: { inner: { ran: false }, other: { ran: true, value: 'other' }, inTx: { ran: false } } });
+    expect(calls).toEqual(['outer']);
+    expect(await db.tryLock(JOBS_LOCK, async () => 'again')).toEqual({ ran: true, value: 'again' });
+  });
+
+  it('releases the key after fn throws, and passes the error on', async () => {
+    const db = openPg(new PGlite());
+    await expect(db.tryLock(JOBS_LOCK, async () => { throw new Error('boom'); })).rejects.toThrow('boom');
+    expect(await db.tryLock(JOBS_LOCK, async () => 2)).toEqual({ ran: true, value: 2 });
+  });
+
+  it('two in-process runs wait for nothing: the second is refused while the first is still running', async () => {
+    const db = openPg(new PGlite());
+    let release!: () => void;
+    const first = db.tryLock(JOBS_LOCK, () => new Promise<string>((r) => (release = () => r('first'))));
+    expect(await db.tryLock(JOBS_LOCK, async () => 'second')).toEqual({ ran: false });
+    release();
+    expect(await first).toEqual({ ran: true, value: 'first' });
+  });
+
+  it('keys are held per database, not per process', async () => {
+    const a = openPg(new PGlite());
+    const b = openPg(new PGlite());
+    const r = await a.tryLock(JOBS_LOCK, () => b.tryLock(JOBS_LOCK, async () => 'b'));
+    expect(r).toEqual({ ran: true, value: { ran: true, value: 'b' } });
+  });
+
+  it('JOBS_LOCK is the plan-3 constant', () => {
+    expect(JOBS_LOCK).toBe(4_720_261_211);
+  });
+});
+
+describe('listen (PGlite)', () => {
+  /** Resolves when `payloads` holds `n` entries. */
+  const until = async (payloads: string[], n: number) => {
+    for (let i = 0; i < 200 && payloads.length < n; i++) await new Promise((r) => setTimeout(r, 5));
+  };
+
+  it('calls onListen once; delivers a notify from a committed transaction once and one from a rolled-back transaction never', async () => {
+    const db = openPg(new PGlite());
+    const got: string[] = [];
+    let listens = 0;
+    const sub = await db.listen('jobs', (p) => got.push(p), () => listens++);
+    expect(listens).toBe(1);
+    await expect(db.tx(async (t) => {
+      await t.prepare('select pg_notify(?, ?)').bind('jobs', 'rolled-back').run();
+      throw new Error('stop');
+    })).rejects.toThrow('stop');
+    await db.tx(async (t) => { await t.prepare('select pg_notify(?, ?)').bind('jobs', 'committed').run(); });
+    await db.prepare('select pg_notify(?, ?)').bind('other', 'elsewhere').run();
+    await db.prepare('select pg_notify(?, ?)').bind('jobs', 'after').run();
+    await until(got, 2);
+    expect(got).toEqual(['committed', 'after']);
+    expect(listens).toBe(1);
+    await sub.unlisten();
+  });
+
+  it('unlisten stops delivery', async () => {
+    const db = openPg(new PGlite());
+    const got: string[] = [];
+    const seen: string[] = [];
+    const sub = await db.listen('jobs', (p) => got.push(p), () => {});
+    const witness = await db.listen('jobs', (p) => seen.push(p), () => {});
+    await sub.unlisten();
+    await sub.unlisten();
+    await db.prepare('select pg_notify(?, ?)').bind('jobs', 'late').run();
+    await until(seen, 1);
+    expect(seen).toEqual(['late']);
+    expect(got).toEqual([]);
+    await witness.unlisten();
+  });
+});
+
 describe('migrations', () => {
   it('apply once on a fresh database and are recorded', async () => {
     const db = openPg(new PGlite());
-    expect(await migrate(db)).toEqual(['0001_init.sql']);
+    expect(await migrate(db)).toEqual(['0001_init.sql', '0002_orders.sql']);
     expect(await migrate(db)).toEqual([]);
-    const names = (await db.prepare('select name from schema_migrations').all<{ name: string }>()).results.map((r) => r.name);
-    expect(names).toEqual(['0001_init.sql']);
+    const names = (await db.prepare('select name from schema_migrations order by name').all<{ name: string }>()).results.map((r) => r.name);
+    expect(names).toEqual(['0001_init.sql', '0002_orders.sql']);
     const tables = (await db.prepare("select table_name as t from information_schema.tables where table_schema = 'public' order by 1").all<{ t: string }>()).results.map((r) => r.t);
-    expect(tables).toEqual(['email_codes', 'funnel_events', 'identities', 'pending_identities', 'rate_events', 'scan_facts', 'schema_migrations', 'sessions', 'users', 'workflows']);
+    expect(tables).toEqual([
+      'billing', 'claims', 'email_codes', 'fix_outcomes', 'funnel_events', 'housekeeping_cursors', 'identities', 'jobs', 'measurements', 'n8n_connections', 'order_events', 'order_files',
+      'order_lines', 'order_outcomes', 'orders', 'paid_sessions', 'pending_identities', 'quotes', 'rate_events', 'refunds', 'scan_facts', 'schema_migrations',
+      'sessions', 'stripe_events', 'users', 'workflows',
+    ]);
   });
 
   it('deleting a user cascades to its rows and unlinks its facts', async () => {
@@ -118,6 +207,26 @@ describe('migrations', () => {
 });
 
 describe('files', () => {
+  it('stream: the size and the bytes in chunks, never the whole file at once; null when missing', async () => {
+    const files = openFiles(tempDir());
+    const data = new Uint8Array(1024 * 1024).fill(7);
+    await files.put('u/a/big.bin', data);
+    const s = await files.stream('u/a/big.bin');
+    expect(s!.size).toBe(data.byteLength);
+    const reader = s!.body.getReader();
+    const first = await reader.read();
+    expect(first.value!.byteLength).toBeLessThan(data.byteLength);
+    let total = first.value!.byteLength;
+    for (;;) {
+      const r = await reader.read();
+      if (r.done) break;
+      total += r.value.byteLength;
+    }
+    expect(total).toBe(data.byteLength);
+    expect(await files.stream('u/a/nope.bin')).toBeNull();
+    await expect(files.stream('../x')).rejects.toBeInstanceOf(FileKeyError);
+  });
+
   it('put, get, overwrite, delete; no temp files left behind', async () => {
     const root = tempDir();
     const files = openFiles(root);

@@ -24,7 +24,28 @@ export const BINDINGS = {
   GOOGLE_CLIENT_SECRET: 'google-client-secret',
   MICROSOFT_CLIENT_ID: 'ms-client-id',
   MICROSOFT_CLIENT_SECRET: 'ms-client-secret',
+  STRIPE_SECRET_KEY: '',
+  STRIPE_WEBHOOK_SECRET: '',
+  STRIPE_TAX_RATE_ES: '',
+  HOLDED_API_KEY: '',
+  HOLDED_SERIES_ID: '',
+  HOLDED_CREDIT_SERIES_ID: '',
+  HOLDED_TREASURY_ID: '',
+  N8N_KEY_SECRET: '',
 } as const;
+
+/** Route tests run with every feature on; a test of the off state passes its own FEATURES. */
+export const ALL_FEATURES = { orders: true, billing: true, n8n: true } as const;
+
+/** Outbound HTTP in tests: the real base URLs and a fetch that refuses, so no test reaches the network by accident. */
+export const NO_NETWORK: Env['OUTBOUND'] = {
+  stripe: 'https://api.stripe.com',
+  holded: 'https://api.holded.com',
+  vies: 'https://ec.europa.eu/taxation_customs/vies/rest-api',
+  fetch: async (input) => {
+    throw new Error(`no network in tests: ${String(input instanceof Request ? input.url : input)}`);
+  },
+};
 
 const dirs: string[] = [];
 process.on('exit', () => {
@@ -42,7 +63,7 @@ export function tempDir(prefix = 'datonum-test-'): string {
 export async function createEnv(opts: { db?: Db; filesRoot?: string } = {}): Promise<Env> {
   const db = opts.db ?? openPg(new PGlite());
   await migrate(db);
-  return { ...BINDINGS, DB: db, FILES: openFiles(opts.filesRoot ?? tempDir()) };
+  return { ...BINDINGS, N8N_DENY_IPS: [], FEATURES: { ...ALL_FEATURES }, OUTBOUND: NO_NETWORK, DB: db, FILES: openFiles(opts.filesRoot ?? tempDir()) };
 }
 
 /** RequestInit plus `cf`: the visitor's city and country, which the proxy now passes as CF-IPCity and CF-IPCountry headers. */

@@ -69,3 +69,34 @@ test('the guarantee condition lines follow the currency and are empty for L', ()
   expect(guaranteeFromLabel('M', 'GBP')).toBe('90-day guarantee from £1,000/mo');
   expect(guaranteeFromLabel('L', 'USD')).toBeNull();
 });
+
+/* ---------- order amounts in minor units (plan 3, Task 5, P23) ---------- */
+import { formatMinor, lineAmount, toMinor } from '../../src/lib/quoteView';
+
+test('formatMinor: whole amounts as formatPrice, otherwise two decimals', () => {
+  expect(formatMinor(17910, 'USD')).toBe('$179.10');
+  expect(formatMinor(69000, 'USD')).toBe('$690');
+  expect(formatMinor(57510, 'EUR')).toBe('€575.10');
+  expect(formatMinor(44965, 'GBP')).toBe('£449.65');
+  expect(formatMinor(123456, 'USD')).toBe('$1,234.56');
+  expect(formatMinor(169000, 'USD')).toBe('$1,690');
+  expect(formatMinor(0, 'USD')).toBe('$0');
+  expect(formatMinor(5, 'USD')).toBe('$0.05');
+});
+
+test('toMinor and lineAmount stay integers', () => {
+  expect(toMinor(639)).toBe(63900);
+  expect(toMinor(0.1 + 0.2)).toBe(30);
+  expect(toMinor(320.456)).toBe(32046);
+  expect(lineAmount(69000, 10)).toBe(62100);
+  expect(lineAmount(19900, 10)).toBe(17910);
+  expect(lineAmount(63900, 10)).toBe(57510);
+  expect(lineAmount(52900, 15)).toBe(44965);
+  expect(lineAmount(52900, 0)).toBe(52900);
+});
+
+test('the guarantee label and refund sentence are the same words as the body', () => {
+  expect(GUARANTEE.label).toBe('90-day payback guarantee');
+  expect(GUARANTEE.refund).toBe('If the fix doesn’t save its price in 90 days, we refund it.');
+  expect(GUARANTEE.body.startsWith(GUARANTEE.refund)).toBe(true);
+});

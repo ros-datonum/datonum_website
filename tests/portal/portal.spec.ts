@@ -31,13 +31,14 @@ async function upload(page: Page, ...names: string[]) {
 }
 const noSideways = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
 
-test('an empty account shows the three empty states and no n8n or order buttons', async ({ page }) => {
+// This build has every feature flag on (playwright.portal.config.ts); the off states are unit tests (P12,
+// tests/unit/portalView.test.ts "feature-off states with FEATURES injected").
+test('an empty account shows the three empty states', async ({ page }) => {
   await signedIn(page);
   await expect(page.getByRole('heading', { name: 'Workflows', level: 1 })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'No workflows yet' })).toBeVisible();
-  await expect(page.getByText('Upload a workflow export. Each one gets a free scan.')).toBeVisible();
+  await expect(page.getByText('Upload a workflow export, or connect n8n and we pull them in. Each one gets a free scan.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Upload files' })).toHaveCount(1);
-  await expect(page.getByRole('link', { name: /Connect n8n|Sync n8n|n8n connection/ })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /Order \d+ fix/ })).toHaveCount(0);
   await expect(page.getByRole('link', { name: /Order \d+ fix/ })).toHaveCount(0);
 
@@ -51,8 +52,7 @@ test('an empty account shows the three empty states and no n8n or order buttons'
   await page.getByRole('link', { name: 'Invoices and billing' }).click();
   await expect(page).toHaveURL(/\/account\/billing$/);
   await expect(page.getByRole('heading', { name: 'No invoices yet' })).toBeVisible();
-  await expect(page.getByText('Invoices appear here after your first payment.', { exact: true })).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Add billing details' })).toHaveCount(0);
+  await expect(page.getByText('Invoices appear here after your first payment. Add your company details now so they come out right.', { exact: true })).toBeVisible();
 });
 
 test('the portal pages need a session and stay noindex', async ({ page }) => {
@@ -90,18 +90,6 @@ test('Upload files in the portal scans in the browser and saves through /api/wor
   await expect(page.getByRole('heading', { name: 'No workflows yet' })).toHaveCount(0);
 });
 
-test('while ordering is off there are no checkboxes, no selection bar and no "select several" line', async ({ page }) => {
-  await signedIn(page);
-  await upload(page, 'demo-1-before.json', 'demo-2-before.json', 'demo-3-before.json');
-  await expect(page.locator('tr[data-row]')).toHaveCount(3);
-  await expect(page.getByRole('checkbox')).toHaveCount(0);
-  await expect(page.locator('[data-selection]')).toHaveCount(0);
-  await expect(page.getByText('Select several')).toHaveCount(0);
-  await expect(page.getByText('The workflows you uploaded.', { exact: true })).toBeVisible();
-  await expect(page.getByText(/from your n8n/i)).toHaveCount(0);
-  await expect(page.getByRole('link', { name: /Order \d+ fix/ })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: /Order \d+ fix/ })).toHaveCount(0);
-});
 
 test('prices follow the visitor currency', async ({ page }) => {
   await signedIn(page);

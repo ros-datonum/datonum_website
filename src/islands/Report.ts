@@ -1,19 +1,24 @@
 // <report-view>: the full report of one workflow (boards Portal "Full report" and Portal-Report-Dollars).
 // Loads GET /api/workflows/:id (the sanitized workflow and the stored scan), draws the map, the hotspot cards and the fix card, and
-// with runs per month saved it estimates dollars in the browser (estimateCosts) and shows the dollar view. Pure view logic is in
+// with runs per month saved it estimates dollars in the browser (estimateCosts) and shows the dollar view. Without the
+// client's own runs, a workflow synced from n8n uses the runs read from its executions ("Read from n8n executions, 5 Dec",
+// Task 15), for the estimate and for the guarantee line alike. Pure view logic is in
 // src/lib/portalView.ts; markup shared with the scan block is in src/lib/reportHtml.ts. Every name from the file goes through esc().
-import { ApiError, getWorkflow, requireSession, rescanWorkflow, saveEstimateInputs, sendEvent, type WorkflowDetail } from '../lib/api';
+import { ApiError, getWorkflow, rescanWorkflow, saveEstimateInputs, sendEvent, type WorkflowDetail } from '../lib/api';
 import { currentCurrency, initCurrency, onCurrencyChange } from '../lib/currencyChoice';
+import { onLive } from '../lib/live';
+import { openOrderDialog } from './OrderDialog';
 import { iconSvg } from '../lib/icons';
 import { esc, hotspotCardsMarkup, mapMarkup, nodeListMarkup } from '../lib/reportHtml';
 import { hotspotCards, hotspotLabel, layoutMap, type Entry } from '../lib/scanView';
 import { estimateCosts } from '../lib/scanner/estimate';
+import { estimatedMonthlySpend } from '../lib/spend';
 import { PRICES, priceOf } from '../lib/scanner/prices';
 import type { N8nWorkflow, ScanResult } from '../lib/scanner/scan';
 import { DELIVERY_DAYS } from '../config/pricing';
-import { FEATURES } from '../config/features';
 import { formatPrice, guaranteeCovered, guaranteeIfLine } from '../lib/quoteView';
-import { ESTIMATE_CAVEAT, REPORT, dollarRows, longDate, parseRuns, paybackSentence, usd, withAgentModel } from '../lib/portalView';
+import { readFromN8n, reportRuns, runsToSave } from '../lib/n8nView';
+import { ESTIMATE_CAVEAT, REPORT, dollarRows, dollarsText, reportConnectN8n, reportOrderLink, longDate, parseRuns, paybackSentence, usd, withAgentModel } from '../lib/portalView';
 
 const LOAD_FAILED = 'We couldn’t load this report. Try again in a minute.';
 const NOT_FOUND = 'We couldn’t find this report. It may have been removed.';
@@ -25,7 +30,8 @@ const NO_FIGURE = 'No dollar figure for this one yet.';
 const NO_SAVING = 'At this run count the fixes save nothing, so there is no payback.';
 const NO_FIGURE_YET = 'We have no dollar figure for these hotspots yet.';
 
-type Draft = { runs: string; model: string; error: { field: 'runs' | 'model'; text: string } | null };
+/** `runsEdited`: the client typed in the runs field (a figure read from n8n is saved only then, QA41). */
+type Draft = { runs: string; runsEdited: boolean; model: string; error: { field: 'runs' | 'model'; text: string } | null };
 
 class ReportView extends HTMLElement {
   private detail: WorkflowDetail | null = null;
@@ -51,14 +57,42 @@ class ReportView extends HTMLElement {
     this.addEventListener('input', (e) => {
       const t = e.target as HTMLInputElement;
       if (!this.draft || !t.dataset.rField) return;
-      this.draft[t.dataset.rField === 'runs' ? 'runs' : 'model'] = t.value;
+      if (t.dataset.rField === 'runs') (this.draft.runs = t.value), (this.draft.runsEdited = true);
+      else this.draft.model = t.value;
     });
     void initCurrency();
     onCurrencyChange(() => this.render());
-    void requireSession().then(() => this.load());
+    // No load of its own here: the portal shell checks the session, opens the live stream and sends the first `reconnect`
+    // signal on its first hello (src/lib/live.ts onReady), so a change made before the subscription cannot be missed.
+    // Later: reload after a reconnect or a change to the account's workflows, unless this page's own action is running
+    // (it reloads itself) or the reader is typing numbers.
+    onLive((sig) => {
+      if (sig.type !== 'reconnect' && sig.type !== 'workflows') return;
+      const typing = (document.activeElement as HTMLElement | null)?.dataset.rField !== undefined;
+      if (this.detail === null || (!this.busy && !typing)) void this.load();
+    });
   }
 
-  private async load(): Promise<void> {
+  private fetching: Promise<void> | null = null;
+  private again = false;
+
+  /** Loads the workflow; a call while a load runs makes one more load after it, never two at once. */
+  private load(): Promise<void> {
+    if (this.fetching) {
+      this.again = true;
+      return this.fetching;
+    }
+    this.fetching = this.loadOnce().finally(() => {
+      this.fetching = null;
+      if (this.again) {
+        this.again = false;
+        void this.load();
+      }
+    });
+    return this.fetching;
+  }
+
+  private async loadOnce(): Promise<void> {
     if (!this.workflowId) {
       this.state = 'missing';
       return this.render();
@@ -91,13 +125,9 @@ class ReportView extends HTMLElement {
   }
 
   /** The estimate's "before" monthly figure in USD (a lower bound of model spend); null without a dollar estimate. */
-  private monthlySpendUsd(): number | null {
+  private monthlySpend(): number | null {
     const d = this.detail!;
-    const e = this.entry();
-    if (d.runsPerMonth === null || e.result.hotspots.length === 0) return null;
-    const est = estimateCosts(e.wf, withAgentModel(e.result, d.agentModel), { runsPerMonth: d.runsPerMonth });
-    const dr = dollarRows(e, est);
-    return dr.priced > 0 ? dr.totalNow : null;
+    return estimatedMonthlySpend(d.workflow as N8nWorkflow, d.result as ScanResult, reportRuns(d).runs, d.agentModel);
   }
 
   /* ---------- rendering ---------- */
@@ -134,7 +164,7 @@ class ReportView extends HTMLElement {
     const e = this.entry();
     const n = e.result.hotspots.length;
     const hot = new Set(e.result.hotspots.map((h) => h.node));
-    const dollars = d.runsPerMonth !== null && n > 0 ? this.dollars(e) : null;
+    const dollars = reportRuns(d).runs !== null && n > 0 ? this.dollars(e) : null;
     const mapCard = `<section class="map-card" aria-label="Workflow map">
       <div class="map-head"><span class="map-title">Workflow map <span class="mono dim">${esc(d.fileName)}</span></span></div>
       <div class="map-view" data-r-map aria-hidden="true"></div>
@@ -168,24 +198,26 @@ class ReportView extends HTMLElement {
         <a href="/custom" class="btn btnq">Send request ${iconSvg('arrow', 18)}</a></section>`;
     }
     // The guarantee is a covered item only when the estimate shows spend at or above the size's threshold; otherwise the condition.
-    const covered = guaranteeCovered(size, this.monthlySpendUsd());
+    const covered = guaranteeCovered(size, this.monthlySpend());
     const items = [...REPORT.includes(n), ...(covered ? [REPORT.guarantee] : [])];
     const condition = covered ? null : guaranteeIfLine(size, currentCurrency());
+    const order = reportOrderLink(p.text);
     return `<section class="card fix" data-testid="fix-card" aria-labelledby="fix-h">
       <p class="fix-h" id="fix-h">${esc(REPORT.fixTitle)}</p>
       <div class="fix-row"><span class="fix-size">Size <b>${esc(size)}</b> · ${esc(size === 'S' ? '0–2 AI nodes' : size === 'M' ? '3–6 AI nodes' : '7–15 AI nodes')}</span><span class="mono fix-price" data-testid="fix-price">${esc(p.text)}</span></div>
       <ul class="fix-list">${items.map((t) => `<li>${iconSvg('check', 16, 1.8)}${esc(t)}</li>`).join('')}</ul>
       ${condition ? `<p class="fix-cond" data-testid="fix-guarantee-condition">${esc(condition)}</p>` : ''}
-      ${FEATURES.orders ? `<a href="/account/orders" class="btn bp fix-order">Order fix · ${esc(p.text)}</a>` : ''}
+      ${order ? `<button type="button" class="btn bp fix-order" data-r-order data-focus-key="order">${esc(order.label)}</button>` : ''}
       <p class="fix-terms">${esc(REPORT.terms(DELIVERY_DAYS[size]))}</p></section>`;
   }
 
   /** The "Want numbers in dollars?" card (no numbers saved yet). */
   private numbersCard(): string {
+    const connect = reportConnectN8n();
     return `<section class="card numbers" aria-labelledby="num-h">
-      <div class="num-top">${iconSvg('bars', 20, 1.5)}<div><p class="num-h" id="num-h">${esc(REPORT.dollarsTitle)}</p><p class="num-p">${esc(FEATURES.n8n ? REPORT.dollarsText : REPORT.dollarsTextNoN8n)}</p></div></div>
+      <div class="num-top">${iconSvg('bars', 20, 1.5)}<div><p class="num-h" id="num-h">${esc(REPORT.dollarsTitle)}</p><p class="num-p">${esc(dollarsText())}</p></div></div>
       ${this.form()}
-      ${FEATURES.n8n ? '<a href="/account/n8n" class="lnk">Connect n8n</a>' : ''}
+      ${connect ? `<a href="${esc(connect.href)}" class="lnk">${esc(connect.label)}</a>` : ''}
     </section>`;
   }
 
@@ -195,14 +227,16 @@ class ReportView extends HTMLElement {
 
   private form(): string {
     const d = this.detail!;
-    const dr = (this.draft ??= { runs: d.runsPerMonth === null ? '' : d.runsPerMonth.toLocaleString('en-US'), model: d.agentModel ?? '', error: null });
+    const runs = reportRuns(d);
+    const dr = (this.draft ??= { runs: runs.runs === null ? '' : runs.runs.toLocaleString('en-US'), runsEdited: false, model: d.agentModel ?? '', error: null });
     const err = (f: 'runs' | 'model') => (dr.error?.field === f ? `<span class="f-err" id="r-${f}-err" role="alert">${esc(dr.error.text)}</span>` : '');
     const bad = (f: 'runs' | 'model') => (dr.error?.field === f ? ` aria-invalid="true" aria-describedby="r-${f}-err"` : '');
     return `<form class="est-form" data-r-form novalidate>
       <label class="field">Runs per month<input class="inp mono" name="runs" inputmode="numeric" autocomplete="off" value="${esc(dr.runs)}" data-r-field="runs" data-focus-key="runs"${bad('runs')}>${err('runs')}</label>
       <label class="field">Agent model<input class="inp" name="model" list="r-models" autocomplete="off" placeholder="From the workflow" value="${esc(dr.model)}" data-r-field="model" data-focus-key="model"${bad('model')}>${err('model')}</label>
       <datalist id="r-models">${Object.keys(PRICES).map((k) => `<option value="${esc(k)}"></option>`).join('')}</datalist>
-      <button type="submit" class="btn ${d.runsPerMonth === null ? 'bp' : 'btnq'}" data-focus-key="save"${this.busy ? ' disabled' : ''}>${d.runsPerMonth === null ? 'Show dollars' : 'Update estimate'}</button>
+      <button type="submit" class="btn ${runs.runs === null ? 'bp' : 'btnq'}" data-focus-key="save"${this.busy ? ' disabled' : ''}>${runs.runs === null ? 'Show dollars' : 'Update estimate'}</button>
+      ${runs.from === 'n8n' ? `<span class="est-from" data-testid="runs-from-n8n">${esc(readFromN8n(runs.at))}</span>` : ''}
     </form>`;
   }
 
@@ -210,7 +244,7 @@ class ReportView extends HTMLElement {
   private dollars(e: Entry): { main: string; totals: string; caveat: string } {
     const d = this.detail!;
     const result = withAgentModel(e.result, d.agentModel);
-    const est = estimateCosts(e.wf, result, { runsPerMonth: d.runsPerMonth! });
+    const est = estimateCosts(e.wf, result, { runsPerMonth: reportRuns(d).runs! });
     const dr = dollarRows(e, est);
     const icons = hotspotCards(e);
     const cards = dr.rows.map((r, i) => {
@@ -236,9 +270,12 @@ class ReportView extends HTMLElement {
   /* ---------- events ---------- */
 
   private onClick(e: Event): void {
-    const t = (e.target as HTMLElement).closest<HTMLElement>('[data-r-rescan],[data-r-print],[data-r-retry]');
+    const t = (e.target as HTMLElement).closest<HTMLElement>('[data-r-rescan],[data-r-print],[data-r-retry],[data-r-order]');
     if (!t) return;
-    if (t.hasAttribute('data-r-print')) window.print();
+    if (t.hasAttribute('data-r-order')) {
+      const d = this.detail;
+      if (d) openOrderDialog([{ id: d.id, name: d.fileName, nodes: d.nodes, hotspots: d.hotspots }], t);
+    } else if (t.hasAttribute('data-r-print')) window.print();
     else if (t.hasAttribute('data-r-retry')) {
       this.state = 'loading';
       void this.load();
@@ -273,8 +310,8 @@ class ReportView extends HTMLElement {
     const d = this.detail;
     const dr = this.draft;
     if (!d || !dr || this.busy) return;
-    const runs = parseRuns(dr.runs);
-    if (runs === null) {
+    const runs = runsToSave(parseRuns(dr.runs), dr.runsEdited, reportRuns(d).from);
+    if ('invalid' in runs) {
       dr.error = { field: 'runs', text: BAD_RUNS };
       this.render();
       this.$<HTMLElement>('[data-r-field="runs"]')?.focus();
@@ -291,7 +328,7 @@ class ReportView extends HTMLElement {
     dr.error = null;
     this.setStatus('');
     try {
-      const saved = await saveEstimateInputs(d.id, { runsPerMonth: runs, agentModel: model ? priceOf(model)!.key : null });
+      const saved = await saveEstimateInputs(d.id, { ...(runs.send ? { runsPerMonth: runs.runs } : {}), agentModel: model ? priceOf(model)!.key : null });
       d.runsPerMonth = saved.runsPerMonth;
       d.agentModel = saved.agentModel;
       this.draft = null;

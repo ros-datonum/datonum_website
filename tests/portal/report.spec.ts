@@ -71,14 +71,7 @@ test('the report shows the map, numbered hotspot cards and the fix card for size
   await expect(page.locator('meta[name=robots]')).toHaveAttribute('content', 'noindex');
 });
 
-test('hidden while their features are off: Order fix and Connect n8n', async ({ page }) => {
-  await signedIn(page);
-  await open(page, await seed(page, 'demo-1-before.json'));
-  await expect(page.getByTestId('fix-card')).toBeVisible();
-  await expect(page.getByRole('link', { name: /Order fix/ })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: /Order fix/ })).toHaveCount(0);
-  await expect(page.getByText('Connect n8n')).toHaveCount(0);
-});
+// The feature-off states (no Order fix, no Connect n8n) are unit tests now (P12): this build has every flag on.
 
 test('the guarantee line is for S and M only; the price follows the currency', async ({ page }) => {
   await signedIn(page);

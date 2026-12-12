@@ -1,4 +1,4 @@
-import type { SessionUser } from './lib/session';
+import type { SessionInfo, SessionUser } from './lib/session';
 import type { Files } from './platform/files';
 import type { Db } from './platform/pg';
 
@@ -20,6 +20,30 @@ export type Env = {
   GOOGLE_CLIENT_SECRET: string;
   MICROSOFT_CLIENT_ID: string;
   MICROSOFT_CLIENT_SECRET: string;
+  /** Plan 3. Missing values never stop the server: the routes that need them answer 503 `unavailable`. */
+  STRIPE_SECRET_KEY: string;
+  STRIPE_WEBHOOK_SECRET: string;
+  /** The Stripe tax rate id for Spanish IVA 21%. */
+  STRIPE_TAX_RATE_ES: string;
+  HOLDED_API_KEY: string;
+  HOLDED_SERIES_ID: string;
+  /** Optional (QA34): the Holded numbering series for credit notes; empty → Holded's default credit-note series. */
+  HOLDED_CREDIT_SERIES_ID: string;
+  HOLDED_TREASURY_ID: string;
+  /** 32 random bytes, base64: seals stored n8n API keys. */
+  N8N_KEY_SECRET: string;
+  /** The VPS's own public addresses, refused as n8n targets (from the comma list in N8N_DENY_IPS). */
+  N8N_DENY_IPS: string[];
+  /** From FEATURES (worker/lib/features.ts); a route behind a flag that is off answers 404. */
+  FEATURES: { orders: boolean; billing: boolean; n8n: boolean };
+  /**
+   * The longest one n8n check or send may spend reading executions, in ms (worker/routes/n8n.ts). Unset in every deployed
+   * env: the default PICK_DEADLINE_MS (45 s, below nginx's 60 s proxy_read_timeout) applies. Tests inject a short one.
+   */
+  N8N_PICK_DEADLINE_MS?: number;
+  /** Outbound HTTP (worker/lib/outbound.ts): base URLs and the fetch every outbound call uses (P43). */
+  OUTBOUND: { stripe: string; holded: string; vies: string; fetch: typeof fetch };
 };
 
-export type AppEnv = { Bindings: Env; Variables: { user: SessionUser | null } };
+/** `user` and `session` are set by loadUser() on every /api request (null when signed out). */
+export type AppEnv = { Bindings: Env; Variables: { user: SessionUser | null; session: SessionInfo | null } };

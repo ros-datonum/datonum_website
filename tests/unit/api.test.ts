@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { ApiError, saveWorkflows, sendAnonymousScan } from '../../src/lib/api';
+import { ApiError, deleteAccount, saveWorkflows, sendAnonymousScan } from '../../src/lib/api';
 import { extractFeatures } from '../../src/lib/scanner/features';
 import { PRICES_V } from '../../src/lib/scanner/prices';
 import { SCANNER_V, scanWorkflow } from '../../src/lib/scanner/scan';
@@ -98,5 +98,34 @@ describe('sendAnonymousScan (BA2)', () => {
     vi.stubGlobal('fetch', f);
     await sendAnonymousScan([{ bad: true }]);
     expect(f).not.toHaveBeenCalled();
+  });
+});
+
+describe('deleteAccount (R17)', () => {
+  function answer(status: number, error?: string) {
+    const seen: RequestInit[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+      seen.push(init);
+      return status === 204 ? new Response(null, { status }) : new Response(JSON.stringify({ error }), { status, headers: { 'content-type': 'application/json' } });
+    }));
+    return seen;
+  }
+
+  it('sends no body by default and { forfeitClaim: true } once the client confirms', async () => {
+    const seen = answer(204);
+    await deleteAccount();
+    await deleteAccount({ forfeitClaim: true });
+    expect(seen[0]).toMatchObject({ method: 'DELETE' });
+    expect(seen[0]!.body).toBeUndefined();
+    expect(seen[1]).toMatchObject({ method: 'DELETE', body: JSON.stringify({ forfeitClaim: true }), headers: { 'content-type': 'application/json' } });
+  });
+
+  it('passes the two 409 codes through', async () => {
+    for (const code of ['active_order', 'claim_window_open'] as const) {
+      answer(409, code);
+      const err = await deleteAccount().catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ApiError);
+      expect(err).toMatchObject({ code, status: 409 });
+    }
   });
 });

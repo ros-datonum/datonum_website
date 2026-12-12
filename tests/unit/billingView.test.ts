@@ -1,0 +1,32 @@
+import { describe, expect, it } from 'vitest';
+import { COPY, countryOptions, currencyLine, saveError, taxLine } from '../../src/lib/billingView';
+import { COUNTRY_CODES, isCountryCode } from '../../src/lib/countries';
+
+describe('billing view', () => {
+  it('currency line is the board copy, per country', () => {
+    expect(currencyLine('GB')).toBe('Currency: GBP, set from your country');
+    expect(currencyLine('DE')).toBe('Currency: EUR, set from your country');
+    expect(currencyLine('US')).toBe('Currency: USD, set from your country');
+    expect(currencyLine('')).toBe('');
+  });
+  it('knows the ISO-2 codes and nothing else', () => {
+    expect(COUNTRY_CODES).toHaveLength(249);
+    for (const c of ['ES', 'GB', 'US', 'GR', 'DE']) expect(isCountryCode(c)).toBe(true);
+    for (const c of ['XX', 'UK', 'de', 'EL', '']) expect(isCountryCode(c)).toBe(false);
+    expect(countryOptions().find((o) => o.code === 'DE')?.name).toBe('Germany');
+  });
+  it('says which VAT applies', () => {
+    const tax = (kind: 'not-subject' | 'reverse-charge' | 'spanish-vat') => ({ kind, ratePct: kind === 'spanish-vat' ? (21 as const) : (0 as const), note: null });
+    expect(taxLine({ tax: tax('not-subject'), country: 'US', vatId: null, viesValid: null })).toMatch(/^No Spanish VAT/);
+    expect(taxLine({ tax: tax('reverse-charge'), country: 'DE', vatId: 'DE1', viesValid: true })).toMatch(/is valid in VIES/);
+    expect(taxLine({ tax: tax('spanish-vat'), country: 'DE', vatId: 'DE1', viesValid: null })).toBe('We couldn’t check your VAT number just now. We’ll check it again when you place an order.');
+    expect(taxLine({ tax: tax('spanish-vat'), country: 'DE', vatId: 'DE1', viesValid: false })).toMatch(/doesn’t list that VAT number/);
+    expect(taxLine({ tax: tax('spanish-vat'), country: 'ES', vatId: 'ESB1', viesValid: null })).toBe('21% Spanish VAT applies.');
+  });
+  it('maps API errors to a field and plain US English', () => {
+    expect(saveError('company_required')).toMatchObject({ field: 'companyName' });
+    expect(saveError('bad_country').field).toBe('country');
+    expect(saveError('bad_vat_id').field).toBe('vatId');
+    expect(saveError('server_error').text).toBe(COPY.saveFailed);
+  });
+});

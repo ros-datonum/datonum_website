@@ -189,6 +189,22 @@ test('nginx: /api/geo stays first; /api/ proxies through a variable upstream wit
   assert.match(fb,/default_type application\/json;/);assert.match(fb,/add_header Cache-Control "no-store" always;/);
   assert.match(fb,/return 503 '\{"error":"unavailable"\}';/);
 });
+test('nginx: /api/stream (SSE) sits before /api/, unbuffered, held up to 1 h, with the same upstream and headers',()=>{
+  const at=nginx.indexOf('location = /api/stream {'),api=nginx.indexOf('location /api/');
+  assert(at>-1,'stream location present');assert(at<api,'stream before /api/');
+  const block=nginx.slice(at,nginx.indexOf('\n    }',at));
+  assert.match(block,/set \$api_upstream http:\/\/datonum-api:8787;/);
+  assert.match(block,/proxy_pass \$api_upstream;/);
+  assert.match(block,/proxy_http_version 1\.1;/);
+  assert.match(block,/proxy_set_header Connection '';/);
+  assert.match(block,/proxy_buffering off;/);
+  assert.match(block,/proxy_cache off;/);
+  assert.match(block,/proxy_read_timeout 1h;/);
+  assert.match(block,/resolver_timeout 2s;/);
+  for(const h of [/proxy_set_header Host \$host;/,/proxy_set_header X-Forwarded-Proto https;/,/proxy_set_header CF-Connecting-IP \$http_cf_connecting_ip;/,/proxy_set_header CF-IPCountry \$http_cf_ipcountry;/,/proxy_set_header CF-IPCity \$http_cf_ipcity;/])assert.match(block,h);
+  assert.match(block,/error_page 502 503 504 = @api_unavailable;/);
+  assert.doesNotMatch(nginx,/^\s*gzip on;/m,'gzip would buffer text/event-stream');
+});
 test('nginx: the trailing-slash and .html 301 never applies under /api/ (a 301 turns a POST into a GET)',()=>{
   const rule=nginx.split('\n').find(l=>/if \(\$request_uri ~ \^\(\?!\/api\/\)/.test(l));
   assert(rule,'the slash/.html rule excludes /api/');
@@ -212,9 +228,10 @@ test('nginx: v1 redirects and static serving are kept',()=>{
 });
 test('env examples hold names only and secrets are ignored by Git and Docker builds',async()=>{
   const api=await read('.env.api.example'),db=await read('.env.db.example');
-  assert.deepEqual(names(api),['DATABASE_URL','CODE_PEPPER','BREVO_API_KEY','GOOGLE_CLIENT_ID','GOOGLE_CLIENT_SECRET','MICROSOFT_CLIENT_ID','MICROSOFT_CLIENT_SECRET']);
+  assert.deepEqual(names(api),['DATABASE_URL','CODE_PEPPER','BREVO_API_KEY','GOOGLE_CLIENT_ID','GOOGLE_CLIENT_SECRET','MICROSOFT_CLIENT_ID','MICROSOFT_CLIENT_SECRET',
+    'STRIPE_SECRET_KEY','STRIPE_WEBHOOK_SECRET','STRIPE_TAX_RATE_ES','HOLDED_API_KEY','HOLDED_SERIES_ID','HOLDED_CREDIT_SERIES_ID','HOLDED_TREASURY_ID','N8N_KEY_SECRET','N8N_DENY_IPS','FEATURES']);
   assert.deepEqual(names(db),['POSTGRES_PASSWORD']);
-  for(const text of [api,db])for(const l of text.split('\n').filter(l=>l&&!l.startsWith('#')))assert.match(l,/^[A-Z_]+=\s*$|^DATABASE_URL=postgres:\/\/datonum:CHANGE_ME@datonum-db:5432\/datonum$/,l);
+  for(const text of [api,db])for(const l of text.split('\n').filter(l=>l&&!l.startsWith('#')))assert.match(l,/^[A-Z0-9_]+=\s*$|^DATABASE_URL=postgres:\/\/datonum:CHANGE_ME@datonum-db:5432\/datonum$/,l);
   const ignore=(await read('.gitignore')).split('\n');
   for(const p of ['.env.api','.env.db'])assert(ignore.includes(p),p);
   const dockerignore=(await read('.dockerignore')).split('\n');
@@ -424,6 +441,19 @@ test('deploy: a pre-deploy dump older than 28 days is deleted even among the 3 n
 });
 test('all deploy scripts pass bash -n',()=>{
   for(const name of ['github-deploy.sh','actions-ssh.sh','umami-retention.sh']){const r=spawnSync('bash',['-n',fileURLToPath(new URL(`../deploy/${name}`,import.meta.url))],{encoding:'utf8'});assert.equal(r.status,0,`${name}: ${r.stderr}`);}
+});
+test('the postgres driver patch (Ruling QA9) is applied by npm ci, also in the API image build',async()=>{
+  const pkg=JSON.parse(await read('package.json'));
+  assert.equal(pkg.scripts.postinstall,'patch-package --error-on-fail');assert(pkg.devDependencies['patch-package']);
+  const patch=await read('patches/postgres+3.4.11.patch');
+  assert.match(patch,/node_modules\/postgres\/src\/connection\.js/);assert.match(patch,/if \(socket === null\)/);
+  assert.equal(pkg.dependencies.postgres,'3.4.11','exact pin: the patch is for this version only');
+  const lock=JSON.parse(await read('package-lock.json'));
+  assert.equal(lock.packages['node_modules/postgres'].version,'3.4.11');
+  assert.match(patch,/node_modules\/postgres\/src\/index\.js/);assert.match(patch,/dead = e \|\| closedError\(\)/);
+  const build=dockerfileApi.split(/^FROM /m)[1];
+  assert(build.indexOf('COPY patches ./patches')>=0&&build.indexOf('COPY patches ./patches')<build.indexOf('RUN npm ci'),'patches/ is in the image before npm ci');
+  assert.doesNotMatch(build,/npm ci[^\n]*(--omit=dev|--production|--ignore-scripts)/);
 });
 test('Dockerfile.api labels the image with DEPLOY_SHA; nginx bounds the resolver wait on /api/',()=>{
   assert.match(dockerfileApi,/^ARG DEPLOY_SHA=local$/m);assert.match(dockerfileApi,/^LABEL org\.opencontainers\.image\.revision=\$DEPLOY_SHA$/m);

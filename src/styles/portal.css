@@ -76,6 +76,7 @@
 .dup{margin:6px 0 0;font-size:13px;line-height:1.5;color:var(--wn)}
 .dup svg{vertical-align:-3px;margin-right:6px}
 .dup .mono{font-size:12.5px}
+.dup.changed{color:var(--tx2)}
 .linkbtn{padding:0;border:0;background:none;font:600 inherit var(--font-sans);font-size:inherit;color:var(--acx);cursor:pointer;white-space:nowrap}
 .linkbtn:hover{text-decoration:underline}
 .more{padding:6px 18px;border-top:1px solid var(--line)}

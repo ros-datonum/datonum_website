@@ -26,16 +26,45 @@ export interface Db {
    * A `tx` inside a `tx` joins the outer transaction.
    */
   tx<T>(fn: (db: Db) => Promise<T>): Promise<T>;
+  /**
+   * Calls `fn` once the current transaction has committed (on the Db passed to a `tx` callback, after the outermost
+   * transaction commits; never after a rollback). On a Db outside a transaction every statement has already committed,
+   * so `fn` runs at once. Errors thrown by `fn` are logged, never passed on. Used by the jobs runner's in-process kick (QA5).
+   */
+  afterCommit(fn: () => void): void;
   /** Runs one or more statements without parameters (migrations, test fixtures). */
   exec(sql: string): Promise<void>;
+  /**
+   * Runs `fn` only if no one else holds the advisory lock `key`; otherwise returns `{ ran: false }` at once without
+   * waiting. The lock is released when `fn` settles, also when it throws (the error is passed on). `fn` uses the normal
+   * Db. Real server: a session-level `pg_try_advisory_lock` on a dedicated lock connection (not from the pool), plus an
+   * in-process set so the same Db never takes a key twice; if that session dies while `fn` runs, the lock is already
+   * released by the server and `fn` still finishes.
+   * PGlite (one session, where advisory locks are re-entrant): an in-process set of held keys per database (P27).
+   */
+  tryLock<T>(key: number, fn: () => Promise<T>): Promise<{ ran: true; value: T } | { ran: false }>;
+  /**
+   * LISTEN on `channel`: `onNotify` gets each notification's payload (Postgres delivers a `pg_notify` only when its
+   * transaction commits). `onListen` runs once listening has started. On a real server, after the driver's listen
+   * connection is lost the driver reconnects with backoff, listens again and calls `onListen` again (notifications sent
+   * while it was down are lost, so catch up there). Callers must not re-listen themselves on a drop: `unlisten()` cannot
+   * remove the listeners the driver recreates, so a second listen would deliver twice. Nothing is delivered after
+   * `unlisten()`. Do not call it inside `tx`.
+   */
+  listen(channel: string, onNotify: (payload: string) => void, onListen: () => void): Promise<{ unlisten(): Promise<void> }>;
   close(): Promise<void>;
 }
+
+/** The advisory lock key of the jobs runner (Task 2); differs from the migration lock in migrate.ts. */
+export const JOBS_LOCK = 4_720_261_211;
 
 /** The part of a PGlite instance (or its transaction) this adapter uses; PGlite itself stays a dev dependency. */
 export interface PgliteLike {
   query<T>(sql: string, params?: unknown[], opts?: { parsers?: Record<number, (x: string, typeId?: number) => unknown> }): Promise<{ rows: T[]; affectedRows?: number }>;
   exec(sql: string): Promise<unknown>;
   transaction?<T>(fn: (tx: PgliteLike) => Promise<T>): Promise<T>;
+  /** Resolves to the function that stops this listener. */
+  listen(channel: string, cb: (payload: string) => void): Promise<() => Promise<void>>;
   close?(): Promise<void>;
 }
 
@@ -193,6 +222,106 @@ function pgliteExec(pg: PgliteLike, root: boolean): Exec {
   };
 }
 
+// ---- locks and notifications -------------------------------------------------------------------------------------
+
+/** What a Db needs beyond statements; shared by the root Db and every transaction's Db. */
+type Primitives = Pick<Db, 'tryLock' | 'listen'> & { /** Closes what the primitives opened (the lock connection). */ end(): Promise<void> };
+
+type Locked<T> = { ran: true; value: T } | { ran: false };
+
+/** Wraps the driver's subscription so that nothing reaches the caller after `unlisten()`, even across reconnects. */
+async function guardedListen(
+  start: (onNotify: (p: string) => void, onListen: () => void) => Promise<() => Promise<void>>,
+  onNotify: (payload: string) => void,
+  onListen: () => void,
+): Promise<{ unlisten(): Promise<void> }> {
+  let active = true;
+  const stop = await start((p) => { if (active) onNotify(p); }, () => { if (active) onListen(); });
+  return {
+    async unlisten() {
+      if (!active) return;
+      active = false;
+      await stop();
+    },
+  };
+}
+
+/** Runs `fn` unless `key` is already in `keys` (held by this process through the same Db); the key is freed when `fn` settles. */
+async function holdInProcess<T>(keys: Set<number>, key: number, fn: () => Promise<Locked<T>>): Promise<Locked<T>> {
+  if (keys.has(key)) return { ran: false };
+  keys.add(key);
+  try {
+    return await fn();
+  } finally {
+    keys.delete(key);
+  }
+}
+
+/**
+ * Real server. Advisory locks live on a dedicated one-connection client, opened on first use, never on a connection
+ * borrowed from the pool: a reserved pool connection whose backend dies makes the driver throw outside any promise
+ * (an uncaught error that ends the process) and poisons the pool. A session lock is re-entrant inside its session, so
+ * the in-process set refuses a key this Db already holds. When the lock session is lost while `fn` runs, the server has
+ * already released the lock: `fn` finishes, no unlock is sent, and the next call reconnects.
+ */
+function porsagerPrimitives(sql: postgres.Sql, openLockClient: (onclose: () => void) => postgres.Sql): Primitives {
+  const held = new Set<number>();
+  let lockSql: postgres.Sql | null = null;
+  // Bumped whenever the lock connection closes; a lock taken in an earlier generation is gone.
+  let generation = 0;
+  const client = () => (lockSql ??= openLockClient(() => { generation++; }));
+  return {
+    tryLock<T>(key: number, fn: () => Promise<T>): Promise<Locked<T>> {
+      return holdInProcess<T>(held, key, async () => {
+        const c = client();
+        const gen = generation;
+        const [row] = await c.unsafe('select pg_try_advisory_lock($1::bigint) as ok', [key]);
+        if (!row?.ok) return { ran: false };
+        let value: T;
+        try {
+          value = await fn();
+        } finally {
+          if (generation === gen) {
+            await c.unsafe('select pg_advisory_unlock($1::bigint)', [key]).catch((err: unknown) => {
+              // A session that died during the unlock released the lock with it.
+              if (generation === gen) throw err;
+            });
+          }
+        }
+        return { ran: true, value };
+      });
+    },
+    listen(channel, onNotify, onListen) {
+      // The driver listens on a connection of its own; after a drop it reconnects, listens again and calls onListen.
+      return guardedListen(async (n, l) => (await sql.listen(channel, n, l)).unlisten, onNotify, onListen);
+    },
+    async end() {
+      const c = lockSql;
+      lockSql = null;
+      if (c) await c.end({ timeout: 5 });
+    },
+  };
+}
+
+/** Advisory keys held through tryLock, per PGlite database (its one session would grant the same key twice). */
+const pgliteHeld = new WeakMap<PgliteLike, Set<number>>();
+
+function pglitePrimitives(pg: PgliteLike): Primitives {
+  let held = pgliteHeld.get(pg);
+  if (!held) pgliteHeld.set(pg, (held = new Set()));
+  const keys = held;
+  return {
+    tryLock<T>(key: number, fn: () => Promise<T>): Promise<Locked<T>> {
+      return holdInProcess<T>(keys, key, async () => ({ ran: true, value: await fn() }));
+    },
+    listen(channel, onNotify, onListen) {
+      // One session, no reconnects: onListen runs once.
+      return guardedListen(async (n, l) => { const stop = await pg.listen(channel, n); l(); return () => stop(); }, onNotify, onListen);
+    },
+    async end() {},
+  };
+}
+
 // ---- Db over an executor ------------------------------------------------------------------------------------------
 
 class PgStmt implements Stmt {
@@ -231,10 +360,21 @@ class PgStmt implements Stmt {
   }
 }
 
+function runHook(fn: () => void): void {
+  try {
+    fn();
+  } catch (err) {
+    console.error(`after-commit hook failed (${err instanceof Error ? err.name : 'error'})`);
+  }
+}
+
 class PgDb implements Db {
   constructor(
     private readonly ex: Exec,
     private readonly inTx: boolean,
+    private readonly prims: Primitives,
+    /** The outermost transaction's after-commit hooks (null outside a transaction). */
+    private readonly hooks: (() => void)[] | null = null,
   ) {}
 
   prepare(sql: string): Stmt {
@@ -255,17 +395,34 @@ class PgDb implements Db {
     });
   }
 
-  tx<T>(fn: (db: Db) => Promise<T>): Promise<T> {
+  async tx<T>(fn: (db: Db) => Promise<T>): Promise<T> {
     if (this.inTx) return fn(this);
-    return this.ex.transaction((ex) => fn(new PgDb(ex, true)));
+    const hooks: (() => void)[] = [];
+    const value = await this.ex.transaction((ex) => fn(new PgDb(ex, true, this.prims, hooks)));
+    for (const h of hooks) runHook(h);
+    return value;
+  }
+
+  afterCommit(fn: () => void): void {
+    if (this.hooks) this.hooks.push(fn);
+    else runHook(fn);
+  }
+
+  tryLock<T>(key: number, fn: () => Promise<T>): Promise<Locked<T>> {
+    return this.prims.tryLock(key, fn);
+  }
+
+  listen(channel: string, onNotify: (payload: string) => void, onListen: () => void): Promise<{ unlisten(): Promise<void> }> {
+    return this.prims.listen(channel, onNotify, onListen);
   }
 
   exec(sql: string): Promise<void> {
     return this.ex.exec(sql);
   }
 
-  close(): Promise<void> {
-    return this.ex.close();
+  async close(): Promise<void> {
+    await this.ex.close();
+    if (!this.inTx) await this.prims.end();
   }
 }
 
@@ -282,10 +439,8 @@ export const PG_TIMEOUTS = { lockTimeoutMs: 5_000, statementTimeoutMs: 15_000, i
 
 /** A Db over a Postgres URL (`postgres` driver, a small pool) or over a PGlite instance (tests). */
 export function openPg(target: string | PgliteLike, opts: PgOptions = {}): Db {
-  if (typeof target !== 'string') return new PgDb(pgliteExec(target, true), false);
-  const sql = postgres(target, {
-    max: opts.max ?? 10,
-    idle_timeout: 30,
+  if (typeof target !== 'string') return new PgDb(pgliteExec(target, true), false, pglitePrimitives(target));
+  const common = {
     connect_timeout: 10,
     onnotice: () => {},
     connection: {
@@ -294,7 +449,18 @@ export function openPg(target: string | PgliteLike, opts: PgOptions = {}): Db {
       statement_timeout: opts.statementTimeoutMs ?? PG_TIMEOUTS.statementTimeoutMs,
       idle_in_transaction_session_timeout: opts.idleInTransactionTimeoutMs ?? PG_TIMEOUTS.idleInTransactionTimeoutMs,
     },
-    types: { int8: { to: 20, from: [20, 1700], serialize: (x: unknown) => String(x), parse: toNumber } },
-  });
-  return new PgDb(porsagerExec(sql, sql), false);
+    types: {
+      int8: { to: 20, from: [20, 1700], serialize: (x: unknown) => String(x), parse: toNumber },
+      // json/jsonb parameters: toParam has already turned objects into JSON text, so a string goes out as it is. The
+      // driver's default would JSON.stringify it again and store a JSON string scalar instead of the object (PGlite
+      // never did); every `?::jsonb` and every insert into a jsonb column relies on this.
+      json: { to: 114, from: [114, 3802], serialize: (x: unknown) => (typeof x === 'string' ? x : JSON.stringify(x)), parse: (x: string) => JSON.parse(x) },
+    },
+  } satisfies postgres.Options<Record<string, postgres.PostgresType>>;
+  const sql = postgres(target, { ...common, max: opts.max ?? 10, idle_timeout: 30 });
+  // The advisory-lock session (tryLock): one connection that stays open, never recycled while it may hold a lock.
+  // idle_timeout and max_lifetime 0 mean no timer in the driver: an idle or long-lived lock connection is never closed
+  // (and its lock dropped) while fn runs.
+  const openLockClient = (onclose: () => void) => postgres(target, { ...common, max: 1, idle_timeout: 0, max_lifetime: 0, onclose });
+  return new PgDb(porsagerExec(sql, sql), false, porsagerPrimitives(sql, openLockClient));
 }

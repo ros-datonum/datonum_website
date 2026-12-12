@@ -1,4 +1,6 @@
 import { randomBytes } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { Readable } from 'node:stream';
 import { mkdir, readdir, readFile, rename, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 
@@ -9,11 +11,15 @@ export type StoredObject = { key: string; size: number; uploaded: Date };
 export type FileBody = StoredObject & { text(): Promise<string>; json<T = unknown>(): Promise<T>; arrayBuffer(): Promise<ArrayBuffer> };
 export type ListOptions = { prefix?: string; cursor?: string; limit?: number };
 export type ListResult = { objects: StoredObject[]; truncated: boolean; cursor?: string };
+/** A file as a byte stream with its size: the download path reads it chunk by chunk, never whole. */
+export type FileStream = { body: ReadableStream<Uint8Array>; size: number };
 export type PutOptions = { httpMetadata?: { contentType?: string } };
 
 export interface Files {
   put(key: string, value: string | Uint8Array | ArrayBuffer, opts?: PutOptions): Promise<StoredObject>;
   get(key: string): Promise<FileBody | null>;
+  /** The file as a stream (null when missing). Use it for downloads: `get` reads the whole file into memory. */
+  stream(key: string): Promise<FileStream | null>;
   delete(keys: string | string[]): Promise<void>;
   list(opts?: ListOptions): Promise<ListResult>;
   /** Removes a whole directory prefix ("u/<id>/"), including leftover temp files that `list` does not show. */
@@ -88,6 +94,21 @@ class DirFiles implements Files {
         if (!isMissing(e) || attempt >= 2) throw e;
       }
     }
+  }
+
+  async stream(key: string): Promise<FileStream | null> {
+    const path = this.path(key);
+    let size: number;
+    try {
+      const st = await stat(path);
+      if (!st.isFile()) return null;
+      size = st.size;
+    } catch (e) {
+      if (isMissing(e)) return null;
+      throw e;
+    }
+    // The stream opens the file when it is first read; a file removed in between ends it with an error the response shows as a cut-off body.
+    return { body: Readable.toWeb(createReadStream(path)) as ReadableStream<Uint8Array>, size };
   }
 
   async get(key: string): Promise<FileBody | null> {
