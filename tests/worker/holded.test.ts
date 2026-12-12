@@ -6,7 +6,7 @@ import { env } from './env';
 import { completed, count, deliver, holded, orderRow, paidOrder, useFakes, withOrder, type Body } from './orderSetup';
 import { openBus, subscribe, type LiveEvent } from '../../worker/lib/bus';
 import { runEmailJob } from '../../worker/lib/emailJob';
-import { amountCreditLines, holdedFor, HoldedError, lineTax } from '../../worker/lib/holded';
+import { amountCreditLines, CreditNoteTotalError, creditTotalMinor, holdedFor, HoldedError, lineTax } from '../../worker/lib/holded';
 import { HttpError } from '../../worker/lib/http';
 import { runHoldedInvoice } from '../../worker/lib/invoiceJob';
 import { BACKOFF_MIN, enqueue, registerJob, runDueJobs, startJobRunner } from '../../worker/lib/jobs';
@@ -110,6 +110,30 @@ describe('creditNote (used by Task 11)', () => {
     ]);
     expect(doc!.description).toBe(`Refund, order #${order.number}, invoice ${order.holdedInvoiceNumber}`);
     expect(doc!.notes).toBe(`Corrects invoice ${order.holdedInvoiceNumber}.`);
+  });
+
+  it('final fix 1: a draft whose total differs from the lines (net + per-line tax) is never approved: CreditNoteTotalError with its id', async () => {
+    const o = await paid('ES', 1);
+    await runDueJobs(env);
+    const order = (await loadOwnOrder(env, o.userId, o.orderId))!;
+    const lines = [{ name: 'Workflow fix · Size M', netMinor: order.netMinor, taxed: true }, { name: 'Rounding', netMinor: 1, taxed: false }];
+    expect(creditTotalMinor(order, lines)).toBe(order.netMinor + lineTax(order.netMinor, 21) + 1);
+    holded.tamper('creditnote-get', (j: Body) => ({ ...j, total: Math.round(j.total * 100 + 1) / 100 }));
+    let err: unknown;
+    try {
+      await holdedFor(env).creditNote(order, { at: Date.now(), lines });
+    } catch (x) {
+      err = x;
+    }
+    expect(err).toBeInstanceOf(CreditNoteTotalError);
+    const [doc] = holded.list('creditnote');
+    expect(err).toMatchObject({ docId: doc!.id, expectedMinor: order.totalMinor + 1, holdedMinor: order.totalMinor + 2 });
+    expect(doc!.draft).toBe(true);
+    expect(holded.requests.filter((r) => r.kind === 'creditnote-approve')).toHaveLength(0);
+    // finishCreditNote checks the same total before approving.
+    await expect(holdedFor(env).finishCreditNote(doc!.id, order.totalMinor + 1)).rejects.toBeInstanceOf(CreditNoteTotalError);
+    holded.tamper('creditnote-get', null);
+    expect((await holdedFor(env).finishCreditNote(doc!.id, order.totalMinor + 1)).number).toMatch(/^R26\d{4}$/);
   });
 
   it('QA34: HOLDED_CREDIT_SERIES_ID numbers it in that series when set; empty sends no series (Holded\'s default)', async () => {

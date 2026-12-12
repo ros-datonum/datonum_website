@@ -12,7 +12,9 @@
 //                   invoice), then `steps.creditStartedAt` is set, then the credit note is posted and its id saved. A run that
 //                   finds the marker without an id stops at once (RefundNeedsAttention) with an attention email, never posting a
 //                   second one. Holded refusing the post (4xx) created nothing: the marker is cleared for the retry. Posted
-//                   but not approved: the id is kept and the retry approves that one.
+//                   but not approved: the id is kept and the retry approves that one. Before approving, the draft's total
+//                   is compared with the lines' (net + per-line tax): a mismatch keeps the id, leaves the draft unapproved
+//                   and stops (RefundNeedsAttention, reason `credit-total`); a re-run checks it again, never posts again.
 //   3. status       One transaction with the order locked: once the refunds through Stripe reach `total_minor`, the order
 //                   goes to `refunded` (nothing when it is `cancelled` or already `refunded`); a partial refund leaves the
 //                   status and writes an order_events note (P30). A guarantee refund closes the open claim. The `refunded`
@@ -26,7 +28,7 @@ import { publish, publishAdmin } from './bus';
 import { adminAddresses, registerEmailTemplate } from './emailJob';
 import { claimFiledEmail, outsideRefundEmail, refundAttentionEmail, refundEmail, type RefundReason } from './emails';
 import { recordEvent } from './facts';
-import { amountCreditLines, HoldedError, holdedFor, InvoiceCreatedError, type CreditLine } from './holded';
+import { amountCreditLines, CreditNoteTotalError, creditTotalMinor, HoldedError, holdedFor, InvoiceCreatedError, type CreditLine } from './holded';
 import { randomId } from './ids';
 import { BACKOFF_MIN, enqueue, FailJobNow, registerJob } from './jobs';
 import type { MailMessage } from './mailer';
@@ -154,9 +156,12 @@ async function enqueueEmailOnce(db: Db, key: string, payload: Record<string, unk
 
 const loadOrder = (db: Db, id: string) => db.prepare(`select ${ORDER_COLUMNS} from orders where id = ?`).bind(id).first<Order>();
 
+export type RefundAttentionReason = 'credit-note' | 'credit-total' | 'stripe-refused' | 'stripe-failed' | 'no-payment' | 'invoice-wait';
+const ATTENTION_REASONS: readonly RefundAttentionReason[] = ['credit-note', 'credit-total', 'stripe-refused', 'stripe-failed', 'no-payment', 'invoice-wait'];
+
 /** Stops the refund for a person: the attention email (once per occurrence), then the job fails at once. */
-async function attention(env: Env, refundId: string, reason: 'credit-note' | 'stripe-refused' | 'no-payment' | 'invoice-wait', occurrence: string | number): Promise<never> {
-  await env.DB.tx((db) => enqueueEmailOnce(db, `email:refund-attention:${refundId}:${reason}:${occurrence}`, { template: 'refund-attention', refundId, reason }));
+async function attention(env: Env, refundId: string, reason: RefundAttentionReason, occurrence: string | number, extra: Record<string, number> = {}): Promise<never> {
+  await env.DB.tx((db) => enqueueEmailOnce(db, `email:refund-attention:${refundId}:${reason}:${occurrence}`, { template: 'refund-attention', refundId, reason, ...extra }));
   throw new RefundNeedsAttention();
 }
 
@@ -217,9 +222,26 @@ export async function runRefund(env: Env, refundId: string): Promise<void> {
       throw new InvoiceNotReadyError();
     }
     const holded = holdedFor(env);
+    // The lines and the total the credit note must have (the draft is checked against it before approving).
+    const earlier = await env.DB.prepare("select coalesce(sum(amount_minor), 0) as n from refunds where order_id = ? and id <> ? and steps->'failed' is null")
+      .bind(o.id, refundId).first<{ n: number | string }>();
+    const credit = creditLines(o, await orderLines(env.DB, o.id), r, Number(earlier?.n ?? 0));
+    const expected = creditTotalMinor(o, credit);
+    /** The draft's total is not the lines': the id is kept (never a second post), the draft is left unapproved for a person. */
+    const wrongTotal = async (err: CreditNoteTotalError): Promise<never> => {
+      await env.DB.prepare('update refunds set holded_credit_note_id = ? where id = ? and holded_credit_note_id is null').bind(err.docId, refundId).run();
+      console.error(`holded credit note draft total differs for refund ${refundId} (credit note ${err.docId}); not approved`);
+      return attention(env, refundId, 'credit-total', `${err.docId}:${Date.now()}`, { expectedMinor: err.expectedMinor, holdedTotalMinor: err.holdedMinor });
+    };
     if (r.holdedCreditNoteId) {
-      // Posted earlier, not approved then: approve that one.
-      const done = await holded.finishCreditNote(r.holdedCreditNoteId);
+      // Posted earlier, not approved then: approve that one (its total checked first).
+      let done: { docId: string; number: string };
+      try {
+        done = await holded.finishCreditNote(r.holdedCreditNoteId, expected);
+      } catch (err) {
+        if (err instanceof CreditNoteTotalError) return wrongTotal(err);
+        throw err;
+      }
       await patchSteps(env.DB, refundId, { creditNote: { id: done.docId, number: done.number, at: Date.now() } });
     } else {
       if (r.steps.creditStartedAt !== undefined) {
@@ -235,12 +257,10 @@ export async function runRefund(env: Env, refundId: string): Promise<void> {
         return attention(env, refundId, 'credit-note', r.steps.creditStartedAt ?? 0);
       }
       let made: { docId: string; number: string };
-      const earlier = await env.DB.prepare("select coalesce(sum(amount_minor), 0) as n from refunds where order_id = ? and id <> ? and steps->'failed' is null")
-        .bind(o.id, refundId).first<{ n: number | string }>();
-      const credit = creditLines(o, await orderLines(env.DB, o.id), r, Number(earlier?.n ?? 0));
       try {
         made = await holded.creditNote(o, { at: Date.now(), lines: credit });
       } catch (err) {
+        if (err instanceof CreditNoteTotalError) return wrongTotal(err);
         if (err instanceof InvoiceCreatedError) {
           await env.DB.prepare('update refunds set holded_credit_note_id = ? where id = ? and holded_credit_note_id is null').bind(err.docId, refundId).run();
         } else if (err instanceof HoldedError && err.status >= 400 && err.status < 500) {
@@ -366,8 +386,12 @@ registerEmailTemplate('refund-attention', async (env, p): Promise<MailMessage[]>
   if (!r) return [];
   const order = await loadOrder(env.DB, r.orderId);
   if (!order) return [];
-  const reason = p.reason === 'stripe-refused' || p.reason === 'no-payment' || p.reason === 'invoice-wait' ? p.reason : 'credit-note';
-  const mail = refundAttentionEmail({ orderId: order.id, refundId: r.id, number: order.number, amount: formatMinor(r.amountMinor, order.currency), reason });
+  const reason = ATTENTION_REASONS.find((x) => x === p.reason) ?? 'credit-note';
+  const money = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) ? formatMinor(v, order.currency) : null);
+  const mail = refundAttentionEmail({
+    orderId: order.id, refundId: r.id, number: order.number, amount: formatMinor(r.amountMinor, order.currency), reason,
+    expected: money(p.expectedMinor), holdedTotal: money(p.holdedTotalMinor),
+  });
   return adminAddresses(env).map((to) => ({ to, subject: mail.subject, html: mail.html, text: mail.text, tags: ['admin', 'refund-attention'] }));
 });
 

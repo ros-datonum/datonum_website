@@ -80,6 +80,22 @@ const strictMinor = (v: unknown): number | null => {
   return Number.isFinite(n) ? Math.round(n * 100) : null;
 };
 
+/**
+ * A credit-note draft whose total in Holded is not the total of the lines sent (net + per-line tax, `creditTotalMinor`). It
+ * was NOT approved (approving assigns the legal number): the caller saves `docId`, so a re-run never posts a second one, and
+ * stops for a person (refund-attention, reason `credit-total`). The same check as the invoice job's draft total.
+ */
+export class CreditNoteTotalError extends Error {
+  override name = 'CreditNoteTotalError';
+  constructor(
+    readonly docId: string,
+    readonly expectedMinor: number,
+    readonly holdedMinor: number,
+  ) {
+    super('credit note draft total differs');
+  }
+}
+
 export type DocType = 'invoice' | 'creditnote';
 const PATH: Record<DocType, string> = { invoice: 'invoices', creditnote: 'credit-notes' };
 
@@ -115,11 +131,15 @@ export interface Holded {
    * set, else Holded's default credit-note series (QA34). The lines come from creditLines (QA35): taxed lines carry the
    * treatment's tax key and Holded computes their tax per line; an untaxed line (the 0.01 rounding) carries none. Posting
    * succeeded but approving or reading the number failed: InvoiceCreatedError with the id, so the caller finishes that one
-   * (finishCreditNote).
+   * (finishCreditNote). Before approving, the draft's total is read and compared with creditTotalMinor of the lines; a
+   * mismatch is CreditNoteTotalError (with the id) and the draft stays unapproved.
    */
   creditNote(order: Order, refund: { at: number; lines: CreditLine[] }): Promise<{ docId: string; number: string }>;
-  /** Approves the credit note if it is still a draft and returns its number. */
-  finishCreditNote(docId: string): Promise<{ docId: string; number: string }>;
+  /**
+   * Approves the credit note if it is still a draft and returns its number. A draft whose total is not `expectedMinor` is
+   * not approved: CreditNoteTotalError.
+   */
+  finishCreditNote(docId: string, expectedMinor: number): Promise<{ docId: string; number: string }>;
 }
 
 /** One credit-note line: its name and description, its net in minor units, and whether the treatment's tax applies to it. */
@@ -127,6 +147,13 @@ export type CreditLine = { name: string; description?: string | null; netMinor: 
 
 /** What Holded adds to a taxed line of `netMinor` at `ratePct`: the tax rounded per line, as on the invoice (P7). */
 export const lineTax = (netMinor: number, ratePct: number): number => Math.round((netMinor * ratePct) / 100);
+
+/**
+ * What a credit note of `lines` totals once Holded adds the tax: each line's net plus, on a taxed line, its tax at the order's
+ * rate rounded per line (P7). The order's rate is 0 for the 0% treatments, which send no tax key.
+ */
+export const creditTotalMinor = (order: Pick<Order, 'taxRatePct'>, lines: readonly CreditLine[]): number =>
+  lines.reduce((sum, l) => sum + l.netMinor + (l.taxed ? lineTax(l.netMinor, order.taxRatePct) : 0), 0);
 
 /**
  * The lines of a credit note that refunds `amountMinor` (VAT included) as one free-form amount (QA35): the largest net whose
@@ -220,9 +247,11 @@ export function holdedFor(
     return { docId, number: d.number, draft: d.draft, totalMinor: d.totalMinor, paid };
   };
 
-  const finish = async (type: DocType, docId: string): Promise<{ docId: string; number: string }> => {
+  /** Approves the draft (unless approved already) and returns its number; with `expectedMinor`, only a draft of that total. */
+  const finish = async (type: DocType, docId: string, expectedMinor?: number): Promise<{ docId: string; number: string }> => {
     let doc = await readDoc(type, docId);
     if (doc.draft) {
+      if (expectedMinor !== undefined && Math.abs(doc.totalMinor) !== expectedMinor) throw new CreditNoteTotalError(docId, expectedMinor, Math.abs(doc.totalMinor));
       await call(`${type}-approve`, 'POST', `/${PATH[type]}/${encodeURIComponent(docId)}/approve`);
       doc = await readDoc(type, docId);
     }
@@ -230,12 +259,14 @@ export function holdedFor(
     return { docId, number: doc.number };
   };
 
-  const createDoc = async (type: DocType, body: object): Promise<{ docId: string; number: string }> => {
+  const createDoc = async (type: DocType, body: object, expectedMinor: number): Promise<{ docId: string; number: string }> => {
     const made = await call<{ id?: string }>(`${type}-create`, 'POST', `/${PATH[type]}`, body);
     if (!made.id) throw new HoldedError(201, `${type}-create`);
     try {
-      return await finish(type, made.id);
+      return await finish(type, made.id, expectedMinor);
     } catch (err) {
+      // The total check carries the id itself; anything else after the post: the id, so the retry finishes that one.
+      if (err instanceof CreditNoteTotalError) throw err;
       throw new InvoiceCreatedError(made.id, err);
     }
   };
@@ -324,9 +355,9 @@ export function holdedFor(
         notes: order.holdedInvoiceNumber ? `Corrects invoice ${order.holdedInvoiceNumber}.` : null,
         body: tax.note,
         items: refund.lines.map((l) => ({ name: l.name, description: l.description ?? null, units: 1, price: decimal(l.netMinor), taxes: l.taxed ? TAX_KEYS[tax.kind] : [] })),
-      });
+      }, creditTotalMinor(order, refund.lines));
     },
 
-    finishCreditNote: (docId) => finish('creditnote', docId),
+    finishCreditNote: (docId, expectedMinor) => finish('creditnote', docId, expectedMinor),
   };
 }

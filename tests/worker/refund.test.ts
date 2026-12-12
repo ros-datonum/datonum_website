@@ -478,6 +478,47 @@ describe('runRefund resumes and never refunds or credits twice', () => {
     expect(testMailer.sent.filter((m) => m.to === o.email)).toHaveLength(0);
   });
 
+  it('final fix 1: the credit-note draft\'s total is off by 0.01: never approved, the draft id kept, the admins told; a re-run posts no second draft', async () => {
+    const o = await requested();
+    const { refundId } = (await (await call('POST', `/api/orders/${o.orderId}/cancel`, {}, o.cookie)).json()) as { refundId: string };
+    holded.tamper('creditnote-get', (j: Body) => ({ ...j, total: Math.round(j.total * 100 + 1) / 100 }));
+    await runJobs();
+    const [draft] = holded.list('creditnote');
+    expect(holded.list('creditnote')).toHaveLength(1);
+    expect(draft!.draft).toBe(true);
+    expect(holded.requests.filter((r) => r.kind === 'creditnote-approve')).toHaveLength(0);
+    let row = (await one('select * from refunds where id = ?', refundId))!;
+    expect(row.holded_credit_note_id).toBe(draft!.id);
+    expect(row.steps.creditNote).toBeUndefined();
+    expect(row.finished_at).toBeNull();
+    const job = (await one("select status, last_error from jobs where kind = 'refund' and payload->>'refundId' = ?", refundId))!;
+    expect(job).toEqual({ status: 'failed', last_error: 'RefundNeedsAttention' });
+    expect(await count("jobs where kind = 'email' and payload->>'template' = 'refund-attention' and payload->>'reason' = 'credit-total' and payload->>'refundId' = ?", refundId)).toBe(1);
+    await runJobs();
+    const notices = () => testMailer.sent.filter((m) => m.to === 'hello@datonum.com' && m.subject === `Refund needs attention: order #${o.number}`);
+    expect(notices()).toHaveLength(1);
+    expect(notices()[0]!.text).toContain('total');
+    expect(notices()[0]!.text).toContain(refundId);
+    expect(testMailer.sent.filter((m) => m.to === o.email)).toHaveLength(0);
+    // A person re-queues it with the draft still wrong: no second draft, still not approved, told again.
+    await new Promise((r) => setTimeout(r, 2));
+    await env.DB.exec(requeueSql(`refund:${refundId}`));
+    await runJobs();
+    await runJobs();
+    expect(holded.list('creditnote')).toHaveLength(1);
+    expect(holded.requests.filter((r) => r.kind === 'creditnote-create')).toHaveLength(1);
+    expect(holded.requests.filter((r) => r.kind === 'creditnote-approve')).toHaveLength(0);
+    expect(notices()).toHaveLength(2);
+    // Corrected in Holded: the re-run approves that same draft and finishes.
+    holded.tamper('creditnote-get', null);
+    await env.DB.exec(requeueSql(`refund:${refundId}`));
+    await runJobs();
+    row = (await one('select * from refunds where id = ?', refundId))!;
+    expect(holded.list('creditnote')).toHaveLength(1);
+    expect(holded.list('creditnote')[0]!.draft).toBe(false);
+    expect(row.finished_at).not.toBeNull();
+  });
+
   it('Holded refuses the credit note (4xx): nothing was created, the marker is cleared and the retry creates it', async () => {
     const o = await requested();
     const { refundId } = (await (await call('POST', `/api/orders/${o.orderId}/cancel`, {}, o.cookie)).json()) as { refundId: string };

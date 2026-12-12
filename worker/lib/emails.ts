@@ -511,28 +511,43 @@ export function claimFiledEmail(o: {
 
 /**
  * Admin notice: a refund stopped for a person. `credit-note`: the Holded credit note may exist without its id (the job never
- * creates a second one); `stripe-refused`: Stripe refused the refund for good (nothing refunded, the row no longer counts);
- * `no-payment`: the order has no Stripe payment to refund. Internal copy.
+ * creates a second one); `credit-total`: the credit-note draft's total in Holded is not the refund's lines, so it was not
+ * approved (its id is saved); `stripe-refused`: Stripe refused the refund for good (nothing refunded, the row no longer
+ * counts); `stripe-failed`: Stripe accepted the refund, then reported it failed (the money did not go back, the row no
+ * longer counts); `no-payment`: the order has no Stripe payment to refund. Internal copy.
  */
 export function refundAttentionEmail(o: {
-  orderId: string; refundId: string; number: number; amount: string; reason: 'credit-note' | 'stripe-refused' | 'no-payment' | 'invoice-wait';
+  orderId: string; refundId: string; number: number; amount: string;
+  reason: 'credit-note' | 'credit-total' | 'stripe-refused' | 'stripe-failed' | 'no-payment' | 'invoice-wait';
+  expected?: string | null; holdedTotal?: string | null;
 }): Email {
   const first =
     o.reason === 'invoice-wait'
       ? `The refund of ${o.amount} for order #${o.number} went through Stripe, so the money is back with the client. The Holded credit note waits for the order’s invoice, which isn’t in Holded yet, so the job stopped.`
       : o.reason === 'credit-note'
       ? `The refund of ${o.amount} for order #${o.number} went through Stripe, but the job stopped before it saved the Holded credit note. It may or may not be in Holded, so the job won’t try again by itself.`
+      : o.reason === 'credit-total'
+      ? `The refund of ${o.amount} for order #${o.number} went through Stripe, but the Holded credit-note draft has a different total from the refund. We didn’t number it.`
       : o.reason === 'stripe-refused'
         ? `Stripe refused the refund of ${o.amount} for order #${o.number}. Nothing was refunded, and this refund no longer counts against the order’s total.`
+      : o.reason === 'stripe-failed'
+        ? `Stripe reports that the refund of ${o.amount} for order #${o.number} failed after it was accepted. The money didn’t go back to the client, and this refund no longer counts against the order’s total.`
         : `Order #${o.number} has no Stripe payment to refund ${o.amount} from. Nothing was refunded.`;
+  const totals = o.reason === 'credit-total' ? `Refund total: ${o.expected ?? o.amount}. Holded draft total: ${o.holdedTotal ?? 'unknown'}.` : null;
   const next =
     o.reason === 'invoice-wait'
       ? `Once the invoice exists (see the invoice job’s own notice for that order), queue the refund again in psql: ${requeueSql(`refund:${o.refundId}`)} It continues with the credit note and the client’s refund email.`
       : o.reason === 'credit-note'
       ? `Search Holded for the order number. If the credit note is there, set holded_credit_note_id on the refund and queue the job again. If it isn’t, remove creditStartedAt from the refund’s steps and queue the job again. The client gets the refund email when it finishes. ${REQUEUE_HOWTO}`
+      : o.reason === 'credit-total'
+      ? `Check the lines and tax keys on the draft in Holded and correct them, then queue the job again: it checks the total again, numbers that same draft and sends the client the refund email. It never posts a second one. ${REQUEUE_HOWTO}`
+      : o.reason === 'stripe-failed'
+      ? 'Check the refund in the Stripe dashboard (the card may be closed), then refund again from the admin API, or by another route, if it is still due. The order’s status was not changed.'
       : 'Check the payment in the Stripe dashboard, then refund again from the admin API if it is still due.';
-  const lines = [first, `Order: ${o.orderId}`, `Refund: ${o.refundId}`, next];
-  const html = layout('A refund needs a person.', [p(esc(first)), p(`Order: <span style="${MONO}">${esc(o.orderId)}</span>`), p(`Refund: <span style="${MONO}">${esc(o.refundId)}</span>`), p(esc(next))]);
+  const lines = [first, `Order: ${o.orderId}`, `Refund: ${o.refundId}`, ...(totals ? [totals] : []), next];
+  const html = layout('A refund needs a person.', [
+    p(esc(first)), p(`Order: <span style="${MONO}">${esc(o.orderId)}</span>`), p(`Refund: <span style="${MONO}">${esc(o.refundId)}</span>`), ...(totals ? [p(esc(totals))] : []), p(esc(next)),
+  ]);
   return { subject: `Refund needs attention: order #${o.number}`, preheader: 'A refund needs a person.', html, text: `Datonum\n\n${lines.join('\n\n')}\n` };
 }
 
