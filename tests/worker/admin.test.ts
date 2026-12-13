@@ -306,7 +306,7 @@ describe('POST /api/admin/orders/:id/status', () => {
     expect(mail!.text).not.toContain('Example figures.');
   });
 
-  it('delivered → done: refused before 14 days (409 too_early) and without a note (400 note_required); after, it sets guarantee_void never_live and sends no result email', async () => {
+  it('delivered → done: refused before 14 days (409 too_early) and without a note (400 note_required); after, it sets guarantee_void never_live and sends the close email, no result email', async () => {
     const o = await delivered();
     await runDueJobs(env);
     testMailer.reset();
@@ -326,7 +326,8 @@ describe('POST /api/admin/orders/:id/status', () => {
     expect(await one('select status, guarantee_void from orders where id = ?', o.orderId)).toEqual({ status: 'done', guarantee_void: 'never_live' });
     expect(await one("select note, actor from order_events where order_id = ? and to_status = 'done'", o.orderId)).toEqual({ note: 'Never put it live.', actor: 'admin' });
     await runDueJobs(env);
-    expect(mailTo(o.email)).toHaveLength(0);
+    // Plan 3b, Task 8: the never-live close email (shared with the timer's close), never email 7.
+    expect(mailTo(o.email).map((m) => m.subject)).toEqual([expect.stringMatching(/^Order #\d+ is closed$/)]);
   });
 
   it('the status change and its email job commit together: a transition that fails after the checks leaves no job', async () => {

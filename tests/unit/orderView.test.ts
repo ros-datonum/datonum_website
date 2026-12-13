@@ -388,6 +388,7 @@ describe('orderCardView, delivered, measuring and done', () => {
         { text: 'Tell us it’s live. The measurement week starts then.', sub: null },
       ],
       action: 'It’s live',
+      deadline: 'Click “It’s live” by 22 Dec. If you don’t, we’ll close the order.',
       help: { label: 'Something doesn’t work? Write to us', href: writeToUsHref(1042) },
     });
     expect(c.result).toBeNull();

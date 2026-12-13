@@ -3,7 +3,7 @@
 import { describe, expect, test } from 'vitest';
 import {
   MAX_PROOF_FILES, MAX_UPLOAD_BYTES, cleanFileName, uploadErrorText, countItems, fileExt, inputsDialogView, invoiceRows, orderCardView, personalDataHints, personalDataWarning,
-  pageActions, quoteCardView, WITHDRAWAL_CONSENT, WITHDRAW_COPY, WITHDRAW_STATUSES, withdrawUntil, type OrderDetail, type QuoteItem,
+  pageActions, quoteCardView, liveRefusedText, ORDERS_COPY, WITHDRAWAL_CONSENT, WITHDRAW_COPY, WITHDRAW_STATUSES, withdrawUntil, type OrderDetail, type QuoteItem,
 } from '../../src/lib/orderView';
 
 const D = (iso: string) => Date.parse(`${iso}T10:00:00Z`);
@@ -151,6 +151,23 @@ describe('orderCardView: the order card (board Portal, Orders)', () => {
     expect(pageActions([orderCardView(order({ id: 'p', status: 'pending_payment' }), { n8n: true }), cards[1]!])).toEqual({ primary: 'b' });
     expect(pageActions([orderCardView(order({ id: 'p', status: 'pending_payment' }), { n8n: true }), cards[0]!])).toEqual({ primary: 'p' });
     expect(pageActions([cards[0]!])).toEqual({ primary: null });
+  });
+
+  test('delivered: the "It’s live" panel names the last day, delivery + 14 days as a Madrid day (plan 3b, Task 8)', () => {
+    const o = order({ status: 'delivered', deliveredAt: D('2026-12-16'), testedOn: 16 });
+    expect(orderCardView(o, { n8n: true }).live?.deadline).toBe('Click “It’s live” by 30 Dec. If you don’t, we’ll close the order.');
+    // 23:30 UTC on 16 Dec is already 17 Dec in Madrid: the last day follows Madrid.
+    const late = order({ status: 'delivered', deliveredAt: Date.parse('2026-12-16T23:30:00Z') });
+    expect(orderCardView(late, { n8n: true }).live?.deadline).toBe('Click “It’s live” by 31 Dec. If you don’t, we’ll close the order.');
+  });
+
+  test('"It’s live" refused (409) on an order closed without going live: the close copy; none when it went live meanwhile', () => {
+    expect(ORDERS_COPY.liveClosed).toBe('This order closed 14 days after delivery, so you can’t mark it live now.');
+    expect(liveRefusedText(order({ status: 'done', liveAt: null }))).toBe(ORDERS_COPY.liveClosed);
+    expect(liveRefusedText(order({ status: 'measuring', liveAt: D('2026-12-10') }))).toBeNull();
+    expect(liveRefusedText(order({ status: 'done', liveAt: D('2026-12-10') }))).toBeNull();
+    expect(liveRefusedText(order({ status: 'refunded' }))).toBeNull();
+    expect(liveRefusedText(undefined)).toBeNull();
   });
 
   test('no bracket placeholders in any state', () => {

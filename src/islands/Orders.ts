@@ -14,7 +14,7 @@
 import { ApiError, acceptQuote, cancelOrder, getOrder, listOrders, markLive, startCheckout, uploadOrderFile, withdrawOrder } from '../lib/api';
 import { iconSvg } from '../lib/icons';
 import { onLive } from '../lib/live';
-import { CANCEL_COPY, CLAIM_COPY, ORDERS_COPY, ORDER_COPY, PAYMENT_BANNER_EVENT, PAYMENT_COPY, QUOTE_COPY, VIES_UNAVAILABLE, WITHDRAWAL_CONSENT, WITHDRAW_COPY, orderCardView, pageActions, quoteCardView, uploadErrorText, type BuyerKind, type OrderCard, type OrderDetail, type QuoteCard, type QuoteItem } from '../lib/orderView';
+import { CANCEL_COPY, CLAIM_COPY, ORDERS_COPY, ORDER_COPY, PAYMENT_BANNER_EVENT, PAYMENT_COPY, QUOTE_COPY, VIES_UNAVAILABLE, WITHDRAWAL_CONSENT, WITHDRAW_COPY, liveRefusedText, orderCardView, pageActions, quoteCardView, uploadErrorText, type BuyerKind, type OrderCard, type OrderDetail, type QuoteCard, type QuoteItem } from '../lib/orderView';
 import { openClaimDialog } from './ClaimDialog';
 import { openInputsDialog } from './InputsDialog';
 
@@ -276,7 +276,10 @@ class OrdersList extends HTMLElement {
     this.draw();
   }
 
-  /** "It’s live". The order's `status` event redraws the card as Measuring; a 409 means it already is, so read the order again. */
+  /**
+   * "It’s live". The order's `status` event redraws the card as Measuring; a 409 means it no longer is delivered, so the order
+   * is read again: already live, or closed 14 days after delivery (plan 3b, Task 8), which the card's note then says.
+   */
   private async live(id: string): Promise<void> {
     if (this.busy.has(id)) return;
     this.busy.add(id);
@@ -285,8 +288,11 @@ class OrdersList extends HTMLElement {
     try {
       await markLive(id);
     } catch (err) {
-      if (err instanceof ApiError && err.code === 'not_delivered') void this.refresh(id);
-      else this.notes.set(id, { text: ORDERS_COPY.liveFailed, err: true });
+      if (err instanceof ApiError && err.code === 'not_delivered') {
+        await this.refresh(id);
+        const closed = liveRefusedText(this.order(id));
+        if (closed) this.notes.set(id, { text: closed, err: true });
+      } else this.notes.set(id, { text: ORDERS_COPY.liveFailed, err: true });
     }
     this.busy.delete(id);
     this.draw();
@@ -449,6 +455,7 @@ class OrdersList extends HTMLElement {
     if (c.live) {
       parts.push(`<section class="ord-live" data-testid="put-it-live" aria-labelledby="${esc(c.anchor)}-live"><h3 id="${esc(c.anchor)}-live" class="ord-lt">${esc(c.live.title)}</h3>
         <ol class="ord-steps">${c.live.steps.map((st, i) => `<li class="ord-step"><span class="mono ord-sn" aria-hidden="true">${i + 1}</span><div><p>${esc(st.text)}</p>${st.sub ? `<p class="ord-meta">${esc(st.sub)}</p>` : ''}</div></li>`).join('')}</ol>
+        <p class="ord-meta" data-testid="live-deadline">${esc(c.live.deadline)}</p>
         <div class="ord-livebar"><a class="lnk" href="${esc(c.live.help.href)}" data-focus-key="help-${esc(c.id)}">${esc(c.live.help.label)}</a>
           <button type="button" class="${cls(true)}" data-live data-focus-key="live-${esc(c.id)}" aria-disabled="${busy}">${esc(c.live.action)}</button></div></section>`);
     }

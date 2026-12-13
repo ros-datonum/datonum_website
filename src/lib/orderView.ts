@@ -550,6 +550,8 @@ export const ORDERS_COPY = {
   resultPdf: 'Result as PDF',
   /** Not on the board: "It’s live" could not be saved. */
   liveFailed: 'We couldn’t save that. Try again in a minute.',
+  /** Not on the board (plan 3b, Task 8): "It’s live" refused because the order closed at GO_LIVE_DAYS after delivery. */
+  liveClosed: 'This order closed 14 days after delivery, so you can’t mark it live now.',
   loading: 'Loading your orders.',
   loadFailed: 'We couldn’t load your orders. Try again in a minute.',
   retry: 'Try again',
@@ -577,8 +579,11 @@ export interface OrderCard {
   sent: { title: string; files: (FileLink & { meta: string })[]; total: string; due: string | null; action: string | null } | null;
   /** The deliverables; once delivered, with the board's heading and the testing line. */
   delivered: { title: string; files: FileLink[]; tested: string | null } | null;
-  /** Board Portal-Delivery #1, "Put it live": the import steps, "It’s live" and "Write to us". Only while the order is delivered. */
-  live: { title: string; steps: { text: string; sub: string | null }[]; action: string; help: { label: string; href: string } } | null;
+  /**
+   * Board Portal-Delivery #1, "Put it live": the import steps, "It’s live" and "Write to us". Only while the order is delivered.
+   * `deadline` (plan 3b, Task 8): the last day to click it before the order closes (delivered + GO_LIVE_DAYS).
+   */
+  live: { title: string; steps: { text: string; sub: string | null }[]; action: string; deadline: string; help: { label: string; href: string } } | null;
   /** Board Portal-Delivery #2, the result: only for a done order that was measured. */
   result: ResultCard | null;
   /** The spend proof (P15, QA28): an S or M line that carries the guarantee, before delivery. */
@@ -667,7 +672,9 @@ export function orderCardView(o: OrderDetail, opts: { n8n: boolean; email?: stri
           tested: o.testedOn !== null ? `Tested on ${o.testedOn} of your past inputs: same results on all ${o.testedOn}.` : null,
         }
       : null,
-    live: o.status === 'delivered' ? { title: LIVE_STEPS.title, steps: LIVE_STEPS.steps, action: ORDERS_COPY.live, help: { label: LIVE_STEPS.help, href: writeToUsHref(o.number) } } : null,
+    live: o.status === 'delivered'
+      ? { title: LIVE_STEPS.title, steps: LIVE_STEPS.steps, action: ORDERS_COPY.live, deadline: liveDeadline(o), help: { label: LIVE_STEPS.help, href: writeToUsHref(o.number) } }
+      : null,
     result: o.status === 'done' && o.result && o.result.weeks.length ? resultCard(o, names, deliverables.find((f) => f.kind === 'report') ?? null) : null,
     proof: guaranteed && PROOF_STATUSES.includes(o.status) && o.deliveredAt === null
       ? { title: ORDERS_COPY.proofTitle, text: ORDERS_COPY.proofText, files: proofs.map((f) => ({ id: f.id, name: f.name, href: fileHref(o.id, f.id) })), action: ORDERS_COPY.proofAction }
@@ -698,6 +705,26 @@ export const nameList = (names: readonly string[]): string => (names.length <= 2
 export const SUPPORT_EMAIL = 'hello@datonum.com';
 /** "Something doesn’t work? Write to us": a mailto with the order number in the (URL-encoded) subject. */
 export const writeToUsHref = (orderNumber: number): string => `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(`Order #${orderNumber}: something doesn’t work`)}`;
+
+/**
+ * Plan 3b, Task 8 (Ros, 13 Dec 2026): an order not marked live this many days after delivery is closed automatically
+ * (worker/lib/neverLive.ts; GO_LIVE_WINDOW_MS in worker/lib/orders.ts is this many days).
+ */
+export const GO_LIVE_DAYS = 14;
+
+/** "Click “It’s live” by 22 Dec. …": the Madrid day the never-live close is due (delivered + GO_LIVE_DAYS). */
+function liveDeadline(o: OrderDetail): string {
+  const delivered = o.deliveredAt ?? enteredAt(o, 'delivered') ?? Date.now();
+  return `Click “It’s live” by ${dayOf(delivered + GO_LIVE_DAYS * 86_400_000)}. If you don’t, we’ll close the order.`;
+}
+
+/**
+ * The card's message after "It’s live" was refused (409 `not_delivered`) and the order read again: the never-live close copy
+ * when the order was closed without going live, else null (it went live meanwhile, and the card already shows it).
+ */
+export function liveRefusedText(o: Pick<OrderDetail, 'status' | 'liveAt'> | undefined): string | null {
+  return o?.status === 'done' && o.liveAt === null ? ORDERS_COPY.liveClosed : null;
+}
 
 /** Board Portal-Delivery #1, verbatim. */
 const LIVE_STEPS = {

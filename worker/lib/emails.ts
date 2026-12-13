@@ -456,6 +456,49 @@ See the order: ${o.orderUrl}
 }
 
 /**
+ * The go-live reminder (plan 3b, Task 8; Ros, 13 Dec 2026), three days before the never-live close. `delivered` and `closeOn` are
+ * Madrid days as the boards show them ("2 Dec"). `guarantee`: a line of the order carries the 90-day payback guarantee, which
+ * going live keeps and the close ends; without one neither sentence is there. Several workflows say "copies" and "they’re".
+ */
+export function goLiveReminderEmail(o: { names: string[]; delivered: string; closeOn: string; guarantee: boolean; orderUrl: string }): Email {
+  const many = o.names.length > 1;
+  const preheader = `Click “It’s live” by ${o.closeOn}.`;
+  const lead = (names: string) =>
+    `We delivered the fixed ${many ? 'copies' : 'copy'} of ${names} on ${o.delivered}. Once ${many ? 'they’re' : 'it’s'} running, click “It’s live” on the order page by ${o.closeOn}. That starts the measurement week.${o.guarantee ? ' It also keeps your 90-day payback guarantee.' : ''}`;
+  const close = `If it isn’t marked live by then, we’ll close the order.${o.guarantee ? ' After that, the guarantee no longer applies.' : ''}`;
+  const html = layout(preheader, [p(lead(bold(o.names))), p(esc(close)), button('Open the order', o.orderUrl)]);
+  const text = `Datonum
+
+${lead(nameList(o.names))}
+
+${close}
+
+Open the order: ${o.orderUrl}
+`;
+  return { subject: many ? 'Are your fixed workflows live?' : 'Is your fixed workflow live?', preheader, html, text };
+}
+
+/**
+ * The never-live close (plan 3b, Task 8): the order closed GO_LIVE_DAYS after delivery without "It’s live", by the timer or by
+ * the admin. `guarantee` as in goLiveReminderEmail. The deliverables stay on the order page.
+ */
+export function neverLiveClosedEmail(o: { number: number; names: string[]; delivered: string; guarantee: boolean; orderUrl: string }): Email {
+  const lead = (names: string) =>
+    `We delivered ${names} on ${o.delivered}. It wasn’t marked live within 14 days, so we closed the order.${o.guarantee ? ' The 90-day payback guarantee no longer applies.' : ''}`;
+  const keep = o.names.length > 1 ? 'The fixed workflows and their report stay in your account.' : 'The fixed workflow and its report stay in your account.';
+  const html = layout(keep, [p(lead(bold(o.names))), p(esc(keep)), button('Open the order', o.orderUrl)]);
+  const text = `Datonum
+
+${lead(nameList(o.names))}
+
+${keep}
+
+Open the order: ${o.orderUrl}
+`;
+  return { subject: `Order #${o.number} is closed`, preheader: keep, html, text };
+}
+
+/**
  * Email 7, "Done" (board Emails #7). Amounts are already formatted with formatMinor. `weeks` is how many weeks were measured:
  * "Week after" is then the average weekly cost. `saving` false (nothing saved, or a loss) leaves out "Saved per week" and the
  * payback sentence and says so plainly.

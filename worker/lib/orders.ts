@@ -15,13 +15,14 @@ import { cancelJobs, enqueue } from './jobs';
 import { ACTIVE_STATUSES, type OrderStatus } from './orderStatus';
 import { checkCurrency, loadBilling, orderableRows, quoteWith, QuoteError, type BillingRow, type QuoteInput, type ServerQuote, type ServerQuoteLine } from './pricing';
 import { checkVies, type TaxTreatment } from './tax';
-import { WITHDRAWAL_CONSENT } from '../../src/lib/orderView';
+import { GO_LIVE_DAYS, WITHDRAWAL_CONSENT } from '../../src/lib/orderView';
 
 export type { OrderStatus };
 export type Actor = 'client' | 'admin' | 'system' | 'stripe';
 
 /**
- * Allowed status changes (P42). `delivered → done` is the admin's, 14+ days after delivery (Task 9, PF2); the other actor
+ * Allowed status changes (P42). `delivered → done` is the never-live close, 14+ days after delivery: the `never-live-close`
+ * timer's, or the admin's as the fallback (closeNeverLive, worker/lib/neverLive.ts; plan 3b, Task 8); the other actor
  * rules live with the callers. `in_progress → cancelled` is a private person's withdrawal only (withdrawOrder, plan 3b, Task 6):
  * the client's cancel route keeps CANCEL_STATUSES and the admin's status route its own targets. `refunded` and `cancelled` are final.
  */
@@ -152,6 +153,14 @@ export const SPEND_PROOF_KEEP_MS = 150 * 24 * 60 * 60 * 1000;
 export const SPEND_PROOF_UNLIVE_MS = 44 * 24 * 60 * 60 * 1000;
 /** Past inputs, and the spend proof of a refunded or cancelled order, are deleted this long after the order ends. */
 export const AFTER_END_MS = 30 * 24 * 60 * 60 * 1000;
+/**
+ * PF2 and Ros, 13 Dec 2026: a delivered order not marked live this long after delivery is closed (`never-live-close`), and its
+ * spend proof is kept only until live_at + 150 days when it went live within it. The day count is GO_LIVE_DAYS, which the
+ * order card's deadline line shows too.
+ */
+export const GO_LIVE_WINDOW_MS = GO_LIVE_DAYS * 24 * 60 * 60 * 1000;
+/** The client's reminder to click "It’s live" (`go-live-reminder`), three days before the close. */
+export const GO_LIVE_REMINDER_MS = 11 * 24 * 60 * 60 * 1000;
 
 const ENDED: readonly OrderStatus[] = ['done', 'refunded', 'cancelled'];
 
@@ -162,7 +171,8 @@ const ENDED: readonly OrderStatus[] = ['done', 'refunded', 'cancelled'];
  *   paid_at + 60 days (Task 6).
  * - Entering `cancelled` or `refunded` stops those two (Task 11).
  * - Entering `delivered` starts the spend-proof deletion at delivered_at + 44 days; its handler skips an order that went live
- *   within 14 days of delivery (PF2).
+ *   within 14 days of delivery (PF2). It also starts the go-live reminder at delivered_at + 11 days and the never-live close at
+ *   delivered_at + 14 days (plan 3b, Task 8); any later status (`measuring`, `done`, `refunded`, `cancelled`) stops both.
  * - Entering `measuring` ("It’s live") starts the spend-proof deletion at live_at + 150 days (the claim window closes at
  *   120 days; R18: 30 days after that) (Task 10).
  * - Ending the order (`done`, `refunded`, `cancelled`) starts the input deletion at + 30 days; only the first end does, so a
@@ -185,7 +195,10 @@ export async function onTransition(db: Db, order: Order, from: OrderStatus, to: 
   if (to === 'delivered') {
     const deliveredAt = order.deliveredAt ?? Date.now();
     await enqueue(db, 'order-timer', { action: 'delete-spend-proof', orderId: id, basis: 'delivered' }, { runAt: deliveredAt + SPEND_PROOF_UNLIVE_MS, dedupeKey: `proof:${id}:delivered` });
+    await enqueue(db, 'order-timer', { action: 'go-live-reminder', orderId: id }, { runAt: deliveredAt + GO_LIVE_REMINDER_MS, dedupeKey: `golive:${id}:reminder` });
+    await enqueue(db, 'order-timer', { action: 'never-live-close', orderId: id }, { runAt: deliveredAt + GO_LIVE_WINDOW_MS, dedupeKey: `golive:${id}:close` });
   }
+  if (to === 'measuring' || to === 'done' || to === 'refunded' || to === 'cancelled') await cancelJobs(db, `golive:${id}:`);
   if (to === 'measuring') {
     const liveAt = order.liveAt ?? Date.now();
     await enqueue(db, 'order-timer', { action: 'delete-spend-proof', orderId: id, basis: 'live' }, { runAt: liveAt + SPEND_PROOF_KEEP_MS, dedupeKey: `proof:${id}:live` });

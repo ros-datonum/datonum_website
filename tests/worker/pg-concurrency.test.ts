@@ -21,7 +21,8 @@ import { sanitizeWorkflow } from '../../src/lib/scanner/parse';
 import { PRICES_V } from '../../src/lib/scanner/prices';
 import { SCANNER_V, scanWorkflow } from '../../src/lib/scanner/scan';
 import { callWith, createEnv, NO_NETWORK, ORIGIN, tempDir } from './env';
-import { markPaid } from '../../worker/lib/orders';
+import { markPaid, transition } from '../../worker/lib/orders';
+import { runOrderTimer } from '../../worker/lib/orderTimers';
 import { deleteAccount } from '../../worker/lib/accounts';
 import { createStripeFake } from '../portal/stubs.mjs';
 import { WITHDRAWAL_CONSENT } from '../../src/lib/orderView';
@@ -940,6 +941,68 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
       const withdrawn = await target.DB.prepare('select withdrawn_at as w from orders where id = ?').bind(b.orderId).first<{ w: number | null }>();
       expect(withdrawn!.w !== null).toBe(w.status === 200);
     }
+  });
+
+  it('the never-live close (plan 3b, Task 8) racing "It’s live" at day 14: one outcome per order, never both emails, 20 rounds', async () => {
+    const fake = createStripeFake();
+    Object.assign(target, {
+      STRIPE_SECRET_KEY: 'sk_test_golive', STRIPE_TAX_RATE_ES: 'txr_test_es', FEATURES: { orders: true, billing: true, n8n: true },
+      OUTBOUND: { ...NO_NETWORK, fetch: (input: RequestInfo | URL, init?: RequestInit) => fake.fetch(input, init) },
+    });
+    const wf = JSON.parse(readFileSync(join(process.cwd(), 'tests/fixtures/demo-1-before.json'), 'utf8'));
+    const email = `golive-race-${Date.now()}@acme.io`;
+    const ip = '192.0.2.240';
+    await post('/api/auth/code', { email, purpose: 'sign-in' }, ip);
+    const m = /(\d{3}) (\d{3})/.exec(testMailer.sent.at(-1)!.text)!;
+    const cookie = (await post('/api/auth/verify', { email, code: m[1]! + m[2]! }, ip)).headers.get('set-cookie')!.split(';')[0]!;
+    const as = (path: string, body: unknown) =>
+      call(path, { method: 'POST', headers: { Origin: ORIGIN, 'content-type': 'application/json', 'CF-Connecting-IP': ip, cookie }, body: JSON.stringify(body) });
+    const userId = (await target.DB.prepare('select id from users where email = ?').bind(email).first<string>('id'))!;
+    await target.DB.prepare(`insert into billing (user_id, company_name, billing_email, country, address_line1, city, postcode, currency, updated_at)
+      values (?, 'Acme Ltd', 'ap@acme.example', 'US', '1 Street', 'Town', '1000', 'USD', 1)`).bind(userId).run();
+    const jobs = (key: string) => count('jobs where dedupe_key = ?', key).then(Number);
+
+    let live = 0;
+    let closed = 0;
+    for (let round = 0; round < 20; round++) {
+      // A paid order delivered 14 days and a minute ago (the close is due), as onTransition leaves it.
+      const saved = await as('/api/workflows', { items: [{ fileName: 'a.json', workflow: { ...wf, id: `golive-race-${round}-${Date.now()}` } }], source: 'upload' });
+      const wfId = ((await saved.json()) as { saved: { id: string }[] }).saved[0]!.id;
+      const { orderId } = (await (await as('/api/orders', { workflowIds: [wfId], currency: 'USD', acceptTerms: true })).json()) as { orderId: string };
+      const { url } = (await (await as(`/api/orders/${orderId}/checkout`, {})).json()) as { url: string };
+      const sessionId = url.split('/').at(-1)!;
+      fake.pay(sessionId);
+      expect(await markPaid(target, { orderId, sessionId, paymentIntent: `pi_${sessionId.slice(3)}`, via: 'webhook' })).toBe('paid');
+      await target.DB.tx((db) => transition(db, orderId, 'in_progress', 'system'));
+      await target.DB.tx((db) => transition(db, orderId, 'delivered', 'system'));
+      await target.DB.prepare('update orders set delivered_at = ? where id = ?').bind(Date.now() - 14 * 86_400_000 - 60_000, orderId).run();
+
+      // The close starts 0 to 9 ms after the request (the request's session and ownership reads come before its lock), so both
+      // orders of arrival at the order lock happen across the rounds.
+      const delay = round % 10;
+      const [res] = await Promise.all([
+        as(`/api/orders/${orderId}/live`, {}),
+        new Promise((r) => setTimeout(r, delay)).then(() => runOrderTimer(target, { action: 'never-live-close', orderId })),
+      ]);
+      const order = await target.DB.prepare('select status, guarantee_void as "guaranteeVoid" from orders where id = ?').bind(orderId).first<{ status: string; guaranteeVoid: string | null }>();
+      const liveMail = await jobs(`email:order-live:${orderId}`);
+      const closeMail = await jobs(`email:never-live-closed:${orderId}`);
+      if (res.status === 200) {
+        live++;
+        expect(order, `round ${round}`).toEqual({ status: 'measuring', guaranteeVoid: 'late_go_live' });
+        expect([liveMail, closeMail], `round ${round}`).toEqual([1, 0]);
+      } else {
+        closed++;
+        expect(res.status, `round ${round}`).toBe(409);
+        expect(order, `round ${round}`).toEqual({ status: 'done', guaranteeVoid: 'never_live' });
+        expect([liveMail, closeMail], `round ${round}`).toEqual([0, 1]);
+      }
+      expect(await count("order_events where order_id = ? and to_status in ('measuring', 'done')", orderId), `round ${round}`).toBe(1);
+    }
+    expect(live + closed).toBe(20);
+    // Both outcomes came up (the delays above spread the order of arrival), so both sides of the lock were exercised.
+    expect(live).toBeGreaterThan(0);
+    expect(closed).toBeGreaterThan(0);
   });
 
   it('custom quotes (Task 13): two accepts at once leave exactly one order and one 409 quote_accepted, round after round', async () => {

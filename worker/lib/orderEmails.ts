@@ -1,10 +1,11 @@
 // Client emails of the delivery flow (plan 3, Tasks 9, 10 and 13), registered with the `email` job: email 4 (`inputs-reminder`), email 5
-// (`order-delivered`), plan 3b's order received for a private person (`order-received`), email 6 (`order-live`), email 7 (`order-result`) and email 9 (`custom-quote`, payload `{ quoteId }`). Payloads carry the order id only; each template reads what it needs when
+// (`order-delivered`), plan 3b's order received for a private person (`order-received`), email 6 (`order-live`), email 7 (`order-result`), email 9 (`custom-quote`, payload `{ quoteId }`)
+// and plan 3b's go-live reminder and never-live close (`go-live-reminder`, `never-live-closed`). Payloads carry the order id only; each template reads what it needs when
 // the job runs. An order whose account is gone sends nothing.
 import { registerEmailTemplate } from './emailJob';
-import { customQuoteEmail, deliveredEmail, inputsReminderEmail, liveEmail, orderReceivedEmail, resultEmail } from './emails';
+import { customQuoteEmail, deliveredEmail, goLiveReminderEmail, inputsReminderEmail, liveEmail, neverLiveClosedEmail, orderReceivedEmail, resultEmail } from './emails';
 import type { MailMessage } from './mailer';
-import { ORDER_COLUMNS, orderLines, type Order } from './orders';
+import { GO_LIVE_WINDOW_MS, ORDER_COLUMNS, orderLines, type Order } from './orders';
 import type { Env } from '../env';
 import { quoteDelivery, quoteScope } from '../../src/lib/orderView';
 import { formatMinor } from '../../src/lib/quoteView';
@@ -106,4 +107,28 @@ registerEmailTemplate('custom-quote', async (env, p): Promise<MailMessage[]> => 
     validUntil: dayText(q.validUntil, true), quoteUrl: `${env.SITE_URL}/account/orders#quote-${q.id}`,
   });
   return [{ to: user.email, ...(cc.length ? { cc } : {}), subject: mail.subject, html: mail.html, text: mail.text, tags: ['custom-quote'] }];
+});
+
+// Plan 3b, Task 8: the go-live reminder, queued by its timer at delivered_at + 11 days. Nothing once the order went live or moved
+// on. `closeOn` is the day the never-live close is due; the guarantee sentences only for an order with a guaranteed line.
+registerEmailTemplate('go-live-reminder', async (env, p): Promise<MailMessage[]> => {
+  const o = await load(env, p);
+  if (!o || o.order.status !== 'delivered' || o.order.liveAt !== null || o.order.deliveredAt === null) return [];
+  const mail = goLiveReminderEmail({
+    names: o.names, delivered: dayText(madridDate(o.order.deliveredAt)), closeOn: dayText(madridDate(o.order.deliveredAt + GO_LIVE_WINDOW_MS)),
+    guarantee: o.lines.some((l) => l.guaranteeOffered), orderUrl: orderUrl(env, o.order.id),
+  });
+  return [{ to: o.email, subject: mail.subject, html: mail.html, text: mail.text, tags: ['go-live-reminder'] }];
+});
+
+// Plan 3b, Task 8: the never-live close, queued by closeNeverLive (the timer or the admin's fallback). Nothing unless the order is
+// still done without going live (a refund since leaves it refunded: the refund email speaks for it).
+registerEmailTemplate('never-live-closed', async (env, p): Promise<MailMessage[]> => {
+  const o = await load(env, p);
+  if (!o || o.order.status !== 'done' || o.order.liveAt !== null || o.order.deliveredAt === null) return [];
+  const mail = neverLiveClosedEmail({
+    number: Number(o.order.number), names: o.names, delivered: dayText(madridDate(o.order.deliveredAt)),
+    guarantee: o.lines.some((l) => l.guaranteeOffered), orderUrl: orderUrl(env, o.order.id),
+  });
+  return [{ to: o.email, subject: mail.subject, html: mail.html, text: mail.text, tags: ['never-live-closed'] }];
 });

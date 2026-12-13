@@ -5,6 +5,8 @@
 //   GET   /orders/:id                    the whole order: lines, events, every file, testing, measurement, outcome rows, refunds, claims
 //   GET   /orders/:id/files/:fileId      any stored file of the order, streamed
 //   POST  /orders/:id/status             { to: 'in_progress' | 'delivered' | 'done', note? } (refunds and cancels: below and Task 11)
+//                                        (delivered → done: the never-live close, 14+ days after delivery with a note; the fallback for
+//                                        the `never-live-close` timer, through closeNeverLive, plan 3b Task 8)
 //   POST  /orders/:id/refund             { amountMinor?, reason: 'guarantee' | 'partial' | 'cancelled' | 'no_inputs' | 'withdrawal' | 'other', note? }
 //                                        -> { refundId, amountMinor } (Task 11, P30: default = what is left of the total, VAT included;
 //                                        for `guarantee`, the covered fixes' net plus tax, QA36; 400 amount_required when none is covered,
@@ -40,7 +42,8 @@ import { madridDate } from '../lib/workdays';
 import { normalizeEmail } from '../lib/codes';
 import { findOrCreateUser } from '../lib/users';
 import { availableCurrencies } from '../../src/lib/quoteView';
-import { ALLOWED, ORDER_COLUMNS, OrderNotFoundError, orderLines, sizeCounts, transition, TransitionError, type Order } from '../lib/orders';
+import { closeNeverLive } from '../lib/neverLive';
+import { ALLOWED, GO_LIVE_WINDOW_MS, ORDER_COLUMNS, OrderNotFoundError, orderLines, sizeCounts, transition, TransitionError, type Order } from '../lib/orders';
 import { ORDER_STATUSES, type OrderStatus } from '../lib/orderStatus';
 import { replaceFixes, spendBand, upsertOutcome, type FixEntry } from '../lib/outcomes';
 import { defaultRefund, queueRefund, refundedSoFar, REFUND_REASONS } from '../lib/refund';
@@ -64,9 +67,6 @@ const adminOnly: MiddlewareHandler<AppEnv> = async (c, next) => {
 };
 admin.use('*', adminOnly);
 
-const DAY_MS = 86_400_000;
-/** `delivered → done` (never live) waits this long after delivery (PF2). */
-const NEVER_LIVE_MS = 14 * DAY_MS;
 const MAX_BODY = 16 * 1024;
 const MAX_NOTE = 500;
 const MAX_ADMIN_NOTE = 2000;
@@ -189,13 +189,15 @@ admin.post('/orders/:id/status', async (c) => {
       if (!weeks?.length) throw new HttpError(409, 'no_measurement');
       measured = true;
     } else if (target === 'done') {
-      // PF2: delivered, never put live: done only 14+ days after delivery, with a reason, and the payback guarantee is void.
-      if (o.deliveredAt === null || Date.now() < o.deliveredAt + NEVER_LIVE_MS) throw new HttpError(409, 'too_early');
+      // PF2: delivered, never put live: done only 14+ days after delivery, with a reason. This is the fallback for a
+      // never-live-close timer that failed for good (plan 3b, Task 8): the same helper, the same client email.
+      if (o.deliveredAt === null || Date.now() < o.deliveredAt + GO_LIVE_WINDOW_MS) throw new HttpError(409, 'too_early');
       if (!note) throw new HttpError(400, 'note_required');
+      await closeNeverLive(c.env, db, orderId, 'admin', note);
+      return { userId: o.userId, netMinor: o.netMinor, measured };
     }
     const after = await transition(db, orderId, target, 'admin', note);
-    if (target === 'done' && !measured) await db.prepare("update orders set guarantee_void = 'never_live' where id = ?").bind(orderId).run();
-    // The funnel event (catalogue section E), in this transaction (P5); the never-live close records `done` too.
+    // The funnel event (catalogue section E), in this transaction (P5); the never-live close records it in closeNeverLive.
     if (target === 'delivered' || target === 'done') {
       const lines = await orderLines(db, orderId);
       await recordEvent(c.env, {
