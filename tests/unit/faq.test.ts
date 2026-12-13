@@ -8,3 +8,9 @@ test('the several-workflows answer is the final copy and promises no price cut',
   );
   expect(faq).not.toMatch(/% off/);
 });
+
+test('the pricing section makes no volume claim', () => {
+  const pricing = readFileSync('src/components/v2/Pricing.astro', 'utf8');
+  expect(pricing).toContain('Upload them together. Each one gets its own size and price.</p>');
+  expect(pricing).not.toMatch(/drops|% from|from 3 workflows|% off/i);
+});
