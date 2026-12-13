@@ -3,8 +3,10 @@
 //
 // `holded-invoice` is idempotent (P8) on the marker path (PF3, Step 0: Holded has no searchable reference). Every step is
 // safe to run again, and each result is committed in its own statement before the next Holded call:
-//   0. Contact: reuse the account's Holded contact from an earlier order (updated with this order's billing snapshot), or
-//      create one; its id is saved at once. A lost answer here can only leave a spare contact, never a second invoice.
+//   0. Contact: reuse the Holded contact of the account's latest earlier order that names the same buyer (sameBuyer: the
+//      kind, and the company and VAT number of a business or the full name of a private person), updated with this order's
+//      billing snapshot; otherwise create one. Its id is saved at once. A lost answer here can only leave a spare contact,
+//      never a second invoice.
 //   1. Draft: `holded_invoice_id` set → skip. Otherwise, if `holded_invoice_started_at` is already set, an earlier run
 //      may have created the invoice without saving its id: InvoiceNeedsAttention (the job fails at once, no retry) and one
 //      invoice-needs-attention email to the admins per marker (a re-queued run that hits it again emails again). Never a
@@ -27,7 +29,7 @@ import { closedOrderInvoiceEmail, invoiceAttentionEmail, orderConfirmedEmail, ot
 import { HoldedError, holdedFor } from './holded';
 import { enqueue, FailJobNow, registerJob } from './jobs';
 import type { MailMessage } from './mailer';
-import { ORDER_COLUMNS, orderLines, type Order } from './orders';
+import { ORDER_COLUMNS, orderLines, type BillingSnapshot, type Order } from './orders';
 import type { Db } from '../platform/pg';
 import { formatMinor } from '../../src/lib/quoteView';
 import { dayText, withdrawalEndDate } from '../../src/lib/orderView';
@@ -40,6 +42,19 @@ export class InvoiceNeedsAttention extends FailJobNow {
 /** Email 3 was asked for before the order had its invoice (it is queued only after, so this is a retry-able oddity). */
 export class InvoiceMissingError extends Error {
   override name = 'InvoiceMissingError';
+}
+
+/**
+ * Two billing snapshots name the same buyer: the same kind (none is a business), and for a business the same company name and
+ * VAT number (both absent counts as the same), for a private person the same full name. Only then may an order reuse an earlier
+ * order's Holded contact: the update would otherwise rewrite the contact that earlier invoices and their credit notes point to.
+ */
+export function sameBuyer(a: Pick<BillingSnapshot, 'kind' | 'companyName' | 'fullName' | 'vatId'>, b: Pick<BillingSnapshot, 'kind' | 'companyName' | 'fullName' | 'vatId'>): boolean {
+  const kindA = a.kind === 'private' ? 'private' : 'business';
+  const kindB = b.kind === 'private' ? 'private' : 'business';
+  if (kindA !== kindB) return false;
+  if (kindA === 'private') return (a.fullName ?? null) === (b.fullName ?? null);
+  return (a.companyName ?? null) === (b.companyName ?? null) && (a.vatId ?? null) === (b.vatId ?? null);
 }
 
 const loadOrder = (db: Db, id: string) => db.prepare(`select ${ORDER_COLUMNS} from orders where id = ?`).bind(id).first<Order>();
@@ -74,11 +89,12 @@ export async function runHoldedInvoice(env: Env, payload: Record<string, unknown
   // 0. Contact.
   if (!order.holdedContactId) {
     const earlier = order.userId
-      ? await env.DB.prepare(
-          'select holded_contact_id as id from orders where user_id = ? and id <> ? and holded_contact_id is not null order by paid_at desc nulls last limit 1',
-        ).bind(order.userId, order.id).first<{ id: string }>()
-      : null;
-    const contactId = await holded.upsertContact(order.billingSnapshot, earlier?.id ?? null);
+      ? (await env.DB.prepare(
+          'select holded_contact_id as id, billing_snapshot as snapshot from orders where user_id = ? and id <> ? and holded_contact_id is not null order by paid_at desc nulls last, number desc',
+        ).bind(order.userId, order.id).all<{ id: string; snapshot: BillingSnapshot }>()).results
+      : [];
+    const same = earlier.find((e) => sameBuyer(e.snapshot, order!.billingSnapshot));
+    const contactId = await holded.upsertContact(order.billingSnapshot, same?.id ?? null);
     await env.DB.prepare('update orders set holded_contact_id = ? where id = ? and holded_contact_id is null').bind(contactId, order.id).run();
     await reload();
   }
@@ -171,6 +187,8 @@ registerEmailTemplate('order-confirmed', async (env, p): Promise<MailMessage[]> 
   const mail = closed ? closedOrderInvoiceEmail({ number: order.number, closed }) : orderConfirmedEmail({
     number: order.number,
     lines: lines.map((l) => ({ name: l.name, size: l.size, kind: l.kind, amount: formatMinor(l.amountMinor, order.currency) })),
+    // QB5: the VAT row between the lines and the total incl. VAT ("VAT 21%"), so the figures add up.
+    vat: person && order.taxRatePct > 0 ? { label: `VAT ${order.taxRatePct}%`, amount: formatMinor(order.taxMinor, order.currency) } : null,
     totalLabel: person ? 'Total, incl. VAT' : 'Total, ex. VAT',
     total: formatMinor(person ? order.totalMinor : order.netMinor, order.currency),
     private: person ? { until: dayText(withdrawalEndDate(order.paidAt ?? order.createdAt), true) } : null,

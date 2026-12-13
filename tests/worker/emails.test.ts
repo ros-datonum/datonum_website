@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { env } from './env';
-import { fullReportEmail, fullReportsEmail, orderConfirmedEmail, signInCodeEmail } from '../../worker/lib/emails';
+import { fullReportEmail, fullReportsEmail, orderConfirmedEmail, orderReceivedEmail, signInCodeEmail } from '../../worker/lib/emails';
 import { BrevoMailer, MailError, MemoryMailer, mailerFor } from '../../worker/lib/mailer';
 
 const FOOTER = 'You got this because you scanned a workflow on datonum.com and asked for the report.';
@@ -117,13 +117,14 @@ describe('orderConfirmedEmail (email 3), plan 3b: a private order', () => {
   };
   const WITHDRAW = 'You asked us to start the work right away. You can withdraw from this order until 28 Dec 2026. Use “Withdraw from contract” on the order page, or email legal@datonum.com. Once we deliver the fixed workflow, you can’t withdraw anymore. If you withdraw before that, you pay for the work done up to that point.';
 
-  it('private: "Total, incl. VAT" with the total, and the withdrawal block after the inputs request, before the invoice line', () => {
-    const e = orderConfirmedEmail({ ...base3, totalLabel: 'Total, incl. VAT', total: '€773.19', private: { until: '28 Dec 2026' } });
+  it('private: the lines, "VAT 21%" and "Total, incl. VAT" add up; the withdrawal block after the inputs request, before the invoice line', () => {
+    const e = orderConfirmedEmail({ ...base3, vat: { label: 'VAT 21%', amount: '€134.19' }, totalLabel: 'Total, incl. VAT', total: '€773.19', private: { until: '28 Dec 2026' } });
     expect(e.text).toBe(`Datonum
 
 Thanks for the order. Here’s what you bought:
 
 flow-0 · Size M  €639
+VAT 21%  €134.19
 Total, incl. VAT  €773.19
 
 One thing we need from you: 10–20 past inputs for each workflow, so we can test the fixed copies. Pick them from n8n or upload files in your account.
@@ -134,6 +135,9 @@ ${WITHDRAW}
 
 Your invoice F260001 is attached.
 `);
+    expect(e.html).toContain('>VAT 21%<');
+    expect(e.html).toContain('>€134.19<');
+    expect(e.html.indexOf('>VAT 21%<')).toBeLessThan(e.html.indexOf('>Total, incl. VAT<'));
     expect(e.html).toContain('>Total, incl. VAT<');
     expect(e.html).toContain('>€773.19<');
     expect(e.html).toContain('You can withdraw from this order until 28 Dec 2026.');
@@ -144,12 +148,31 @@ Your invoice F260001 is attached.
   });
 
   it('business: "Total, ex. VAT", no withdrawal block', () => {
-    const e = orderConfirmedEmail({ ...base3, totalLabel: 'Total, ex. VAT', total: '€639', private: null });
+    const e = orderConfirmedEmail({ ...base3, vat: null, totalLabel: 'Total, ex. VAT', total: '€639', private: null });
     for (const body of [e.text, e.html]) {
       expect(body).toContain('Total, ex. VAT');
       expect(body).not.toContain('incl. VAT');
       expect(body).not.toContain('withdraw');
+      expect(body).not.toContain('VAT 21%');
     }
+  });
+});
+
+describe('orderReceivedEmail (plan 3b, QB4: a private person, sent with the payment)', () => {
+  it('copy: the subject, thanks, the withdrawal block with the date, the invoice to follow', () => {
+    const e = orderReceivedEmail({ number: 1042, until: '28 Dec 2026' });
+    expect(e.subject).toBe('We received your order #1042');
+    expect(e.text).toBe(`Datonum
+
+Thanks for your order.
+
+You asked us to start the work right away. You can withdraw from this order until 28 Dec 2026. Use “Withdraw from contract” on the order page, or email legal@datonum.com. Once we deliver the fixed workflow, you can’t withdraw anymore. If you withdraw before that, you pay for the work done up to that point.
+
+Your invoice follows in a separate email.
+`);
+    expect(e.html).toContain('<a href="mailto:legal@datonum.com"');
+    expect(e.html).toContain('You can withdraw from this order until 28 Dec 2026.');
+    expect(e.html).toContain('Your invoice follows in a separate email.');
   });
 });
 

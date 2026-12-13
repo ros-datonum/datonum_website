@@ -1,15 +1,15 @@
 // Client emails of the delivery flow (plan 3, Tasks 9, 10 and 13), registered with the `email` job: email 4 (`inputs-reminder`), email 5
-// (`order-delivered`), email 6 (`order-live`), email 7 (`order-result`) and email 9 (`custom-quote`, payload `{ quoteId }`). Payloads carry the order id only; each template reads what it needs when
+// (`order-delivered`), plan 3b's order received for a private person (`order-received`), email 6 (`order-live`), email 7 (`order-result`) and email 9 (`custom-quote`, payload `{ quoteId }`). Payloads carry the order id only; each template reads what it needs when
 // the job runs. An order whose account is gone sends nothing.
 import { registerEmailTemplate } from './emailJob';
-import { customQuoteEmail, deliveredEmail, inputsReminderEmail, liveEmail, resultEmail } from './emails';
+import { customQuoteEmail, deliveredEmail, inputsReminderEmail, liveEmail, orderReceivedEmail, resultEmail } from './emails';
 import type { MailMessage } from './mailer';
 import { ORDER_COLUMNS, orderLines, type Order } from './orders';
 import type { Env } from '../env';
 import { quoteDelivery, quoteScope } from '../../src/lib/orderView';
 import { formatMinor } from '../../src/lib/quoteView';
 import { QUOTE_COLUMNS, type QuoteRow } from './quotes';
-import { dayText, deliveryDaysText, resultFigures, type MeasurementInput } from '../../src/lib/orderView';
+import { dayText, deliveryDaysText, resultFigures, withdrawalEndDate, type MeasurementInput } from '../../src/lib/orderView';
 import { madridDate } from './workdays';
 
 
@@ -24,6 +24,19 @@ async function load(env: Env, p: Record<string, unknown>) {
   const lines = await orderLines(env.DB, order.id);
   return { order, email: user.email, lines, names: lines.map((l) => workflowName(l.name)) };
 }
+
+// Plan 3b (QB4): a private person's order received, queued by markPaid with the payment. It states the consent to start and the
+// withdrawal period (WITHDRAWAL_DAYS from payment); email 3 follows with the invoice. Nothing for a business snapshot, an order
+// cancelled or refunded before the job ran, or a removed order or account. Copied to the billing email when it differs (QA26).
+registerEmailTemplate('order-received', async (env, p): Promise<MailMessage[]> => {
+  const o = await load(env, p);
+  if (!o || o.order.billingSnapshot.kind !== 'private' || o.order.paidAt === null) return [];
+  if (o.order.status === 'cancelled' || o.order.status === 'refunded') return [];
+  const mail = orderReceivedEmail({ number: o.order.number, until: dayText(withdrawalEndDate(o.order.paidAt), true) });
+  const billing = o.order.billingSnapshot.billingEmail?.trim();
+  const cc = billing && billing.toLowerCase() !== o.email.toLowerCase() ? [billing] : undefined;
+  return [{ to: o.email, ...(cc ? { cc } : {}), subject: mail.subject, html: mail.html, text: mail.text, tags: ['order-received'] }];
+});
 
 // Email 4: sent by the timer (Task 12) and by the admin's "send again". Nothing once the inputs are in or the order moved on.
 registerEmailTemplate('inputs-reminder', async (env, p): Promise<MailMessage[]> => {

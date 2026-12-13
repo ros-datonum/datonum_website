@@ -390,10 +390,11 @@ export async function listOrders(): Promise<{ orders: OrderDetail[]; quotes: Quo
 
 /**
  * POST /api/quotes/:id/accept: the order for a custom quote, priced by the server at the quote. The caller then starts checkout.
- * Sends the terms (the API refuses the accept without them) and, for a private person, the WITHDRAWAL_CONSENT version.
+ * `acceptTerms`: the client ticked the terms box (the API refuses the accept without it); `withdrawalConsent`: the
+ * WITHDRAWAL_CONSENT version a private person agreed to (plan 3b).
  */
-export async function acceptQuote(id: string, opts: { withdrawalConsent?: string } = {}): Promise<{ orderId: string }> {
-  const { status, body } = await post<{ orderId?: string; error?: string }>(`/api/quotes/${encodeURIComponent(id)}/accept`, { acceptTerms: true, ...opts });
+export async function acceptQuote(id: string, opts: { acceptTerms: true; withdrawalConsent?: string }): Promise<{ orderId: string }> {
+  const { status, body } = await post<{ orderId?: string; error?: string }>(`/api/quotes/${encodeURIComponent(id)}/accept`, opts);
   if (status === 201 && body.orderId) return { orderId: body.orderId };
   if (status === 410) throw new ApiError('quote_expired', 410);
   return fail(status, body);

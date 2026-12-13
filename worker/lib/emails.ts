@@ -217,10 +217,12 @@ const workflowName = (name: string) => name.replace(/\.json$/i, '');
  * the net ("Total, ex. VAT") for a business, the total with VAT ("Total, incl. VAT") for a private person (plan 3b).
  * The guarantee sentence shows only when a line carries the payback guarantee. `private` (a private person's order, plan 3b)
  * adds the withdrawal block after the inputs request, with the last day of the withdrawal period (`until`, already formatted).
+ * `vat` (plan 3b, QB5): a row between the lines and a total that includes VAT, so the figures add up.
  */
 export function orderConfirmedEmail(o: {
   number: number;
   lines: { name: string; size: string; kind: 'fix' | 'custom'; amount: string }[];
+  vat: { label: string; amount: string } | null;
   totalLabel: 'Total, ex. VAT' | 'Total, incl. VAT';
   total: string;
   inputsUrl: string;
@@ -239,7 +241,7 @@ export function orderConfirmedEmail(o: {
     {
       html: `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse;margin:0 0 16px;">${o.lines
         .map((l) => row(label(l), l.amount))
-        .join('')}${row(o.totalLabel, o.total)}</table>`,
+        .join('')}${o.vat ? row(o.vat.label, o.vat.amount) : ''}${row(o.totalLabel, o.total)}</table>`,
     },
     p(`<b>One thing we need from you:</b> ${esc(need)}`),
     button('Send past inputs', o.inputsUrl),
@@ -251,7 +253,7 @@ export function orderConfirmedEmail(o: {
 Thanks for the order. Here’s what you bought:
 
 ${o.lines.map((l) => `${label(l)}  ${l.amount}`).join('\n')}
-${o.totalLabel}  ${o.total}
+${o.vat ? `${o.vat.label}  ${o.vat.amount}\n` : ''}${o.totalLabel}  ${o.total}
 
 One thing we need from you: ${need}
 
@@ -273,6 +275,20 @@ function withdrawalBlock(until: string): { html: string; text: string } {
     html: `${esc(lead)}<a href="mailto:${LEGAL_EMAIL}" style="color:${TEAL};">${LEGAL_EMAIL}</a>${esc(tail)}`,
     text: `${lead}${LEGAL_EMAIL}${tail}`,
   };
+}
+
+/**
+ * The order-received email (plan 3b, QB4: art. 8(7)(b) LGDCU/CRD), sent to a private person when the payment is recorded,
+ * without waiting for the Holded invoice: the consent to start at once and the withdrawal period, ending `until` (formatted).
+ */
+export function orderReceivedEmail(o: { number: number; until: string }): Email {
+  const withdraw = withdrawalBlock(o.until);
+  const thanks = 'Thanks for your order.';
+  const follows = 'Your invoice follows in a separate email.';
+  const preheader = `You can withdraw from this order until ${o.until}.`;
+  const html = layout(preheader, [p(esc(thanks)), p(withdraw.html), p(esc(follows))]);
+  const text = `Datonum\n\n${thanks}\n\n${withdraw.text}\n\n${follows}\n`;
+  return { subject: `We received your order #${o.number}`, preheader, html, text };
 }
 
 /**

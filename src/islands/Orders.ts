@@ -238,7 +238,8 @@ class OrdersList extends HTMLElement {
     this.needsBilling.delete(id);
     this.draw();
     try {
-      const { orderId } = await acceptQuote(id);
+      // Task 5 puts the terms box (and a private person's consent box) on the quote row; until then the row's button stands for it.
+      const { orderId } = await acceptQuote(id, { acceptTerms: true });
       try {
         const { url } = await startCheckout(orderId);
         location.assign(url);

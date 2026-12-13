@@ -178,16 +178,16 @@ describe('orders and quotes (plan 3b: the consent to start at once)', () => {
     ]);
   });
 
-  it('acceptQuote sends acceptTerms and the consent version when given', async () => {
+  it('acceptQuote sends what the caller passes: acceptTerms and the consent version when given', async () => {
     const sent = record(201, { orderId: 'o1' });
-    expect(await acceptQuote('q1', { withdrawalConsent: '2026-12-13' })).toEqual({ orderId: 'o1' });
-    await acceptQuote('q1');
+    expect(await acceptQuote('q1', { acceptTerms: true, withdrawalConsent: '2026-12-13' })).toEqual({ orderId: 'o1' });
+    await acceptQuote('q1', { acceptTerms: true });
     expect(sent.map((s) => s.body)).toEqual([{ acceptTerms: true, withdrawalConsent: '2026-12-13' }, { acceptTerms: true }]);
   });
 
   it('withdrawal_consent_required comes through as its own code', async () => {
     record(400, { error: 'withdrawal_consent_required' });
-    const err = await acceptQuote('q1').catch((e: unknown) => e);
+    const err = await acceptQuote('q1', { acceptTerms: true }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect(err).toMatchObject({ code: 'withdrawal_consent_required', status: 400 });
   });

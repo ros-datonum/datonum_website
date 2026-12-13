@@ -459,7 +459,7 @@ describe('private orders (plan 3b, Task 4): the consent to start at once', () =>
     env.DB.prepare('select withdrawal_consent_at as at, withdrawal_consent_version as v, withdrawn_at as w from orders where id = ?').bind(orderId).first<Body>();
   const ordersOf = (userId: string) => env.DB.prepare('select count(*) as n from orders where user_id = ?').bind(userId).first<number>('n');
 
-  it('private order needs consent: none or an old version is 400 withdrawal_consent_required (no VIES, no order); the current one is recorded', async () => {
+  it('private order needs consent: none or an old version is 400 withdrawal_consent_required (no order); the current one is recorded', async () => {
     const a = await person();
     const id = await seed(a.cookie, 'demo-1-before');
     for (const extra of [{}, { withdrawalConsent: '2026-01-01' }, { withdrawalConsent: true }, { withdrawalConsent: null }]) {
@@ -467,7 +467,6 @@ describe('private orders (plan 3b, Task 4): the consent to start at once', () =>
       expect(res.status).toBe(400);
       expect(await res.json()).toEqual({ error: 'withdrawal_consent_required' });
     }
-    expect(viesCalls).toBe(0);
     expect(await ordersOf(a.userId)).toBe(0);
     // The terms come first: no acceptTerms is still terms_required.
     expect(await (await create(a.cookie, { workflowIds: [id], currency: 'EUR', withdrawalConsent: CONSENT })).json()).toEqual({ error: 'terms_required' });
@@ -481,6 +480,28 @@ describe('private orders (plan 3b, Task 4): the consent to start at once', () =>
     expect(c!.at).toBeLessThanOrEqual(Date.now());
     expect(c!.v).toBe(CONSENT);
     expect(c!.w).toBeNull();
+  });
+
+  it('the consent is judged on the row frozen: billing switched to private during the VIES call → 400 withdrawal_consent_required, no order', async () => {
+    const a = await account('DE', { vatId: 'DE123456789', viesValid: null });
+    const id = await seed(a.cookie, 'demo-1-before');
+    onViesCall = async () => {
+      await env.DB.prepare(
+        "update billing set kind = 'private', full_name = 'Ana López', company_name = null, vat_id = null, vies_valid = null, vies_request_id = null where user_id = ?",
+      ).bind(a.userId).run();
+    };
+    const res = await create(a.cookie, { workflowIds: [id], currency: 'EUR', acceptTerms: true });
+    expect(viesCalls).toBe(1);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'withdrawal_consent_required' });
+    expect(await ordersOf(a.userId)).toBe(0);
+    // With the consent the same switch orders as a private person, with the consent recorded.
+    await env.DB.prepare("update billing set kind = 'business', full_name = null, company_name = 'Acme GmbH', vat_id = 'DE123456789' where user_id = ?").bind(a.userId).run();
+    const ok = await create(a.cookie, { workflowIds: [id], currency: 'EUR', acceptTerms: true, withdrawalConsent: CONSENT });
+    expect(ok.status).toBe(201);
+    const { orderId } = (await ok.json()) as { orderId: string };
+    expect((await consentOf(orderId))!.v).toBe(CONSENT);
+    expect((await env.DB.prepare('select billing_snapshot as s from orders where id = ?').bind(orderId).first<Body>())!.s).toMatchObject({ kind: 'private', fullName: 'Ana López' });
   });
 
   it('business order ignores consent: with or without the field, 201 and both columns null', async () => {

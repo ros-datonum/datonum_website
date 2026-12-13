@@ -43,8 +43,8 @@ const fixture = (name: string) => JSON.parse(readFileSync(join(__dirname, '..', 
 export const userIdOf = async (email: string) => (await env.DB.prepare('select id from users where email = ?').bind(email).first<{ id: string }>())!.id;
 
 /** A signed-in account with billing details. `vat` makes an EU business with a VIES-valid number (reverse charge). */
-/** `private`: a private person's full name (plan 3b): billing kind 'private', and orders carry the consent to start at once. */
-export type AccountOpts = { currency?: string; vat?: string; private?: string };
+/** `company`: the company name (default Acme Ltd). `private`: a private person's full name (plan 3b): billing kind 'private', and orders carry the consent to start at once. */
+export type AccountOpts = { currency?: string; vat?: string; private?: string; company?: string };
 
 export async function account(country = 'US', o: AccountOpts = {}) {
   const s = await signIn();
@@ -59,8 +59,8 @@ export async function account(country = 'US', o: AccountOpts = {}) {
   }
   await env.DB.prepare(
     `insert into billing (user_id, company_name, vat_id, vies_valid, billing_email, country, address_line1, city, postcode, currency, updated_at)
-     values (?, 'Acme Ltd', ?, ?, 'ap@acme.example', ?, '1 Street', 'Town', '1000', ?, 1)`,
-  ).bind(userId, o.vat ?? null, o.vat ? true : null, country, currency).run();
+     values (?, ?, ?, ?, 'ap@acme.example', ?, '1 Street', 'Town', '1000', ?, 1)`,
+  ).bind(userId, o.company ?? 'Acme Ltd', o.vat ?? null, o.vat ? true : null, country, currency).run();
   return { ...s, userId, currency };
 }
 

@@ -12,6 +12,7 @@ import { registerJob, runDueJobs } from '../../worker/lib/jobs';
 import { markPaid } from '../../worker/lib/orders';
 import { testMailer } from '../../worker/lib/mailer';
 import '../../worker/lib/invoiceJob';
+import '../../worker/lib/orderEmails';
 import { runEmailJob } from '../../worker/lib/emailJob';
 import { runHoldedInvoice } from '../../worker/lib/invoiceJob';
 import { signStripePayload } from '../portal/stubs.mjs';
@@ -190,6 +191,59 @@ describe('webhook is idempotent', () => {
     await runDueJobs(env);
     expect(confirmed(o.email)).toHaveLength(1);
     expect(adminMail()).toHaveLength(0);
+  });
+});
+
+describe('order received for a private person (plan 3b, QB4: art. 8(7)(b))', () => {
+  const receivedJobs = (orderId: string) => count("jobs where kind = 'email' and dedupe_key = ?", `email:order-received:${orderId}`);
+  const received = (email: string) => testMailer.sent.filter((m) => m.to === email && /^We received your order #\d+$/.test(m.subject));
+
+  it('queued in markPaid\'s transaction (its failure rolls the payment back) and sent with Holded down; a redelivery or a new event id adds none', async () => {
+    const o = await paidOrder('ES', 1, { private: 'Ana López' });
+    const ev = completed(o.sid);
+    // The email's job insert fails: the whole payment rolls back with it (one transaction), and Stripe would redeliver.
+    await env.DB.exec(`create or replace function fail_received() returns trigger language plpgsql as $$
+      begin if new.payload->>'template' = 'order-received' then raise exception 'boom'; end if; return new; end $$;
+      create trigger fail_received before insert on jobs for each row execute function fail_received();`);
+    quiet();
+    try {
+      expect((await deliver(ev)).status).toBe(500);
+    } finally {
+      await env.DB.exec('drop trigger fail_received on jobs; drop function fail_received();');
+    }
+    expect((await orderRow(o.orderId))!.status).toBe('pending_payment');
+    expect(await stripeEvents(ev.id)).toBe(0);
+    expect(await receivedJobs(o.orderId)).toBe(0);
+
+    // Holded down: the invoice job cannot run, the order-received email still goes.
+    env.HOLDED_API_KEY = '';
+    expect(await (await deliver(ev)).json()).toEqual({ received: true });
+    expect(await receivedJobs(o.orderId)).toBe(1);
+    await runDueJobs(env);
+    const row = (await orderRow(o.orderId))!;
+    const [mail] = received(o.email);
+    expect(mail!.subject).toBe(`We received your order #${row.number}`);
+    expect(mail!.text).toContain('Thanks for your order.');
+    expect(mail!.text).toContain('You can withdraw from this order until ');
+    expect(mail!.text).toContain('Your invoice follows in a separate email.');
+    expect(mail!.tags).toEqual(['order-received']);
+    expect(confirmed(o.email)).toHaveLength(0);
+    expect(holded.list('invoice')).toHaveLength(0);
+
+    await deliver(ev);
+    await deliver(completed(o.sid));
+    await runDueJobs(env);
+    expect(await receivedJobs(o.orderId)).toBe(1);
+    expect(received(o.email)).toHaveLength(1);
+  });
+
+  it('a business order gets none', async () => {
+    const o = await paidOrder('ES');
+    expect((await deliver(completed(o.sid))).status).toBe(200);
+    await runDueJobs(env);
+    expect(await receivedJobs(o.orderId)).toBe(0);
+    expect(received(o.email)).toHaveLength(0);
+    expect(confirmed(o.email)).toHaveLength(1);
   });
 });
 

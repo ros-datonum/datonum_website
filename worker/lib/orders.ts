@@ -238,7 +238,7 @@ export type MarkPaidInput = {
  * first (confirm or webhook), the webhook still sees `'not_pending'` and alerts the admin (Task 7); the stripe_events row
  * stays, so one Stripe event alerts once. Only an order in `pending_payment` moves:
  * `paid` (paid_at), `stripe_payment_intent`, `data_requested` (inputs_requested_at; onTransition enqueues the payment
- * timers), the `holded-invoice` job and the `paid` funnel event (P5); for an order whose account was deleted before the
+ * timers), the `holded-invoice` job, a private person's `order-received` email (plan 3b) and the `paid` funnel event (P5); for an order whose account was deleted before the
  * payment landed (user_id null), also the admin's `paid-after-deletion` email (QA37). Any throw rolls all of it back, the event row
  * included, so Stripe's redelivery runs it again. Callers check `sessionMatches` first. After commit: the order's new
  * status to its owner and `order_paid` to the admin sessions.
@@ -269,6 +269,11 @@ export async function markPaid(env: Env, p: MarkPaidInput): Promise<MarkPaidResu
     await db.prepare('update orders set stripe_payment_intent = ? where id = ?').bind(p.paymentIntent, order.id).run();
     const after = await transition(db, order.id, 'data_requested', 'system');
     await enqueue(db, 'holded-invoice', { orderId: order.id }, { dedupeKey: `invoice:${order.id}` });
+    // Plan 3b (QB4, art. 8(7)(b)): a private person's confirmation with the consent to start and the withdrawal period goes now,
+    // in this transaction, never waiting for the Holded invoice (email 3 repeats it with the invoice).
+    if (order.userId && order.billingSnapshot.kind === 'private') {
+      await enqueue(db, 'email', { template: 'order-received', orderId: order.id }, { dedupeKey: `email:order-received:${order.id}` });
+    }
     // QA37: the account was deleted before the payment landed. The money was received, so the order is still paid; the
     // admin is told to refund it, and the client gets no email (there is no account to send it to).
     if (!order.userId) await enqueue(db, 'email', { template: 'paid-after-deletion', orderId: order.id }, { dedupeKey: `email:paid-after-deletion:${order.id}` });

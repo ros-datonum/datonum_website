@@ -331,6 +331,47 @@ describe('holded-invoice job', () => {
     expect(holded.requests.filter((r: Body) => r.kind === 'contact-update')).toHaveLength(1);
   });
 
+  /** A second order of `first`'s account, for `opts`'s buyer, paid and invoiced. */
+  async function secondOrder(first: { userId: string }, opts: AccountOpts) {
+    const second = await withOrder('ES', 1, opts);
+    await env.DB.prepare('update orders set user_id = ? where id = ?').bind(first.userId, second.orderId).run();
+    await env.DB.prepare("update orders set status = 'data_requested', paid_at = ? where id = ?").bind(Date.now(), second.orderId).run();
+    await runHoldedInvoice(env, { orderId: second.orderId });
+    return (await orderRow(second.orderId))!.holded_contact_id as string;
+  }
+
+  for (const c of [
+    { label: 'a business, then a private person', first: {} as AccountOpts, then: { private: 'Ana López' } as AccountOpts },
+    { label: 'a private person, then a business', first: { private: 'Ana López' } as AccountOpts, then: {} as AccountOpts },
+    { label: 'a business, then another business name', first: {} as AccountOpts, then: { company: 'Other SL' } as AccountOpts },
+    { label: 'a business, then the same company with a VAT number', first: {} as AccountOpts, then: { vat: 'ESB12345678' } as AccountOpts },
+    { label: 'a private person, then another full name', first: { private: 'Ana López' } as AccountOpts, then: { private: 'Ana María López' } as AccountOpts },
+  ]) {
+    it(`a contact is reused only for the same buyer: ${c.label} → two contacts, the first unchanged`, async () => {
+      const o = await paid('ES', 1, c.first);
+      await runDueJobs(env);
+      const firstId = (await orderRow(o.orderId))!.holded_contact_id as string;
+      const before = structuredClone(holded.contacts.get(firstId));
+      const secondId = await secondOrder(o, c.then);
+      expect(secondId).not.toBe(firstId);
+      expect(holded.contacts.size).toBe(2);
+      expect(holded.contacts.get(firstId)).toEqual(before);
+      expect(holded.requests.filter((r: Body) => r.kind === 'contact-update')).toHaveLength(0);
+    });
+  }
+
+  it('the same private person twice: one contact, updated; a business in between does not break the match', async () => {
+    const o = await paid('ES', 1, { private: 'Ana López' });
+    await runDueJobs(env);
+    const personId = (await orderRow(o.orderId))!.holded_contact_id as string;
+    const companyId = await secondOrder(o, {});
+    expect(companyId).not.toBe(personId);
+    expect(await secondOrder(o, { private: 'Ana López' })).toBe(personId);
+    expect(holded.contacts.size).toBe(2);
+    expect(holded.contacts.get(personId)).toMatchObject({ name: 'Ana López', is_person: true });
+    expect(holded.contacts.get(companyId)).toMatchObject({ name: 'Acme Ltd', is_person: false });
+  });
+
   it('without the Holded settings the job fails and is retried (503); nothing is sent anywhere', async () => {
     quiet();
     const o = await paid();
@@ -473,7 +514,9 @@ Your invoice F260001 is attached.
     await runDueJobs(env);
     const row = (await orderRow(o.orderId))!;
     const [mail] = confirmed(o.email);
-    expect(mail!.text).toContain(`Total, incl. VAT  ${formatMinor(row.total_minor, 'EUR')}`);
+    // QB5: lines + VAT row = total incl. VAT.
+    expect(row.net_minor + row.tax_minor).toBe(row.total_minor);
+    expect(mail!.text).toContain(`${formatMinor(row.net_minor, 'EUR')}\nVAT 21%  ${formatMinor(row.tax_minor, 'EUR')}\nTotal, incl. VAT  ${formatMinor(row.total_minor, 'EUR')}`);
     expect(mail!.text).not.toContain('ex. VAT');
     expect(mail!.text).toContain('You can withdraw from this order until 28 Dec 2026.');
     expect(mail!.html).toContain('until 28 Dec 2026');

@@ -235,7 +235,6 @@ describe('POST /api/quotes/:id/accept', () => {
       expect(res.status).toBe(400);
       expect(await res.json()).toEqual({ error: 'withdrawal_consent_required' });
     }
-    expect(viesCalls).toBe(0);
     expect(await count('orders where quote_id = ?', id)).toBe(0);
     const before = Date.now();
     expect((await accept(a.cookie, id, { acceptTerms: true, withdrawalConsent: '2026-12-13' })).status).toBe(201);

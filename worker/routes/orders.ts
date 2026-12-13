@@ -29,7 +29,8 @@ import type { AppEnv, Env } from '../env';
 import { publish, publishAdmin } from '../lib/bus';
 import { reserveKeySlot } from '../lib/codes';
 import { fail, HttpError, json } from '../lib/http';
-import { readLimited, recordEvent } from '../lib/facts';
+import { recordEvent } from '../lib/facts';
+import { readJsonBody, TOO_LARGE } from '../lib/jsonBody';
 import { enqueue } from '../lib/jobs';
 import { loadMeasurement } from '../lib/orderEmails';
 import { createOrder, loadOwnOrder, markPaid, orderLines, ORDER_COLUMNS, sizeCounts, transition, type Order, type OrderStatus } from '../lib/orders';
@@ -49,19 +50,10 @@ export const orders = new Hono<AppEnv>();
 /** Bodies are a few ids and two numbers. */
 const MAX_BODY = 16 * 1024;
 
-const TOO_LARGE = Symbol('too_large');
 const HOUR_MS = 3_600_000;
 
-/** The parsed body; `too_large` past MAX_BODY whatever Content-Length says (the read stops there); null when not JSON. */
-async function body(req: Request): Promise<unknown> {
-  const text = await readLimited(req, MAX_BODY);
-  if (text === null) return TOO_LARGE;
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-}
+/** The parsed body (readJsonBody, at most MAX_BODY bytes): TOO_LARGE past it, null when empty or not JSON. */
+const body = (req: Request): Promise<unknown> => readJsonBody(req, MAX_BODY);
 
 /** Quote previews per account per hour (one per change in the order dialog). */
 export const QUOTES_PER_HOUR = 300;
