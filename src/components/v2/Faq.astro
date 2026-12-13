@@ -3,6 +3,7 @@
 import Ico from './Ico.astro';
 import { siteIdentity } from '../../data/site';
 import { DELIVERY_LINE } from '../../lib/quoteView';
+import { vatFaqAnswer } from '../../lib/vatCopy';
 
 const faqs = [
   { q: 'Does my workflow file leave my browser?', a: 'The file itself stays in your browser during the free scan. Only numbers about the workflow and its prompts leave it, never the text. After you confirm your email or sign in, we save a copy to your account with keys, webhook URLs and pinned data removed.' },
@@ -13,7 +14,7 @@ const faqs = [
   { q: 'Will the fix change what my workflow does?', a: 'It shouldn’t. We test the fixed copy on 10–20 of your past inputs and check that it gives the same results before we deliver it.' },
   { q: 'How long does a fix take?', a: `${DELIVERY_LINE}, counted from when we get your inputs.` },
   { q: 'Which currencies can I pay in?', a: 'USD, EUR or GBP. Pick the currency on the price card.' },
-  { q: 'Do prices include VAT?', a: 'Prices on the site are without VAT. Businesses outside the EU, and EU businesses with a valid VAT number, pay no Spanish VAT. Businesses in Spain and individuals pay 21%. The order shows your total before you pay.' },
+  { q: 'Do prices include VAT?', a: vatFaqAnswer() },
 ];
 ---
 

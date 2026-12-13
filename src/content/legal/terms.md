@@ -67,7 +67,7 @@ The fixed workflow and report belong to you once the order is paid. We keep our 
 
 ## 12. Confidentiality and data
 
-We keep your workflows, inputs and business information confidential and use them only to do the work you ordered and as described below. Personal data we process for you is covered by the Data Processing Agreement, which is part of these terms.
+We keep your workflows, inputs and business information confidential and use them only to do the work you ordered and as described below. Personal data we process for you is covered by the Data Processing Agreement, which is part of these terms if you buy as a business. If you buy as an individual, the Privacy Policy covers it.
 
 We may create and use de-identified and aggregated data from the service, such as numbers about workflow and prompt structure and about results, to improve it, build benchmarks and publish aggregated findings. This data is numbers computed from your workflows, their prompts and how you use the service. No text is kept, and it does not name you or your company. If we analyze stored prompt text itself, we first remove names, emails, phone numbers, URLs and number strings that look like ids. Data linked to your account is covered by the Privacy Policy and loses that link when you delete the account. We never publish your prompts or describe a workflow so that it can be recognized without your written permission.
 
@@ -87,7 +87,7 @@ We may update these terms; the version you accepted applies to your order. Spani
 
 **How to withdraw.** Click “Withdraw from contract” on the order in your account, or send us a clear statement by email to legal@datonum.com. You can use the model form below, but you don’t have to. We confirm by email as soon as we receive it.
 
-```
+```form
 To Datonum (Rostyslav Bachyk), at the address in the Legal notice, legal@datonum.com:
 I withdraw from my contract for the following service: [order number].
 Ordered on: [date of order].

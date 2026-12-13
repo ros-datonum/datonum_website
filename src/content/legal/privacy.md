@@ -15,7 +15,7 @@ Last updated: [date]. The controller of your personal data is Rostyslav Bachyk (
 | A keyed hash of your network address | You ask for a sign-in code or run a free scan | To limit code requests and automated scans | Legitimate interest (f) |
 | Billing details: company name or your full name, address, billing email, VAT number for businesses, order history | You order | To deliver, invoice and keep tax records | Contract (b), legal obligation (c) |
 | Your request to start work at once (when, and which wording), and any withdrawal | You order or withdraw as an individual | To show you asked us to start, and to handle your withdrawal | Contract (b), legal obligation (c) |
-| The VIES consultation number for your VAT number | You save an EU VAT number as a business | To prove we checked the number | Legal obligation (c) |
+| The VIES consultation number for your VAT number | You save an EU VAT number from outside Spain as a business | To prove we checked the number | Legal obligation (c) |
 | Your n8n URL and API key, the workflows we read through it with how often each ran in the last 30 days, and the executions you pick as past inputs | You connect n8n | To sync and scan your workflows, and to collect inputs for an order | Contract (b) |
 | Past inputs you send or pick from your n8n executions. From an execution we keep only the data its trigger received | You fulfil an order | To test the fix | Contract (b); see the DPA if you buy as a business |
 | Your model provider's invoice (the spend proof) and the monthly spend we read from it | You order a fix that carries the payback guarantee | To check the guarantee's conditions | Contract (b) |

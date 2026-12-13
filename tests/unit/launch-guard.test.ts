@@ -1,77 +1,11 @@
 // Launch guard: fails while any open decision is still a bracketed placeholder in shipped copy.
 // Run it with `npm run prelaunch`. The default `npm test` skips it (see vitest.config.ts).
 // The failure message is Ros's launch checklist: one "file: [placeholder]" line per open item.
-import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import { GLOBAL, GUARD_DIRS, MECHANISM, ROOT, copyOf, files, legalOpenItems } from './support/launchGuard';
 import { PRICES } from '../../src/config/pricing';
 import { LEGAL_PUBLISHED, formatLegalDate } from '../../src/config/legal';
-
-const PLACEHOLDER =
-  /\[(n|NIF|date|Email provider|region|10|15|5|1|Exact terms to confirm|Proposal: confirm\.|Confirm with your gestor\.|if kept|Terms to agree[^\]]*|Gestor:[^\]]*)\]/;
-const GLOBAL = new RegExp(PLACEHOLDER.source, 'g');
-const ROOT = join(__dirname, '..', '..');
-const EXT = /\.(md|astro|ts)$/;
-
-function files(dir: string, ext: RegExp = EXT): string[] {
-  const abs = join(ROOT, dir);
-  return readdirSync(abs).flatMap((name) => {
-    const p = join(abs, name);
-    return statSync(p).isDirectory() ? files(relative(ROOT, p), ext) : ext.test(name) ? [p] : [];
-  });
-}
-
-// Legal copy is prose, so any bracketed text that is not a Markdown link [text](url) is an open item.
-// "[date]" is filled in at render time from LEGAL_PUBLISHED and has its own test below.
-// A fenced block (```) holds the model withdrawal form, whose brackets are blanks for the reader to fill in.
-const ANY_BRACKET = /\[(?!date\])[^\]\n]+\](?!\()/g;
-const FENCED_BLOCK = /^```[^\n]*\n[\s\S]*?^```[^\n]*$/gm;
-
-/** Open items in legal prose: every bracket outside a fenced block. */
-export function legalOpenItems(text: string): string[] {
-  return [...text.replace(FENCED_BLOCK, '').matchAll(ANY_BRACKET)].map((m) => m[0]);
-}
-
-// In code (.ts files) only text inside string literals is copy; `words[n]` or `a[1]` is indexing,
-// and so is code inside a template literal's ${...}. A placeholder built from code is guarded
-// by its own flag.
-const INTERPOLATION = /\$\{[^}]*\}/g;
-const STRING_LITERAL = /'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`/g;
-
-// src/config/legal.ts holds the code that fills in "[date]"; its own test is LEGAL_PUBLISHED below.
-const MECHANISM = new Set([join(ROOT, 'src/config/legal.ts')]);
-
-/**
- * Blanks whole-line comments (a line that starts with `//`, and a block from a line that starts with `/*` to its `*\/`),
- * so a comment that names a placeholder ("[n]" comes from DELIVERY_DAYS) is not read as copy. A comment after code on the
- * same line is kept and still checked.
- */
-function withoutComments(text: string): string {
-  let inBlock = false;
-  return text
-    .split('\n')
-    .map((line) => {
-      const t = line.trimStart();
-      if (inBlock) {
-        if (t.includes('*/')) inBlock = false;
-        return '';
-      }
-      if (t.startsWith('//')) return '';
-      if (t.startsWith('/*')) {
-        inBlock = !t.includes('*/');
-        return '';
-      }
-      return line;
-    })
-    .join('\n');
-}
-
-/** The text of `f` that can reach a reader: string literals (without `${...}`) in .ts files, the whole file otherwise. */
-function copyOf(f: string): string[] {
-  const text = readFileSync(f, 'utf8');
-  if (!f.endsWith('.ts')) return [text];
-  return [...withoutComments(text).matchAll(STRING_LITERAL)].map((lit) => lit[0].replace(INTERPOLATION, ''));
-}
 
 function open(dir: string): string[] {
   return files(dir).filter((f) => !MECHANISM.has(f)).flatMap((f) => {
@@ -81,7 +15,8 @@ function open(dir: string): string[] {
   });
 }
 
-test.each(['src/content/legal', 'src/components', 'src/pages', 'src/config', 'src/lib', 'src/islands', 'src/data', 'worker/lib'])(
+
+test.each(GUARD_DIRS)(
   'no open placeholders in %s',
   (dir) => {
     const found = open(dir);
@@ -178,28 +113,3 @@ test('no portal copy or email ships a board placeholder', () => {
   );
   expect(found, `Board placeholders in portal copy or emails:\n  ${found.join('\n  ')}\n`).toEqual([]);
 });
-
-// The guard's own mechanics, on fixtures (these pass even while open items remain).
-describe('guard mechanics', () => {
-  test('finds [Gestor: x] in a string literal of a .ts file', () => {
-    const fixture = "export const NOTE = 'No sujeta — [Gestor: article]';\nconst a = words[n];\n";
-    const found = copyOf(writeFixture('gestor.ts', fixture)).flatMap((t) => [...t.matchAll(GLOBAL)].map((m) => m[0]));
-    expect(found).toEqual(['[Gestor: article]']);
-  });
-  test('scans worker/lib', () => {
-    const scanned = files('worker/lib').map((f) => relative(ROOT, f));
-    expect(scanned).toContain('worker/lib/orderEmails.ts');
-  });
-  test('a bracket outside a fenced block in legal text is an open item, one inside is not', () => {
-    const text = 'Intro [Open item].\n\n```\nOrder [order number], name [your name].\n```\n\nSee [terms](/terms).\n';
-    expect(legalOpenItems(text)).toEqual(['[Open item]']);
-    expect(legalOpenItems('```\n[a]\n```\n')).toEqual([]);
-  });
-});
-
-function writeFixture(name: string, text: string): string {
-  const dir = mkdtempSync(join(tmpdir(), 'guard-'));
-  const p = join(dir, name);
-  writeFileSync(p, text);
-  return p;
-}

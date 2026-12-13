@@ -23,6 +23,10 @@
 //   POST  /orders/:id/hours              { hours }
 //   POST  /orders/:id/fixes              { fixes: [{ ruleId, fixCode, applied }] }
 //   POST  /orders/:id/reminder           email 4 again
+//   POST  /orders/:id/withdraw           { receivedAt } -> { status: 'cancelled', refundId } (QB13: a private person's withdrawal that
+//                                        came by email; receivedAt is epoch ms, not in the future and not before payment (400
+//                                        bad_request); the window is checked at that time, 409 not_withdrawable outside it; the
+//                                        same refund rules, acknowledgement and notices as the client's button)
 //   PATCH /orders/:id                    { dueDate?, note? }
 //   POST  /quotes                        { email, title, workflows, aiNodes, amountMinor, currency, deliveryDays, validUntil } -> 201 { quoteId }
 //                                        (Task 13: a custom quote for an email; the account is made if needed; email 9 is queued with it)
@@ -47,6 +51,7 @@ import { normalizeEmail } from '../lib/codes';
 import { findOrCreateUser } from '../lib/users';
 import { availableCurrencies } from '../../src/lib/quoteView';
 import { closeNeverLive } from '../lib/neverLive';
+import { withdrawOrderByEmail } from '../lib/withdrawal';
 import { ALLOWED, ORDER_COLUMNS, OrderNotFoundError, orderLines, sizeCounts, transition, TransitionError, type Order } from '../lib/orders';
 import { ORDER_STATUSES, type OrderStatus } from '../lib/orderStatus';
 import { replaceFixes, spendBand, upsertOutcome, type FixEntry } from '../lib/outcomes';
@@ -480,6 +485,14 @@ admin.post('/orders/:id/claim/close', async (c) => {
   if (r.userId) publish(r.userId, { type: 'order', orderId, status: r.status, change: 'claim' });
   touched(orderId);
   return json(c, { status: 'rejected' });
+});
+
+// QB13: terms §15 accepts a withdrawal by email, which no screen records. The admin enters when it reached us.
+admin.post('/orders/:id/withdraw', async (c) => {
+  const b = await body(c);
+  const receivedAt = b.receivedAt;
+  if (typeof receivedAt !== 'number' || !Number.isSafeInteger(receivedAt) || receivedAt <= 0 || receivedAt > Date.now()) return fail(c, 400, 'bad_request');
+  return json(c, await withdrawOrderByEmail(c.env, c.req.param('id')!, receivedAt));
 });
 
 /* ---------- custom quotes (Task 13) ---------- */

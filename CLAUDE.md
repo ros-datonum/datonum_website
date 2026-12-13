@@ -60,7 +60,7 @@ copy or UI.
   (`order_lines.tax_minor`), the same in Stripe and Holded. Emails go through the `email` job.
 - `.env.api` names added by plan 3 (values only on the VPS, names in `.env.api.example`): `STRIPE_SECRET_KEY`,
   `STRIPE_WEBHOOK_SECRET`, `STRIPE_TAX_RATE_ES`, `HOLDED_API_KEY`, `HOLDED_SERIES_ID`, `HOLDED_CREDIT_SERIES_ID`
-  (optional), `HOLDED_TREASURY_ID`, `N8N_KEY_SECRET`, `N8N_DENY_IPS`, `FEATURES`, `DATONUM_VAT_ID` (Ros's NIF-IVA, the VIES requester; without it checks run with no consultation number). `STRIPE_API_URL`, `HOLDED_API_URL`
+  (optional), `HOLDED_TREASURY_ID`, `N8N_KEY_SECRET`, `N8N_DENY_IPS`, `FEATURES`. Plan 3b adds `DATONUM_VAT_ID` (Ros's NIF-IVA, the VIES requester; without it checks run with no consultation number). `STRIPE_API_URL`, `HOLDED_API_URL`
   and `VIES_API_URL` are test-only, honoured only with `TEST_HOOKS=1`.
 - Individuals (plan 3b): billing `kind` is `business` or `private`; a private buyer gives a full name, no company or VAT.
   `src/config/tax.ts` holds `PRIVATE_NON_EU_RULE` (`'spanish-vat'` shipped) and `PRIVATE_NON_EU_NOTE`, whose

@@ -245,3 +245,56 @@ Keep this email as your confirmation.
     expect((await one('select withdrawn_at from orders where id = ?', o.orderId))!.withdrawn_at).toBeNull();
   });
 });
+
+describe('POST /api/admin/orders/:id/withdraw (QB13: a withdrawal that came by email)', () => {
+  const byEmail = async (orderId: string, receivedAt: unknown) => call('POST', `/api/admin/orders/${orderId}/withdraw`, { receivedAt }, (await admin()).cookie);
+
+  it('after inputs, received within the window: cancelled, no automatic refund, the client gets the acknowledgement, the admin the notice and the day-10 timer', async () => {
+    const o = await inProgress();
+    const received = T0 + 3 * DAY; // 17 Dec 2026, 10:00 in Madrid
+    at(T0 + 20 * DAY); // entered after the window closed: the window is checked at receivedAt
+    const res = await byEmail(o.orderId, received);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ status: 'cancelled', refundId: null });
+    expect(await one('select status, withdrawn_at from orders where id = ?', o.orderId)).toEqual({ status: 'cancelled', withdrawn_at: received });
+    expect(await rows("select actor, note from order_events where order_id = ? and to_status = 'cancelled'", o.orderId))
+      .toEqual([{ actor: 'admin', note: 'Withdrawal by a private person, received by email' }]);
+    expect(await count('refunds where order_id = ?', o.orderId)).toBe(0);
+    const due = (await one<{ run_at: number | string }>("select run_at from jobs where dedupe_key = ? and status = 'queued'", `withdrawal:${o.orderId}:due`))!;
+    expect(Number(due.run_at)).toBe(received + 10 * DAY);
+    await runJobs();
+    const ack = mailsTo(o.email).find((m) => m.subject === `We received your withdrawal from order #${o.number}`)!;
+    expect(ack.text).toContain('on 17 Dec 2026, 10:00 (Madrid time)');
+    expect(ack.text).toContain('Within 14 days, we’ll refund the part of the price');
+    // Entered on day 20, the day-10 reminder (received + 10 days) is already due and goes with the notice.
+    expect(mailsTo('hello@datonum.com').map((m) => m.subject).sort())
+      .toEqual([`Refund due for withdrawal: order #${o.number}`, `Withdrawal after inputs: order #${o.number}`]);
+  });
+
+  it('before inputs: the whole total is refunded, as for the button', async () => {
+    const o = await requested();
+    at(T0 + 5 * DAY);
+    const res = await byEmail(o.orderId, T0 + DAY);
+    expect(res.status).toBe(200);
+    expect(await rows('select amount_minor, reason from refunds where order_id = ?', o.orderId)).toEqual([{ amount_minor: o.total, reason: 'withdrawal' }]);
+  });
+
+  it('receivedAt after the window is 409 not_withdrawable and changes nothing', async () => {
+    const o = await requested();
+    at(T0 + 30 * DAY);
+    const res = await byEmail(o.orderId, T0 + 16 * DAY);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'not_withdrawable' });
+    expect(await one('select status, withdrawn_at from orders where id = ?', o.orderId)).toEqual({ status: 'data_requested', withdrawn_at: null });
+  });
+
+  it('a future receivedAt, one before payment, a non-number and a non-admin are refused', async () => {
+    const o = await requested();
+    at(T0 + DAY);
+    for (const bad of [Date.now() + 60_000, 'yesterday', null, 0]) expect((await byEmail(o.orderId, bad)).status, String(bad)).toBe(400);
+    expect((await byEmail(o.orderId, T0 - 60_000)).status).toBe(400);
+    expect((await call('POST', `/api/admin/orders/${o.orderId}/withdraw`, { receivedAt: T0 }, o.cookie)).status).toBe(404);
+    expect((await byEmail('nope', T0)).status).toBe(404);
+    expect((await one('select status from orders where id = ?', o.orderId))!.status).toBe('data_requested');
+  });
+});

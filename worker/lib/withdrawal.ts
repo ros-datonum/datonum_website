@@ -41,21 +41,32 @@ export async function withdrawalRefundRecorded(db: Db, orderId: string): Promise
   return !!(await db.prepare("select 1 as x from refunds where order_id = ? and reason = 'withdrawal' and steps->'failed' is null limit 1").bind(orderId).first());
 }
 
+/** Who withdraws and when the withdrawal reached us: the client at the click (now), or the admin for an email, at its time. */
+export type WithdrawBy = { actor: 'client' | 'admin'; at?: number };
+
 /**
- * POST /api/orders/:id/withdraw. One transaction with the order locked (`for update`), so a second call, a cancel or an input
- * upload in between wins or loses cleanly: not the caller's order → 404 `not_found`; not withdrawable now (a business's order,
- * not in WITHDRAW_STATUSES, withdrawn already, or past withdrawUntil) → 409 `not_withdrawable`. Then `withdrawn_at`, the move to
- * `cancelled` (order_events note WITHDRAWAL_NOTE; onTransition stops the inputs timers and starts the deletions) and the refund
- * or the admin's notice and reminder, and the acknowledgement. After commit: the owner's `order` event and the admin's.
+ * One transaction with the order locked (`for update`), so a second call, a cancel or an input upload in between wins or loses
+ * cleanly. `userId` is the caller's account for the client route (not their order → 404 `not_found`), null for the admin's. Not
+ * withdrawable at `by.at` (a business's order, not in WITHDRAW_STATUSES, withdrawn already, or past withdrawUntil at that time;
+ * the client's `at` is now) → 409 `not_withdrawable`; an admin `at` before payment → 400 `bad_request`. Then `withdrawn_at`
+ * (= `at`), the move to `cancelled` (order_events note WITHDRAWAL_NOTE; onTransition stops the inputs timers and starts the
+ * deletions) and the refund or the admin's notice and reminder (`at` + 10 days), and the acknowledgement. After commit: the
+ * owner's `order` event and the admin's.
  */
-export async function withdrawOrder(env: Env, userId: string, orderId: string): Promise<{ status: 'cancelled'; refundId: string | null }> {
+async function withdraw(env: Env, userId: string | null, orderId: string, by: WithdrawBy): Promise<{ status: 'cancelled'; refundId: string | null }> {
   const r = await env.DB.tx(async (db) => {
-    const o = await db.prepare(`select ${ORDER_COLUMNS} from orders where id = ? and user_id = ? for update`).bind(orderId, userId).first<Order>();
+    const o = userId === null
+      ? await db.prepare(`select ${ORDER_COLUMNS} from orders where id = ? for update`).bind(orderId).first<Order>()
+      : await db.prepare(`select ${ORDER_COLUMNS} from orders where id = ? and user_id = ? for update`).bind(orderId, userId).first<Order>();
     if (!o) throw new HttpError(404, 'not_found');
     const until = withdrawUntil({ buyerKind: buyerKindOf(o), status: o.status, paidAt: o.paidAt, withdrawnAt: o.withdrawnAt });
-    if (until === null || Date.now() > until) throw new HttpError(409, 'not_withdrawable');
-    const after = await transition(db, orderId, 'cancelled', 'client', WITHDRAWAL_NOTE);
-    const at = after.cancelledAt ?? Date.now();
+    const received = by.at ?? Date.now();
+    if (until === null) throw new HttpError(409, 'not_withdrawable');
+    if (o.paidAt !== null && received < o.paidAt) throw new HttpError(400, 'bad_request');
+    if (received > until) throw new HttpError(409, 'not_withdrawable');
+    const note = by.actor === 'admin' ? `${WITHDRAWAL_NOTE}, received by email` : WITHDRAWAL_NOTE;
+    const after = await transition(db, orderId, 'cancelled', by.actor, note);
+    const at = by.at ?? after.cancelledAt ?? Date.now();
     await db.prepare('update orders set withdrawn_at = ? where id = ?').bind(at, orderId).run();
     // The same test as the cancel route: an input file (any, removed or not) or inputs_received_at means work may have started.
     const input = await db.prepare("select 1 as x from order_files where order_id = ? and kind = 'input' limit 1").bind(orderId).first();
@@ -69,12 +80,21 @@ export async function withdrawOrder(env: Env, userId: string, orderId: string): 
       await enqueue(db, 'order-timer', { action: 'withdrawal-refund-due', orderId }, { runAt: at + WITHDRAWAL_REMINDER_MS, dedupeKey: `withdrawal:${orderId}:due` });
     }
     await enqueue(db, 'email', { template: 'withdrawal-ack', orderId, refund: full ? 'full' : 'share' }, { dedupeKey: `email:withdrawal-ack:${orderId}` });
-    return { refundId };
+    return { refundId, owner: o.userId };
   });
-  publish(userId, { type: 'order', orderId, status: 'cancelled', change: 'status' });
+  if (r.owner) publish(r.owner, { type: 'order', orderId, status: 'cancelled', change: 'status' });
   publishAdmin({ type: 'admin', change: 'order', orderId });
   return { status: 'cancelled', refundId: r.refundId };
 }
+
+/** POST /api/orders/:id/withdraw: the client's own click, effective now. */
+export const withdrawOrder = (env: Env, userId: string, orderId: string) => withdraw(env, userId, orderId, { actor: 'client' });
+
+/**
+ * POST /api/admin/orders/:id/withdraw { receivedAt }: a withdrawal the client sent by email (terms §15). Same rules as the click,
+ * with the window checked at `receivedAt` (the caller has checked it is not in the future) and the order's owner told as usual.
+ */
+export const withdrawOrderByEmail = (env: Env, orderId: string, receivedAt: number) => withdraw(env, null, orderId, { actor: 'admin', at: receivedAt });
 
 const loadOrder = (env: Env, id: string) => env.DB.prepare(`select ${ORDER_COLUMNS} from orders where id = ?`).bind(id).first<Order>();
 

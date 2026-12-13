@@ -40,3 +40,8 @@ test('the DPA applies only to business clients', () => {
 test('no legal file counts the go-live deadline as "within 14 days of delivery"', () => {
   for (const f of readdirSync(LEGAL)) expect(legal(f), f).not.toMatch(/live\s+within 14 days/);
 });
+test('the model withdrawal form is a "form" fence that Shiki leaves unhighlighted, and §12 limits the DPA to businesses', () => {
+  expect(legal('terms.md')).toContain('```form\nTo Datonum');
+  expect(readFileSync(join(__dirname, '..', '..', 'astro.config.mjs'), 'utf8')).toMatch(/excludeLangs: \[[^\]]*'form'/);
+  expect(legal('terms.md')).toContain('Data Processing Agreement, which is part of these terms if you buy as a business. If you buy as an individual, the Privacy Policy covers it.');
+});
