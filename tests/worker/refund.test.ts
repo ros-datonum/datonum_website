@@ -999,6 +999,8 @@ describe('plan 3b, Task 9: a refund Stripe fails after its credit note', () => {
     expect(mails[0]!.attachments!.map((a) => a.name)).toEqual([`credit-note-${o.creditNote.number}.pdf`]);
     expect((await one('select status from orders where id = ?', o.orderId))!.status).toBe('refunded');
     expect(await refundedSoFar(env.DB, o.orderId)).toBe(o.total);
+    // QB11: the failed row never reached step 4, so the retry is the client's only email 8 and the only `refunded` event.
+    expect(await count("funnel_events where kind = 'refunded' and order_id = ?", o.orderId)).toBe(1);
     // Once only; the new row is not failed; an unknown id is 404.
     const again = await retry(o.refundId);
     expect(again.status).toBe(409);
@@ -1009,6 +1011,33 @@ describe('plan 3b, Task 9: a refund Stripe fails after its credit note', () => {
     expect((await retry('nope')).status).toBe(404);
     // A retried failure no longer blocks a new refund (nothing is left, so that one is refused on the amount).
     expect(await (await refund(o.orderId, { reason: 'other' })).json()).toEqual({ error: 'nothing_to_refund' });
+  });
+
+  it('QB11: a retry of a refund whose email 8 already went out sends no second email 8 and no second `refunded` event', async () => {
+    const o = await requested();
+    const { refundId } = (await (await refund(o.orderId, { reason: 'other' })).json()) as { refundId: string };
+    await runJobs();
+    await runJobs();
+    expect(clientRefundMails(o.email)).toHaveLength(1);
+    expect(await count("funnel_events where kind = 'refunded' and order_id = ?", o.orderId)).toBe(1);
+    await stripeFails(refundId);
+    const { refundId: next } = (await (await retry(refundId)).json()) as { refundId: string };
+    expect((await one('select steps from refunds where id = ?', next))!.steps.emailedBy).toBe(refundId);
+    await runJobs();
+    await runJobs();
+    const done = (await one('select * from refunds where id = ?', next))!;
+    expect(done.stripe_refund_id).toMatch(/^re_/);
+    expect(done.finished_at).not.toBeNull();
+    expect(stripeRefundCalls(next)).toHaveLength(1);
+    expect(creditPosts()).toHaveLength(1);
+    expect(clientRefundMails(o.email)).toHaveLength(1);
+    expect(await count("jobs where kind = 'email' and payload->>'template' = 'refund-sent' and payload->>'refundId' = ?", next)).toBe(0);
+    expect(await count("funnel_events where kind = 'refunded' and order_id = ?", o.orderId)).toBe(1);
+    expect((await one('select status from orders where id = ?', o.orderId))!.status).toBe('refunded');
+    // The retry fails too and is retried again: the chain still remembers the email that went out.
+    await stripeFails(next);
+    const { refundId: third } = (await (await retry(next)).json()) as { refundId: string };
+    expect((await one('select steps from refunds where id = ?', third))!.steps.emailedBy).toBe(refundId);
   });
 
   it('a retry that would pass the total is refused: 409 exceeds_remaining, nothing written', async () => {
@@ -1061,6 +1090,14 @@ describe('plan 3b, Task 9: a refund Stripe fails after its credit note', () => {
     expect(row.holded_credit_note_id).toBeNull();
     expect(row.steps.creditStartedAt).toEqual(expect.any(Number));
     await stripeFails(refundId);
+    // QB10: the credit note may exist, so the order refund route refuses as for one that does, and the email says so.
+    const refused = await refund(o.orderId, { reason: 'other' });
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({ error: 'failed_refund_has_credit_note', refundId });
+    await runJobs();
+    const notice = testMailer.sent.find((m) => m.to === 'hello@datonum.com' && m.text.includes('failed after it was accepted'))!;
+    expect(notice.text).toContain('A credit note may already exist in Holded for this refund');
+    expect(notice.text).toContain(`POST /api/admin/refunds/${refundId}/retry, which never posts a second credit note.`);
     const { refundId: next } = (await (await retry(refundId)).json()) as { refundId: string };
     expect((await one('select steps from refunds where id = ?', next))!.steps).toEqual({ creditStartedAt: row.steps.creditStartedAt, creditReusedFrom: refundId });
     await runJobs();

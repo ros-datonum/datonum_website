@@ -273,6 +273,18 @@ describe('refundAttentionEmail, stripe-failed (plan 3b, Task 9: C1)', () => {
     expect(e.text).toContain('POST /api/admin/refunds/ref_1/retry');
   });
 
+  it('QB10: a credit note that may exist (its creation started, no id saved): check Holded first, then the retry route', () => {
+    const e = refundAttentionEmail({ ...base, creditNoteMaybe: true });
+    for (const body of [e.text, e.html]) {
+      expect(body).toContain(
+        'A credit note may already exist in Holded for this refund: its creation started but no id was saved. Check Holded first. Don’t refund from POST /api/admin/orders/:id/refund: that can issue a second credit note. Refund it again with POST /api/admin/refunds/ref_1/retry, which never posts a second credit note.',
+      );
+      expect(body).not.toContain('refund again from the admin API');
+    }
+    // A known credit note wins over the marker.
+    expect(refundAttentionEmail({ ...base, creditNote: { number: 'R1' }, creditNoteMaybe: true }).text).toContain('A credit note R1 was already issued');
+  });
+
   it('without a credit note: today’s advice', () => {
     for (const creditNote of [null, undefined]) {
       const e = refundAttentionEmail({ ...base, creditNote });

@@ -517,7 +517,7 @@ describe('refund.updated failed before the Stripe id is stored (C2)', () => {
     expect(await jobsOf('stripe-refund-unmatched')).toBe(1);
   });
 
-  it('unmatched failed refund: one stripe-refund-unmatched email naming the refund, the payment intent and the amount; the same event redelivered adds none', async () => {
+  it('unmatched failed refund: one stripe-refund-unmatched email per Stripe refund, naming it, the payment intent and the amount; a redelivery or another event type adds none', async () => {
     const o = await refundWithoutStripeId();
     const spy = quiet();
     const ev = stripeEvent('refund.updated', stripeRefund({ id: 're_c2_unknown', pi: o.pi, amount: 4_200 }));
@@ -532,6 +532,13 @@ describe('refund.updated failed before the Stripe id is stored (C2)', () => {
     expect(mail.map((m) => m.subject)).toEqual(['Failed refund matches no refund of ours: re_c2_unknown']);
     expect(mail[0]!.text).toContain(o.pi);
     expect(mail[0]!.text).toContain('$42');
+    // The same failure under the other event types (new event ids), after the email went out: still one per Stripe refund.
+    for (const type of ['refund.failed', 'charge.refund.updated']) {
+      expect(await (await deliver(stripeEvent(type, stripeRefund({ id: 're_c2_unknown', pi: o.pi, amount: 4_200 })))).json()).toEqual({ received: true });
+    }
+    expect(await jobsOf('stripe-refund-unmatched')).toBe(1);
+    await runDueJobs(env);
+    expect(adminMail()).toHaveLength(1);
     // A refund that is not failed and matches nothing: recorded only.
     expect((await deliver(stripeEvent('refund.updated', stripeRefund({ id: 're_c2_fine', pi: o.pi, status: 'succeeded' })))).status).toBe(200);
     expect(await jobsOf('stripe-refund-unmatched')).toBe(1);

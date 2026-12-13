@@ -32,7 +32,7 @@ import { publish, publishAdmin } from '../lib/bus';
 import { enqueue } from '../lib/jobs';
 import { fail, HttpError, json } from '../lib/http';
 import { markPaid, ORDER_COLUMNS, type Order } from '../lib/orders';
-import { refundedSoFar } from '../lib/refund';
+import { enqueueEmailOnce, refundedSoFar } from '../lib/refund';
 import { paymentIntentOf, sessionMatches, stripeFor } from '../lib/stripe';
 import type { Db } from '../platform/pg';
 
@@ -168,7 +168,8 @@ async function ourRefund(db: Db, refund: Stripe.Refund): Promise<OurRefund | nul
  * failed (it no longer counts against the order's total, and a run still under way stops) with the Stripe refund id stored,
  * and the refund-attention email (reason `stripe-failed`) is queued; the order's status is left as it is. After commit: the
  * admin `order` event and the owner's `{ type: 'order', change: 'refund' }`. A failed refund that is not ours (made in the
- * dashboard, or one we cannot find): the event row and the admins' `stripe-refund-unmatched` email, once per event. Any other
+ * dashboard, or one we cannot find): the event row and the admins' `stripe-refund-unmatched` email, once per Stripe refund
+ * (the same failure arrives as refund.updated, refund.failed and charge.refund.updated). Any other
  * status, or a row already failed: the event row only.
  */
 async function refundUpdated(env: Env, ev: Stripe.Event): Promise<WebhookAnswer> {
@@ -179,9 +180,10 @@ async function refundUpdated(env: Env, ev: Stripe.Event): Promise<WebhookAnswer>
     if (refund.status !== 'failed') return 'recorded' as const;
     if (!row) {
       const pi = typeof refund.payment_intent === 'string' ? refund.payment_intent : (refund.payment_intent?.id ?? null);
-      await enqueue(db, 'email', {
+      // Once per Stripe refund, also after the first email went out (any job with the key, whatever its status).
+      await enqueueEmailOnce(db, `email:stripe-refund-unmatched:${refund.id}`, {
         template: 'stripe-refund-unmatched', stripeRefundId: refund.id, paymentIntent: pi, amountMinor: refund.amount, currency: refund.currency,
-      }, { dedupeKey: `email:stripe-refund-unmatched:${ev.id}` });
+      });
       return 'unmatched' as const;
     }
     await db.prepare('select id from orders where id = ? for update').bind(row.orderId).first();

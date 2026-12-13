@@ -66,6 +66,11 @@ export type RefundSteps = {
   retriedBy?: string;
   /** On a retry: the failed row whose credit note (or credit-note marker) it took over. */
   creditReusedFrom?: string;
+  /**
+   * On a retry (QB11): the earlier row of the same chain whose email 8 went out. The retry sends no second email 8 and records
+   * no second `refunded` funnel event.
+   */
+  emailedBy?: string;
 };
 
 export type RefundRow = {
@@ -171,13 +176,16 @@ async function insertRefund(
  * note: the Holded id, and `steps.creditNote` when it was approved (step 2 is skipped; a draft id alone is approved by step 2).
  * A credit-note marker without an id (the credit note may exist) is taken over too, so the run stops for a person (attention
  * `credit-note`) rather than post a second one. `creditReusedFrom` names the failed row when anything was taken over. The
- * failed row gets `retriedBy`. Stripe gets a new refund (key `refund:{newId}`); steps 3 and 4 run as usual.
+ * failed row gets `retriedBy`. Stripe gets a new refund (key `refund:{newId}`); steps 3 and 4 run as usual, except that when
+ * the client already had email 8 for this refund (`emailedBy`, QB11) the retry skips email 8 and the `refunded` funnel event.
  */
 export async function queueRetry(db: Db, failed: RefundRow): Promise<string> {
   const steps: RefundSteps = {};
   if (failed.steps.creditNote) steps.creditNote = failed.steps.creditNote;
   if (!failed.holdedCreditNoteId && failed.steps.creditStartedAt !== undefined) steps.creditStartedAt = failed.steps.creditStartedAt;
   if (failed.holdedCreditNoteId || steps.creditStartedAt !== undefined) steps.creditReusedFrom = failed.id;
+  const emailedBy = failed.steps.emailedBy ?? (failed.steps.email ? failed.id : undefined);
+  if (emailedBy) steps.emailedBy = emailedBy;
   const id = await insertRefund(db, {
     orderId: failed.orderId, amountMinor: failed.amountMinor, reason: failed.reason, note: `Retry of ${failed.id}`, steps, creditNoteId: failed.holdedCreditNoteId,
   });
@@ -185,16 +193,20 @@ export async function queueRetry(db: Db, failed: RefundRow): Promise<string> {
   return id;
 }
 
-/** C1: the earliest failed refund of the order that holds a Holded credit note and was not refunded again. */
+/**
+ * C1: the earliest failed refund of the order that holds a Holded credit note, or may (QB10: its creation started, no id was
+ * saved), and was not refunded again.
+ */
 export async function failedWithCreditNote(db: Db, orderId: string): Promise<string | null> {
   const r = await db.prepare(
-    "select id from refunds where order_id = ? and steps->'failed' is not null and holded_credit_note_id is not null and steps->'retriedBy' is null order by created_at, id limit 1",
+    `select id from refunds where order_id = ? and steps->'failed' is not null and (holded_credit_note_id is not null or steps->'creditStartedAt' is not null)
+       and steps->'retriedBy' is null order by created_at, id limit 1`,
   ).bind(orderId).first<{ id: string }>();
   return r?.id ?? null;
 }
 
 /** Queues `payload` as an `email` job unless any job (whatever its status) already carries `key`: once per occurrence. */
-async function enqueueEmailOnce(db: Db, key: string, payload: Record<string, unknown>): Promise<void> {
+export async function enqueueEmailOnce(db: Db, key: string, payload: Record<string, unknown>): Promise<void> {
   const seen = await db.prepare('select 1 as x from jobs where dedupe_key = ? limit 1').bind(key).first<{ x: number }>();
   if (!seen) await enqueue(db, 'email', payload, { dedupeKey: key });
 }
@@ -343,10 +355,13 @@ export async function runRefund(env: Env, refundId: string): Promise<void> {
           .bind(o.id, Date.now(), 'system', o.status, o.status, `Partial refund of ${formatMinor(row.amountMinor, o.currency)}`).run();
       }
       if (row.reason === 'guarantee') await db.prepare("update claims set status = 'refunded' where order_id = ? and status = 'open'").bind(o.id).run();
-      await recordEvent(env, {
-        kind: 'refunded', userId: o.userId, orderId: o.id,
-        props: { orderId: o.id, amountMinor: row.amountMinor, currency: o.currency, reason: row.reason },
-      }, db);
+      // QB11: a retry of a refund the client was already told about was counted then.
+      if (!row.steps.emailedBy) {
+        await recordEvent(env, {
+          kind: 'refunded', userId: o.userId, orderId: o.id,
+          props: { orderId: o.id, amountMinor: row.amountMinor, currency: o.currency, reason: row.reason },
+        }, db);
+      }
       await patchSteps(db, refundId, { status: { at: Date.now(), full } });
       return true;
     });
@@ -360,7 +375,8 @@ export async function runRefund(env: Env, refundId: string): Promise<void> {
       const row = await loadRefund(db, refundId, true);
       // C3: no email 8 for a refund Stripe failed meanwhile.
       if (!row || row.steps.email || row.steps.failed) return false;
-      await enqueue(db, 'email', { template: 'refund-sent', refundId }, { dedupeKey: `email:refund:${refundId}` });
+      // QB11: one email 8 per refund: none for a retry whose earlier row's email went out.
+      if (!row.steps.emailedBy) await enqueue(db, 'email', { template: 'refund-sent', refundId }, { dedupeKey: `email:refund:${refundId}` });
       const now = Date.now();
       await db.prepare('update refunds set steps = steps || ?::jsonb, finished_at = coalesce(finished_at, ?) where id = ?').bind(JSON.stringify({ email: { at: now } }), now, refundId).run();
       return true;
@@ -446,6 +462,7 @@ registerEmailTemplate('refund-attention', async (env, p): Promise<MailMessage[]>
     expected: money(p.expectedMinor), holdedTotal: money(p.holdedTotalMinor),
     // C1: read now, so a credit note posted after Stripe's failure was reported is named too.
     creditNote: r.holdedCreditNoteId ? { number: r.steps.creditNote?.number ?? null } : null,
+    creditNoteMaybe: !r.holdedCreditNoteId && r.steps.creditStartedAt !== undefined,
   });
   return adminAddresses(env).map((to) => ({ to, subject: mail.subject, html: mail.html, text: mail.text, tags: ['admin', 'refund-attention'] }));
 });

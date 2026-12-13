@@ -663,12 +663,13 @@ export function claimFiledEmail(o: {
  * longer counts); `no-payment`: the order has no Stripe payment to refund. Internal copy.
  * `creditNote` (`stripe-failed` only, read from the refund row when the email is sent, plan 3b Task 9: C1): the refund already
  * has a Holded credit note (approved, or a draft whose number is not known), so the advice is the retry route, which reuses it,
- * never the order refund route, which would issue a second one.
+ * never the order refund route, which would issue a second one. `creditNoteMaybe` (QB10): no id was saved but the credit
+ * note's creation started (the marker), so one may exist in Holded: check Holded first, then the same retry route.
  */
 export function refundAttentionEmail(o: {
   orderId: string; refundId: string; number: number; amount: string;
   reason: 'credit-note' | 'credit-total' | 'stripe-refused' | 'stripe-failed' | 'no-payment' | 'invoice-wait';
-  expected?: string | null; holdedTotal?: string | null; creditNote?: { number: string | null } | null;
+  expected?: string | null; holdedTotal?: string | null; creditNote?: { number: string | null } | null; creditNoteMaybe?: boolean;
 }): Email {
   const first =
     o.reason === 'invoice-wait'
@@ -692,6 +693,8 @@ export function refundAttentionEmail(o: {
       ? `Check the lines and tax keys on the draft in Holded and correct them, then queue the job again: it checks the total again, numbers that same draft and sends the client the refund email. It never posts a second one. ${REQUEUE_HOWTO}`
       : o.reason === 'stripe-failed' && o.creditNote
       ? `A credit note${o.creditNote.number ? ` ${o.creditNote.number}` : ''} was already issued for this refund. Don’t refund from POST /api/admin/orders/:id/refund: that issues a second credit note. Refund it again with POST /api/admin/refunds/${o.refundId}/retry: a new Stripe refund that reuses this credit note and sends the client the refund email.`
+      : o.reason === 'stripe-failed' && o.creditNoteMaybe
+      ? `A credit note may already exist in Holded for this refund: its creation started but no id was saved. Check Holded first. Don’t refund from POST /api/admin/orders/:id/refund: that can issue a second credit note. Refund it again with POST /api/admin/refunds/${o.refundId}/retry, which never posts a second credit note.`
       : o.reason === 'stripe-failed'
       ? 'Check the refund in the Stripe dashboard (the card may be closed), then refund again from the admin API, or by another route, if it is still due. The order’s status was not changed.'
       : 'Check the payment in the Stripe dashboard, then refund again from the admin API if it is still due.';
