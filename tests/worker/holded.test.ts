@@ -72,7 +72,7 @@ describe('holdedFor', () => {
   it('pdf(docType, docId) returns the bytes of an invoice or a credit note; a Holded error is a HoldedError with status and op only', async () => {
     const h = holdedFor(env);
     const contact = await h.upsertContact({
-      companyName: 'Acme Ltd', vatId: null, viesValid: null, viesCheckedAt: null, billingEmail: 'ap@acme.example', country: 'US',
+      kind: 'business', companyName: 'Acme Ltd', fullName: null, vatId: null, viesValid: null, viesCheckedAt: null, viesRequestId: null, billingEmail: 'ap@acme.example', country: 'US',
       addressLine1: '1 Street', addressLine2: null, city: 'Town', postcode: '1000', region: null, tax: { kind: 'not-subject', ratePct: 0, note: NOT_SUBJECT_NOTE },
     });
     const post = (path: string, body: object) => env.OUTBOUND.fetch(`https://api.holded.com/api/v2/${path}`, {

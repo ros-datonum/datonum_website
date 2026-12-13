@@ -4,16 +4,27 @@
 //   business in Spain, or EU business without a valid number (VIES says invalid)         -> IVA 21%
 // An EU number VIES has not answered for (vies_valid null) is priced at 21% on the preview only; an order is refused until
 // VIES answers (QA44, worker/lib/orders.ts ensureVies: 503 vies_unavailable).
+// A private person (plan 3b) has no VAT number, so VIES never applies:
+//   private in the EU (Spain included)                -> IVA 21%
+//   private outside the EU                            -> PRIVATE_NON_EU_RULE (src/config/tax.ts): IVA 21% until the gestor answers
 import type { Env } from '../env';
 import { EU_27 } from '../../src/lib/currency';
+import { PRIVATE_NON_EU_NOTE, PRIVATE_NON_EU_RULE, SPANISH_VAT_PCT } from '../../src/config/tax';
+import type { BuyerKind } from '../../src/lib/orderView';
 
 export type TaxTreatment = { kind: 'not-subject' | 'reverse-charge' | 'spanish-vat'; ratePct: 0 | 21; note: string | null };
 
 export const NOT_SUBJECT_NOTE = 'Operación no sujeta al IVA — Art. 69.Uno.1.° Ley 37/1992';
 export const REVERSE_CHARGE_NOTE = 'Inversión del sujeto pasivo';
 
-export function taxTreatment(i: { country: string; vatId: string | null; viesValid: boolean | null }): TaxTreatment {
+const SPANISH_VAT: TaxTreatment = { kind: 'spanish-vat', ratePct: SPANISH_VAT_PCT, note: null };
+
+export function taxTreatment(i: { kind: BuyerKind; country: string; vatId: string | null; viesValid: boolean | null }): TaxTreatment {
   const country = i.country.toUpperCase();
+  if (i.kind === 'private') {
+    if (EU_27.has(country) || PRIVATE_NON_EU_RULE === 'spanish-vat') return { ...SPANISH_VAT };
+    return { kind: 'not-subject', ratePct: 0, note: PRIVATE_NON_EU_NOTE };
+  }
   if (!EU_27.has(country)) return { kind: 'not-subject', ratePct: 0, note: NOT_SUBJECT_NOTE };
   if (country !== 'ES' && i.vatId && i.viesValid === true) return { kind: 'reverse-charge', ratePct: 0, note: REVERSE_CHARGE_NOTE };
   return { kind: 'spanish-vat', ratePct: 21, note: null };

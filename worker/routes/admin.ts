@@ -46,7 +46,7 @@ import { defaultRefund, queueRefund, refundedSoFar, REFUND_REASONS } from '../li
 import type { RefundReason } from '../lib/emails';
 import { downloadFile, readUpload, sniffJson, sniffProof } from '../lib/uploads';
 import { RULES } from '../../src/lib/scanner/features';
-import { FIX_CODES, SPEND_PROVIDERS, savingView, type MeasurementInput, type FixCode, type SpendProvider } from '../../src/lib/orderView';
+import { FIX_CODES, SPEND_PROVIDERS, buyerName, savingView, type MeasurementInput, type FixCode, type SpendProvider } from '../../src/lib/orderView';
 
 export const admin = new Hono<AppEnv>();
 
@@ -118,7 +118,8 @@ admin.get('/orders', async (c) => {
   if (s !== undefined && !ORDER_STATUSES.includes(s as OrderStatus)) return fail(c, 400, 'bad_request');
   const rows = (await c.env.DB.prepare(
     `select o.id, o.number, o.status, o.currency, o.net_minor as "netMinor", o.created_at as "createdAt", o.paid_at as "paidAt", o.due_date as "dueDate",
-       o.delivered_at as "deliveredAt", u.email, o.billing_snapshot->>'companyName' as "companyName",
+       o.delivered_at as "deliveredAt", u.email,
+       coalesce(o.billing_snapshot->>'companyName', o.billing_snapshot->>'fullName') as "companyName",
        (select count(*) from order_lines l where l.order_id = o.id) as lines
      from orders o left join users u on u.id = o.user_id
      where (?::text is null or o.status = ?) order by o.created_at desc, o.number desc limit 200`,
@@ -147,7 +148,7 @@ admin.get('/orders/:id', async (c) => {
   ).bind(o.id).all()).results;
   const claims = (await c.env.DB.prepare('select id, at, message, status, closed_at as "closedAt", close_note as "closeNote" from claims where order_id = ? order by at, id').bind(o.id).all()).results;
   return json(c, {
-    ...rest, email: user?.email ?? null, companyName: billingSnapshot.companyName, billingEmail: billingSnapshot.billingEmail, country: billingSnapshot.country,
+    ...rest, email: user?.email ?? null, companyName: buyerName(billingSnapshot), billingEmail: billingSnapshot.billingEmail, country: billingSnapshot.country,
     lines: await orderLines(c.env.DB, o.id), events, files, measurement, saving: m ? savingView(m, o.netMinor) : null, outcome, fixes, refunds, claims,
   });
 });

@@ -9,6 +9,8 @@ import { BILLING_PUTS_PER_HOUR } from '../../worker/routes/billing';
 
 type Body = Record<string, unknown>;
 const GOOD = { companyName: 'Acme GmbH', vatId: 'de 123.456-789', billingEmail: 'ap@acme.example', country: 'DE', addressLine1: 'Hauptstr. 1', city: 'Berlin', postcode: '10115' };
+/** A private person (plan 3b): a full name, no company and no VAT number. */
+const PRIVATE = { kind: 'private', fullName: 'Ana López', billingEmail: 'ana@example.com', country: 'DE', addressLine1: 'Hauptstr. 2', city: 'Berlin', postcode: '10115' };
 
 let viesCalls: { countryCode: string; vatNumber: string }[] = [];
 let viesAnswer: 'valid' | 'invalid' | 'down' = 'valid';
@@ -66,6 +68,8 @@ describe('billing: GET', () => {
     expect(viesCalls).toHaveLength(1);
     const row = (await (await get(cookie)).json()) as Body;
     expect(row).toMatchObject({ companyName: 'Acme GmbH', vatId: 'DE123456789', viesValid: true, country: 'DE', currency: 'EUR', city: 'Berlin', addressLine2: null, region: null });
+    // Plan 3b: the buyer kind, the full name and the VIES consultation number are returned too (a business without a kind).
+    expect(row).toMatchObject({ kind: 'business', fullName: null, viesRequestId: null });
     expect(viesCalls).toHaveLength(1);
   });
   it("never returns another user's billing", async () => {
@@ -188,6 +192,13 @@ describe('billing: PUT', () => {
       ['vat id malformed', { ...GOOD, vatId: 'DE12 3456/789' }],
       ['vat id not a string', { ...GOOD, vatId: 12 }],
       ['optional field of the wrong type', { ...GOOD, region: 7 }],
+      ['bad kind', { ...GOOD, kind: 'person' }],
+      ['kind not a string', { ...GOOD, kind: 1 }],
+      ['private name missing', { ...PRIVATE, fullName: undefined }],
+      ['private name blank', { ...PRIVATE, fullName: '  ' }],
+      ['private name too long', { ...PRIVATE, fullName: 'x'.repeat(201) }],
+      ['private email missing', { ...PRIVATE, billingEmail: undefined }],
+      ['private address missing', { ...PRIVATE, addressLine1: '' }],
     ];
     it.each(bad)('%s', async (_name, body) => {
       const { cookie } = await signIn();
@@ -220,6 +231,82 @@ describe('billing: PUT', () => {
       expect(row).toMatchObject({ currency: 'EUR' });
       expect(await (await get(b.cookie)).json()).toBeNull();
     });
+  });
+});
+
+describe('billing: private persons (plan 3b, Task 2)', () => {
+  const dbRow = async (email: string) => env.DB.prepare('select * from billing where user_id = ?').bind(await userIdOf(email)).first<Body>();
+
+  it('private save', async () => {
+    const { email, cookie } = await signIn();
+    const res = await put(cookie, PRIVATE);
+    expect(res.status).toBe(200);
+    const row = (await res.json()) as Body;
+    expect(row).toMatchObject({
+      kind: 'private', fullName: 'Ana López', companyName: null, vatId: null, viesValid: null, viesCheckedAt: null, viesRequestId: null,
+      billingEmail: 'ana@example.com', country: 'DE', currency: 'EUR',
+    });
+    expect(row.tax).toEqual({ kind: 'spanish-vat', ratePct: 21, note: null });
+    expect(viesCalls).toEqual([]);
+    expect(await dbRow(email)).toMatchObject({ kind: 'private', full_name: 'Ana López', company_name: null, vat_id: null, vies_valid: null, vies_request_id: null });
+    expect(await (await get(cookie)).json()).toEqual(row);
+  });
+
+  it('private in Spain and outside the EU: 21% Spanish VAT as shipped', async () => {
+    const { cookie } = await signIn();
+    expect(((await (await put(cookie, { ...PRIVATE, country: 'ES' })).json()) as Body).tax).toEqual({ kind: 'spanish-vat', ratePct: 21, note: null });
+    const us = (await (await put(cookie, { ...PRIVATE, country: 'US' })).json()) as Body;
+    expect(us).toMatchObject({ currency: 'USD', tax: { kind: 'spanish-vat', ratePct: 21, note: null } });
+    expect(viesCalls).toEqual([]);
+  });
+
+  it('private needs a name', async () => {
+    const { cookie } = await signIn();
+    expect(await (await put(cookie, { ...PRIVATE, fullName: undefined })).json()).toEqual({ error: 'name_required' });
+    expect(await (await put(cookie, { ...PRIVATE, fullName: ' \u200b ' })).json()).toEqual({ error: 'name_required' });
+    expect(await (await put(cookie, { ...PRIVATE, fullName: 'x'.repeat(201) })).json()).toEqual({ error: 'bad_request' });
+    expect(viesCalls).toEqual([]);
+  });
+
+  it('the full name is cleaned like a company name', async () => {
+    const { cookie } = await signIn();
+    const row = (await (await put(cookie, { ...PRIVATE, fullName: '  Ana\u202e López\u0007 ' })).json()) as Body;
+    expect(row.fullName).toBe('Ana López');
+  });
+
+  it('switching to private clears the VAT fields', async () => {
+    const { email, cookie } = await signIn();
+    expect(((await (await put(cookie, GOOD)).json()) as Body)).toMatchObject({ vatId: 'DE123456789', viesValid: true });
+    await env.DB.prepare('update billing set vies_request_id = ? where user_id = ?').bind('WAPIAAAAW1234567', await userIdOf(email)).run();
+    viesCalls = [];
+    // The browser removes the company and VAT fields; a body that still carries them (a stale page, a direct call) drops them.
+    const res = await put(cookie, { ...GOOD, kind: 'private', fullName: 'Ana López', vatId: 'DE123456789' });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ kind: 'private', fullName: 'Ana López', companyName: null, vatId: null, viesValid: null, viesCheckedAt: null, viesRequestId: null });
+    expect(await dbRow(email)).toMatchObject({ company_name: null, vat_id: null, vies_valid: null, vies_checked_at: null, vies_request_id: null });
+    expect(viesCalls).toEqual([]);
+  });
+
+  it('switching back to business drops the full name and checks the number again', async () => {
+    const { email, cookie } = await signIn();
+    await put(cookie, PRIVATE);
+    const row = (await (await put(cookie, { ...GOOD, kind: 'business', fullName: 'Ana López' })).json()) as Body;
+    expect(row).toMatchObject({ kind: 'business', companyName: 'Acme GmbH', fullName: null, vatId: 'DE123456789', viesValid: true });
+    expect(viesCalls).toHaveLength(1);
+    expect(await dbRow(email)).toMatchObject({ kind: 'business', full_name: null });
+  });
+
+  it('business still needs a company', async () => {
+    const { cookie } = await signIn();
+    expect(await (await put(cookie, { ...GOOD, kind: 'business', companyName: undefined, fullName: 'Ana López' })).json()).toEqual({ error: 'company_required' });
+    expect(await (await put(cookie, { ...GOOD, companyName: '' })).json()).toEqual({ error: 'company_required' });
+  });
+
+  it('bad kind', async () => {
+    const { cookie } = await signIn();
+    const res = await put(cookie, { ...PRIVATE, kind: 'person' });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'bad_request' });
   });
 });
 

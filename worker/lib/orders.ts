@@ -79,12 +79,11 @@ export type Order = {
   spendProofMonthlyMinor: number | null; spendProvider: string | null; testedOn: number | null; equalOn: number | null; adminNote: string | null;
 };
 
-/** The billing details frozen on the order at creation, with the tax treatment they gave. */
-export type BillingSnapshot = {
-  companyName: string; vatId: string | null; viesValid: boolean | null; viesCheckedAt: number | null; billingEmail: string; country: string;
-  addressLine1: string | null; addressLine2: string | null; city: string | null; postcode: string | null; region: string | null;
-  tax: TaxTreatment;
-};
+/**
+ * The billing details frozen on the order at creation (the billing row's fields, without its currency), with the tax treatment
+ * they gave. Read the buyer's name with buyerName() (src/lib/orderView.ts), never `companyName` alone: a private person has none.
+ */
+export type BillingSnapshot = Omit<BillingRow, 'currency'> & { tax: TaxTreatment };
 
 /** One frozen order line. */
 export type OrderLine = {
@@ -297,7 +296,7 @@ export const UNPAID_TTL_MS = 30 * 24 * 60 * 60 * 1000;
  * still not answering: QuoteError 503 `vies_unavailable` and no order (QA44, terms §6).
  */
 export async function ensureVies(env: Env, userId: string, billing: BillingRow): Promise<BillingRow> {
-  if (!(billing.vatId && billing.viesValid === null && EU_27.has(billing.country) && billing.country !== 'ES')) return billing;
+  if (!(billing.kind === 'business' && billing.vatId && billing.viesValid === null && EU_27.has(billing.country) && billing.country !== 'ES')) return billing;
   const r = await checkVies(env, billing.vatId);
   // QA44 (terms §6): such a business with a valid number pays no Spanish VAT, so an order is never frozen on a check that
   // did not happen. Nothing is written; the browser asks the client to try again in a few minutes.

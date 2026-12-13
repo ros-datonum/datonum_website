@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { ApiError, deleteAccount, saveWorkflows, sendAnonymousScan } from '../../src/lib/api';
+import { ApiError, deleteAccount, getBilling, saveBilling, saveWorkflows, sendAnonymousScan } from '../../src/lib/api';
 import { extractFeatures } from '../../src/lib/scanner/features';
 import { PRICES_V } from '../../src/lib/scanner/prices';
 import { SCANNER_V, scanWorkflow } from '../../src/lib/scanner/scan';
@@ -127,5 +127,32 @@ describe('deleteAccount (R17)', () => {
       expect(err).toBeInstanceOf(ApiError);
       expect(err).toMatchObject({ code, status: 409 });
     }
+  });
+});
+
+describe('billing (plan 3b: private persons)', () => {
+  const PRIVATE = {
+    kind: 'private', fullName: 'Ana López', companyName: null, vatId: null, viesValid: null, viesCheckedAt: null, viesRequestId: null,
+    billingEmail: 'ana@example.com', country: 'ES', addressLine1: 'Calle 1', addressLine2: null, city: 'Alicante', postcode: '03001', region: null,
+    currency: 'EUR', updatedAt: 1, tax: { kind: 'spanish-vat', ratePct: 21, note: null },
+  };
+  const answer = (status: number, body: unknown) =>
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })));
+
+  it('getBilling returns a private body (no companyName)', async () => {
+    answer(200, PRIVATE);
+    expect(await getBilling()).toEqual(PRIVATE);
+  });
+  it('getBilling is null before the first save', async () => {
+    answer(200, null);
+    expect(await getBilling()).toBeNull();
+  });
+  it('saveBilling returns a private body and passes name_required through', async () => {
+    answer(200, PRIVATE);
+    expect(await saveBilling({ kind: 'private', fullName: 'Ana López', billingEmail: 'ana@example.com', country: 'ES', addressLine1: 'Calle 1', city: 'Alicante', postcode: '03001' })).toEqual(PRIVATE);
+    answer(400, { error: 'name_required' });
+    const err = await saveBilling({ kind: 'private', billingEmail: 'ana@example.com', country: 'ES', addressLine1: 'Calle 1', city: 'Alicante', postcode: '03001' }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toMatchObject({ code: 'name_required', status: 400 });
   });
 });

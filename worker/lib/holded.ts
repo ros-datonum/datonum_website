@@ -20,6 +20,7 @@ import type { BillingSnapshot, Order, OrderLine } from './orders';
 import { stripeLineName } from './stripe';
 import type { TaxTreatment } from './tax';
 import { madridDate } from './workdays';
+import { buyerName } from '../../src/lib/orderView';
 
 /** Per request. A job run has room for many (JOB_TIMEOUT_MS is 120 s). */
 export const HOLDED_TIMEOUT_MS = 10_000;
@@ -210,7 +211,7 @@ export function holdedFor(
   };
 
   const contactBody = (s: BillingSnapshot) => ({
-    name: s.companyName,
+    name: buyerName(s),
     code: s.vatId,
     vat_number: s.tax.kind === 'reverse-charge' ? s.vatId : null,
     email: s.billingEmail,
@@ -292,7 +293,7 @@ export function holdedFor(
       const at = order.paidAt ?? Date.now();
       const made = await call<{ id?: string }>('invoice-create', 'POST', '/invoices', {
         contact_id: order.holdedContactId,
-        contact_name: snapshot.companyName,
+        contact_name: buyerName(snapshot),
         number_line_id: env.HOLDED_SERIES_ID,
         date: madridDay(at),
         currency: order.currency,

@@ -1,4 +1,7 @@
-// Billing details (plan 3, Task 4): one row per account, business clients only. GET /api/billing and PUT /api/billing.
+// Billing details (plan 3, Task 4): one row per account. GET /api/billing and PUT /api/billing.
+// Plan 3b: the buyer is a business (`kind` 'business', the default: company name required, VAT number optional) or a private
+// person (`kind` 'private': full name required; a company name or VAT number in the body is dropped, VIES is never asked and
+// the VIES fields are stored null).
 // VIES is asked on PUT and never on a read, and only when the country or VAT number changed or no answer is stored; when it
 // does not answer, vies_valid stays null and order creation (Task 5) asks once more (P43), refusing the order if VIES still
 // does not answer (QA44). PUT is limited to BILLING_PUTS_PER_HOUR per account (429 too_many). Mounted behind
@@ -12,6 +15,7 @@ import { reserveKeySlot } from '../lib/codes';
 import { fail, json } from '../lib/http';
 import { requireUser } from '../lib/session';
 import { checkVies, normalizeVatId, taxTreatment } from '../lib/tax';
+import type { BuyerKind } from '../../src/lib/orderView';
 
 export const billing = new Hono<AppEnv>();
 
@@ -23,18 +27,21 @@ const LINE_MAX = 200;
 const PLAIN_EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 type Row = {
-  companyName: string; vatId: string | null; viesValid: boolean | null; viesCheckedAt: number | null; billingEmail: string; country: string;
+  kind: BuyerKind; companyName: string | null; fullName: string | null;
+  vatId: string | null; viesValid: boolean | null; viesCheckedAt: number | null; viesRequestId: string | null; billingEmail: string; country: string;
   addressLine1: string | null; addressLine2: string | null; city: string | null; postcode: string | null; region: string | null;
   currency: string | null; updatedAt: number | null;
 };
 // Postgres folds unquoted names to lower case: camelCase aliases are quoted.
 const COLUMNS =
-  'company_name as "companyName", vat_id as "vatId", vies_valid as "viesValid", vies_checked_at as "viesCheckedAt", billing_email as "billingEmail", ' +
+  'kind, company_name as "companyName", full_name as "fullName", vat_id as "vatId", vies_valid as "viesValid", vies_checked_at as "viesCheckedAt", ' +
+  'vies_request_id as "viesRequestId", billing_email as "billingEmail", ' +
   'country, address_line1 as "addressLine1", address_line2 as "addressLine2", city, postcode, region, currency, updated_at as "updatedAt"';
 
 /** The row as the API returns it: the stored columns and the tax treatment they give. */
 function view(r: Row) {
-  return { ...r, country: r.country.trim(), tax: taxTreatment({ country: r.country.trim(), vatId: r.vatId, viesValid: r.viesValid }) };
+  const country = r.country.trim();
+  return { ...r, country, tax: taxTreatment({ kind: r.kind, country, vatId: r.vatId, viesValid: r.viesValid }) };
 }
 
 /** Trimmed text without control or bidi characters; empty becomes null. */
@@ -59,9 +66,20 @@ billing.put('/', requireUser(), async (c) => {
     if (typeof v !== 'string' || v.length > max) return undefined;
     return clean(v);
   };
-  if (typeof b.companyName !== 'string' || !clean(b.companyName)) return fail(c, 400, 'company_required');
-  const companyName = text('companyName', NAME_MAX);
-  if (!companyName) return fail(c, 400, 'bad_request');
+  if (b.kind !== undefined && b.kind !== null && b.kind !== 'business' && b.kind !== 'private') return fail(c, 400, 'bad_request');
+  const kind: BuyerKind = b.kind === 'private' ? 'private' : 'business';
+  // The name the invoice carries: a business's company name, or a private person's full name. The other one is dropped.
+  let companyName: string | null = null;
+  let fullName: string | null = null;
+  if (kind === 'business') {
+    if (typeof b.companyName !== 'string' || !clean(b.companyName)) return fail(c, 400, 'company_required');
+    companyName = text('companyName', NAME_MAX) ?? null;
+    if (!companyName) return fail(c, 400, 'bad_request');
+  } else {
+    if (typeof b.fullName !== 'string' || !clean(b.fullName)) return fail(c, 400, 'name_required');
+    fullName = text('fullName', NAME_MAX) ?? null;
+    if (!fullName) return fail(c, 400, 'bad_request');
+  }
   const billingEmail = text('billingEmail', 254);
   if (!billingEmail || !PLAIN_EMAIL.test(billingEmail)) return fail(c, 400, 'bad_email');
   const country = typeof b.country === 'string' ? b.country.trim().toUpperCase() : '';
@@ -73,8 +91,9 @@ billing.put('/', requireUser(), async (c) => {
   const region = text('region', LINE_MAX);
   if (!addressLine1 || !city || !postcode || addressLine2 === undefined || region === undefined) return fail(c, 400, 'bad_request');
 
+  // A private person has no VAT number: one in the body (a stale page, a direct call) is dropped unread.
   let vatId: string | null = null;
-  if (b.vatId !== undefined && b.vatId !== null) {
+  if (kind === 'business' && b.vatId !== undefined && b.vatId !== null) {
     if (typeof b.vatId !== 'string' || b.vatId.length > 60) return fail(c, 400, 'bad_vat_id');
     if (b.vatId.replace(/[\s.-]/g, '')) {
       vatId = normalizeVatId(b.vatId, country);
@@ -90,17 +109,21 @@ billing.put('/', requireUser(), async (c) => {
     return json(c, { error: 'too_many', retryAfter: slot.retryAfter }, 429);
   }
 
-  // VIES only for an EU business outside Spain with a number: Spanish clients pay IVA whatever the number says, and a
-  // client outside the EU is never subject. Nothing is stored for a call that did not happen. The same country and number
-  // with a stored answer (valid or not) keep that answer: VIES is asked when the number changes, or had not answered.
+  // VIES only for an EU business outside Spain with a number (a private person never has one): Spanish clients pay IVA
+  // whatever the number says, and a client outside the EU is never subject. Nothing is stored for a call that did not happen.
+  // The same country and number with a stored answer (valid or not) keep that answer, with its consultation number: VIES is
+  // asked when the number changes, or had not answered.
   let viesValid: boolean | null = null;
   let viesCheckedAt: number | null = null;
-  if (vatId && EU_27.has(country) && country !== 'ES') {
-    const before = await c.env.DB.prepare('select country, vat_id as "vatId", vies_valid as "viesValid", vies_checked_at as "viesCheckedAt" from billing where user_id = ?')
-      .bind(userId).first<Pick<Row, 'country' | 'vatId' | 'viesValid' | 'viesCheckedAt'>>();
+  let viesRequestId: string | null = null;
+  if (kind === 'business' && vatId && EU_27.has(country) && country !== 'ES') {
+    const before = await c.env.DB.prepare(
+      'select country, vat_id as "vatId", vies_valid as "viesValid", vies_checked_at as "viesCheckedAt", vies_request_id as "viesRequestId" from billing where user_id = ?',
+    ).bind(userId).first<Pick<Row, 'country' | 'vatId' | 'viesValid' | 'viesCheckedAt' | 'viesRequestId'>>();
     if (before && before.country.trim() === country && before.vatId === vatId && before.viesValid !== null) {
       viesValid = before.viesValid;
       viesCheckedAt = before.viesCheckedAt;
+      viesRequestId = before.viesRequestId;
     } else {
       const r = await checkVies(c.env, vatId);
       viesValid = r.valid;
@@ -111,14 +134,17 @@ billing.put('/', requireUser(), async (c) => {
   const now = Date.now();
   const currency = currencyFor(country);
   await c.env.DB.prepare(
-    `insert into billing (user_id, company_name, vat_id, vies_valid, vies_checked_at, billing_email, country, address_line1, address_line2, city, postcode, region, currency, updated_at)
-     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     on conflict (user_id) do update set company_name = excluded.company_name, vat_id = excluded.vat_id, vies_valid = excluded.vies_valid,
-       vies_checked_at = excluded.vies_checked_at, billing_email = excluded.billing_email, country = excluded.country, address_line1 = excluded.address_line1,
+    `insert into billing (user_id, kind, company_name, full_name, vat_id, vies_valid, vies_checked_at, vies_request_id, billing_email, country, address_line1,
+       address_line2, city, postcode, region, currency, updated_at)
+     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     on conflict (user_id) do update set kind = excluded.kind, company_name = excluded.company_name, full_name = excluded.full_name,
+       vat_id = excluded.vat_id, vies_valid = excluded.vies_valid, vies_checked_at = excluded.vies_checked_at, vies_request_id = excluded.vies_request_id,
+       billing_email = excluded.billing_email, country = excluded.country, address_line1 = excluded.address_line1,
        address_line2 = excluded.address_line2, city = excluded.city, postcode = excluded.postcode, region = excluded.region,
        currency = excluded.currency, updated_at = excluded.updated_at`,
   )
-    .bind(userId, companyName, vatId, viesValid, viesCheckedAt, billingEmail, country, addressLine1, addressLine2, city, postcode, region, currency, now)
+    .bind(userId, kind, companyName, fullName, vatId, viesValid, viesCheckedAt, viesRequestId, billingEmail, country, addressLine1, addressLine2, city, postcode, region,
+      currency, now)
     .run();
   // The write is one statement and has committed. The event names no field and no value.
   publish(userId, { type: 'billing', change: 'saved' });

@@ -39,7 +39,7 @@ import { claimFacts, claimWindow, queueRefund, refundedSoFar } from '../lib/refu
 import { upsertOutcome } from '../lib/outcomes';
 import { randomId } from '../lib/ids';
 import { QUOTE_COLUMNS, quoteExpired, type QuoteRow } from '../lib/quotes';
-import { CANCEL_STATUSES, MAX_CLAIM_MESSAGE, claimEligibility, savingView, type InvoiceItem, type OrderDetail, type QuoteItem } from '../../src/lib/orderView';
+import { CANCEL_STATUSES, MAX_CLAIM_MESSAGE, buyerName, claimEligibility, savingView, type InvoiceItem, type OrderDetail, type QuoteItem } from '../../src/lib/orderView';
 
 export const orders = new Hono<AppEnv>();
 
@@ -300,7 +300,7 @@ async function orderDetail(env: Env, userId: string, orderId: string): Promise<O
   return {
     id: o.id, number: o.number, status: o.status, currency: o.currency, invoiceIssued: o.holdedInvoiceNumber !== null,
     subtotalMinor: o.subtotalMinor, netMinor: o.netMinor, taxKind: o.taxKind, taxRatePct: o.taxRatePct, taxMinor: o.taxMinor, totalMinor: o.totalMinor,
-    companyName: o.billingSnapshot.companyName, billingEmail: o.billingSnapshot.billingEmail,
+    companyName: buyerName(o.billingSnapshot), billingEmail: o.billingSnapshot.billingEmail,
     createdAt: o.createdAt, paidAt: o.paidAt, inputsRequestedAt: o.inputsRequestedAt, inputsReceivedAt: o.inputsReceivedAt, dueDate: o.dueDate,
     deliveredAt: o.deliveredAt, liveAt: o.liveAt, measureUntil: o.measureUntil, doneAt: o.doneAt, refundedAt: o.refundedAt, cancelledAt: o.cancelledAt,
     lines: lines.map((l) => ({

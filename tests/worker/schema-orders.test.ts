@@ -207,6 +207,43 @@ describe('0002 constraints', () => {
     expect(await count(db, 'n8n_connections')).toBe(0);
   });
 
+  it('billing: a business row needs a company; a private row a full name and no company or VAT fields (plan 3b)', async () => {
+    await insertUser(db, 'u9');
+    const bill = (cols: Record<string, unknown>) => {
+      const row: Record<string, unknown> = { user_id: 'u9', billing_email: 'ana@example.com', country: 'ES', ...cols };
+      const keys = Object.keys(row);
+      return db.prepare(`insert into billing (${keys.join(', ')}) values (${keys.map(() => '?').join(', ')})`).bind(...keys.map((k) => row[k])).run();
+    };
+    const refused = async (cols: Record<string, unknown>) => expect((await fails(bill(cols)))?.code, JSON.stringify(cols)).toBe('23514');
+    // A row without a kind is a business, and needs its company name.
+    await refused({ company_name: null });
+    await refused({ kind: 'person', company_name: 'Acme' });
+    await refused({ kind: 'private', full_name: 'Ana López', company_name: 'Acme' });
+    await refused({ kind: 'private', full_name: null });
+    await refused({ kind: 'private', full_name: 'Ana López', vat_id: 'ESB12345678' });
+    await refused({ kind: 'private', full_name: 'Ana López', vies_valid: true });
+    await refused({ kind: 'private', full_name: 'Ana López', vies_request_id: 'WAPIAAAAW1234567' });
+    expect(await count(db, 'billing')).toBe(0);
+    await bill({ kind: 'private', full_name: 'Ana López' });
+    expect(await db.prepare("select kind, full_name, company_name, vies_request_id from billing where user_id = 'u9'").first())
+      .toEqual({ kind: 'private', full_name: 'Ana López', company_name: null, vies_request_id: null });
+    await db.prepare("delete from billing where user_id = 'u9'").run();
+    await bill({ company_name: 'Acme', vat_id: 'ESB12345678', vies_request_id: 'WAPIAAAAW1234567' });
+    expect(await db.prepare("select kind from billing where user_id = 'u9'").first('kind')).toBe('business');
+    await db.prepare("delete from users where id = 'u9'").run();
+  });
+
+  it('orders carry the withdrawal columns, empty by default (plan 3b)', async () => {
+    const cols = (await db.prepare("select column_name as c, data_type as t, is_nullable as n from information_schema.columns where table_name = 'orders' and column_name like 'withdra%' order by 1").all()).results;
+    expect(cols).toEqual([
+      { c: 'withdrawal_consent_at', t: 'bigint', n: 'YES' },
+      { c: 'withdrawal_consent_version', t: 'text', n: 'YES' },
+      { c: 'withdrawn_at', t: 'bigint', n: 'YES' },
+    ]);
+    await insertOrder(db, 'w1', null);
+    expect(await db.prepare("select withdrawal_consent_at as a, withdrawal_consent_version as v, withdrawn_at as w from orders where id = 'w1'").first()).toEqual({ a: null, v: null, w: null });
+  });
+
   it('one workflow row per n8n workflow per instance per account; rows without an n8n id do not conflict (QA3, QA41)', async () => {
     await insertUser(db, 'u10');
     await insertUser(db, 'u11');

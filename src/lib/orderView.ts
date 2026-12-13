@@ -8,6 +8,16 @@ import { GUARANTEE, formatMinor, formatPrice, guaranteeCovered, guaranteeIfLine,
 import type { Currency } from './scanner/summary';
 
 export type TaxKind = 'not-subject' | 'reverse-charge' | 'spanish-vat';
+
+/** Who buys (plan 3b): a business, or a private person (client copy says "individual"). */
+export type BuyerKind = 'business' | 'private';
+
+/** The name an invoice and the order views carry: the company for a business, the full name for a private person. A billing
+ * snapshot without `kind` is a business. */
+export function buyerName(s: { kind?: BuyerKind; companyName: string | null; fullName: string | null }): string {
+  return (s.kind === 'private' ? s.fullName : s.companyName) ?? '';
+}
+
 export type SpendBasis = 'estimate' | 'n8n' | 'stated';
 
 /** One priced line of `serverQuote()` (worker/lib/pricing.ts), in minor units of the order's currency. */
@@ -66,7 +76,10 @@ export function deliveryDaysText(sizes: readonly Size[]): string {
 /** What the opener knows about each workflow (the portal row or the report's detail). */
 export type DialogRow = { id: string; name: string; nodes: number; hotspots: number };
 /** The saved billing details the dialog needs. The order is priced in their currency (QA19). */
-export type DialogBilling = { companyName: string; country: string; vatId: string | null; viesValid: boolean | null };
+export type DialogBilling = {
+  // Plan 3b: the buyer kind and full name (Task 5 reshapes this type around buyerName).
+  kind?: BuyerKind; companyName: string | null; fullName?: string | null; country: string; vatId: string | null; viesValid: boolean | null;
+};
 
 export interface OrderDialogView {
   title: string;
@@ -124,7 +137,7 @@ export function orderDialogView(q: ServerQuote, rows: readonly DialogRow[], bill
     },
     refund: q.lines.some((l) => l.guarantee.offered) ? GUARANTEE.refund : null,
     spendField: q.lines.some((l) => l.guarantee.minMinor !== null && !l.guarantee.offered),
-    invoiceTo: `Invoice to ${billing.companyName}`,
+    invoiceTo: `Invoice to ${buyerName({ ...billing, fullName: billing.fullName ?? null })}`,
   };
 }
 

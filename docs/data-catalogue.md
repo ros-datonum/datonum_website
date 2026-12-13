@@ -59,7 +59,7 @@ Per AI node with a prompt or system message:
 
 - Runs per month and agent model entered in the dollar view (already stored per workflow).
 - **What the workflow does** — classified by us from the workflow structure (node types, trigger, tools, prompt structure), never asked of the client; stored as a derived class-A enum once the classifier exists (plan 5). For signed-in scans the classifier may also use redacted prompt text (class C rules apply). Target labels: support inbox, lead qualification, sales outreach, content generation, research/summarisation, data extraction/enrichment, internal assistant/chat, document processing, monitoring/alerts, other.
-- Monthly model spend and provider from the guarantee proof (plan 3), company name and country from billing (plan 3) — kept in their own tables; class-A facts get only the spend band and the country.
+- Monthly model spend and provider from the guarantee proof (plan 3), company or full name and country from billing (plan 3) — kept in their own tables; class-A facts get only the spend band and the country.
 - Spend band (`order_outcomes.spend_band`): the monthly model spend from the guarantee proof, in whole units of the order's currency (the row's `currency`), as one of `under_300`, `300_999`, `1000_2999`, `3000_plus`. The amount itself stays on the order (`orders.spend_proof_monthly_minor`, service data).
 - Spend provider (`orders.spend_provider`, `order_outcomes.spend_provider`): `openai`, `anthropic`, `google`, `other`.
 
@@ -81,7 +81,7 @@ Plan 3 event kinds (`funnel_events.kind`; `funnel_events.order_id` links the ord
 | `files` | count | Files sent |
 | `items` | count | Inputs in those files |
 | `source` | enum | Where the inputs came from: `upload`, `n8n` |
-| `reason` | enum | Refund reason: `guarantee`, `partial`, `cancelled`, `no_inputs`, `other` |
+| `reason` | enum | Refund reason: `guarantee`, `partial`, `cancelled`, `no_inputs`, `withdrawal`, `other` |
 | `guaranteeOffered` | boolean | The order carries the payback guarantee |
 | `via` | enum | On `paid` only: `webhook`, `return` |
 
@@ -118,6 +118,8 @@ Aggregates only, never execution payloads in analytics: runs per day, error rate
 
 Service data that runs an order, not analytics: never part of classes A to C, never used for benchmarks or content, and never gated by an analytics objection. Stored on the API's file volume under the account's prefix (`u/{userId}/orders/{orderId}/…`, keys made of ids only), so deleting the account removes the files.
 
+- Billing details (`billing`, one row per account, and the copy frozen on each order as `orders.billing_snapshot`): buyer kind (`business`, `private`), company name (business) or full name (private), VAT number (business, optional), the VIES answer with its check time and consultation number (`vies_request_id`, proof of the check), billing email, address, country, currency. Purpose: invoice and keep tax records. The copy on an order is kept with the order and billing records (6 years); the `billing` row is deleted with the account.
+- Withdrawal (`orders.withdrawal_consent_at`, `orders.withdrawal_consent_version`, `orders.withdrawn_at`): when a private person asked us to start within the withdrawal period, and which wording they saw; when a private person withdrew. Purpose: show the consent and handle the withdrawal and its refund. Kept with the order (6 years).
 - Order-file record (`order_files`), one row per file: `kind` (`input`, `spend_proof`, `fixed`, `report`), the display name (the client's file name, cleaned: last path part, no control or bidi characters, at most 200 characters), `size` in bytes, `items` (inputs counted in the file, inputs only), `created_at`, `deleted_at`, `counted_at` (when the file was counted in an `inputs_sent` event, so it is never counted twice). Purpose: list the files on the Orders page and in the back office, and count the inputs. Kept with the order (order and billing records, 6 years); `deleted_at` is set when retention removes the file, the row stays.
 - Past inputs (`input`, `.json`/`.csv`/`.txt`, uploaded by the client after confirming they hold no personal data, or read from n8n executions): to test the fixed copy against the original. Deleted 30 days after the order is done, refunded or canceled.
 - Spend proof (`spend_proof`, `.pdf`/`.png`/`.jpg`): the model provider's invoice for the payback guarantee (terms §9); Ros checks the monthly spend on it (`orders.spend_proof_monthly_minor`, `orders.spend_provider`). At most 5 per order. Deleted 30 days after the claim window closes, 44 days after delivery if the order did not go live within 14 days, or 30 days after a refund or cancellation (R18, PF2); on an order never paid, deleted with the unpaid order (30 days after it was created).
@@ -125,7 +127,7 @@ Service data that runs an order, not analytics: never part of classes A to C, ne
 - Guarantee claims (`claims`, Task 11): when the client asked for the payback guarantee refund (terms §9), the optional message they wrote (at most 2,000 characters), its state (`open`, `refunded`, `rejected`) and, when we close it without a refund, when and our reason (at most 2,000 characters, not shown to the client). Purpose: decide and pay the refund. Kept with the order (6 years). The message is read only by us; it never goes into analytics or a stream event.
 - Custom quotes (`quotes`, Task 13): the title we write, workflow and AI-node counts, amount and currency, delivery days, the last day it can be accepted, and the order it became. Purpose: offer and sell a custom fix. An accepted quote is part of its order's records: kept with the order (6 years), also after account deletion (unlinked, `user_id` null); a quote never accepted is deleted with the account.
 - Housekeeping cursor (`housekeeping_cursors`): for the daily sweep of stray order files, the id of the last account it finished and when. Purpose: the next run goes on from there, so every account is reached. One row, overwritten every run (an id of a deleted account is replaced at the next run).
-- Refunds (`refunds`, Task 11): amount (minor units, VAT included), reason (`guarantee`, `partial`, `cancelled`, `no_inputs`, `other`), our internal note, the Stripe refund id, the Holded credit-note id and the progress of the refund's steps. Purpose: return the money once and issue the credit note once. Kept with the order and billing records (6 years).
+- Refunds (`refunds`, Task 11): amount (minor units, VAT included), reason (`guarantee`, `partial`, `cancelled`, `no_inputs`, `withdrawal`, `other`), our internal note, the Stripe refund id, the Holded credit-note id and the progress of the refund's steps. Purpose: return the money once and issue the credit note once. Kept with the order and billing records (6 years).
 
 ## J. The n8n connection (service data, plan 3, Task 15)
 

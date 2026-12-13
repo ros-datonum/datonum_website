@@ -12,7 +12,7 @@
 import type { Db, Env } from '../env';
 import { PRICES } from '../../src/config/pricing';
 import { currencyFor, type Currency } from '../../src/lib/currency';
-import { MAX_STATED_SPEND, type ServerQuote, type ServerQuoteLine, type SpendBasis } from '../../src/lib/orderView';
+import { MAX_STATED_SPEND, type BuyerKind, type ServerQuote, type ServerQuoteLine, type SpendBasis } from '../../src/lib/orderView';
 import { availableCurrencies, guaranteeCovered, guaranteeMinSpend, toMinor } from '../../src/lib/quoteView';
 import type { N8nWorkflow, ScanResult } from '../../src/lib/scanner/scan';
 import { estimatedMonthlySpend } from '../../src/lib/spend';
@@ -58,11 +58,14 @@ export function parseQuoteInput(body: unknown): QuoteInput {
 export type BillingRow = {
   /** The order currency (QA19): the billing row's currency, set from the country. */
   currency: Currency;
-  companyName: string; vatId: string | null; viesValid: boolean | null; viesCheckedAt: number | null; billingEmail: string; country: string;
+  /** Plan 3b: a business (company name, optional VAT number) or a private person (full name, no VAT fields). */
+  kind: BuyerKind; companyName: string | null; fullName: string | null;
+  vatId: string | null; viesValid: boolean | null; viesCheckedAt: number | null; viesRequestId: string | null; billingEmail: string; country: string;
   addressLine1: string | null; addressLine2: string | null; city: string | null; postcode: string | null; region: string | null;
 };
 const BILLING_COLUMNS =
-  'company_name as "companyName", vat_id as "vatId", vies_valid as "viesValid", vies_checked_at as "viesCheckedAt", billing_email as "billingEmail", ' +
+  'kind, company_name as "companyName", full_name as "fullName", vat_id as "vatId", vies_valid as "viesValid", vies_checked_at as "viesCheckedAt", ' +
+  'vies_request_id as "viesRequestId", billing_email as "billingEmail", ' +
   'country, address_line1 as "addressLine1", address_line2 as "addressLine2", city, postcode, region, currency';
 
 export async function loadBilling(db: Db, userId: string): Promise<BillingRow | null> {
@@ -115,7 +118,7 @@ export async function quoteWith(env: Env, userId: string, input: QuoteInput, bil
   checkCurrency(input, billing);
   const rows = checked ?? (await orderableRows(env, userId, input.workflowIds));
 
-  const tax = taxTreatment({ country: billing.country, vatId: billing.vatId, viesValid: billing.viesValid });
+  const tax = taxTreatment({ kind: billing.kind, country: billing.country, vatId: billing.vatId, viesValid: billing.viesValid });
   const priced = await Promise.all(rows.map(async (r) => {
     const size = r.size;
     const unitMinor = toMinor(PRICES[size][input.currency] as number);

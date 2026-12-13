@@ -23,10 +23,22 @@ describe('billing view', () => {
     expect(taxLine({ tax: tax('spanish-vat'), country: 'DE', vatId: 'DE1', viesValid: false })).toMatch(/doesn’t list that VAT number/);
     expect(taxLine({ tax: tax('spanish-vat'), country: 'ES', vatId: 'ESB1', viesValid: null })).toBe('21% Spanish VAT applies.');
   });
+  it('a private person pays 21% Spanish VAT in Spain and the rest of the EU (plan 3b)', () => {
+    const iva = { kind: 'spanish-vat' as const, ratePct: 21 as const, note: null };
+    for (const country of ['ES', 'DE', 'FR']) expect(taxLine({ kind: 'private', tax: iva, country, vatId: null, viesValid: null }), country).toBe('21% Spanish VAT applies.');
+    // A private row never shows the VIES sentences, even if stale VAT fields reached it.
+    expect(taxLine({ kind: 'private', tax: iva, country: 'DE', vatId: 'DE1', viesValid: false })).toBe('21% Spanish VAT applies.');
+  });
   it('maps API errors to a field and plain US English', () => {
     expect(saveError('company_required')).toMatchObject({ field: 'companyName' });
     expect(saveError('bad_country').field).toBe('country');
     expect(saveError('bad_vat_id').field).toBe('vatId');
     expect(saveError('server_error').text).toBe(COPY.saveFailed);
+  });
+  it('names the missing full name of a private person (plan 3b)', () => {
+    expect(saveError('name_required')).toEqual({ text: 'Add your full name.', field: 'fullName' });
+    expect(saveError('bad_request', 'private')).toEqual({ text: 'Fill in your name, email, address, city, postcode and country.', field: null });
+    expect(saveError('bad_request')).toEqual({ text: 'Fill in your company name, email, address, city, postcode and country.', field: null });
+    expect(saveError('bad_request', 'business').text).toBe(saveError('bad_request').text);
   });
 });

@@ -4,14 +4,19 @@
 -- Ids are random 16-byte base32 text (randomId()) unless bigserial. Money is bigint minor units (cents/pence). Times are
 -- bigint epoch milliseconds, except the Madrid calendar dates `orders.due_date` and `quotes.valid_until` (text YYYY-MM-DD).
 
--- Billing details, one row per account (business clients only: company name required).
+-- Billing details, one row per account. A business gives its company name (and may give a VAT number); a private person
+-- (plan 3b) gives a full name and never a company or VAT fields.
 create table billing (
   user_id text primary key references users (id) on delete cascade,
-  company_name text not null,
+  kind text not null default 'business' check (kind in ('business', 'private')),
+  company_name text,
+  full_name text,
   vat_id text,
   -- VIES answer for vat_id: true / false, or null when not checked or VIES did not answer.
   vies_valid boolean,
   vies_checked_at bigint,
+  -- The VIES consultation number for that answer (proof of the check), when VIES gave one.
+  vies_request_id text,
   billing_email text not null,
   country char(2) not null,
   address_line1 text,
@@ -20,7 +25,9 @@ create table billing (
   postcode text,
   region text,
   currency text check (currency in ('USD', 'EUR', 'GBP')),
-  updated_at bigint
+  updated_at bigint,
+  check ((kind = 'business' and company_name is not null)
+    or (kind = 'private' and full_name is not null and company_name is null and vat_id is null and vies_valid is null and vies_request_id is null))
 );
 
 create table orders (
@@ -52,6 +59,11 @@ create table orders (
   -- Set before the Holded invoice call, so a retry looks the invoice up instead of issuing a second one (PF3).
   holded_invoice_started_at bigint,
   accepted_terms_at bigint,
+  -- A private person asked us to start within the 14-day withdrawal period (plan 3b): when, and which wording they saw.
+  withdrawal_consent_at bigint,
+  withdrawal_consent_version text,
+  -- When a private person withdrew from the order.
+  withdrawn_at bigint,
   created_at bigint not null,
   paid_at bigint,
   inputs_requested_at bigint,

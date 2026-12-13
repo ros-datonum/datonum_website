@@ -45,7 +45,7 @@ export async function acceptQuote(env: Env, userId: string, quoteId: string): Pr
   const orderId = randomId();
   await env.DB.tx(async (db) => {
     const q = check(await db.prepare(`select ${QUOTE_COLUMNS} from quotes where id = ? and user_id = ? for update`).bind(quoteId, userId).first<QuoteRow>(), userId);
-    const tax = taxTreatment({ country: billing!.country, vatId: billing!.vatId, viesValid: billing!.viesValid });
+    const tax = taxTreatment({ kind: billing!.kind, country: billing!.country, vatId: billing!.vatId, viesValid: billing!.viesValid });
     const { perLine, total: taxMinor } = taxForLines([q.amountMinor], tax.ratePct);
     await insertOrder(db, {
       orderId, userId, currency: q.currency, billing: billing!, quoteId: q.id,
