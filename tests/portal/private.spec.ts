@@ -163,6 +163,8 @@ test('private quote accept: the button waits for both boxes, then the accept car
   const { quoteId } = (await made.json()) as { quoteId: string };
   const row = page.locator(`#quote-${quoteId}`);
   await expect(row).toBeVisible();
+  // QB16: the price with VAT for an individual, under the price ex. VAT (90000 + 21%).
+  await expect(row.getByTestId('quote-gross')).toHaveText('€1,089 incl. 21% VAT');
   const terms = row.getByRole('checkbox', { name: 'I agree to the Terms.' });
   const consent = row.getByRole('checkbox', { name: CONSENT_LABEL });
   const accept = row.getByRole('button', { name: 'Accept and pay' });
@@ -181,4 +183,70 @@ test('private quote accept: the button waits for both boxes, then the accept car
   await accept.click();
   await expect(page).toHaveURL(STRIPE_PAGE);
   expect(sent.map((b) => JSON.parse(b))).toEqual([{ acceptTerms: true, withdrawalConsent: WITHDRAWAL_CONSENT.version }]);
+});
+
+// Final fix wave, item 3: the billing details became an individual's after the page read them (another tab). The order or the
+// accept answers 400 withdrawal_consent_required; the page reads the billing again and shows the consent box, unticked boxes and
+// the notice.
+const BUSINESS_US = { companyName: 'Acme Automation Ltd', billingEmail: 'ap@acme.example', country: 'US', addressLine1: '1 High Street', city: 'Town', postcode: '1000' };
+const PRIVATE_US = { ...PRIVATE_BILLING, country: 'US', city: 'Town', postcode: '1000' };
+const BILLING_CHANGED = 'Your billing details changed. Check the boxes below and try again.';
+
+test('stale buyer in the order dialog: the consent box appears with the notice, the boxes start unticked', async ({ page }) => {
+  await signedIn(page);
+  const put = (data: object) => page.request.put('/api/billing', { headers: { Origin: origin(page) }, data });
+  expect((await put(BUSINESS_US)).status()).toBe(200);
+  await seed(page, 'wf-private-stale');
+  await page.goto('/account');
+  await page.getByRole('checkbox', { name: 'Select support-inbox.json' }).check();
+  await page.getByRole('button', { name: /Order 1 fix/ }).click();
+  const dialog = page.getByRole('dialog', { name: 'Order fix' });
+  await expect(dialog.getByText('Invoice to Acme Automation Ltd')).toBeVisible();
+  await dialog.getByRole('checkbox', { name: /I agree to the Terms/ }).check();
+  await expect(dialog.getByRole('checkbox', { name: CONSENT_LABEL })).toHaveCount(0);
+  expect((await put(PRIVATE_US)).status()).toBe(200);
+  await dialog.getByRole('button', { name: 'Continue to payment' }).click();
+  await expect(dialog.getByText(BILLING_CHANGED)).toBeVisible();
+  await expect(dialog.getByText('Invoice to Ana López')).toBeVisible();
+  const consent = dialog.getByRole('checkbox', { name: CONSENT_LABEL });
+  const terms = dialog.getByRole('checkbox', { name: 'I agree to the Terms.' });
+  await expect(consent).not.toBeChecked();
+  await expect(terms).not.toBeChecked();
+  const go = dialog.getByRole('button', { name: 'Continue to payment' });
+  await expect(go).toBeDisabled();
+  await terms.check();
+  await consent.check();
+  await go.click();
+  await expect(page).toHaveURL(STRIPE_PAGE);
+});
+
+test('stale buyer on a quote row: the list is read again, the consent box appears with the notice', async ({ page, playwright }) => {
+  const email = await signedIn(page);
+  const put = (data: object) => page.request.put('/api/billing', { headers: { Origin: origin(page) }, data });
+  expect((await put(BUSINESS_US)).status()).toBe(200);
+  await page.goto('/account/orders');
+  const adm = await adminSession(playwright);
+  const made = await adm.post('/api/admin/quotes', {
+    data: { email, title: 'Custom fix for one workflow', workflows: 1, aiNodes: 4, amountMinor: 90000, currency: 'USD', deliveryDays: 10, validUntil: new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10) },
+  });
+  expect(made.status()).toBe(201);
+  const { quoteId } = (await made.json()) as { quoteId: string };
+  const row = page.locator(`#quote-${quoteId}`);
+  await expect(row).toBeVisible();
+  await expect(row.getByTestId('quote-gross')).toHaveCount(0);
+  await row.getByRole('checkbox', { name: /I agree to the Terms/ }).check();
+  expect((await put(PRIVATE_US)).status()).toBe(200);
+  await row.getByRole('button', { name: 'Accept and pay' }).click();
+  await expect(row.getByText(BILLING_CHANGED)).toBeVisible();
+  const consent = row.getByRole('checkbox', { name: CONSENT_LABEL });
+  const terms = row.getByRole('checkbox', { name: 'I agree to the Terms.' });
+  await expect(consent).not.toBeChecked();
+  await expect(terms).not.toBeChecked();
+  await expect(row.getByRole('button', { name: 'Accept and pay' })).toHaveAttribute('aria-disabled', 'true');
+  // The individual's price with VAT shows now too (spanish-vat rule for an individual outside the EU, shipped).
+  await expect(row.getByTestId('quote-gross')).toHaveText('$1,089 incl. 21% VAT');
+  await terms.check();
+  await consent.check();
+  await row.getByRole('button', { name: 'Accept and pay' }).click();
+  await expect(page).toHaveURL(STRIPE_PAGE);
 });

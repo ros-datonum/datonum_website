@@ -28,7 +28,7 @@ export function taxTreatment(i: { kind: BuyerKind; country: string; vatId: strin
   }
   if (!EU_27.has(country)) return { kind: 'not-subject', ratePct: 0, note: NOT_SUBJECT_NOTE };
   if (country !== 'ES' && i.vatId && i.viesValid === true) return { kind: 'reverse-charge', ratePct: 0, note: REVERSE_CHARGE_NOTE };
-  return { kind: 'spanish-vat', ratePct: 21, note: null };
+  return { ...SPANISH_VAT };
 }
 
 /** The VAT-number prefix of a country: its ISO code, except Greece, which VIES and invoices write as EL. */

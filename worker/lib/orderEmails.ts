@@ -9,7 +9,8 @@ import { ORDER_COLUMNS, orderLines, type Order } from './orders';
 import type { Env } from '../env';
 import { quoteDelivery, quoteScope } from '../../src/lib/orderView';
 import { formatMinor } from '../../src/lib/quoteView';
-import { QUOTE_COLUMNS, type QuoteRow } from './quotes';
+import { QUOTE_COLUMNS, quoteGross, type QuoteRow } from './quotes';
+import { loadBilling } from './pricing';
 import { dayText, deliveryDaysText, goLiveLastDay, resultFigures, withdrawalEndDate, type MeasurementInput } from '../../src/lib/orderView';
 import { madridDate } from './workdays';
 
@@ -100,11 +101,15 @@ registerEmailTemplate('custom-quote', async (env, p): Promise<MailMessage[]> => 
   if (!q?.userId) return [];
   const user = await env.DB.prepare('select email from users where id = ?').bind(q.userId).first<{ email: string }>();
   if (!user) return [];
-  const billing = await env.DB.prepare('select billing_email as e from billing where user_id = ?').bind(q.userId).first<{ e: string }>();
-  const cc = billing?.e && billing.e.trim().toLowerCase() !== user.email.toLowerCase() ? [billing.e.trim()] : [];
+  const billing = await loadBilling(env.DB, q.userId);
+  const e = billing?.billingEmail?.trim();
+  const cc = e && e.toLowerCase() !== user.email.toLowerCase() ? [e] : [];
+  // QB16: an individual sees the price with VAT too (the rate of the billing row's treatment now; none at 0%).
+  const gross = billing?.kind === 'private' ? quoteGross(billing, q.amountMinor) : null;
   const mail = customQuoteEmail({
     workflows: q.workflows, scope: quoteScope(q), amount: formatMinor(q.amountMinor, q.currency), delivery: q.deliveryDays ? quoteDelivery(q.deliveryDays) : null,
     validUntil: dayText(q.validUntil, true), quoteUrl: `${env.SITE_URL}/account/orders#quote-${q.id}`,
+    privateGross: gross && gross.vatPct > 0 ? { amount: formatMinor(gross.grossMinor, q.currency), ratePct: gross.vatPct } : null,
   });
   return [{ to: user.email, ...(cc.length ? { cc } : {}), subject: mail.subject, html: mail.html, text: mail.text, tags: ['custom-quote'] }];
 });

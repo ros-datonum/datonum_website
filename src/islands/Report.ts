@@ -16,7 +16,8 @@ import { estimatedMonthlySpend } from '../lib/spend';
 import { PRICES, priceOf } from '../lib/scanner/prices';
 import type { N8nWorkflow, ScanResult } from '../lib/scanner/scan';
 import { DELIVERY_DAYS } from '../config/pricing';
-import { formatPrice, guaranteeCovered, guaranteeIfLine } from '../lib/quoteView';
+import { formatPrice, guaranteeCovered, guaranteeIfLine, privatePriceLine } from '../lib/quoteView';
+import type { Currency } from '../lib/scanner/summary';
 import { readFromN8n, reportRuns, runsToSave } from '../lib/n8nView';
 import { ESTIMATE_CAVEAT, REPORT, dollarRows, dollarsText, reportConnectN8n, reportOrderLink, longDate, parseRuns, paybackSentence, usd, withAgentModel } from '../lib/portalView';
 
@@ -116,12 +117,14 @@ class ReportView extends HTMLElement {
     return { file: d.fileName, name: d.fileName, key: d.id, wf: d.workflow as N8nWorkflow, result: d.result as ScanResult };
   }
 
-  private priceOf(): { text: string; usd: number | null } | null {
+  private priceOf(): { text: string; usd: number | null; currency: Currency } | null {
     const d = this.detail!;
     if (d.size !== 'S' && d.size !== 'M' && d.size !== 'L') return null;
     const cur = currentCurrency();
     const own = d.price[cur];
-    return { text: own !== null ? formatPrice(own, cur) : formatPrice(d.price.USD as number, 'USD'), usd: d.price.USD };
+    return own !== null
+      ? { text: formatPrice(own, cur), usd: d.price.USD, currency: cur }
+      : { text: formatPrice(d.price.USD as number, 'USD'), usd: d.price.USD, currency: 'USD' };
   }
 
   /** The estimate's "before" monthly figure in USD (a lower bound of model spend); null without a dollar estimate. */
@@ -208,7 +211,7 @@ class ReportView extends HTMLElement {
       <ul class="fix-list">${items.map((t) => `<li>${iconSvg('check', 16, 1.8)}${esc(t)}</li>`).join('')}</ul>
       ${condition ? `<p class="fix-cond" data-testid="fix-guarantee-condition">${esc(condition)}</p>` : ''}
       ${order ? `<button type="button" class="btn bp fix-order" data-r-order data-focus-key="order">${esc(order.label)}</button>` : ''}
-      <p class="fix-terms">${esc(REPORT.terms(DELIVERY_DAYS[size]))}</p></section>`;
+      <p class="fix-terms">${esc(REPORT.terms(DELIVERY_DAYS[size]))}<br><span data-testid="fix-private">${esc(privatePriceLine(size, p.currency))}</span></p></section>`;
   }
 
   /** The "Want numbers in dollars?" card (no numbers saved yet). */

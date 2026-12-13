@@ -9,7 +9,9 @@
 .ord-ht{display:flex;flex-direction:column;gap:4px;min-width:0}
 .ord-no{font-size:13px;color:var(--tx3)}
 .ord-head h2{margin:0;font-size:19px;font-weight:600;overflow-wrap:anywhere}
+.ord-qp{display:flex;flex-direction:column;align-items:flex-end;gap:2px;flex-shrink:0}
 .ord-qprice{flex-shrink:0;font-size:19px;font-weight:600;color:var(--tx)}
+.ord-qgross{font-size:13px;color:var(--tx2)}
 .ord-lines{margin:4px 0 0;padding:0;list-style:none;display:flex;flex-direction:column;gap:2px;font-size:13px;color:var(--tx2)}
 .ord-st{display:flex;align-items:center;gap:8px;flex-shrink:0;font-size:14px;font-weight:600;white-space:nowrap}
 .ord-dot{display:inline-block;width:8px;height:8px;border-radius:50%}
@@ -142,6 +144,7 @@ invoice-list:focus{outline:none}
 @media (max-width:720px){
   .ord{padding:18px}
   .ord-head{flex-direction:column;gap:8px}
+  .ord-qp{align-items:flex-start}
   .tl{flex-wrap:wrap;row-gap:14px}
   .tl-step{flex:1 1 30%}
   .ord-need{grid-template-columns:1fr}

@@ -6,11 +6,11 @@ type Rule = typeof PRIVATE_NON_EU_RULE;
 
 /** The FAQ answer "Do prices include VAT?". */
 export function vatFaqAnswer(rule: Rule = PRIVATE_NON_EU_RULE, pct: number = SPANISH_VAT_PCT): string {
-  const head = 'Prices on the site are without VAT. Businesses outside the EU, and EU businesses with a valid VAT number, pay no Spanish VAT. EU businesses without a valid VAT number pay it too.';
+  const head = 'Prices on the site are without VAT. Businesses outside the EU, and EU businesses outside Spain with a valid VAT number, pay no Spanish VAT.';
   const tail = 'The order shows your total before you pay.';
   return rule === 'spanish-vat'
-    ? `${head} Businesses in Spain and individuals pay ${pct}%. ${tail}`
-    : `${head} Businesses in Spain and individuals in the EU pay ${pct}%. Individuals outside the EU pay no Spanish VAT. ${tail}`;
+    ? `${head} Businesses in Spain, EU businesses without a valid VAT number, and individuals pay ${pct}%. ${tail}`
+    : `${head} Neither do individuals outside the EU. Businesses in Spain, EU businesses without a valid VAT number, and individuals in the EU pay ${pct}%. ${tail}`;
 }
 
 /** The end of the prices line in /llms.txt, after "excluding VAT;". */

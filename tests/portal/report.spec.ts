@@ -66,6 +66,8 @@ test('the report shows the map, numbered hotspot cards and the fix card for size
   await expect(fix.locator('.fix-list')).not.toContainText('guarantee');
   await expect(page.getByTestId('fix-guarantee-condition')).toHaveText('90-day payback guarantee if you spend $1,000+ a month on models');
   await expect(fix).toContainText('One-time, ex. VAT. Delivery in 10 working days.');
+  // QB16: terms §5's price for an individual, next to the list price.
+  await expect(page.getByTestId('fix-private')).toHaveText('Individuals: $834.90 incl. 21% VAT');
   await expect(page.getByText('[n]')).toHaveCount(0);
   await expect(page.getByText('Want numbers in dollars?')).toBeVisible();
   await expect(page.locator('meta[name=robots]')).toHaveAttribute('content', 'noindex');
@@ -81,6 +83,7 @@ test('the guarantee line is for S and M only; the price follows the currency', a
   await expect(fix).toContainText('Size S');
   await expect(page.getByTestId('fix-price')).toHaveText('€179');
   await expect(fix).toContainText('One-time, ex. VAT. Delivery in 5 working days.');
+  await expect(page.getByTestId('fix-private')).toHaveText('Individuals: €216.59 incl. 21% VAT');
   await expect(page.getByTestId('fix-guarantee-condition')).toHaveText('90-day payback guarantee if you spend €300+ a month on models');
   await open(page, await seed(page, 'three-agents-l.json'));
   await expect(page.getByTestId('fix-card')).toContainText('Size L');

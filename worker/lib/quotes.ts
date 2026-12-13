@@ -8,7 +8,7 @@ import { recordEvent } from './facts';
 import { HttpError } from './http';
 import { randomId } from './ids';
 import { ensureVies, insertOrder, withdrawalConsentFor } from './orders';
-import { loadBilling } from './pricing';
+import { loadBilling, type BillingRow } from './pricing';
 import { taxForLines, taxTreatment } from './tax';
 import { madridDate } from './workdays';
 
@@ -22,6 +22,16 @@ export const QUOTE_COLUMNS =
 
 /** P44: a quote is valid through the whole of its `valid_until` day (Madrid). */
 export const quoteExpired = (q: Pick<QuoteRow, 'validUntil'>, now = Date.now()): boolean => madridDate(now) > q.validUntil;
+
+/**
+ * QB16: what the account pays for a quote of `amountMinor` with its billing row as it is now: the amount plus the per-line tax
+ * (taxTreatment, taxForLines: the same as acceptQuote charges), and the treatment's rate. Null without a billing row.
+ */
+export function quoteGross(billing: BillingRow | null, amountMinor: number): { grossMinor: number; vatPct: number } | null {
+  if (!billing) return null;
+  const { ratePct } = taxTreatment({ kind: billing.kind, country: billing.country, vatId: billing.vatId, viesValid: billing.viesValid });
+  return { grossMinor: amountMinor + taxForLines([amountMinor], ratePct).total, vatPct: ratePct };
+}
 
 function check(q: QuoteRow | null, userId: string): QuoteRow {
   // Owner only: another account's quote, and one whose account is gone (user_id null), are not found.

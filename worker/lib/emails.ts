@@ -795,16 +795,21 @@ export function paymentNotRecordedEmail(o: { orderId: string; number: number; se
  * Email 9, "Custom quote" (board Emails #9, sent from the back-office). The board's "90-day payback guarantee" clause is left
  * out of its "It includes…" sentence (QA39): terms §9 covers S and M fixes only, and a custom line has no guarantee.
  * `scope` is "14 workflows, 61 AI nodes", `amount` is formatMinor
- * of the quote, `delivery` "15 working days", `validUntil` a date such as "20 Jan 2027". `workflows` is the count the quote covers
+ * of the quote (shown "ex. VAT"; an individual also gets the row "For you, incl. 21% VAT", QB16), `delivery` "15 working days", `validUntil` a date such as "20 Jan 2027". `workflows` is the count the quote covers
  * ("We scanned all 14 workflows"), or null when the quote has none.
  */
-export function customQuoteEmail(o: { workflows: number | null; scope: string; amount: string; delivery: string | null; validUntil: string; quoteUrl: string }): Email {
+export function customQuoteEmail(o: {
+  workflows: number | null; scope: string; amount: string; delivery: string | null; validUntil: string; quoteUrl: string;
+  /** QB16: an individual's amount with VAT, and the treatment's rate; null for a business, a 0% treatment or no billing row. */
+  privateGross?: { amount: string; ratePct: number } | null;
+}): Email {
   const n = o.workflows;
   const scanned = n === null ? 'We scanned your workflows.' : n === 1 ? 'We scanned your workflow.' : `We scanned all ${n} workflows.`;
   const preheader = n === null ? 'Fixed price.' : `Fixed price for ${n} ${n === 1 ? 'workflow' : 'workflows'}.`;
   const intro = `Thanks for sending the files. ${scanned} Here is the quote:`;
   const incl = 'It includes the same as a standard size: tested on your past inputs, cost checked on your invoice.';
-  const rows: [string, string][] = [[o.scope || 'Custom fix', o.amount]];
+  const rows: [string, string][] = [[o.scope || 'Custom fix', `${o.amount} ex. VAT`]];
+  if (o.privateGross) rows.push([`For you, incl. ${o.privateGross.ratePct}% VAT`, o.privateGross.amount]);
   if (o.delivery) rows.push(['Delivery', o.delivery]);
   rows.push(['Valid until', o.validUntil]);
   const html = layout(preheader, [

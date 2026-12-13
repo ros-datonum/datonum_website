@@ -142,7 +142,8 @@ describe('email 9', () => {
     for (const part of [m[0]!.text, m[0]!.html]) {
       expect(part).toContain('Thanks for sending the files. We scanned all 14 workflows. Here is the quote:');
       expect(part).toContain('14 workflows, 61 AI nodes');
-      expect(part).toContain('€4,500.50');
+      expect(part).toContain('€4,500.50 ex. VAT');
+      expect(part).not.toContain('For you');
       expect(part).toContain('15 working days');
       expect(part).toContain('20 Jan 2099');
       // QA39: a custom line carries no guarantee; the rest of the board's sentence stays (final fix 9).
@@ -153,6 +154,16 @@ describe('email 9', () => {
     }
     expect(m[0]!.text).toContain(`https://datonum.com/account/orders#quote-${id}`);
     expect(m[0]!.cc).toEqual(['ap@acme.example']);
+  });
+
+  it('QB16: an individual\'s email 9 adds "For you, incl. 21% VAT: {gross}" under the amount ex. VAT', async () => {
+    const a = await account('ES', { private: 'Ana López' });
+    await quoteFor(a.email, { amountMinor: 450050, currency: 'EUR' });
+    await runDueJobs(env);
+    const [m] = testMailer.sent.filter((x) => x.to === a.email);
+    expect(m!.text).toContain('14 workflows, 61 AI nodes: €4,500.50 ex. VAT\nFor you, incl. 21% VAT: €5,445.61\nDelivery: 15 working days');
+    expect(m!.html).toContain('For you, incl. 21% VAT');
+    expect(m!.html).toContain('€5,445.61');
   });
 
   it('is copied to the billing email when there is one and it differs from the account email', async () => {
@@ -420,6 +431,7 @@ describe('the quotes on the Orders page', () => {
     expect(body.quotes.map((q) => q.id)).toEqual([second, first]);
     expect(body.quotes[0]).toEqual({
       id: second, title: 'Second', workflows: 14, aiNodes: 61, amountMinor: 450000, currency: 'USD', deliveryDays: 15, validUntil: inDays(30), expired: false,
+      grossMinor: 450000, vatPct: 0,
     });
     expect((await accept(a.cookie, first)).status).toBe(201);
     const after = (await (await call('GET', '/api/orders', undefined, a.cookie)).json()) as { orders: Body[]; quotes: Body[] };
@@ -431,8 +443,29 @@ describe('the quotes on the Orders page', () => {
     expect(late.quotes[0]).toMatchObject({ id: second, expired: true });
   });
 
+  it('QB16: each quote carries what the billing row now pays (taxTreatment + taxForLines): 21% for an individual, null without a billing row', async () => {
+    const p = await account('ES', { private: 'Ana López' });
+    await quoteFor(p.email, { amountMinor: 450050, currency: 'EUR' });
+    const mine = (await (await call('GET', '/api/orders', undefined, p.cookie)).json()) as { quotes: Body[] };
+    // 450050 × 21% = 94510.5, rounded per line to 94511.
+    expect(mine.quotes[0]).toMatchObject({ amountMinor: 450050, grossMinor: 544561, vatPct: 21 });
+    const es = await account('ES', { company: 'Acme SL' });
+    await quoteFor(es.email, { amountMinor: 100000, currency: 'EUR' });
+    expect(((await (await call('GET', '/api/orders', undefined, es.cookie)).json()) as { quotes: Body[] }).quotes[0]).toMatchObject({ grossMinor: 121000, vatPct: 21 });
+    const bare = await signIn();
+    await quoteFor(bare.email);
+    expect(((await (await call('GET', '/api/orders', undefined, bare.cookie)).json()) as { quotes: Body[] }).quotes[0]).toMatchObject({ grossMinor: null, vatPct: null });
+  });
+
   const item = (o: Partial<QuoteItem> = {}): QuoteItem => ({
-    id: 'q1', title: 'Support stack', workflows: 14, aiNodes: 61, amountMinor: 450000, currency: 'USD', deliveryDays: 15, validUntil: '2027-01-20', expired: false, ...o,
+    id: 'q1', title: 'Support stack', workflows: 14, aiNodes: 61, amountMinor: 450000, currency: 'USD', deliveryDays: 15, validUntil: '2027-01-20', expired: false,
+    grossMinor: 544500, vatPct: 21, ...o,
+  });
+  it('QB16: an individual sees "{gross} incl. {rate}% VAT" under the price; a business, a 0% treatment and no billing row see nothing', () => {
+    expect(quoteCardView(item(), 'private').privateGross).toBe('$5,445 incl. 21% VAT');
+    expect(quoteCardView(item({ grossMinor: 450000, vatPct: 0 }), 'private').privateGross).toBeNull();
+    expect(quoteCardView(item(), 'business').privateGross).toBeNull();
+    expect(quoteCardView(item({ grossMinor: null, vatPct: null }), null).privateGross).toBeNull();
   });
   it('the row reads "Quote · valid until {date}" with one action, "Accept and pay"; an expired one says so and has none', () => {
     const open = quoteCardView(item());

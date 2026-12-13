@@ -206,7 +206,6 @@ export function orderDialogView(q: ServerQuote, rows: readonly DialogRow[], bill
   };
 }
 
-/** The dialog's message for a failed quote or order request (error codes from worker/routes/orders.ts). */
 /** Rate-limit words with the wait the server named (`retryAfter`, seconds); no answer means within the hour (plan 3b, C8). */
 export function tooManyText(retryAfter?: number): string {
   if (typeof retryAfter !== 'number' || !Number.isFinite(retryAfter)) return 'Too many tries. Try again within the hour.';
@@ -214,6 +213,13 @@ export function tooManyText(retryAfter?: number): string {
   return `Too many tries. Try again in ${Math.ceil(retryAfter / 60)} minutes.`;
 }
 
+/**
+ * The order dialog's and the quote row's notice when an order or accept answered 400 `withdrawal_consent_required` because the
+ * billing row became an individual's since the page read it: the boxes are drawn again for the new buyer, unticked.
+ */
+export const BILLING_CHANGED = 'Your billing details changed. Check the boxes below and try again.';
+
+/** The dialog's message for a failed quote or order request (error codes from worker/routes/orders.ts). */
 export function quoteErrorText(code: string, retryAfter?: number): string {
   if (code === 'too_many') return tooManyText(retryAfter);
   if (code === 'billing_required') return 'Add your billing details first. We need them for the invoice.';
@@ -854,10 +860,13 @@ export function pageActions(cards: readonly OrderCard[], quotes: readonly QuoteC
 
 /* ---------- custom quotes on the Orders page (Task 13) ---------- */
 
-/** One open quote of GET /api/orders (`quotes`), amounts in minor units of its currency; `validUntil` a Madrid date. */
+/**
+ * One open quote of GET /api/orders (`quotes`), amounts in minor units of its currency; `validUntil` a Madrid date. QB16:
+ * `grossMinor` is the amount with the tax the billing row now gets (`vatPct`, the treatment's rate); both null without one.
+ */
 export type QuoteItem = {
   id: string; title: string; workflows: number | null; aiNodes: number | null; amountMinor: number; currency: Currency; deliveryDays: number | null;
-  validUntil: string; expired: boolean;
+  validUntil: string; expired: boolean; grossMinor: number | null; vatPct: number | null;
 };
 
 /** Email 9 and the quote row (board Emails #9: "Accept and pay"; the row's head is not on a board). */
@@ -885,6 +894,8 @@ export interface QuoteCard {
   title: string;
   scope: string;
   price: string;
+  /** QB16: "{gross} incl. {rate}% VAT" under the price for an individual; null for a business or a 0% treatment. */
+  privateGross: string | null;
   delivery: string | null;
   expired: boolean;
   /** The one action; none once the quote has expired. */
@@ -903,6 +914,7 @@ export function quoteCardView(q: QuoteItem, buyer: BuyerKind | null = null): Quo
     title: q.title,
     scope: quoteScope(q),
     price: formatMinor(q.amountMinor, q.currency),
+    privateGross: buyer === 'private' && q.grossMinor !== null && q.vatPct ? `${formatMinor(q.grossMinor, q.currency)} incl. ${q.vatPct}% VAT` : null,
     delivery: q.deliveryDays ? quoteDelivery(q.deliveryDays) : null,
     expired: q.expired,
     action: q.expired ? null : { label: QUOTE_COPY.accept },

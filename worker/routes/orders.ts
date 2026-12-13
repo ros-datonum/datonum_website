@@ -13,7 +13,8 @@
 //   POST /api/orders/:id/confirm-payment { sessionId }  -> { status: 'paid' | 'pending' | 'not_paid' | 'cancelled' | 'refunded' } (the return page, R25;
 //        10 per order per hour; 400 session_mismatch when the session is not this order's current, matching payment)
 //   GET  /api/orders                                    -> { orders: OrderDetail[], quotes: QuoteItem[], buyer: BuyerKind | null, email } (orders newest
-//        first, Task 8; the open custom quotes, Task 13; the billing row's kind now, null without one, and the account email, plan 3b)
+//        first, Task 8; the open custom quotes, Task 13, each with grossMinor and vatPct for the billing row now, QB16; the billing
+//        row's kind now, null without one, and the account email, plan 3b)
 //   GET  /api/orders/:id                                -> OrderDetail (lines, events, visible files, due date)
 // Payment errors: 404 not_found, 409 not_payable | already_paid | busy, 429 too_many, 502 stripe_unavailable, 503 unavailable.
 // Delivery (Task 10):
@@ -47,7 +48,7 @@ import { claimFacts, claimWindow, refundedSoFar, refundRest } from '../lib/refun
 import { withdrawOrder } from '../lib/withdrawal';
 import { upsertOutcome } from '../lib/outcomes';
 import { randomId } from '../lib/ids';
-import { QUOTE_COLUMNS, quoteExpired, type QuoteRow } from '../lib/quotes';
+import { QUOTE_COLUMNS, quoteExpired, quoteGross, type QuoteRow } from '../lib/quotes';
 import { CANCEL_STATUSES, MAX_CLAIM_MESSAGE, buyerName, claimEligibility, goLiveDeadline, savingView, type InvoiceItem, type OrderDetail, type QuoteItem } from '../../src/lib/orderView';
 
 export const orders = new Hono<AppEnv>();
@@ -257,13 +258,18 @@ orders.get('/', requireUser(), async (c) => {
     if (d) list.push(d);
   }
   // The open quotes (Task 13): an accepted quote is the order above. `expired` is judged now, on the Madrid day (P44).
+  // QB16: each quote's gross for the billing row now (null without one); the card shows it to an individual.
+  const billing = await loadBilling(c.env.DB, userId);
   const open = (await c.env.DB.prepare(`select ${QUOTE_COLUMNS} from quotes where user_id = ? and accepted_order_id is null order by created_at desc, id`).bind(userId).all<QuoteRow>()).results;
-  const quotes: QuoteItem[] = open.map((q) => ({
-    id: q.id, title: q.title, workflows: q.workflows, aiNodes: q.aiNodes, amountMinor: q.amountMinor, currency: q.currency, deliveryDays: q.deliveryDays,
-    validUntil: q.validUntil, expired: quoteExpired(q),
-  }));
+  const quotes: QuoteItem[] = open.map((q) => {
+    const gross = quoteGross(billing, q.amountMinor);
+    return {
+      id: q.id, title: q.title, workflows: q.workflows, aiNodes: q.aiNodes, amountMinor: q.amountMinor, currency: q.currency, deliveryDays: q.deliveryDays,
+      validUntil: q.validUntil, expired: quoteExpired(q), grossMinor: gross?.grossMinor ?? null, vatPct: gross?.vatPct ?? null,
+    };
+  });
   // The buyer kind of the billing row now (plan 3b): the quote row asks a private person for the consent to start at once.
-  const buyer = (await loadBilling(c.env.DB, userId))?.kind ?? null;
+  const buyer = billing?.kind ?? null;
   // The account's email (plan 3b, Task 6): the withdraw confirm step says where the acknowledgement goes.
   return json(c, { orders: list, quotes, buyer, email: c.get('user')!.email });
 });

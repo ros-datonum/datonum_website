@@ -14,7 +14,7 @@
 import { ApiError, acceptQuote, cancelOrder, getOrder, listOrders, markLive, startCheckout, uploadOrderFile, withdrawOrder } from '../lib/api';
 import { iconSvg } from '../lib/icons';
 import { onLive } from '../lib/live';
-import { CANCEL_COPY, CLAIM_COPY, ORDERS_COPY, ORDER_COPY, PAYMENT_BANNER_EVENT, PAYMENT_COPY, QUOTE_COPY, VIES_UNAVAILABLE, WITHDRAWAL_CONSENT, WITHDRAW_COPY, liveRefusedText, orderCardView, pageActions, quoteCardView, uploadErrorText, type BuyerKind, type OrderCard, type OrderDetail, type QuoteCard, type QuoteItem } from '../lib/orderView';
+import { BILLING_CHANGED, CANCEL_COPY, CLAIM_COPY, ORDERS_COPY, ORDER_COPY, PAYMENT_BANNER_EVENT, PAYMENT_COPY, QUOTE_COPY, VIES_UNAVAILABLE, WITHDRAWAL_CONSENT, WITHDRAW_COPY, liveRefusedText, orderCardView, pageActions, quoteCardView, uploadErrorText, type BuyerKind, type OrderCard, type OrderDetail, type QuoteCard, type QuoteItem } from '../lib/orderView';
 import { openClaimDialog } from './ClaimDialog';
 import { openInputsDialog } from './InputsDialog';
 
@@ -97,6 +97,8 @@ class OrdersList extends HTMLElement {
       const all = await listOrders();
       this.orders = all.orders;
       this.quotes = all.quotes;
+      // The quote rows' boxes were for the old buyer (an individual has a second one): a new buyer kind starts them unticked.
+      if (all.buyer !== this.buyer) this.ticks.clear();
       this.buyer = all.buyer;
       this.email = all.email;
       this.state = 'ready';
@@ -328,8 +330,13 @@ class OrdersList extends HTMLElement {
         if (q) q.expired = true;
       }
       if (code === 'quote_accepted') void this.load();
+      // The billing row became an individual's since the page read it: read the list again (the row gets the consent box).
+      if (code === 'withdrawal_consent_required') {
+        await this.load();
+        this.ticks.delete(id);
+      }
       this.notes.set(id, {
-        text: code === 'billing_required' ? QUOTE_COPY.billing : code === 'quote_expired' ? QUOTE_COPY.expired : code === 'quote_accepted' ? QUOTE_COPY.accepted
+        text: code === 'withdrawal_consent_required' ? BILLING_CHANGED : code === 'billing_required' ? QUOTE_COPY.billing : code === 'quote_expired' ? QUOTE_COPY.expired : code === 'quote_accepted' ? QUOTE_COPY.accepted
           : code === 'vies_unavailable' ? VIES_UNAVAILABLE : QUOTE_COPY.failed,
         err: true,
       });
@@ -410,7 +417,7 @@ class OrdersList extends HTMLElement {
     return `<article class="card ord ord-quote" id="${esc(q.anchor)}" data-quote="${esc(q.id)}" data-focus-key="qcard-${esc(q.id)}" tabindex="-1" aria-labelledby="${esc(q.anchor)}-h">
       <div class="ord-head"><div class="ord-ht"><span class="mono ord-no">${esc(q.head)}</span><h2 id="${esc(q.anchor)}-h">${esc(q.title)}</h2>
         ${detail ? `<p class="ord-meta">${esc(detail)}</p>` : ''}</div>
-        <span class="mono ord-qprice">${esc(q.price)}</span></div>
+        <div class="ord-qp"><span class="mono ord-qprice">${esc(q.price)}</span>${q.privateGross ? `<span class="ord-qgross" data-testid="quote-gross">${esc(q.privateGross)}</span>` : ''}</div></div>
       ${agree}
       ${q.action ? `<div class="ord-act"><button type="button" class="${primary ? 'btn bp' : 'btn btnq'}" data-accept data-focus-key="accept-${esc(q.id)}" aria-disabled="${busy || !this.quoteReady(q)}">${esc(q.action.label)}</button></div>` : ''}
       <p class="note${note?.err ? ' err' : ''}" role="${note?.err ? 'alert' : 'status'}"${note ? '' : ' hidden'}>${esc(note?.text ?? '')}${note && this.needsBilling.has(q.id) ? ` <a class="lnk" href="/account/billing" data-focus-key="qbilling-${esc(q.id)}">${esc(ORDER_COPY.addBilling)}</a>` : ''}</p>

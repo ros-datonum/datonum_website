@@ -20,7 +20,7 @@ import { ApiError, createOrder, getBilling, quoteOrder, sendEvent, startCheckout
 import { currencyFor } from '../lib/currency';
 import { iconSvg } from '../lib/icons';
 import {
-  ORDER_COPY, ORDERS_COPY, PAYMENT_COPY, WITHDRAWAL_CONSENT, buyerName, orderDialogView, orderHref, orderTitle, parseSpend, quoteErrorText, uploadErrorText, type DialogRow, type OrderDialogView,
+  BILLING_CHANGED, ORDER_COPY, ORDERS_COPY, PAYMENT_COPY, WITHDRAWAL_CONSENT, buyerName, orderDialogView, orderHref, orderTitle, parseSpend, quoteErrorText, uploadErrorText, type DialogRow, type OrderDialogView,
   type ServerQuote,
 } from '../lib/orderView';
 import type { Currency } from '../lib/scanner/summary';
@@ -118,19 +118,51 @@ class OrderDialog {
   private async start(): Promise<void> {
     this.phase = 'loading';
     this.render();
+    if (!(await this.readBilling())) return;
+    await this.requote();
+  }
+
+  /**
+   * Reads the billing details (and the order currency). A change of buyer kind unticks the boxes, which are for the old buyer.
+   * False when the dialog shows an error or asks for billing details instead.
+   */
+  private async readBilling(): Promise<boolean> {
+    const kind = this.billing?.kind;
     try {
       this.billing = await getBilling();
     } catch {
       this.phase = 'error';
       this.error = quoteErrorText('server_error');
-      return this.render();
+      this.render();
+      return false;
     }
     if (!this.billing) {
       this.phase = 'billing';
-      return this.render();
+      this.render();
+      return false;
+    }
+    if (kind !== undefined && this.billing.kind !== kind) {
+      this.agreed = false;
+      this.consented = false;
     }
     this.currency = this.billing.currency ?? currencyFor(this.billing.country);
+    return true;
+  }
+
+  /**
+   * The order answered `withdrawal_consent_required`: the billing details became an individual's since the dialog read them.
+   * They are read again, the order priced again, and the form drawn for the new buyer (the consent box shows) with the notice.
+   */
+  private async billingChanged(): Promise<void> {
+    this.phase = 'loading';
+    this.setStatus('');
+    if (!(await this.readBilling())) return;
+    this.agreed = false;
+    this.consented = false;
     await this.requote();
+    if (this.closed || (this.phase as Phase) !== 'ready') return;
+    this.setStatus(BILLING_CHANGED, true);
+    this.render();
   }
 
   private async requote(): Promise<void> {
@@ -192,6 +224,7 @@ class OrderDialog {
       }
     } catch (err) {
       const code = err instanceof ApiError ? err.code : 'server_error';
+      if (code === 'withdrawal_consent_required') return void this.billingChanged();
       this.error = quoteErrorText(code, err instanceof ApiError ? err.retryAfter : undefined);
       if (code === 'billing_required' || code === 'not_found' || code === 'not_orderable' || code === 'currency_mismatch') {
         this.phase = code === 'billing_required' ? 'billing' : 'error';
