@@ -17,7 +17,7 @@ import {
   INPUTS_COPY, INPUT_EXTS, MAX_UPLOAD_BYTES, UPLOAD_COPY, countItems, fileExt, inputsDialogView, personalDataHints, personalDataWarning, uploadErrorText,
   type InputExt, type OrderDetail,
 } from '../lib/orderView';
-import { PICK_COPY, PICK_LIMITS, dayTime, executionLabel, executionWarning, n8nErrorText, pickReady, recentExecutions, selectedLine, sendOutcome } from '../lib/n8nView';
+import { PICK_COPY, PICK_LIMITS, dayTime, executionLabel, executionWarning, n8nErrorText, pickReady, recentExecutions, selectedLine, sendOutcomeAll } from '../lib/n8nView';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
@@ -277,13 +277,14 @@ class InputsDialog {
     if (sent.length) await inputsDone(this.order.id, sent).catch(() => undefined);
     // Every execution of a pick already on the order (a retry after a lost answer): nothing new, so not a success.
     let notice: string | null = null;
+    const results: { files: readonly unknown[]; skipped: readonly string[] }[] = [];
     if (!failed) {
       for (const [wid, set] of picks) {
         try {
           const r = await sendN8nInputs(this.order.id, [...set]);
           this.picks.delete(wid);
           this.checks.delete(wid);
-          notice = sendOutcome(r) ?? notice;
+          results.push(r);
         } catch (err) {
           failed = err instanceof ApiError
             ? ['too_large', 'too_many', 'not_accepting_inputs'].includes(err.code) ? uploadErrorText(err.code) : n8nErrorText(err.code, err.reason)
@@ -292,6 +293,7 @@ class InputsDialog {
         }
       }
     }
+    if (!failed) notice = sendOutcomeAll({ uploaded: sent.length, picks: results });
     this.sending = false;
     if (this.closed) return;
     if (!failed && !notice) return this.el.close();

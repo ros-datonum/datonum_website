@@ -11,4 +11,4 @@ Spanish law (LSSI, Ley 34/2002, art. 10) requires a website that sells services 
 | Email | legal@datonum.com |
 | Website | datonum.com |
 
-Datonum is not registered in the Spanish Mercantile Register, because it is run by an individual and not a company. The services on this site are offered to businesses only.
+Datonum is not registered in the Spanish Mercantile Register, because it is run by an individual and not a company. The services on this site are offered to businesses and to individuals.

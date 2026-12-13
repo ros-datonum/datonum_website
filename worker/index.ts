@@ -19,13 +19,14 @@ import { stream } from './routes/stream';
 import { stripeRoutes } from './routes/stripe';
 import { workflows } from './routes/workflows';
 import { testHooks } from './routes/test-hooks';
-// Registers the `email`, `holded-invoice`, `refund`, `order-timer` and `n8n-sync` job handlers and the order email templates (the runner in server.ts runs them).
+// Registers the `email`, `holded-invoice`, `refund`, `order-timer`, `n8n-sync` and `vies-check` job handlers and the order email templates (the runner in server.ts runs them).
 import './lib/emailJob';
 import './lib/invoiceJob';
 import './lib/orderEmails';
 import './lib/refund';
 import './lib/orderTimers';
 import './lib/n8n';
+import './lib/viesJob';
 
 export type { AppEnv };
 

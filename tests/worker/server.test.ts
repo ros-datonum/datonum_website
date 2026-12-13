@@ -242,6 +242,31 @@ describe('jobs', () => {
     await handle.close();
     expect(order).toEqual(['runner', 'db']);
   });
+  it('warns once at startup when DATONUM_VAT_ID is set but malformed, without the value (Ruling QB2)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await boot();
+    await boot({ env: { ...ENV, DATONUM_VAT_ID: 'ES 12345678-Z' } });
+    expect(warn).not.toHaveBeenCalled();
+    await boot({ env: { ...ENV, DATONUM_VAT_ID: 'not-a-vat-id!' } });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0]![0])).toMatch(/^DATONUM_VAT_ID is not a VAT number/);
+    expect(warn.mock.calls.flat().join(' ')).not.toContain('not-a-vat-id');
+    warn.mockRestore();
+    log.mockRestore();
+  });
+  it('says once per skipped N8N_DENY_IPS entry at startup (plan 3b, C4)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await boot({ env: { ...ENV, N8N_DENY_IPS: '51.15.20.0/24, nope, 2a01::/64' } });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith('N8N_DENY_IPS: skipped "nope" (not an IP address or CIDR subnet)');
+    warn.mockClear();
+    await boot({ env: { ...ENV, N8N_DENY_IPS: '51.15.20.0/24' } });
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+    log.mockRestore();
+  });
   it('the startup line says whether the jobs are on', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     await boot();

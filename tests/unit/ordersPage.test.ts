@@ -3,18 +3,18 @@
 import { describe, expect, test } from 'vitest';
 import {
   MAX_PROOF_FILES, MAX_UPLOAD_BYTES, cleanFileName, uploadErrorText, countItems, fileExt, inputsDialogView, invoiceRows, orderCardView, personalDataHints, personalDataWarning,
-  pageActions, type OrderDetail,
+  pageActions, quoteCardView, liveRefusedText, goLiveDeadline, goLiveLastDay, ORDERS_COPY, WITHDRAWAL_CONSENT, WITHDRAW_COPY, WITHDRAW_STATUSES, withdrawUntil, type OrderDetail, type QuoteItem,
 } from '../../src/lib/orderView';
 
 const D = (iso: string) => Date.parse(`${iso}T10:00:00Z`);
 const lineOf = (size: 'S' | 'M' | 'L', name = 'support-inbox.json'): OrderDetail['lines'][number] => ({
-  id: 1, workflowId: 'w', kind: 'fix', name, size, unitMinor: 69000, discountPct: 0, amountMinor: 69000, taxMinor: 0,
+  id: 1, workflowId: 'w', kind: 'fix', name, size, unitMinor: 69000, amountMinor: 69000, taxMinor: 0,
   guarantee: { offered: false, minMinor: null, basis: null, monthlyMinor: null },
 });
 function order(o: Partial<OrderDetail> = {}): OrderDetail {
   return {
-    id: 'ord1', number: 1042, status: 'data_requested', currency: 'USD', invoiceIssued: true, subtotalMinor: 69000, discountPct: 0, netMinor: 69000,
-    taxKind: 'not-subject', taxRatePct: 0, taxMinor: 0, totalMinor: 69000, companyName: 'Acme', billingEmail: 'ap@acme.io', createdAt: D('2026-12-01'),
+    id: 'ord1', number: 1042, status: 'data_requested', currency: 'USD', invoiceIssued: true, subtotalMinor: 69000, netMinor: 69000,
+    taxKind: 'not-subject', taxRatePct: 0, taxMinor: 0, totalMinor: 69000, buyerKind: 'business', buyerName: 'Acme', withdrawnAt: null, billingEmail: 'ap@acme.io', createdAt: D('2026-12-01'),
     paidAt: D('2026-12-02'), inputsRequestedAt: D('2026-12-02'), inputsReceivedAt: null, dueDate: null, deliveredAt: null, liveAt: null, measureUntil: null,
     doneAt: null, refundedAt: null, cancelledAt: null, lines: [lineOf('M')],
     events: [
@@ -118,7 +118,7 @@ describe('orderCardView: the order card (board Portal, Orders)', () => {
     expect(p.pay).toEqual({ label: 'Continue to payment' });
     expect(p.inputs).toBeNull();
     expect(p.timeline.every((s) => s.state === 'todo')).toBe(true);
-    expect(orderCardView(order({ status: 'cancelled' }), { n8n: true }).status).toEqual({ label: 'Cancelled', tone: 'muted' });
+    expect(orderCardView(order({ status: 'cancelled' }), { n8n: true }).status).toEqual({ label: 'Canceled', tone: 'muted' });
     expect(orderCardView(order({ status: 'refunded' }), { n8n: true }).status).toEqual({ label: 'Refunded', tone: 'muted' });
     expect(orderCardView(order({ status: 'cancelled' }), { n8n: true }).inputs).toBeNull();
     expect(steps(order({ status: 'cancelled' }))).toEqual(['Paid:done:2 Dec', 'Data requested:done:2 Dec', 'In progress:todo:', 'Delivered:todo:', 'Measuring:todo:', 'Done:todo:']);
@@ -151,6 +151,37 @@ describe('orderCardView: the order card (board Portal, Orders)', () => {
     expect(pageActions([orderCardView(order({ id: 'p', status: 'pending_payment' }), { n8n: true }), cards[1]!])).toEqual({ primary: 'b' });
     expect(pageActions([orderCardView(order({ id: 'p', status: 'pending_payment' }), { n8n: true }), cards[0]!])).toEqual({ primary: 'p' });
     expect(pageActions([cards[0]!])).toEqual({ primary: null });
+  });
+
+  test('delivered: the "It’s live" panel names the last day, delivery + 14 days as a Madrid day (plan 3b, Task 8)', () => {
+    const o = order({ status: 'delivered', deliveredAt: D('2026-12-16'), testedOn: 16 });
+    expect(orderCardView(o, { n8n: true }).live?.deadline).toBe('Click “It’s live” by 30 Dec. If you don’t, we’ll close the order.');
+    // 23:30 UTC on 16 Dec is already 17 Dec in Madrid: the last day follows Madrid.
+    const late = order({ status: 'delivered', deliveredAt: Date.parse('2026-12-16T23:30:00Z') });
+    expect(orderCardView(late, { n8n: true }).live?.deadline).toBe('Click “It’s live” by 31 Dec. If you don’t, we’ll close the order.');
+  });
+
+  test('goLiveLastDay and goLiveDeadline (QB8): 14 calendar days after the delivery’s Madrid day, ending at midnight Madrid, across clock changes', () => {
+    expect(goLiveLastDay(D('2026-12-16'))).toBe('2026-12-30');
+    expect(goLiveDeadline(D('2026-12-16'))).toBe(Date.UTC(2026, 11, 30, 22, 59, 59, 999));
+    // Summer time starts on 28 Mar 2027: the last day (3 Apr) ends at 22:00 UTC.
+    expect(goLiveLastDay(Date.UTC(2027, 2, 20, 11, 0))).toBe('2027-04-03');
+    expect(goLiveDeadline(Date.UTC(2027, 2, 20, 11, 0))).toBe(Date.UTC(2027, 3, 3, 21, 59, 59, 999));
+    // Winter time from 25 Oct 2026; delivered 23:30 CEST on 20 Oct (21:30 UTC): the last day is 3 Nov, ending at 23:00 UTC.
+    expect(goLiveLastDay(Date.UTC(2026, 9, 20, 21, 30))).toBe('2026-11-03');
+    expect(goLiveDeadline(Date.UTC(2026, 9, 20, 21, 30))).toBe(Date.UTC(2026, 10, 3, 22, 59, 59, 999));
+    // The card names the same day.
+    const o = order({ status: 'delivered', deliveredAt: Date.UTC(2027, 2, 20, 11, 0) });
+    expect(orderCardView(o, { n8n: true }).live?.deadline).toBe('Click “It’s live” by 3 Apr. If you don’t, we’ll close the order.');
+  });
+
+  test('"It’s live" refused (409) on an order closed without going live: the close copy; none when it went live meanwhile', () => {
+    expect(ORDERS_COPY.liveClosed).toBe('This order closed 14 days after delivery, so you can’t mark it live now.');
+    expect(liveRefusedText(order({ status: 'done', liveAt: null }))).toBe(ORDERS_COPY.liveClosed);
+    expect(liveRefusedText(order({ status: 'measuring', liveAt: D('2026-12-10') }))).toBeNull();
+    expect(liveRefusedText(order({ status: 'done', liveAt: D('2026-12-10') }))).toBeNull();
+    expect(liveRefusedText(order({ status: 'refunded' }))).toBeNull();
+    expect(liveRefusedText(undefined)).toBeNull();
   });
 
   test('no bracket placeholders in any state', () => {
@@ -197,7 +228,7 @@ describe('invoiceRows (board Portal, Invoices and billing)', () => {
       { anchor: 'invoice-o1', number: 'INV-2026-0012', date: '2 Dec 2026', order: '#1042 · support-inbox.json', amount: '$690', status: 'Paid', tone: 'ac', pdf: '/api/invoices/o1/pdf', pdfLabel: 'PDF' },
       { anchor: 'invoice-o2', number: 'INV-2026-0009', date: '24 Nov 2026', order: '#1038 · 2 fixes', amount: '€199', status: 'Refunded', tone: 'muted', pdf: '/api/invoices/o2/pdf', pdfLabel: 'PDF' },
       // A cancelled order's invoice is not shown as paid (QA30).
-      { anchor: 'invoice-o3', number: 'INV-2026-0010', date: '25 Nov 2026', order: '#1039 · c.json', amount: '€199', status: 'Cancelled', tone: 'muted', pdf: '/api/invoices/o3/pdf', pdfLabel: 'PDF' },
+      { anchor: 'invoice-o3', number: 'INV-2026-0010', date: '25 Nov 2026', order: '#1039 · c.json', amount: '€199', status: 'Canceled', tone: 'muted', pdf: '/api/invoices/o3/pdf', pdfLabel: 'PDF' },
     ]);
   });
 });
@@ -237,5 +268,74 @@ describe('file checks shared by the dialog and the API', () => {
     expect(personalDataWarning(['phone'])).toBe('This file looks like it has phone numbers in it. Remove them or replace them with made-up ones.');
     expect(personalDataWarning(['email', 'phone'])).toBe('This file looks like it has email addresses and phone numbers in it. Remove them or replace them with made-up ones.');
     expect(personalDataWarning([])).toBeNull();
+  });
+});
+
+describe('quoteCardView: what the buyer agrees to (plan 3b)', () => {
+  const item: QuoteItem = { id: 'q1', title: 'Support stack', workflows: 14, aiNodes: 61, amountMinor: 450000, currency: 'USD', deliveryDays: 15, validUntil: '2027-01-10', expired: false } as QuoteItem;
+  test('an individual carries the withdrawal consent and no DPA', () => {
+    expect(quoteCardView(item, 'private').agree).toEqual({ dpa: false, consent: WITHDRAWAL_CONSENT.text });
+  });
+  test('a business, or no billing yet, agrees to the Terms and the DPA', () => {
+    expect(quoteCardView(item, 'business').agree).toEqual({ dpa: true, consent: null });
+    expect(quoteCardView(item, null).agree).toEqual({ dpa: true, consent: null });
+    expect(quoteCardView(item).agree).toEqual({ dpa: true, consent: null });
+  });
+});
+
+describe('withdraw: "Withdraw from contract" for an individual (plan 3b, Task 6)', () => {
+  // Paid 2 Dec 2026, 11:00 in Madrid: the last day is 16 Dec (email 3's date), to its last instant in Madrid.
+  const paidAt = D('2026-12-02');
+  const priv = (o: Partial<OrderDetail> = {}) => order({ buyerKind: 'private', buyerName: 'Ana López', paidAt, ...o });
+  const day = (n: number) => paidAt + n * 86_400_000;
+
+  test('the card shows withdraw for a private data_requested order on day 13 with the until date, not on day 15, not for a business', () => {
+    const v = orderCardView(priv(), { n8n: true, email: 'ana@me.example' }, day(13));
+    expect(v.withdraw).toEqual({
+      label: 'Withdraw from contract',
+      until: 'You can withdraw until 16 Dec 2026.',
+      title: 'Withdraw from order #1042?',
+      body: 'We’ll cancel the order and refund the full amount within 14 days.',
+      sendTo: 'We’ll send the confirmation to ana@me.example. Name on the order: Ana López.',
+      yes: 'Confirm withdrawal',
+      no: 'Keep the order',
+    });
+    expect(orderCardView(priv(), { n8n: true }, day(15)).withdraw).toBeNull();
+    expect(orderCardView(order({ paidAt }), { n8n: true }, day(3)).withdraw).toBeNull();
+    // "Cancel order" (terms §10) stays alongside it for everyone before inputs.
+    expect(orderCardView(priv(), { n8n: true }, day(3)).cancel).not.toBeNull();
+  });
+
+  test('the last day counts to its end in Madrid: 23:59 on 16 Dec yes, 00:00 on 17 Dec no', () => {
+    const until = withdrawUntil(priv())!;
+    expect(until).toBe(Date.parse('2026-12-16T23:00:00Z') - 1);
+    expect(orderCardView(priv(), { n8n: true }, until).withdraw).not.toBeNull();
+    expect(orderCardView(priv(), { n8n: true }, until + 1).withdraw).toBeNull();
+    // Summer time: paid 10 Jun 2027 at 10:00 Madrid → until the end of 24 Jun (22:00 UTC).
+    expect(withdrawUntil(priv({ paidAt: Date.parse('2027-06-10T08:00:00Z') }))).toBe(Date.parse('2027-06-24T22:00:00Z') - 1);
+  });
+
+  test('statuses: paid, data requested and in progress only; withdrawn already or unpaid: none', () => {
+    expect(WITHDRAW_STATUSES).toEqual(['paid', 'data_requested', 'in_progress']);
+    for (const status of ['pending_payment', 'paid', 'data_requested', 'in_progress', 'delivered', 'measuring', 'done', 'refunded', 'cancelled'] as const) {
+      expect(withdrawUntil(priv({ status })) !== null, status).toBe(WITHDRAW_STATUSES.includes(status));
+    }
+    expect(withdrawUntil(priv({ withdrawnAt: day(1) }))).toBeNull();
+    expect(withdrawUntil(priv({ paidAt: null }))).toBeNull();
+    expect(withdrawUntil(order({ paidAt }))).toBeNull();
+  });
+
+  test('inputs sent: the confirm step says we refund the price of the work not done; without the account email the billing email stands in', () => {
+    const v = orderCardView(priv({ status: 'in_progress', inputsReceivedAt: day(1) }), { n8n: true }, day(2));
+    expect(v.withdraw!.body).toBe('We’ll stop the work, cancel the order and refund the price of the work we haven’t done yet within 14 days. We’ll email you the amount.');
+    expect(v.withdraw!.sendTo).toBe('We’ll send the confirmation to ap@acme.io. Name on the order: Ana López.');
+    expect(v.cancel).toBeNull();
+    const file = { id: 'f', kind: 'input' as const, name: 'in.json', size: 1, items: 2, createdAt: day(1) };
+    expect(orderCardView(priv({ files: [file] }), { n8n: true }, day(2)).withdraw!.body).toBe(WITHDRAW_COPY.bodyShare);
+  });
+
+  test('the error copy', () => {
+    expect(WITHDRAW_COPY.tooLate).toBe('You can’t withdraw from this order anymore. Either the 14 days have passed or we’ve delivered the work.');
+    expect(WITHDRAW_COPY.failed).toBe('We couldn’t record that just now. Try again, or email legal@datonum.com.');
   });
 });

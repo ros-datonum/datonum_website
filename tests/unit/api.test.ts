@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { ApiError, deleteAccount, saveWorkflows, sendAnonymousScan } from '../../src/lib/api';
+import { ApiError, acceptQuote, createOrder, deleteAccount, getBilling, listOrders, saveBilling, saveWorkflows, sendAnonymousScan, withdrawOrder } from '../../src/lib/api';
 import { extractFeatures } from '../../src/lib/scanner/features';
 import { PRICES_V } from '../../src/lib/scanner/prices';
 import { SCANNER_V, scanWorkflow } from '../../src/lib/scanner/scan';
@@ -127,5 +127,85 @@ describe('deleteAccount (R17)', () => {
       expect(err).toBeInstanceOf(ApiError);
       expect(err).toMatchObject({ code, status: 409 });
     }
+  });
+});
+
+describe('billing (plan 3b: private persons)', () => {
+  const PRIVATE = {
+    kind: 'private', fullName: 'Ana López', companyName: null, vatId: null, viesValid: null, viesCheckedAt: null, viesRequestId: null,
+    billingEmail: 'ana@example.com', country: 'ES', addressLine1: 'Calle 1', addressLine2: null, city: 'Alicante', postcode: '03001', region: null,
+    currency: 'EUR', updatedAt: 1, tax: { kind: 'spanish-vat', ratePct: 21, note: null },
+  };
+  const answer = (status: number, body: unknown) =>
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })));
+
+  it('getBilling returns a private body (no companyName)', async () => {
+    answer(200, PRIVATE);
+    expect(await getBilling()).toEqual(PRIVATE);
+  });
+  it('getBilling is null before the first save', async () => {
+    answer(200, null);
+    expect(await getBilling()).toBeNull();
+  });
+  it('saveBilling returns a private body and passes name_required through', async () => {
+    answer(200, PRIVATE);
+    expect(await saveBilling({ kind: 'private', fullName: 'Ana López', billingEmail: 'ana@example.com', country: 'ES', addressLine1: 'Calle 1', city: 'Alicante', postcode: '03001' })).toEqual(PRIVATE);
+    answer(400, { error: 'name_required' });
+    const err = await saveBilling({ kind: 'private', billingEmail: 'ana@example.com', country: 'ES', addressLine1: 'Calle 1', city: 'Alicante', postcode: '03001' }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toMatchObject({ code: 'name_required', status: 400 });
+  });
+});
+
+describe('orders and quotes (plan 3b: the consent to start at once)', () => {
+  /** Records each request's path and JSON body and answers `status` with `body`. */
+  const record = (status: number, body: unknown) => {
+    const sent: { url: string; body: unknown }[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      sent.push({ url, body: init.body ? JSON.parse(init.body as string) : null });
+      return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+    }));
+    return sent;
+  };
+
+  it('createOrder sends the terms and, when given, the consent version; never a price', async () => {
+    const sent = record(201, { orderId: 'o1' });
+    await createOrder({ workflowIds: ['w'], currency: 'EUR', withdrawalConsent: '2026-12-13' });
+    await createOrder({ workflowIds: ['w'], currency: 'EUR' });
+    expect(sent.map((s) => s.body)).toEqual([
+      { workflowIds: ['w'], currency: 'EUR', withdrawalConsent: '2026-12-13', acceptTerms: true },
+      { workflowIds: ['w'], currency: 'EUR', acceptTerms: true },
+    ]);
+  });
+
+  it('acceptQuote sends what the caller passes: acceptTerms and the consent version when given', async () => {
+    const sent = record(201, { orderId: 'o1' });
+    expect(await acceptQuote('q1', { acceptTerms: true, withdrawalConsent: '2026-12-13' })).toEqual({ orderId: 'o1' });
+    await acceptQuote('q1', { acceptTerms: true });
+    expect(sent.map((s) => s.body)).toEqual([{ acceptTerms: true, withdrawalConsent: '2026-12-13' }, { acceptTerms: true }]);
+  });
+
+  it('withdrawal_consent_required comes through as its own code', async () => {
+    record(400, { error: 'withdrawal_consent_required' });
+    const err = await acceptQuote('q1', { acceptTerms: true }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toMatchObject({ code: 'withdrawal_consent_required', status: 400 });
+  });
+
+  it('listOrders returns the buyer kind (null without billing details)', async () => {
+    record(200, { orders: [], quotes: [], buyer: 'private', email: 'ana@me.example' });
+    expect(await listOrders()).toEqual({ orders: [], quotes: [], buyer: 'private', email: 'ana@me.example' });
+    record(200, { orders: [], quotes: [], buyer: null });
+    expect(await listOrders()).toMatchObject({ buyer: null, email: null });
+  });
+
+  it('withdrawOrder posts no fields; 409 not_withdrawable comes through as its own code (plan 3b, Task 6)', async () => {
+    const sent = record(200, { status: 'cancelled', refundId: null });
+    await withdrawOrder('o 1');
+    expect(sent).toEqual([{ url: '/api/orders/o%201/withdraw', body: {} }]);
+    record(409, { error: 'not_withdrawable' });
+    const err = await withdrawOrder('o1').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toMatchObject({ code: 'not_withdrawable', status: 409 });
   });
 });

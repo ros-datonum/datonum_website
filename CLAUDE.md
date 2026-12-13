@@ -60,8 +60,17 @@ copy or UI.
   (`order_lines.tax_minor`), the same in Stripe and Holded. Emails go through the `email` job.
 - `.env.api` names added by plan 3 (values only on the VPS, names in `.env.api.example`): `STRIPE_SECRET_KEY`,
   `STRIPE_WEBHOOK_SECRET`, `STRIPE_TAX_RATE_ES`, `HOLDED_API_KEY`, `HOLDED_SERIES_ID`, `HOLDED_CREDIT_SERIES_ID`
-  (optional), `HOLDED_TREASURY_ID`, `N8N_KEY_SECRET`, `N8N_DENY_IPS`, `FEATURES`. `STRIPE_API_URL`, `HOLDED_API_URL`
+  (optional), `HOLDED_TREASURY_ID`, `N8N_KEY_SECRET`, `N8N_DENY_IPS`, `FEATURES`. Plan 3b adds `DATONUM_VAT_ID` (Ros's NIF-IVA, the VIES requester; without it checks run with no consultation number). `STRIPE_API_URL`, `HOLDED_API_URL`
   and `VIES_API_URL` are test-only, honoured only with `TEST_HOOKS=1`.
+- Individuals (plan 3b): billing `kind` is `business` or `private`; a private buyer gives a full name, no company or VAT.
+  `src/config/tax.ts` holds `PRIVATE_NON_EU_RULE` (`'spanish-vat'` shipped) and `PRIVATE_NON_EU_NOTE`, whose
+  `[Gestor: …]` placeholder `npm run prelaunch` lists. Individuals consent (versioned) to start at once and may withdraw
+  for 14 days from the day after payment, until delivery.
+- VIES: checked on entry or change; a `vies-check` job chain (one-shot jobs, about 5 min, 30 min, 2 h, 12 h) retries an
+  unanswered check. Payloads carry an HMAC of the number, never the number; account deletion deletes them. While VIES is
+  unknown an order is refused.
+- The never-live close is automatic: the end of the 14th day after delivery (Madrid time), a reminder on day 11, an email
+  on close. The guarantee and the spend-proof check use the same deadline (`goLiveDeadline()`).
 - Migrations are additive (the previous API image must run on the new schema). `0001_init.sql` is never edited.
   `0002_orders.sql` was edited in place on this branch; after its first deploy it never changes, and new schema goes
   in `0003_…`.
@@ -148,7 +157,7 @@ the sitemap comes from `@astrojs/sitemap`. Share card: `public/og.png`.
 
 ## Launch guard and tests
 - `npm run prelaunch` lists every open placeholder in shipped copy (legal pages, site and portal copy, the API's
-  emails); it must pass before launch.
+  emails in `worker/lib`, and `src/config`, where `PRIVATE_NON_EU_NOTE` lives); it must pass before launch.
 - `npm test` (Vitest, `tests/unit/`, excludes the launch guard), `npm run test:e2e`
   (Playwright against `astro preview`, installed Chrome), `node --test
   tests/deployment.test.mjs` (deploy scripts, run by CI).

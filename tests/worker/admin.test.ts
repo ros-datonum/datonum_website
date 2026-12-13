@@ -107,6 +107,7 @@ describe('access: admins only, everyone else gets 404', () => {
     ['POST', '/api/admin/orders/x/fixes', { fixes: [] }],
     ['POST', '/api/admin/orders/x/reminder', {}],
     ['PATCH', '/api/admin/orders/x', { note: 'a' }],
+    ['POST', '/api/admin/refunds/x/retry', {}],
   ];
 
   it('a signed-in client, a signed-out visitor and a lookalike address all get 404 (never 403, never 401) and nothing changes', async () => {
@@ -151,6 +152,16 @@ describe('GET /api/admin/orders and /:id', () => {
     expect(filtered.orders.map((x: Body) => x.id)).toEqual([b.orderId]);
     const bad = await as('GET', '/api/admin/orders?status=whatever');
     expect(bad.status).toBe(400);
+  });
+
+  it('names a private buyer by full name in the list, the detail and the owner\'s view (plan 3b)', async () => {
+    const a = await requested();
+    await env.DB.prepare('update orders set billing_snapshot = billing_snapshot || ?::jsonb where id = ?')
+      .bind(JSON.stringify({ kind: 'private', companyName: null, fullName: 'Ana López' }), a.orderId).run();
+    const all = (await (await as('GET', '/api/admin/orders')).json()) as Body;
+    expect(all.orders.find((x: Body) => x.id === a.orderId)).toMatchObject({ companyName: 'Ana López' });
+    expect(await (await as('GET', `/api/admin/orders/${a.orderId}`)).json()).toMatchObject({ companyName: 'Ana López' });
+    expect(await (await call('GET', `/api/orders/${a.orderId}`, undefined, a.cookie)).json()).toMatchObject({ buyerKind: 'private', buyerName: 'Ana López' });
   });
 
   it('the detail has the lines, events, every file (deliverables included), testing, measurement, the outcome row and the note', async () => {
@@ -296,14 +307,15 @@ describe('POST /api/admin/orders/:id/status', () => {
     expect(mail!.text).not.toContain('Example figures.');
   });
 
-  it('delivered → done: refused before 14 days (409 too_early) and without a note (400 note_required); after, it sets guarantee_void never_live and sends no result email', async () => {
+  it('delivered → done: refused before 14 days (409 too_early) and without a note (400 note_required); after, it sets guarantee_void never_live and sends the close email, no result email', async () => {
     const o = await delivered();
     await runDueJobs(env);
     testMailer.reset();
     expect(await (await status(o.orderId, 'done', 'Never put it live.')).json()).toEqual({ error: 'too_early' });
     await env.DB.prepare('update orders set delivered_at = ? where id = ?').bind(Date.now() - 14 * DAY + 60_000, o.orderId).run();
     expect((await status(o.orderId, 'done', 'Never put it live.')).status).toBe(409);
-    await env.DB.prepare('update orders set delivered_at = ? where id = ?').bind(Date.now() - 14 * DAY - 1000, o.orderId).run();
+    // QB8: the close waits for the end of the Madrid day 14 days after delivery; 15 days ago is always past it.
+    await env.DB.prepare('update orders set delivered_at = ? where id = ?').bind(Date.now() - 15 * DAY, o.orderId).run();
     const none = await status(o.orderId, 'done');
     expect(none.status).toBe(400);
     expect(await none.json()).toEqual({ error: 'note_required' });
@@ -316,7 +328,8 @@ describe('POST /api/admin/orders/:id/status', () => {
     expect(await one('select status, guarantee_void from orders where id = ?', o.orderId)).toEqual({ status: 'done', guarantee_void: 'never_live' });
     expect(await one("select note, actor from order_events where order_id = ? and to_status = 'done'", o.orderId)).toEqual({ note: 'Never put it live.', actor: 'admin' });
     await runDueJobs(env);
-    expect(mailTo(o.email)).toHaveLength(0);
+    // Plan 3b, Task 8: the never-live close email (shared with the timer's close), never email 7.
+    expect(mailTo(o.email).map((m) => m.subject)).toEqual([expect.stringMatching(/^Order #\d+ is closed$/)]);
   });
 
   it('the status change and its email job commit together: a transition that fails after the checks leaves no job', async () => {
@@ -332,7 +345,7 @@ describe('POST /api/admin/orders/:id/status', () => {
 describe('funnel events and the admin signal', () => {
   const events = (id: string, kind: string) => sql('select user_id, order_id, props from funnel_events where order_id = ? and kind = ?', id, kind);
   const PROPS = (o: Body) => ({
-    orderId: o.orderId, lines: 1, s: 0, m: 1, l: 0, netMinor: expect.any(Number), currency: 'USD', discountPct: 0, guaranteeOffered: false,
+    orderId: o.orderId, lines: 1, s: 0, m: 1, l: 0, netMinor: expect.any(Number), currency: 'USD', guaranteeOffered: false,
   });
 
   it('delivered and done record their funnel event with the catalogue props, in the status transaction', async () => {
@@ -819,6 +832,39 @@ describe('POST /api/admin/orders/:id/reminder and PATCH /api/admin/orders/:id', 
   });
 });
 
+describe('POST /api/admin/refunds/:refundId/retry (plan 3b, Task 9)', () => {
+  const retry = (id: string) => post(`/api/admin/refunds/${id}/retry`, {});
+  const insertRefund = async (orderId: string, steps: Body) => {
+    const id = `ref_${Math.random().toString(36).slice(2)}`;
+    await env.DB.prepare('insert into refunds (id, order_id, amount_minor, reason, note, steps, created_at) values (?, ?, 1000, \'other\', null, ?::jsonb, ?)')
+      .bind(id, orderId, JSON.stringify(steps), Date.now()).run();
+    return id;
+  };
+
+  it('an unknown refund is 404; one that did not fail is 409 not_failed; a client gets 404; nothing is written', async () => {
+    const o = await requested();
+    expect(await (await retry('missing')).json()).toEqual({ error: 'not_found' });
+    const live = await insertRefund(o.orderId, {});
+    const res = await retry(live);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'not_failed' });
+    const failed = await insertRefund(o.orderId, { failed: { at: 1, why: 'stripe-failed' } });
+    expect((await call('POST', `/api/admin/refunds/${failed}/retry`, {}, o.cookie)).status).toBe(404);
+    expect(await count('refunds where order_id = ?', o.orderId)).toBe(2);
+    expect(await count("jobs where kind = 'refund' and payload->>'refundId' not in (?, ?)", live, failed)).toBe(0);
+  });
+
+  it('newCreditNote on POST /orders/:id/refund accepts only true', async () => {
+    const o = await requested();
+    for (const newCreditNote of ['true', 1, false, null]) {
+      expect((await post(`/api/admin/orders/${o.orderId}/refund`, { reason: 'other', newCreditNote })).status, String(newCreditNote)).toBe(400);
+    }
+    expect((await post(`/api/admin/orders/${o.orderId}/refund`, { reason: 'other', newCreditNote: true })).status).toBe(200);
+    // Its job must not run against a later test's fakes.
+    await env.DB.prepare("update jobs set status = 'cancelled' where kind = 'refund' and status = 'queued'").run();
+  });
+});
+
 describe('request bodies', () => {
   it('a JSON route refuses a body over 16 KiB (413), a non-JSON body (400) and a non-object (400)', async () => {
     const o = await requested();
@@ -908,14 +954,15 @@ describe('POST /api/orders/:id/live', () => {
     expect(r.admins).toEqual([]);
   });
 
-  it('within 14 days of delivery the guarantee stays; after more than 14 days it still goes live with guarantee_void late_go_live', async () => {
+  it('within 14 days of delivery the guarantee stays; after the last day it still goes live with guarantee_void late_go_live', async () => {
     const on = await delivered();
     await env.DB.prepare('update orders set delivered_at = ? where id = ?').bind(Date.now() - 14 * DAY + 60_000, on.orderId).run();
     expect((await live(on.cookie, on.orderId)).status).toBe(200);
     expect((await row(on.orderId))!.guarantee_void).toBeNull();
 
     const late = await delivered();
-    await env.DB.prepare('update orders set delivered_at = ? where id = ?').bind(Date.now() - 14 * DAY - 60_000, late.orderId).run();
+    // QB8: the last day ends at midnight Madrid; delivered 15 days ago is always past it.
+    await env.DB.prepare('update orders set delivered_at = ? where id = ?').bind(Date.now() - 15 * DAY, late.orderId).run();
     expect((await live(late.cookie, late.orderId)).status).toBe(200);
     const l = (await row(late.orderId))!;
     expect(l).toMatchObject({ status: 'measuring', guarantee_void: 'late_go_live' });
@@ -934,7 +981,7 @@ describe('POST /api/orders/:id/live', () => {
     await live(o.cookie, o.orderId);
     const [e] = await funnel(o.orderId);
     expect(e).toMatchObject({ user_id: o.userId });
-    expect(e!.props).toEqual({ orderId: o.orderId, lines: 1, s: 0, m: 1, l: 0, netMinor: expect.any(Number), currency: 'USD', discountPct: 0, guaranteeOffered: false });
+    expect(e!.props).toEqual({ orderId: o.orderId, lines: 1, s: 0, m: 1, l: 0, netMinor: expect.any(Number), currency: 'USD', guaranteeOffered: false });
 
     const x = await ready(true);
     await status(x.orderId, 'delivered');

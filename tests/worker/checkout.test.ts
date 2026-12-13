@@ -114,21 +114,21 @@ describe('POST /api/orders/:id/checkout', () => {
     const sid = await startCheckout(o.cookie, o.orderId);
     const [req] = creates();
     for (const l of req!.params.line_items) expect(l.tax_rates).toEqual(['txr_test_es']);
-    expect(req!.params.line_items[0].price_data.product_data.description).toBe('volume discount −10%');
+    for (const l of req!.params.line_items) expect(l.price_data.product_data).toEqual({ name: 'Workflow fix · Size M' });
     const row = (await orderRow(o.orderId))!;
     expect(row.tax_kind).toBe('spanish-vat');
     expect(fake.sessions.get(sid)!.amount_total).toBe(row.total_minor);
     expect(fake.sessions.get(sid)!.currency).toBe('eur');
   });
 
-  it('the five-line GBP case from Task 5: Stripe total 272,040 == totalMinor (per-line tax 9,443 × 5)', async () => {
+  it('the five-line GBP case: Stripe total 320,045 == totalMinor (per-line tax 11,109 × 5)', async () => {
     const o = await withOrder('ES', 5, 'GBP');
     const sid = await startCheckout(o.cookie, o.orderId);
     const [req] = creates();
-    expect(req!.params.line_items.map((l: Body) => l.price_data.unit_amount)).toEqual(Array(5).fill('44965'));
-    expect(req!.params.line_items.map((l: Body) => l.price_data.product_data.description)).toEqual(Array(5).fill('volume discount −15%'));
-    expect((await orderRow(o.orderId))!.total_minor).toBe(272040);
-    expect(fake.sessions.get(sid)!.amount_total).toBe(272040);
+    expect(req!.params.line_items.map((l: Body) => l.price_data.unit_amount)).toEqual(Array(5).fill('52900'));
+    expect(req!.params.line_items.map((l: Body) => l.price_data.product_data.description)).toEqual(Array(5).fill(undefined));
+    expect((await orderRow(o.orderId))!.total_minor).toBe(320045);
+    expect(fake.sessions.get(sid)!.amount_total).toBe(320045);
     expect(fake.sessions.get(sid)!.currency).toBe('gbp');
   });
 
@@ -153,7 +153,7 @@ describe('POST /api/orders/:id/checkout', () => {
     await startCheckout(o.cookie, o.orderId);
     const ev = await env.DB.prepare("select user_id as u, order_id as o, props from funnel_events where kind = 'checkout_started' and order_id = ?").bind(o.orderId).first<Body>();
     const row = (await orderRow(o.orderId))!;
-    expect(ev).toEqual({ u: o.userId, o: o.orderId, props: { orderId: o.orderId, lines: 3, s: 0, m: 3, l: 0, netMinor: row.net_minor, currency: 'EUR', discountPct: 10 } });
+    expect(ev).toEqual({ u: o.userId, o: o.orderId, props: { orderId: o.orderId, lines: 3, s: 0, m: 3, l: 0, netMinor: row.net_minor, currency: 'EUR' } });
   });
 
   it('a second checkout expires the first open session and uses idempotency key checkout:{orderId}:2', async () => {
@@ -511,7 +511,7 @@ describe('markPaid', () => {
     const invoice = await env.DB.prepare("select payload, status from jobs where kind = 'holded-invoice' and payload->>'orderId' = ?").bind(o.orderId).all<Body>();
     expect(invoice.results).toEqual([{ payload: { orderId: o.orderId }, status: 'queued' }]);
     const paid = await env.DB.prepare("select user_id as u, props from funnel_events where kind = 'paid' and order_id = ?").bind(o.orderId).all<Body>();
-    expect(paid.results).toEqual([{ u: o.userId, props: { orderId: o.orderId, lines: 2, s: 0, m: 2, l: 0, netMinor: row.net_minor, currency: 'EUR', discountPct: 0, guaranteeOffered: false, via: 'webhook' } }]);
+    expect(paid.results).toEqual([{ u: o.userId, props: { orderId: o.orderId, lines: 2, s: 0, m: 2, l: 0, netMinor: row.net_minor, currency: 'EUR', guaranteeOffered: false, via: 'webhook' } }]);
   });
 
   it('payment enqueues the inputs reminder (+3 days) and the day-60 notice (+60 days) with their dedupe keys', async () => {

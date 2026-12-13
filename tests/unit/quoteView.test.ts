@@ -1,4 +1,4 @@
-import { DELIVERY_LINE, GUARANTEE, SIZE_COPY, availableCurrencies, pickCurrency, formatPrice, hasGuarantee, guaranteeCovered, guaranteeIfLine, guaranteeFromLabel } from '../../src/lib/quoteView';
+import { DELIVERY_LINE, GUARANTEE, SIZE_COPY, availableCurrencies, pickCurrency, formatPrice, hasGuarantee, guaranteeCovered, guaranteeIfLine, guaranteeFromLabel, privateGrossMinor, privatePriceLine, privateTotalLine } from '../../src/lib/quoteView';
 import { PRICES } from '../../src/config/pricing';
 
 const partial = { S: { USD: 199, EUR: 180, GBP: null }, M: { USD: 690, EUR: null, GBP: null }, L: { USD: 1690, EUR: 1500, GBP: null } };
@@ -71,7 +71,7 @@ test('the guarantee condition lines follow the currency and are empty for L', ()
 });
 
 /* ---------- order amounts in minor units (plan 3, Task 5, P23) ---------- */
-import { formatMinor, lineAmount, toMinor } from '../../src/lib/quoteView';
+import { formatMinor, toMinor } from '../../src/lib/quoteView';
 
 test('formatMinor: whole amounts as formatPrice, otherwise two decimals', () => {
   expect(formatMinor(17910, 'USD')).toBe('$179.10');
@@ -84,19 +84,37 @@ test('formatMinor: whole amounts as formatPrice, otherwise two decimals', () => 
   expect(formatMinor(5, 'USD')).toBe('$0.05');
 });
 
-test('toMinor and lineAmount stay integers', () => {
+test('toMinor stays an integer', () => {
   expect(toMinor(639)).toBe(63900);
   expect(toMinor(0.1 + 0.2)).toBe(30);
   expect(toMinor(320.456)).toBe(32046);
-  expect(lineAmount(69000, 10)).toBe(62100);
-  expect(lineAmount(19900, 10)).toBe(17910);
-  expect(lineAmount(63900, 10)).toBe(57510);
-  expect(lineAmount(52900, 15)).toBe(44965);
-  expect(lineAmount(52900, 0)).toBe(52900);
 });
 
 test('the guarantee label and refund sentence are the same words as the body', () => {
   expect(GUARANTEE.label).toBe('90-day payback guarantee');
   expect(GUARANTEE.refund).toBe('If the fix doesn’t save its price in 90 days, we refund it.');
   expect(GUARANTEE.body.startsWith(GUARANTEE.refund)).toBe(true);
+});
+
+test('the price for an individual: list price plus 21% Spanish VAT, in minor units', () => {
+  expect(privateGrossMinor('S', 'USD')).toBe(24079);
+  expect(privateGrossMinor('S', 'EUR')).toBe(21659);
+  expect(privateGrossMinor('M', 'GBP')).toBe(64009);
+  expect(privateGrossMinor('M', 'EUR')).toBe(77319);
+});
+test('the individual line reads "Individuals: $240.79 incl. 21% VAT"', () => {
+  expect(privatePriceLine('S', 'USD')).toBe('Individuals: $240.79 incl. 21% VAT');
+  expect(privatePriceLine('M', 'EUR')).toBe('Individuals: €773.19 incl. 21% VAT');
+});
+test('the scan total sums the gross of each priced line', () => {
+  expect(privateTotalLine([199], 'USD')).toBe('Individuals: $240.79 incl. 21% VAT');
+  expect(privateTotalLine([199, 690], 'USD')).toBe('Individuals: $1,075.69 incl. 21% VAT');
+});
+test('when non-EU individuals are not subject to Spanish VAT, the line says "in the EU"', async () => {
+  vi.resetModules();
+  vi.doMock('../../src/config/tax', async (orig) => ({ ...(await orig<typeof import('../../src/config/tax')>()), PRIVATE_NON_EU_RULE: 'not-subject' }));
+  const mod = await import('../../src/lib/quoteView');
+  expect(mod.privatePriceLine('S', 'EUR')).toBe('Individuals in the EU: €216.59 incl. 21% VAT');
+  vi.doUnmock('../../src/config/tax');
+  vi.resetModules();
 });

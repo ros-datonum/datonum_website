@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { COPY, countryOptions, currencyLine, saveError, taxLine } from '../../src/lib/billingView';
+import { COPY, countryOptions, currencyLine, privateHint, saveError, taxLine } from '../../src/lib/billingView';
 import { COUNTRY_CODES, isCountryCode } from '../../src/lib/countries';
 
 describe('billing view', () => {
@@ -19,14 +19,43 @@ describe('billing view', () => {
     const tax = (kind: 'not-subject' | 'reverse-charge' | 'spanish-vat') => ({ kind, ratePct: kind === 'spanish-vat' ? (21 as const) : (0 as const), note: null });
     expect(taxLine({ tax: tax('not-subject'), country: 'US', vatId: null, viesValid: null })).toMatch(/^No Spanish VAT/);
     expect(taxLine({ tax: tax('reverse-charge'), country: 'DE', vatId: 'DE1', viesValid: true })).toMatch(/is valid in VIES/);
-    expect(taxLine({ tax: tax('spanish-vat'), country: 'DE', vatId: 'DE1', viesValid: null })).toBe('We couldn’t check your VAT number just now. We’ll check it again when you place an order.');
-    expect(taxLine({ tax: tax('spanish-vat'), country: 'DE', vatId: 'DE1', viesValid: false })).toMatch(/doesn’t list that VAT number/);
+    // Plan 3b, Task 3: an unanswered check is asked again by the vies-check job; a false one again on every save (C1).
+    expect(taxLine({ tax: tax('spanish-vat'), country: 'DE', vatId: 'DE1', viesValid: null })).toBe('We couldn’t check your VAT number just now. We’ll try again over the next day, or you can save again to check now.');
+    expect(taxLine({ tax: tax('spanish-vat'), country: 'DE', vatId: 'DE1', viesValid: false })).toBe('VIES doesn’t list that VAT number, so 21% Spanish VAT applies. Fix it, or save again and we’ll check once more.');
     expect(taxLine({ tax: tax('spanish-vat'), country: 'ES', vatId: 'ESB1', viesValid: null })).toBe('21% Spanish VAT applies.');
+  });
+  it('a private person pays 21% Spanish VAT in Spain and the rest of the EU (plan 3b)', () => {
+    const iva = { kind: 'spanish-vat' as const, ratePct: 21 as const, note: null };
+    for (const country of ['ES', 'DE', 'FR']) expect(taxLine({ kind: 'private', tax: iva, country, vatId: null, viesValid: null }), country).toBe('21% Spanish VAT applies.');
+    // A private row never shows the VIES sentences, even if stale VAT fields reached it.
+    expect(taxLine({ kind: 'private', tax: iva, country: 'DE', vatId: 'DE1', viesValid: false })).toBe('21% Spanish VAT applies.');
   });
   it('maps API errors to a field and plain US English', () => {
     expect(saveError('company_required')).toMatchObject({ field: 'companyName' });
     expect(saveError('bad_country').field).toBe('country');
     expect(saveError('bad_vat_id').field).toBe('vatId');
     expect(saveError('server_error').text).toBe(COPY.saveFailed);
+  });
+  it('names the missing full name of a private person (plan 3b)', () => {
+    expect(saveError('name_required')).toEqual({ text: 'Add your full name.', field: 'fullName' });
+    expect(saveError('bad_request', { kind: 'private' })).toEqual({ text: 'Fill in your name, email, address, city, postcode and country.', field: null });
+    expect(saveError('bad_request')).toEqual({ text: 'Fill in your company name, email, address, city, postcode and country.', field: null });
+    expect(saveError('bad_request', { kind: 'business' }).text).toBe(saveError('bad_request').text);
+    expect(saveError('bad_request', { kind: 'private' }).text).not.toBe(saveError('bad_request').text);
+    expect(saveError('too_many', { retryAfter: 3000 })).toEqual({ text: 'Too many tries. Try again in 50 minutes.', field: null });
+    expect(saveError('too_many').text).toBe('Too many tries. Try again within the hour.');
+  });
+});
+
+describe('the individual checkbox copy (plan 3b)', () => {
+  test('the keys and strings', () => {
+    expect(COPY.individual).toBe('I’m buying as an individual, not a business');
+    expect(COPY.fullName).toBe('Full name');
+    expect(COPY.privateHint).toBe('We invoice you by name. 21% Spanish VAT is added at checkout.');
+    expect(COPY.privateHintNotSubject).toBe('We invoice you by name. Any VAT shows at checkout.');
+  });
+  test('the hint follows PRIVATE_NON_EU_RULE', () => {
+    expect(privateHint('spanish-vat')).toBe(COPY.privateHint);
+    expect(privateHint('not-subject')).toBe(COPY.privateHintNotSubject);
   });
 });

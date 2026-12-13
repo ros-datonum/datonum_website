@@ -2,32 +2,101 @@
 // join it in Tasks 8 and 10. No DOM, no import.meta, never config/features or portalView (P10): the API may import it.
 // Every order amount goes through formatMinor (P23); "[n]" comes from DELIVERY_DAYS and "[Exact terms to confirm]" from the
 // guarantee copy in quoteView.ts.
-import { DELIVERY_DAYS, DISCOUNTS, REFUND_DAYS } from '../config/pricing';
+import { DELIVERY_DAYS, REFUND_DAYS } from '../config/pricing';
 import { hotspotLabel } from './scanView';
 import { GUARANTEE, formatMinor, formatPrice, guaranteeCovered, guaranteeIfLine, guaranteeMinSpend, type Size } from './quoteView';
 import type { Currency } from './scanner/summary';
 
 export type TaxKind = 'not-subject' | 'reverse-charge' | 'spanish-vat';
+
+/** Who buys (plan 3b): a business, or a private person (client copy says "individual"). */
+export type BuyerKind = 'business' | 'private';
+
+/** The name an invoice and the order views carry: the company for a business, the full name for a private person. A billing
+ * snapshot without `kind` is a business. */
+export function buyerName(s: { kind?: BuyerKind; companyName: string | null; fullName: string | null }): string {
+  return (s.kind === 'private' ? s.fullName : s.companyName) ?? '';
+}
+
+/** The withdrawal period of a private person (plan 3b, terms): this many calendar days from payment. */
+export const WITHDRAWAL_DAYS = 14;
+
+/**
+ * What a private person agrees to when they ask us to start within the withdrawal period. The order stores `version` with the
+ * time it was given (`orders.withdrawal_consent_version`, `withdrawal_consent_at`): a change to `text` needs a new `version`
+ * (tests/unit/orderView.test.ts pins the pair).
+ */
+export const WITHDRAWAL_CONSENT = {
+  version: '2026-12-13',
+  text: 'Please start the work now. I understand I lose my right to withdraw once you deliver the fixed workflow. If I withdraw before then, I pay for the work done up to that point.',
+} as const;
+
+/** The last day (Madrid, YYYY-MM-DD) a private person can withdraw: WITHDRAWAL_DAYS calendar days after the payment's Madrid day. */
+export function withdrawalEndDate(paidAt: number): string {
+  return addDays(madridIso(paidAt), WITHDRAWAL_DAYS);
+}
+
+/** The calendar date `n` days after `iso` (YYYY-MM-DD). */
+function addDays(iso: string, n: number): string {
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(Date.UTC(y!, m! - 1, d! + n)).toISOString().slice(0, 10);
+}
+
+/** The Madrid UTC offset at the instant `ms`, in ms (+1 h in winter, +2 h in summer). */
+function madridOffsetMs(ms: number): number {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Europe/Madrid', hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric',
+  }).formatToParts(new Date(ms));
+  const n = (t: string) => Number(parts.find((p) => p.type === t)!.value);
+  return Date.UTC(n('year'), n('month') - 1, n('day'), n('hour'), n('minute'), n('second')) - Math.floor(ms / 1000) * 1000;
+}
+
+/** The first instant (epoch ms) of the Madrid day `iso` (YYYY-MM-DD). Madrid changes its clock at 02:00/03:00, never at midnight. */
+function madridDayStart(iso: string): number {
+  const [y, m, d] = iso.split('-').map(Number);
+  const wall = Date.UTC(y!, m! - 1, d!);
+  return wall - madridOffsetMs(wall - madridOffsetMs(wall));
+}
+
+/** The last instant (epoch ms) of the Madrid day `iso` (YYYY-MM-DD): one ms before the next Madrid day starts. */
+function madridDayEnd(iso: string): number {
+  return madridDayStart(addDays(iso, 1)) - 1;
+}
+
+/** Statuses a private person can withdraw from (plan 3b, Task 6): paid and not yet delivered. Delivery ends the right. */
+export const WITHDRAW_STATUSES: readonly OrderStatusName[] = ['paid', 'data_requested', 'in_progress'];
+
+/**
+ * The last instant (epoch ms) a private person can withdraw from the order: the end of the Madrid day withdrawalEndDate() gives,
+ * the day email 3 and the order-received email name. Null when the order is a business's, is not in WITHDRAW_STATUSES, has no
+ * payment or was withdrawn already. The server (worker/lib/withdrawal.ts) and the card both judge `now > until` against it.
+ */
+export function withdrawUntil(o: Pick<OrderDetail, 'buyerKind' | 'status' | 'paidAt' | 'withdrawnAt'>): number | null {
+  if (o.buyerKind !== 'private' || !WITHDRAW_STATUSES.includes(o.status) || o.paidAt === null || o.withdrawnAt !== null) return null;
+  return madridDayEnd(withdrawalEndDate(o.paidAt));
+}
+
 export type SpendBasis = 'estimate' | 'n8n' | 'stated';
 
 /** One priced line of `serverQuote()` (worker/lib/pricing.ts), in minor units of the order's currency. */
 export type ServerQuoteLine = {
-  workflowId: string; name: string; size: Size; unitMinor: number; discountPct: number; amountMinor: number; taxMinor: number;
+  workflowId: string; name: string; size: Size; unitMinor: number; amountMinor: number; taxMinor: number;
   guarantee: { minMinor: number | null; offered: boolean; basis: SpendBasis | null; monthlyMinor: number | null };
 };
 /** What POST /api/orders/quote returns; the order frozen by POST /api/orders carries the same numbers. */
 export type ServerQuote = {
-  lines: ServerQuoteLine[]; subtotalMinor: number; discountPct: number; netMinor: number;
+  lines: ServerQuoteLine[]; subtotalMinor: number; netMinor: number;
   tax: { kind: TaxKind; ratePct: 0 | 21; note: string | null }; taxMinor: number; totalMinor: number;
 };
 
 /** Board Portal-Dialogs #2, verbatim where the board has the words. */
 export const ORDER_COPY = {
   sub: 'We fix a copy of each workflow, test it on your past inputs, and check the saving on your invoice.',
-  noDiscount: `Volume discount starts at ${DISCOUNTS[0]!.from} workflows`,
   total: 'Total, one-time',
   nextTitle: 'What happens next',
   terms: { before: 'I agree to the ', terms: 'Terms', mid: ' and the ', dpa: 'Data Processing Agreement', after: '.' },
+  /** An individual agrees to the Terms only (no DPA: they have no personal-data processor role for a business). */
+  termsPrivate: 'I agree to the Terms.',
   edit: 'Edit',
   cancel: 'Cancel',
   cont: 'Continue to payment',
@@ -67,13 +136,14 @@ export function deliveryDaysText(sizes: readonly Size[]): string {
 /** What the opener knows about each workflow (the portal row or the report's detail). */
 export type DialogRow = { id: string; name: string; nodes: number; hotspots: number };
 /** The saved billing details the dialog needs. The order is priced in their currency (QA19). */
-export type DialogBilling = { companyName: string; country: string; vatId: string | null; viesValid: boolean | null };
+export type DialogBilling = {
+  kind: BuyerKind; name: string; country: string; vatId: string | null; viesValid: boolean | null;
+};
 
 export interface OrderDialogView {
   title: string;
   sub: string;
   lines: { workflowId: string; name: string; size: Size; meta: string; amount: string; guarantee: { offered: boolean; text: string } | null }[];
-  discount: { label: string; value: string };
   vat: { label: string; value: string } | null;
   total: { label: string; sub: string; value: string };
   /** Small print under the total: the invoice's VAT note, or why VAT applies when VIES could not answer. */
@@ -84,6 +154,10 @@ export interface OrderDialogView {
   /** The stated-spend field: shown while an S or M line does not carry the guarantee. */
   spendField: boolean;
   invoiceTo: string;
+  /** What the label links: the Terms always, the DPA for a business only (plan 3b). */
+  terms: { dpa: boolean };
+  /** An individual's second box: the withdrawal consent (WITHDRAWAL_CONSENT.text); null for a business. */
+  consent: { text: string } | null;
 }
 
 // QA44: the preview (never VIES, P43) prices an unchecked number with 21%; placing the order checks it again and refuses the
@@ -113,9 +187,6 @@ export function orderDialogView(q: ServerQuote, rows: readonly DialogRow[], bill
     title: orderTitle(q.lines.length),
     sub: ORDER_COPY.sub,
     lines,
-    discount: q.discountPct > 0
-      ? { label: `${q.discountPct}% volume discount applied`, value: `−${formatMinor(q.subtotalMinor - q.netMinor, currency)}` }
-      : { label: ORDER_COPY.noDiscount, value: '—' },
     vat: vatApplies ? { label: `VAT ${q.tax.ratePct}%`, value: formatMinor(q.taxMinor, currency) } : null,
     total: { label: ORDER_COPY.total, sub: `${vatApplies ? 'incl.' : 'ex.'} VAT · ${currency}`, value: formatMinor(q.totalMinor, currency) },
     taxNote: vatApplies ? (viesPending ? VIES_PENDING : null) : q.tax.note,
@@ -129,17 +200,34 @@ export function orderDialogView(q: ServerQuote, rows: readonly DialogRow[], bill
     },
     refund: q.lines.some((l) => l.guarantee.offered) ? GUARANTEE.refund : null,
     spendField: q.lines.some((l) => l.guarantee.minMinor !== null && !l.guarantee.offered),
-    invoiceTo: `Invoice to ${billing.companyName}`,
+    invoiceTo: `Invoice to ${billing.name}`,
+    terms: { dpa: billing.kind !== 'private' },
+    consent: billing.kind === 'private' ? { text: WITHDRAWAL_CONSENT.text } : null,
   };
 }
 
+/** Rate-limit words with the wait the server named (`retryAfter`, seconds); no answer means within the hour (plan 3b, C8). */
+export function tooManyText(retryAfter?: number): string {
+  if (typeof retryAfter !== 'number' || !Number.isFinite(retryAfter)) return 'Too many tries. Try again within the hour.';
+  if (retryAfter <= 90) return 'Too many tries. Try again in a minute.';
+  return `Too many tries. Try again in ${Math.ceil(retryAfter / 60)} minutes.`;
+}
+
+/**
+ * The order dialog's and the quote row's notice when an order or accept answered 400 `withdrawal_consent_required` because the
+ * billing row became an individual's since the page read it: the boxes are drawn again for the new buyer, unticked.
+ */
+export const BILLING_CHANGED = 'Your billing details changed. Check the boxes below and try again.';
+
 /** The dialog's message for a failed quote or order request (error codes from worker/routes/orders.ts). */
-export function quoteErrorText(code: string): string {
+export function quoteErrorText(code: string, retryAfter?: number): string {
+  if (code === 'too_many') return tooManyText(retryAfter);
   if (code === 'billing_required') return 'Add your billing details first. We need them for the invoice.';
   if (code === 'not_found') return 'We couldn’t find one of these workflows. It may have been removed.';
   if (code === 'not_orderable') return 'One of these workflows has no fix we can offer at a fixed price.';
   if (code === 'currency_mismatch') return 'Prices changed since this page loaded. Reload to see them.';
   if (code === 'vies_unavailable') return VIES_UNAVAILABLE;
+  if (code === 'withdrawal_consent_required') return 'Check the box that asks us to start now. We can’t take the order without it.';
   if (code === 'create_failed') return 'We couldn’t create your order just now. Try again in a minute.';
   return 'We couldn’t price this order just now. Try again in a minute.';
 }
@@ -159,12 +247,15 @@ export type OrderDetail = {
   id: string; number: number; status: OrderStatusName; currency: Currency;
   /** The Holded invoice exists (Task 7); Task 8 lists it on Invoices and billing. */
   invoiceIssued: boolean;
-  subtotalMinor: number; discountPct: number; netMinor: number; taxKind: TaxKind; taxRatePct: number; taxMinor: number; totalMinor: number;
-  companyName: string; billingEmail: string;
+  subtotalMinor: number; netMinor: number; taxKind: TaxKind; taxRatePct: number; taxMinor: number; totalMinor: number;
+  /** Who bought, as frozen on the order: the buyer kind and buyerName() of the billing snapshot. */
+  buyerKind: BuyerKind; buyerName: string; billingEmail: string;
   createdAt: number; paidAt: number | null; inputsRequestedAt: number | null; inputsReceivedAt: number | null; dueDate: string | null;
   deliveredAt: number | null; liveAt: number | null; measureUntil: number | null; doneAt: number | null; refundedAt: number | null; cancelledAt: number | null;
+  /** When a private person withdrew from the order (plan 3b, Task 6); null otherwise. */
+  withdrawnAt: number | null;
   lines: {
-    id: number; workflowId: string | null; kind: 'fix' | 'custom'; name: string; size: Size | 'custom'; unitMinor: number; discountPct: number; amountMinor: number; taxMinor: number;
+    id: number; workflowId: string | null; kind: 'fix' | 'custom'; name: string; size: Size | 'custom'; unitMinor: number; amountMinor: number; taxMinor: number;
     guarantee: { offered: boolean; minMinor: number | null; basis: SpendBasis | null; monthlyMinor: number | null };
     /** The line's workflow was synced from n8n (Task 15): its executions can be picked as inputs. */
     n8n?: boolean;
@@ -226,7 +317,7 @@ export const PAYMENT_COPY = {
   tryAgain: 'Try again',
   back: 'Back to workflows',
   saved: 'Your scans and the quote are saved.',
-  cancelled: 'Payment cancelled',
+  cancelled: 'Payment canceled',
   cont: 'Continue to payment',
   /** Not on the board (the board's "waits a few seconds and checks again" is replaced by the stream: no polling). */
   pending: 'We’re confirming your payment',
@@ -239,7 +330,7 @@ export const PAYMENT_COPY = {
   /** Not on the board: shown once the Holded invoice exists (the `invoice` stream event). */
   seeInvoice: 'See the invoice',
   /** Not on the board (Task 11): a paid order that was cancelled or refunded since. */
-  orderCancelled: 'This order was cancelled',
+  orderCancelled: 'This order was canceled',
   orderCancelledText: 'We’re refunding your payment.',
   orderRefunded: 'This order was refunded',
 } as const;
@@ -473,7 +564,7 @@ export const ORDERS_COPY = {
   proofAction: 'Upload invoice',
   /** Not on the board: an order awaiting payment, cancelled or refunded. */
   waiting: 'Waiting for payment',
-  cancelled: 'Cancelled',
+  cancelled: 'Canceled',
   refunded: 'Refunded',
   /** Board Portal-Delivery #1, the button. */
   live: 'It’s live',
@@ -481,6 +572,8 @@ export const ORDERS_COPY = {
   resultPdf: 'Result as PDF',
   /** Not on the board: "It’s live" could not be saved. */
   liveFailed: 'We couldn’t save that. Try again in a minute.',
+  /** Not on the board (plan 3b, Task 8): "It’s live" refused because the order closed at goLiveDeadline (end of the 14th day after delivery, Madrid). */
+  liveClosed: 'This order closed 14 days after delivery, so you can’t mark it live now.',
   loading: 'Loading your orders.',
   loadFailed: 'We couldn’t load your orders. Try again in a minute.',
   retry: 'Try again',
@@ -508,8 +601,11 @@ export interface OrderCard {
   sent: { title: string; files: (FileLink & { meta: string })[]; total: string; due: string | null; action: string | null } | null;
   /** The deliverables; once delivered, with the board's heading and the testing line. */
   delivered: { title: string; files: FileLink[]; tested: string | null } | null;
-  /** Board Portal-Delivery #1, "Put it live": the import steps, "It’s live" and "Write to us". Only while the order is delivered. */
-  live: { title: string; steps: { text: string; sub: string | null }[]; action: string; help: { label: string; href: string } } | null;
+  /**
+   * Board Portal-Delivery #1, "Put it live": the import steps, "It’s live" and "Write to us". Only while the order is delivered.
+   * `deadline` (plan 3b, Task 8): the last day to click it before the order closes (goLiveLastDay: the 14th day after delivery, Madrid).
+   */
+  live: { title: string; steps: { text: string; sub: string | null }[]; action: string; deadline: string; help: { label: string; href: string } } | null;
   /** Board Portal-Delivery #2, the result: only for a done order that was measured. */
   result: ResultCard | null;
   /** The spend proof (P15, QA28): an S or M line that carries the guarantee, before delivery. */
@@ -517,6 +613,11 @@ export interface OrderCard {
   pay: { label: string } | null;
   /** Cancelling before inputs (terms §10): paid or data requested and no input yet. `confirm` is the question asked first. */
   cancel: { label: string; confirm: string; yes: string; no: string } | null;
+  /**
+   * Plan 3b, Task 6 (art. 11a CRD): "Withdraw from contract" for a private person while withdrawUntil() has not passed, with the
+   * last day and the confirm step's words (title, what happens, where the confirmation goes and the name on the order).
+   */
+  withdraw: { label: string; until: string; title: string; body: string; sendTo: string; yes: string; no: string } | null;
   /** "Ask for your money back" (board Portal-Delivery #3): the claim panel's opener, only while the claim is possible. */
   claim: { label: string } | null;
   /** A claim is open: the line that says we have it. */
@@ -540,7 +641,11 @@ function enteredAt(o: OrderDetail, status: OrderStatusName): number | null {
   return at[status] ?? null;
 }
 
-export function orderCardView(o: OrderDetail, opts: { n8n: boolean }, now = Date.now()): OrderCard {
+/**
+ * One order card. `opts.email`: the account's email, where the withdrawal confirmation goes (GET /api/orders' `email`); the
+ * billing email stands in without it. `now`: the time the card is drawn (the page load or a stream event, never a timer).
+ */
+export function orderCardView(o: OrderDetail, opts: { n8n: boolean; email?: string | null }, now = Date.now()): OrderCard {
   const one = o.lines.length === 1 ? o.lines[0]! : null;
   const net = formatMinor(o.netMinor, o.currency);
   const reached = new Set(TIMELINE.filter((s) => enteredAt(o, s.status) !== null).map((s) => s.status));
@@ -589,7 +694,9 @@ export function orderCardView(o: OrderDetail, opts: { n8n: boolean }, now = Date
           tested: o.testedOn !== null ? `Tested on ${o.testedOn} of your past inputs: same results on all ${o.testedOn}.` : null,
         }
       : null,
-    live: o.status === 'delivered' ? { title: LIVE_STEPS.title, steps: LIVE_STEPS.steps, action: ORDERS_COPY.live, help: { label: LIVE_STEPS.help, href: writeToUsHref(o.number) } } : null,
+    live: o.status === 'delivered'
+      ? { title: LIVE_STEPS.title, steps: LIVE_STEPS.steps, action: ORDERS_COPY.live, deadline: liveDeadline(o), help: { label: LIVE_STEPS.help, href: writeToUsHref(o.number) } }
+      : null,
     result: o.status === 'done' && o.result && o.result.weeks.length ? resultCard(o, names, deliverables.find((f) => f.kind === 'report') ?? null) : null,
     proof: guaranteed && PROOF_STATUSES.includes(o.status) && o.deliveredAt === null
       ? { title: ORDERS_COPY.proofTitle, text: ORDERS_COPY.proofText, files: proofs.map((f) => ({ id: f.id, name: f.name, href: fileHref(o.id, f.id) })), action: ORDERS_COPY.proofAction }
@@ -603,6 +710,7 @@ export function orderCardView(o: OrderDetail, opts: { n8n: boolean }, now = Date
           no: CANCEL_COPY.no,
         }
       : null,
+    withdraw: withdrawView(o, opts.email ?? o.billingEmail, now),
     claim: claimView(o, now) ? { label: CLAIM_COPY.open } : null,
     claimSent: o.claim?.status === 'open'
       ? `We got your refund request on ${dayOf(o.claim.at)}. We’ll email you when the refund is on its way.`
@@ -619,6 +727,40 @@ export const nameList = (names: readonly string[]): string => (names.length <= 2
 export const SUPPORT_EMAIL = 'hello@datonum.com';
 /** "Something doesn’t work? Write to us": a mailto with the order number in the (URL-encoded) subject. */
 export const writeToUsHref = (orderNumber: number): string => `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(`Order #${orderNumber}: something doesn’t work`)}`;
+
+/**
+ * Plan 3b, Task 8 (Ros, 13 Dec 2026): an order not marked live by the end of the Madrid day GO_LIVE_DAYS calendar days after
+ * delivery is closed automatically (worker/lib/neverLive.ts).
+ */
+export const GO_LIVE_DAYS = 14;
+
+/** The last day (Madrid, YYYY-MM-DD) to click "It’s live": GO_LIVE_DAYS calendar days after the delivery's Madrid day. */
+export function goLiveLastDay(deliveredAt: number): string {
+  return addDays(madridIso(deliveredAt), GO_LIVE_DAYS);
+}
+
+/**
+ * QB8: the last instant (epoch ms) "It’s live" keeps the payback guarantee and the order open: the end of goLiveLastDay(), the
+ * day the card and the reminder name. One rule for the close timer (due one ms later), the live route's guarantee cutoff, the
+ * admin's close and the spend-proof timer's "live in time".
+ */
+export function goLiveDeadline(deliveredAt: number): number {
+  return madridDayEnd(goLiveLastDay(deliveredAt));
+}
+
+/** "Click “It’s live” by 30 Dec. …": the card's last day (goLiveLastDay). */
+function liveDeadline(o: OrderDetail): string {
+  const delivered = o.deliveredAt ?? enteredAt(o, 'delivered') ?? Date.now();
+  return `Click “It’s live” by ${dayText(goLiveLastDay(delivered))}. If you don’t, we’ll close the order.`;
+}
+
+/**
+ * The card's message after "It’s live" was refused (409 `not_delivered`) and the order read again: the never-live close copy
+ * when the order was closed without going live, else null (it went live meanwhile, and the card already shows it).
+ */
+export function liveRefusedText(o: Pick<OrderDetail, 'status' | 'liveAt'> | undefined): string | null {
+  return o?.status === 'done' && o.liveAt === null ? ORDERS_COPY.liveClosed : null;
+}
 
 /** Board Portal-Delivery #1, verbatim. */
 const LIVE_STEPS = {
@@ -718,10 +860,13 @@ export function pageActions(cards: readonly OrderCard[], quotes: readonly QuoteC
 
 /* ---------- custom quotes on the Orders page (Task 13) ---------- */
 
-/** One open quote of GET /api/orders (`quotes`), amounts in minor units of its currency; `validUntil` a Madrid date. */
+/**
+ * One open quote of GET /api/orders (`quotes`), amounts in minor units of its currency; `validUntil` a Madrid date. QB16:
+ * `grossMinor` is the amount with the tax the billing row now gets (`vatPct`, the treatment's rate); both null without one.
+ */
 export type QuoteItem = {
   id: string; title: string; workflows: number | null; aiNodes: number | null; amountMinor: number; currency: Currency; deliveryDays: number | null;
-  validUntil: string; expired: boolean;
+  validUntil: string; expired: boolean; grossMinor: number | null; vatPct: number | null;
 };
 
 /** Email 9 and the quote row (board Emails #9: "Accept and pay"; the row's head is not on a board). */
@@ -749,13 +894,18 @@ export interface QuoteCard {
   title: string;
   scope: string;
   price: string;
+  /** QB16: "{gross} incl. {rate}% VAT" under the price for an individual; null for a business or a 0% treatment. */
+  privateGross: string | null;
   delivery: string | null;
   expired: boolean;
   /** The one action; none once the quote has expired. */
   action: { label: string } | null;
+  /** The boxes "Accept and pay" waits for: the Terms (and the DPA for a business), and an individual's withdrawal consent. */
+  agree: { dpa: boolean; consent: string | null };
 }
 
-export function quoteCardView(q: QuoteItem): QuoteCard {
+/** `buyer` is GET /api/orders' `buyer`: null before billing details exist, which is shown as a business (the API asks for them first). */
+export function quoteCardView(q: QuoteItem, buyer: BuyerKind | null = null): QuoteCard {
   const date = dayText(q.validUntil, true);
   return {
     id: q.id,
@@ -764,9 +914,11 @@ export function quoteCardView(q: QuoteItem): QuoteCard {
     title: q.title,
     scope: quoteScope(q),
     price: formatMinor(q.amountMinor, q.currency),
+    privateGross: buyer === 'private' && q.grossMinor !== null && q.vatPct ? `${formatMinor(q.grossMinor, q.currency)} incl. ${q.vatPct}% VAT` : null,
     delivery: q.deliveryDays ? quoteDelivery(q.deliveryDays) : null,
     expired: q.expired,
     action: q.expired ? null : { label: QUOTE_COPY.accept },
+    agree: { dpa: buyer !== 'private', consent: buyer === 'private' ? WITHDRAWAL_CONSENT.text : null },
   };
 }
 
@@ -874,7 +1026,7 @@ export const CANCEL_COPY = {
   no: 'Keep the order',
   failed: 'We couldn’t cancel the order just now. Try again in a minute.',
   /** 409 inputs_received: the inputs arrived meanwhile (terms §10: no cancel after that). */
-  tooLate: 'Your inputs have arrived, so this order can no longer be cancelled.',
+  tooLate: 'We’ve received your inputs, so you can’t cancel this order anymore.',
 } as const;
 
 /** Statuses an order can be cancelled from, before any input arrives (P14). */
@@ -883,6 +1035,39 @@ export const CANCEL_STATUSES: readonly OrderStatusName[] = ['paid', 'data_reques
 /** The client may cancel: paid or data requested, and no input sent yet (terms §10). The server checks again under the lock. */
 export const cancellable = (o: Pick<OrderDetail, 'status' | 'inputsReceivedAt' | 'files'>): boolean =>
   CANCEL_STATUSES.includes(o.status) && o.inputsReceivedAt === null && !o.files.some((f) => f.kind === 'input');
+
+/* ---------- withdrawal by a private person (plan 3b, Task 6; art. 11a CRD) ---------- */
+
+/** "Withdraw from contract" and its confirm step (copy-task-6.md). The label is the statutory wording. */
+export const WITHDRAW_COPY = {
+  label: 'Withdraw from contract',
+  until: (date: string) => `You can withdraw until ${date}.`,
+  title: (n: number) => `Withdraw from order #${n}?`,
+  bodyFull: 'We’ll cancel the order and refund the full amount within 14 days.',
+  bodyShare: 'We’ll stop the work, cancel the order and refund the price of the work we haven’t done yet within 14 days. We’ll email you the amount.',
+  sendTo: (email: string, name: string) => `We’ll send the confirmation to ${email}. Name on the order: ${name}.`,
+  yes: 'Confirm withdrawal',
+  no: 'Keep the order',
+  /** 409 not_withdrawable. */
+  tooLate: 'You can’t withdraw from this order anymore. Either the 14 days have passed or we’ve delivered the work.',
+  failed: 'We couldn’t record that just now. Try again, or email legal@datonum.com.',
+} as const;
+
+/** The withdraw control while withdrawUntil() has not passed at `now`; the refund wording follows whether any input arrived. */
+function withdrawView(o: OrderDetail, email: string, now: number): OrderCard['withdraw'] {
+  const until = withdrawUntil(o);
+  if (until === null || now > until) return null;
+  const noInputs = o.inputsReceivedAt === null && !o.files.some((f) => f.kind === 'input');
+  return {
+    label: WITHDRAW_COPY.label,
+    until: WITHDRAW_COPY.until(dayText(withdrawalEndDate(o.paidAt!), true)),
+    title: WITHDRAW_COPY.title(o.number),
+    body: noInputs ? WITHDRAW_COPY.bodyFull : WITHDRAW_COPY.bodyShare,
+    sendTo: WITHDRAW_COPY.sendTo(email, o.buyerName),
+    yes: WITHDRAW_COPY.yes,
+    no: WITHDRAW_COPY.no,
+  };
+}
 
 /** What is left to refund, VAT included: the total less the refunds already made or under way. */
 export const refundable = (o: Pick<OrderDetail, 'totalMinor' | 'refundedMinor'>): number => Math.max(0, o.totalMinor - (o.refundedMinor ?? 0));
@@ -899,7 +1084,7 @@ export type ClaimOrder = {
   status: OrderStatusName; liveAt: number | null; guaranteeVoid: string | null; spendProofChecked: boolean | null; spendProofMonthlyMinor: number | null;
   savedMinor: number | null; measuredWeeks: number; guaranteeRefunded: boolean;
 };
-/** What claimEligibility reads of a line. `amountMinor` is the line's price after discount, ex. VAT. */
+/** What claimEligibility reads of a line. `amountMinor` is the line's price, ex. VAT. */
 export type ClaimLine = { size: string; amountMinor: number; taxMinor: number; guaranteeOffered: boolean };
 
 const DAY_MS = 86_400_000;

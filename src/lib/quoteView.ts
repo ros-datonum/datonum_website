@@ -1,5 +1,6 @@
 // Pure helpers for the pricing quote island (kept free of DOM so they can be unit-tested).
 import { DELIVERY_DAYS, GUARANTEE_MIN_SPEND, PRICES } from '../config/pricing';
+import { PRIVATE_NON_EU_RULE, SPANISH_VAT_PCT } from '../config/tax';
 import type { Currency } from './scanner/summary';
 
 export type Size = 'S' | 'M' | 'L';
@@ -33,8 +34,22 @@ export function formatMinor(minor: number, currency: Currency): string {
 /** A major-unit amount (a list price, a monthly spend) in minor units, as an integer. */
 export const toMinor = (major: number): number => Math.round(major * 100);
 
-/** One order line after the volume discount, in minor units. */
-export const lineAmount = (unitMinor: number, discountPct: number): number => Math.round((unitMinor * (100 - discountPct)) / 100);
+/** A list price plus Spanish VAT, in minor units: rounded per line, as taxForLines does for one line. */
+const grossMinor = (major: number): number => toMinor(major) + Math.round((toMinor(major) * SPANISH_VAT_PCT) / 100);
+
+/** What an individual pays for one workflow of this size, VAT included, in minor units. */
+export const privateGrossMinor = (size: Size, currency: Currency): number => grossMinor(PRICES[size][currency] ?? PRICES[size].USD);
+
+/** "Individuals: $240.79 incl. 21% VAT" for an amount in minor units; "Individuals in the EU: …" once non-EU individuals are not subject to Spanish VAT. */
+export const privateLine = (minor: number, currency: Currency): string =>
+  `${PRIVATE_NON_EU_RULE === 'not-subject' ? 'Individuals in the EU' : 'Individuals'}: ${formatMinor(minor, currency)} incl. ${SPANISH_VAT_PCT}% VAT`;
+
+/** The price card's muted line for one size. */
+export const privatePriceLine = (size: Size, currency: Currency): string => privateLine(privateGrossMinor(size, currency), currency);
+
+/** The scan total's muted line: the gross of each priced line, summed (the same per-line rounding as the order). */
+export const privateTotalLine = (listPrices: readonly number[], currency: Currency): string =>
+  privateLine(listPrices.reduce((sum, p) => sum + grossMinor(p), 0), currency);
 
 /** Copy from board Concept-6-Combined (renderVals: fits, scope), plus the delivery time. */
 export const SIZE_COPY: Record<Size, { range: string; fits: string; scope: string; delivery: string }> = {

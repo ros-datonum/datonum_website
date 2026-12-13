@@ -9,6 +9,10 @@
 .bill .two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--sp-md)}
 .bill .field{display:flex;flex-direction:column;gap:6px;min-width:0}
 .bill .field label{font-size:13px;font-weight:600;color:var(--tx2)}
+.bill .indiv{gap:var(--sp-xs)}
+.bill .check{display:flex;align-items:center;gap:var(--sp-sm);min-height:44px;font-size:15px;font-weight:500;color:var(--tx);cursor:pointer}
+.bill .check input{width:20px;height:20px;margin:0;accent-color:var(--ac);cursor:pointer}
+.bill .check input:focus-visible{outline:2px solid var(--acx);outline-offset:2px}
 .bill .opt{font-weight:400;color:var(--tx3)}
 .bill .inp{min-height:44px;box-sizing:border-box;width:100%;min-width:0;padding:0 14px;border-radius:var(--r-md);border:0;font:15px var(--font-sans);color:var(--tx);background:var(--bg2);box-shadow:inset 0 0 0 1.5px var(--line2)}
 .bill .inp:focus-visible{outline:2px solid var(--acx);outline-offset:2px}

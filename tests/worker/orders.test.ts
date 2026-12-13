@@ -24,22 +24,29 @@ const fixture = (name: string) => JSON.parse(readFileSync(join(__dirname, '..', 
 
 let viesCalls = 0;
 let viesAnswer: 'valid' | 'invalid' | 'down' | 'timeout' = 'valid';
+/** Runs inside the VIES call, before the answer: a test's concurrent billing save. */
+let onViesCall: (() => Promise<void>) | null = null;
 const OUTBOUND: Env['OUTBOUND'] = {
   ...NO_NETWORK,
-  fetch: async (input) => {
+  fetch: async (input, init) => {
     if (!String(input).endsWith('/check-vat-number')) throw new Error(`unexpected outbound call: ${String(input)}`);
     viesCalls += 1;
+    await onViesCall?.();
     if (viesAnswer === 'down') return new Response('{}', { status: 503 });
     // What AbortSignal.timeout(5 s) does to the fetch.
     if (viesAnswer === 'timeout') throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
-    return new Response(JSON.stringify({ valid: viesAnswer === 'valid' }), { status: 200, headers: { 'content-type': 'application/json' } });
+    // Like VIES: a consultation number only when the request names a requester (DATONUM_VAT_ID set).
+    const requestIdentifier = JSON.parse(String(init?.body)).requesterNumber ? 'WAPIAAAAW7654321' : '';
+    return new Response(JSON.stringify({ valid: viesAnswer === 'valid', requestIdentifier }), { status: 200, headers: { 'content-type': 'application/json' } });
   },
 };
 
 beforeEach(async () => {
   viesCalls = 0;
   viesAnswer = 'valid';
+  onViesCall = null;
   env.OUTBOUND = OUTBOUND;
+  env.DATONUM_VAT_ID = '';
   env.FEATURES = { orders: true, billing: true, n8n: true };
 });
 
@@ -95,19 +102,19 @@ describe('server prices only', () => {
     const a = await account();
     const id = await seed(a.cookie, 'demo-1-before');
     const clean = (await (await quote(a.cookie, { workflowIds: [id], currency: 'USD' })).json()) as Body;
-    const junk = { price: 1, amount: 1, amountMinor: 1, totalMinor: 1, unitMinor: 1, discountPct: 99, guarantee: { offered: true }, lines: [{ workflowId: id, unitMinor: 1 }] };
+    const junk = { price: 1, amount: 1, amountMinor: 1, totalMinor: 1, unitMinor: 1, guarantee: { offered: true }, lines: [{ workflowId: id, unitMinor: 1 }] };
     const res = await quote(a.cookie, { workflowIds: [id], currency: 'USD', ...junk });
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual(clean);
-    expect(clean).toMatchObject({ subtotalMinor: 69000, discountPct: 0, netMinor: 69000, taxMinor: 0, totalMinor: 69000 });
-    expect(clean.lines[0]).toMatchObject({ workflowId: id, size: 'M', unitMinor: 69000, discountPct: 0, amountMinor: 69000, taxMinor: 0 });
+    expect(clean).toMatchObject({ subtotalMinor: 69000, netMinor: 69000, taxMinor: 0, totalMinor: 69000 });
+    expect(clean.lines[0]).toMatchObject({ workflowId: id, size: 'M', unitMinor: 69000, amountMinor: 69000, taxMinor: 0 });
     expect(clean.lines[0].guarantee.offered).toBe(false);
 
     const made = await create(a.cookie, { workflowIds: [id], currency: 'USD', acceptTerms: true, ...junk });
     expect(made.status).toBe(201);
     const { orderId } = (await made.json()) as { orderId: string };
-    const o = await env.DB.prepare('select subtotal_minor as s, net_minor as n, total_minor as t, discount_pct as d from orders where id = ?').bind(orderId).first<Body>();
-    expect(o).toEqual({ s: 69000, n: 69000, t: 69000, d: 0 });
+    const o = await env.DB.prepare('select subtotal_minor as s, net_minor as n, total_minor as t from orders where id = ?').bind(orderId).first<Body>();
+    expect(o).toEqual({ s: 69000, n: 69000, t: 69000 });
     const l = await env.DB.prepare('select unit_minor as u, amount_minor as a, guarantee_offered as g from order_lines where order_id = ?').bind(orderId).first<Body>();
     expect(l).toEqual({ u: 69000, a: 69000, g: false });
   });
@@ -140,20 +147,19 @@ describe('server prices only', () => {
     }
   });
 
-  it('3 workflows: each line −10% in minor units; total = sum of lines + per-line tax', async () => {
+  it('3 workflows: every line at list price in minor units; total = sum of lines + per-line tax', async () => {
     const a = await account('ES');
     const ids = [await seed(a.cookie, 'demo-3-before'), await seed(a.cookie, 'demo-1-before'), await seed(a.cookie, 'gemini-classifier')];
     const q = (await (await quote(a.cookie, { workflowIds: ids, currency: 'EUR' })).json()) as Body;
-    expect(q.discountPct).toBe(10);
-    expect(q.lines.map((l: Body) => [l.size, l.unitMinor, l.discountPct, l.amountMinor])).toEqual([
-      ['S', 17900, 10, 16110],
-      ['M', 63900, 10, 57510],
-      ['S', 17900, 10, 16110],
+    expect(q.lines.map((l: Body) => [l.size, l.unitMinor, l.amountMinor])).toEqual([
+      ['S', 17900, 17900],
+      ['M', 63900, 63900],
+      ['S', 17900, 17900],
     ]);
-    expect(q.lines.map((l: Body) => l.taxMinor)).toEqual([3383, 12077, 3383]);
+    expect(q.lines.map((l: Body) => l.taxMinor)).toEqual([3759, 13419, 3759]);
     expect(q.subtotalMinor).toBe(99700);
-    expect(q.netMinor).toBe(16110 + 57510 + 16110);
-    expect(q.taxMinor).toBe(3383 + 12077 + 3383);
+    expect(q.netMinor).toBe(99700);
+    expect(q.taxMinor).toBe(3759 + 13419 + 3759);
     expect(q.totalMinor).toBe(q.netMinor + q.taxMinor);
     expect(q.tax).toEqual({ kind: 'spanish-vat', ratePct: 21, note: null });
   });
@@ -193,33 +199,22 @@ describe('tax per line (P7)', () => {
     expect(taxForLines([], 21)).toEqual({ perLine: [], total: 0 });
   });
 
-  it('five GBP M lines at −15% (44,965 each) with spanish-vat give taxMinor 47,215, not 47,213', async () => {
-    // The brief's numbers: a GBP billing row with Spanish VAT, written directly (PUT /api/billing sets EUR for Spain).
+  it('five GBP M lines with spanish-vat: per-line tax 11,109, taxMinor 55,545, on the quote and on the frozen order', async () => {
+    // A GBP billing row with Spanish VAT, written directly (PUT /api/billing sets EUR for Spain).
     const a = await account('ES', { currency: 'GBP' });
     const ids: string[] = [];
     for (let i = 0; i < 5; i++) ids.push(await seed(a.cookie, 'demo-1-before', `wf-gbp-${i}`));
     const q = (await (await quote(a.cookie, { workflowIds: ids, currency: 'GBP' })).json()) as Body;
-    expect(q.discountPct).toBe(15);
-    expect(q.lines.map((l: Body) => l.amountMinor)).toEqual([44965, 44965, 44965, 44965, 44965]);
-    expect(q.lines.map((l: Body) => l.taxMinor)).toEqual([9443, 9443, 9443, 9443, 9443]);
-    expect(q.taxMinor).toBe(47215);
-    expect(q.totalMinor).toBe(224825 + 47215);
+    expect(q.lines.map((l: Body) => l.amountMinor)).toEqual([52900, 52900, 52900, 52900, 52900]);
+    expect(q.lines.map((l: Body) => l.taxMinor)).toEqual([11109, 11109, 11109, 11109, 11109]);
+    expect(q.taxMinor).toBe(55545);
+    expect(q.totalMinor).toBe(264500 + 55545);
 
     const { orderId } = (await (await create(a.cookie, { workflowIds: ids, currency: 'GBP', acceptTerms: true })).json()) as { orderId: string };
     const o = await env.DB.prepare('select tax_minor as t, total_minor as total, tax_kind as k, tax_rate_pct as r from orders where id = ?').bind(orderId).first<Body>();
-    expect(o).toEqual({ t: 47215, total: 272040, k: 'spanish-vat', r: 21 });
+    expect(o).toEqual({ t: 55545, total: 320045, k: 'spanish-vat', r: 21 });
     const lines = await env.DB.prepare('select tax_minor as t from order_lines where order_id = ? order by id').bind(orderId).all<{ t: number }>();
-    expect(lines.results.map((r) => r.t)).toEqual([9443, 9443, 9443, 9443, 9443]);
-  });
-
-  it('the reachable case: five EUR M lines at −15% (54,315 each) in Spain give 57,030, not 57,031', async () => {
-    const a = await account('ES');
-    const ids: string[] = [];
-    for (let i = 0; i < 5; i++) ids.push(await seed(a.cookie, 'demo-1-before', `wf-eur-${i}`));
-    const q = (await (await quote(a.cookie, { workflowIds: ids, currency: 'EUR' })).json()) as Body;
-    expect(q.lines.map((l: Body) => [l.amountMinor, l.taxMinor])).toEqual(Array(5).fill([54315, 11406]));
-    expect(q.taxMinor).toBe(57030);
-    expect(Math.round(q.netMinor * 0.21)).toBe(57031);
+    expect(lines.results.map((r) => r.t)).toEqual([11109, 11109, 11109, 11109, 11109]);
   });
 });
 
@@ -330,7 +325,7 @@ describe('POST /api/orders', () => {
     }
     const o = await env.DB.prepare('select * from orders where id = ?').bind(orderId).first<Body>();
     expect(o).toMatchObject({
-      user_id: a.userId, status: 'pending_payment', currency: 'GBP', subtotal_minor: 52900 + 14900, discount_pct: 0, net_minor: 67800,
+      user_id: a.userId, status: 'pending_payment', currency: 'GBP', subtotal_minor: 52900 + 14900, net_minor: 67800,
       tax_kind: 'not-subject', tax_rate_pct: 0, tax_minor: 0, total_minor: 67800, uses_n8n: false,
     });
     expect(o!.number).toBeGreaterThanOrEqual(1001);
@@ -402,6 +397,33 @@ describe('POST /api/orders', () => {
       .toEqual({ k: 'reverse-charge', t: 0, total: q.netMinor, n: q.netMinor });
   });
 
+  it('C7: the answer is stored with its consultation number', async () => {
+    env.DATONUM_VAT_ID = 'ES12345678Z';
+    const a = await account('DE', { vatId: 'DE123456789', viesValid: null });
+    const id = await seed(a.cookie, 'demo-1-before');
+    const { orderId } = (await (await create(a.cookie, { workflowIds: [id], currency: 'EUR', acceptTerms: true })).json()) as { orderId: string };
+    expect(await env.DB.prepare('select vies_valid as v, vies_request_id as r from billing where user_id = ?').bind(a.userId).first<Body>())
+      .toEqual({ v: true, r: 'WAPIAAAAW7654321' });
+    const o = await env.DB.prepare('select billing_snapshot as s from orders where id = ?').bind(orderId).first<Body>();
+    expect(o!.s).toMatchObject({ viesValid: true, viesRequestId: 'WAPIAAAAW7654321' });
+  });
+
+  it('C7 reloaded row still unknown', async () => {
+    const a = await account('DE', { vatId: 'DE123456789', viesValid: null });
+    const id = await seed(a.cookie, 'demo-1-before');
+    // VIES answers for DE123456789, but a save with another number (VIES unanswered) lands before the reload.
+    onViesCall = async () => {
+      await env.DB.prepare('update billing set vat_id = ?, vies_valid = null, vies_checked_at = null where user_id = ?').bind('DE987654321', a.userId).run();
+    };
+    const res = await create(a.cookie, { workflowIds: [id], currency: 'EUR', acceptTerms: true });
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'vies_unavailable' });
+    expect(viesCalls).toBe(1);
+    expect(await env.DB.prepare('select count(*) as n from orders where user_id = ?').bind(a.userId).first<number>('n')).toBe(0);
+    // The answer for the old number was not written onto the new one.
+    expect(await env.DB.prepare('select vat_id as id, vies_valid as v from billing where user_id = ?').bind(a.userId).first<Body>()).toEqual({ id: 'DE987654321', v: null });
+  });
+
   it('QA44: a VAT number VIES says is invalid still orders, with 21% Spanish VAT (only an unanswered check refuses)', async () => {
     const a = await account('FR', { vatId: 'FR12345678901', viesValid: null });
     viesAnswer = 'invalid';
@@ -418,6 +440,108 @@ describe('POST /api/orders', () => {
       expect((await create(a.cookie, { workflowIds: [id], currency: currencyFor(country), acceptTerms: true })).status).toBe(201);
     }
     expect(viesCalls).toBe(0);
+  });
+});
+
+describe('private orders (plan 3b, Task 4): the consent to start at once', () => {
+  const CONSENT = '2026-12-13';
+  /** A signed-in private person (Ana López) with billing details in `country`. */
+  async function person(country = 'ES') {
+    const s = await signIn();
+    const userId = await userIdOf(s.email);
+    await env.DB.prepare(
+      `insert into billing (user_id, kind, full_name, billing_email, country, address_line1, city, postcode, currency, updated_at)
+       values (?, 'private', 'Ana López', 'ana@example.com', ?, 'Calle 1', 'Alicante', '03001', ?, 1)`,
+    ).bind(userId, country, currencyFor(country)).run();
+    return { ...s, userId };
+  }
+  const consentOf = (orderId: string) =>
+    env.DB.prepare('select withdrawal_consent_at as at, withdrawal_consent_version as v, withdrawn_at as w from orders where id = ?').bind(orderId).first<Body>();
+  const ordersOf = (userId: string) => env.DB.prepare('select count(*) as n from orders where user_id = ?').bind(userId).first<number>('n');
+
+  it('private order needs consent: none or an old version is 400 withdrawal_consent_required (no order); the current one is recorded', async () => {
+    const a = await person();
+    const id = await seed(a.cookie, 'demo-1-before');
+    for (const extra of [{}, { withdrawalConsent: '2026-01-01' }, { withdrawalConsent: true }, { withdrawalConsent: null }]) {
+      const res = await create(a.cookie, { workflowIds: [id], currency: 'EUR', acceptTerms: true, ...extra });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: 'withdrawal_consent_required' });
+    }
+    expect(await ordersOf(a.userId)).toBe(0);
+    // The terms come first: no acceptTerms is still terms_required.
+    expect(await (await create(a.cookie, { workflowIds: [id], currency: 'EUR', withdrawalConsent: CONSENT })).json()).toEqual({ error: 'terms_required' });
+
+    const before = Date.now();
+    const res = await create(a.cookie, { workflowIds: [id], currency: 'EUR', acceptTerms: true, withdrawalConsent: CONSENT });
+    expect(res.status).toBe(201);
+    const { orderId } = (await res.json()) as { orderId: string };
+    const c = await consentOf(orderId);
+    expect(c!.at).toBeGreaterThanOrEqual(before);
+    expect(c!.at).toBeLessThanOrEqual(Date.now());
+    expect(c!.v).toBe(CONSENT);
+    expect(c!.w).toBeNull();
+  });
+
+  it('the consent is judged on the row frozen: billing switched to private during the VIES call → 400 withdrawal_consent_required, no order', async () => {
+    const a = await account('DE', { vatId: 'DE123456789', viesValid: null });
+    const id = await seed(a.cookie, 'demo-1-before');
+    onViesCall = async () => {
+      await env.DB.prepare(
+        "update billing set kind = 'private', full_name = 'Ana López', company_name = null, vat_id = null, vies_valid = null, vies_request_id = null where user_id = ?",
+      ).bind(a.userId).run();
+    };
+    const res = await create(a.cookie, { workflowIds: [id], currency: 'EUR', acceptTerms: true });
+    expect(viesCalls).toBe(1);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'withdrawal_consent_required' });
+    expect(await ordersOf(a.userId)).toBe(0);
+    // With the consent the same switch orders as a private person, with the consent recorded.
+    await env.DB.prepare("update billing set kind = 'business', full_name = null, company_name = 'Acme GmbH', vat_id = 'DE123456789' where user_id = ?").bind(a.userId).run();
+    const ok = await create(a.cookie, { workflowIds: [id], currency: 'EUR', acceptTerms: true, withdrawalConsent: CONSENT });
+    expect(ok.status).toBe(201);
+    const { orderId } = (await ok.json()) as { orderId: string };
+    expect((await consentOf(orderId))!.v).toBe(CONSENT);
+    expect((await env.DB.prepare('select billing_snapshot as s from orders where id = ?').bind(orderId).first<Body>())!.s).toMatchObject({ kind: 'private', fullName: 'Ana López' });
+  });
+
+  it('business order ignores consent: with or without the field, 201 and both columns null', async () => {
+    const a = await account('ES');
+    const id = await seed(a.cookie, 'demo-1-before');
+    for (const extra of [{}, { withdrawalConsent: CONSENT }]) {
+      const res = await create(a.cookie, { workflowIds: [id], currency: 'EUR', acceptTerms: true, ...extra });
+      expect(res.status).toBe(201);
+      const { orderId } = (await res.json()) as { orderId: string };
+      expect(await consentOf(orderId)).toEqual({ at: null, v: null, w: null });
+    }
+  });
+
+  it('order freezes the buyer at creation: a private snapshot with Spanish VAT per line, unchanged when billing becomes a business', async () => {
+    const a = await person('ES');
+    const ids = [await seed(a.cookie, 'demo-1-before'), await seed(a.cookie, 'demo-3-before')];
+    const { orderId } = (await (await create(a.cookie, { workflowIds: ids, currency: 'EUR', acceptTerms: true, withdrawalConsent: CONSENT })).json()) as { orderId: string };
+    const o = await env.DB.prepare('select * from orders where id = ?').bind(orderId).first<Body>();
+    expect(o!.billing_snapshot).toMatchObject({ kind: 'private', fullName: 'Ana López', companyName: null, vatId: null, viesValid: null, tax: { kind: 'spanish-vat', ratePct: 21 } });
+    const { perLine, total } = taxForLines([63900, 17900], 21);
+    expect(o).toMatchObject({ tax_kind: 'spanish-vat', tax_rate_pct: 21, net_minor: 81800, tax_minor: total, total_minor: 81800 + total });
+    const lines = await env.DB.prepare('select tax_minor as t from order_lines where order_id = ? order by id').bind(orderId).all<{ t: number }>();
+    expect(lines.results.map((r) => r.t)).toEqual(perLine);
+
+    await env.DB.prepare("update billing set kind = 'business', full_name = null, company_name = 'Ana SL' where user_id = ?").bind(a.userId).run();
+    const after = await env.DB.prepare('select billing_snapshot as s from orders where id = ?').bind(orderId).first<Body>();
+    expect(after!.s).toEqual(o!.billing_snapshot);
+    const detail = (await (await call('GET', `/api/orders/${orderId}`, undefined, a.cookie)).json()) as Body;
+    expect(detail).toMatchObject({ buyerKind: 'private', buyerName: 'Ana López', withdrawnAt: null, billingEmail: 'ana@example.com' });
+    expect(detail).not.toHaveProperty('companyName');
+  });
+
+  it('GET /api/orders returns buyer: the billing row\'s kind now, null without one; and the account email (Task 6)', async () => {
+    const s = await signIn();
+    expect(((await (await call('GET', '/api/orders', undefined, s.cookie)).json()) as Body).buyer).toBeNull();
+    const p = await person();
+    expect(((await (await call('GET', '/api/orders', undefined, p.cookie)).json()) as Body).buyer).toBe('private');
+    const b = await account();
+    const list = (await (await call('GET', '/api/orders', undefined, b.cookie)).json()) as Body;
+    expect(list).toEqual({ orders: [], quotes: [], buyer: 'business', email: b.email });
   });
 });
 
@@ -524,7 +648,7 @@ describe('statuses: ALLOWED, transition, loadOwnOrder', () => {
     ['pending_payment', ['paid']],
     ['paid', ['data_requested', 'cancelled', 'refunded']],
     ['data_requested', ['in_progress', 'cancelled', 'refunded']],
-    ['in_progress', ['delivered', 'refunded']],
+    ['in_progress', ['delivered', 'refunded', 'cancelled']],
     ['delivered', ['measuring', 'done', 'refunded']],
     ['measuring', ['done', 'refunded']],
     ['done', ['refunded']],

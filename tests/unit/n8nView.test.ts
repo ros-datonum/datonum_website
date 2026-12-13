@@ -2,7 +2,7 @@
 // (src/lib/n8nView.ts). Board strings verbatim; the guard's refusals in the page's words.
 import { describe, expect, it } from 'vitest';
 import {
-  CHANGED_COPY, GUARD_COPY, KEY_REFUSED, N8N_COPY, PICK_COPY, SYNC_TOO_MANY, dayTime, executionLabel, executionWarning, lastSyncLine, n8nErrorText, pickReady, sendOutcome,
+  CHANGED_COPY, GUARD_COPY, KEY_REFUSED, N8N_COPY, PICK_COPY, SYNC_TOO_MANY, dayTime, executionLabel, executionWarning, lastSyncLine, n8nErrorText, pickReady, sendOutcomeAll,
   progressLine, readFromN8n, recentExecutions, reportRuns, runsToSave, selectedLine, syncFailedText,
 } from '../../src/lib/n8nView';
 import { rowsFor } from '../../src/lib/portalView';
@@ -75,9 +75,16 @@ describe('"Pick from n8n" (board Portal-Dialogs #1)', () => {
   });
 
   it('final fix 9 (Task 15): a send that stored nothing because every execution was on the order already is not a success', () => {
-    expect(sendOutcome({ files: [], skipped: ['1', '2'] })).toBe('We already have these executions for this order. To add more, pick other ones.');
-    expect(sendOutcome({ files: [{ id: 'f' }], skipped: ['2'] })).toBeNull();
-    expect(sendOutcome({ files: [{ id: 'f' }], skipped: [] })).toBeNull();
+    const ALL = 'We already have these executions for this order. To add more, pick other ones.';
+    expect(sendOutcomeAll({ uploaded: 0, picks: [{ files: [], skipped: ['1', '2'] }] })).toBe(ALL);
+    expect(sendOutcomeAll({ uploaded: 0, picks: [{ files: [{ id: 'f' }], skipped: ['2'] }] })).toBeNull();
+    expect(sendOutcomeAll({ uploaded: 0, picks: [{ files: [{ id: 'f' }], skipped: [] }] })).toBeNull();
+    // C6: judged over the whole send, not per pick.
+    expect(sendOutcomeAll({ uploaded: 1, picks: [{ files: [], skipped: ['9'] }] })).toBeNull();
+    expect(sendOutcomeAll({ uploaded: 0, picks: [{ files: [], skipped: ['9'] }, { files: [{}], skipped: [] }] })).toBeNull();
+    expect(sendOutcomeAll({ uploaded: 0, picks: [{ files: [], skipped: ['9'] }] })).toBe(ALL);
+    expect(sendOutcomeAll({ uploaded: 0, picks: [] })).toBeNull();
+    expect(sendOutcomeAll({ uploaded: 0, picks: [{ files: [], skipped: [] }] })).toBeNull();
   });
 
   it('10–20 per workflow, or none', () => {

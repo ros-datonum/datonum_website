@@ -20,7 +20,7 @@ import { ApiError, createOrder, getBilling, quoteOrder, sendEvent, startCheckout
 import { currencyFor } from '../lib/currency';
 import { iconSvg } from '../lib/icons';
 import {
-  ORDER_COPY, ORDERS_COPY, PAYMENT_COPY, orderDialogView, orderHref, orderTitle, parseSpend, quoteErrorText, uploadErrorText, type DialogRow, type OrderDialogView,
+  BILLING_CHANGED, ORDER_COPY, ORDERS_COPY, PAYMENT_COPY, WITHDRAWAL_CONSENT, buyerName, orderDialogView, orderHref, orderTitle, parseSpend, quoteErrorText, uploadErrorText, type DialogRow, type OrderDialogView,
   type ServerQuote,
 } from '../lib/orderView';
 import type { Currency } from '../lib/scanner/summary';
@@ -47,6 +47,8 @@ class OrderDialog {
   /** The dialog was closed: nothing it started goes on. */
   private closed = false;
   private agreed = false;
+  /** An individual's second box (plan 3b): the withdrawal consent. */
+  private consented = false;
   private spendText = '';
   private spendError = false;
   /** The stated spend of the last quote request, so an unchanged field sends nothing. */
@@ -116,19 +118,51 @@ class OrderDialog {
   private async start(): Promise<void> {
     this.phase = 'loading';
     this.render();
+    if (!(await this.readBilling())) return;
+    await this.requote();
+  }
+
+  /**
+   * Reads the billing details (and the order currency). A change of buyer kind unticks the boxes, which are for the old buyer.
+   * False when the dialog shows an error or asks for billing details instead.
+   */
+  private async readBilling(): Promise<boolean> {
+    const kind = this.billing?.kind;
     try {
       this.billing = await getBilling();
     } catch {
       this.phase = 'error';
       this.error = quoteErrorText('server_error');
-      return this.render();
+      this.render();
+      return false;
     }
     if (!this.billing) {
       this.phase = 'billing';
-      return this.render();
+      this.render();
+      return false;
+    }
+    if (kind !== undefined && this.billing.kind !== kind) {
+      this.agreed = false;
+      this.consented = false;
     }
     this.currency = this.billing.currency ?? currencyFor(this.billing.country);
+    return true;
+  }
+
+  /**
+   * The order answered `withdrawal_consent_required`: the billing details became an individual's since the dialog read them.
+   * They are read again, the order priced again, and the form drawn for the new buyer (the consent box shows) with the notice.
+   */
+  private async billingChanged(): Promise<void> {
+    this.phase = 'loading';
+    this.setStatus('');
+    if (!(await this.readBilling())) return;
+    this.agreed = false;
+    this.consented = false;
     await this.requote();
+    if (this.closed || (this.phase as Phase) !== 'ready') return;
+    this.setStatus(BILLING_CHANGED, true);
+    this.render();
   }
 
   private async requote(): Promise<void> {
@@ -161,7 +195,7 @@ class OrderDialog {
       this.setStatus('');
       const code = err instanceof ApiError ? err.code : 'server_error';
       this.phase = code === 'billing_required' ? 'billing' : 'error';
-      this.error = quoteErrorText(code);
+      this.error = quoteErrorText(code, err instanceof ApiError ? err.retryAfter : undefined);
       this.render();
     }
   }
@@ -177,7 +211,10 @@ class OrderDialog {
     this.setStatus(ORDER_COPY.creating);
     this.refresh();
     try {
-      const { orderId } = await createOrder({ workflowIds: this.rows.map((r) => r.id), currency: this.currency, ...this.spendBody() });
+      const { orderId } = await createOrder({
+        workflowIds: this.rows.map((r) => r.id), currency: this.currency, ...this.spendBody(),
+        ...(this.billing?.kind === 'private' ? { withdrawalConsent: WITHDRAWAL_CONSENT.version } : {}),
+      });
       this.orderId = orderId;
       // P15/QA28: the provider invoice for the guarantee, offered once, only when an S or M line carries the guarantee.
       if (this.quote?.lines.some((l) => (l.size === 'S' || l.size === 'M') && l.guarantee.offered)) {
@@ -187,7 +224,8 @@ class OrderDialog {
       }
     } catch (err) {
       const code = err instanceof ApiError ? err.code : 'server_error';
-      this.error = quoteErrorText(code);
+      if (code === 'withdrawal_consent_required') return void this.billingChanged();
+      this.error = quoteErrorText(code, err instanceof ApiError ? err.retryAfter : undefined);
       if (code === 'billing_required' || code === 'not_found' || code === 'not_orderable' || code === 'currency_mismatch') {
         this.phase = code === 'billing_required' ? 'billing' : 'error';
         this.setStatus('');
@@ -283,6 +321,10 @@ class OrderDialog {
       this.agreed = t.checked;
       return this.refresh();
     }
+    if (t.hasAttribute('data-o-consent')) {
+      this.consented = t.checked;
+      return this.refresh();
+    }
     if (t.hasAttribute('data-o-spend')) this.commitSpend(t);
   }
 
@@ -309,7 +351,8 @@ class OrderDialog {
   }
 
   private canContinue(): boolean {
-    return this.phase === 'ready' && this.agreed && !this.spendError && !this.pending;
+    const consent = this.billing?.kind !== 'private' || this.consented;
+    return this.phase === 'ready' && this.agreed && consent && !this.spendError && !this.pending;
   }
 
   /* ---------- rendering ---------- */
@@ -343,7 +386,8 @@ class OrderDialog {
   }
 
   private view(): OrderDialogView {
-    return orderDialogView(this.quote!, this.rows, this.billing!, this.currency);
+    const b = this.billing!;
+    return orderDialogView(this.quote!, this.rows, { kind: b.kind, name: buyerName(b), country: b.country, vatId: b.vatId, viesValid: b.viesValid }, this.currency);
   }
 
   /** The spend field stays once the reader has typed a figure, so a typo can be corrected even after the guarantee applies. */
@@ -399,7 +443,10 @@ class OrderDialog {
         <ol>${v.next.steps.map((s, i) => `<li><span class="mono">${i + 1}</span>${esc(s)}</li>`).join('')}</ol></div>
       <div data-o-refund>${this.refundMarkup(v)}</div>
       <label class="odlg-agree"><input type="checkbox" data-o-agree data-focus-key="agree"${this.agreed ? ' checked' : ''}>
-        <span>${esc(t.before)}<a href="/terms" class="lnk" target="_blank" rel="noopener">${esc(t.terms)}</a>${esc(t.mid)}<a href="/dpa" class="lnk" target="_blank" rel="noopener">${esc(t.dpa)}</a>${esc(t.after)}</span></label>
+        <span>${v.terms.dpa
+          ? `${esc(t.before)}<a href="/terms" class="lnk" target="_blank" rel="noopener">${esc(t.terms)}</a>${esc(t.mid)}<a href="/dpa" class="lnk" target="_blank" rel="noopener">${esc(t.dpa)}</a>${esc(t.after)}`
+          : esc(ORDER_COPY.termsPrivate).replace(t.terms, `<a href="/terms" class="lnk" target="_blank" rel="noopener">${esc(t.terms)}</a>`)}</span></label>
+      ${v.consent ? `<label class="odlg-agree"><input type="checkbox" data-o-consent data-focus-key="consent"${this.consented ? ' checked' : ''}><span>${esc(v.consent.text)}</span></label>` : ''}
       <p class="odlg-status${this.statusErr ? ' err' : ''}" role="status" aria-live="polite" data-o-status>${esc(this.status)}</p>
       <div class="odlg-foot"><span class="odlg-inv">${esc(v.invoiceTo)} · <a href="/account/billing" class="lnk">${esc(ORDER_COPY.edit)}</a></span>
         <div class="acts">${cancel}<button type="submit" class="btn bp" data-o-continue data-focus-key="continue"${this.canContinue() ? '' : ' disabled'}>${esc(ORDER_COPY.cont)}</button></div></div>
@@ -414,7 +461,6 @@ class OrderDialog {
         <span class="mono ol-amt">${esc(l.amount)}</span></div>`).join('');
     const vat = v.vat ? `<div class="ol-row ol-sum" data-testid="order-vat"><span>${esc(v.vat.label)}</span><span class="mono">${esc(v.vat.value)}</span></div>` : '';
     return `${lines}
-      <div class="ol-row ol-sum"><span>${esc(v.discount.label)}</span><span class="mono">${esc(v.discount.value)}</span></div>
       ${vat}
       <div class="ol-total"><div class="ol-tl"><span class="ol-tk">${esc(v.total.label)}</span><span class="ol-ts">${esc(v.total.sub)}</span></div><span class="mono ol-tv" data-testid="order-total">${esc(v.total.value)}</span></div>
       ${v.taxNote ? `<p class="ol-note" data-testid="order-tax-note">${esc(v.taxNote)}</p>` : ''}`;

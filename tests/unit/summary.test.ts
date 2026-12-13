@@ -11,13 +11,14 @@ const r = (size: Size | null, hotspots: number) => ({
   } as ScanResult,
 });
 
-test('three workflows get 10% off', () => {
+test('three workflows are charged their list prices', () => {
   const q = quote([r('M', 4), r('M', 4), r('S', 1)], 'USD');
-  expect(q.subtotal).toBe(1579); expect(q.discountPct).toBe(10); expect(q.total).toBe(1421);
+  expect(q.total).toBe(690 + 690 + 199);
+  expect(Object.keys(q).sort()).toEqual(['custom', 'lines', 'total']);
 });
-test('five priced workflows get 15% off', () => {
+test('five S workflows total exactly 5 × 199', () => {
   const q = quote([r('S', 1), r('S', 1), r('S', 1), r('S', 1), r('S', 1)], 'USD');
-  expect(q.discountPct).toBe(15); expect(q.total).toBe(846);
+  expect(q.total).toBe(5 * 199);
 });
 test('no AI nodes is free and not priced', () => expect(quote([r(null, 0)], 'USD').lines[0].price).toBeNull());
 test('custom size flips the quote to custom', () => expect(quote([r('custom', 3)], 'USD').custom).toBe(true));
@@ -25,26 +26,17 @@ test('EUR and GBP lines use their own prices', () => {
   expect(quote([r('S', 1), r('M', 2), r('L', 3)], 'EUR').lines.map((l) => l.price)).toEqual([179, 639, 1549]);
   expect(quote([r('S', 1), r('M', 2), r('L', 3)], 'GBP').lines.map((l) => l.price)).toEqual([149, 529, 1299]);
 });
-test('the volume discount applies in EUR and GBP', () => {
-  const eur = quote([r('M', 4), r('M', 4), r('S', 1)], 'EUR');
-  expect(eur.subtotal).toBe(1457); expect(eur.discountPct).toBe(10); expect(eur.total).toBe(1311);
-  const gbp = quote([r('S', 1), r('S', 1), r('S', 1), r('S', 1), r('S', 1)], 'GBP');
-  expect(gbp.subtotal).toBe(745); expect(gbp.discountPct).toBe(15); expect(gbp.total).toBe(633);
+test('EUR and GBP totals are the sum of list prices', () => {
+  expect(quote([r('M', 4), r('M', 4), r('S', 1)], 'EUR').total).toBe(639 + 639 + 179);
+  expect(quote([r('S', 1), r('S', 1), r('S', 1), r('S', 1), r('S', 1)], 'GBP').total).toBe(5 * 149);
 });
-test('unpriced lines do not count toward the discount', () => {
-  const q = quote([r('S', 1), r('S', 1), r(null, 0)], 'USD');
-  expect(q.discountPct).toBe(0); expect(q.total).toBe(398);
+test('unpriced lines add nothing to the total', () => {
+  expect(quote([r('S', 1), r('S', 1), r(null, 0)], 'USD').total).toBe(398);
 });
 test('a workflow with AI nodes but no hotspots has nothing to fix', () => {
   const q = quote([r('M', 0), r('S', 1), r('S', 1), r('M', 2)], 'USD');
   expect(q.lines[0].price).toBeNull();
-  expect(q.subtotal).toBe(199 + 199 + 690);
-  expect(q.discountPct).toBe(10); // three priced lines, not four
-  expect(q.total).toBe(Math.round((199 + 199 + 690) * 0.9));
-});
-test('two priced lines plus a no-hotspot line get no discount', () => {
-  const q = quote([r('S', 1), r('S', 1), r('L', 0)], 'USD');
-  expect(q.discountPct).toBe(0); expect(q.total).toBe(398);
+  expect(q.total).toBe(199 + 199 + 690);
 });
 test('a custom-size workflow with no hotspots does not flip the quote to custom', () =>
   expect(quote([r('custom', 0), r('S', 1)], 'USD').custom).toBe(false));
@@ -62,9 +54,4 @@ test('lead summary counts AI nodes the way the size does, not AI steps', () => {
   expect(result.aiRootNodes).toBe(1);
   expect(result.sizePoints).toBe(3);
   expect(leadSummary([{ name: 'w.json', result }]).aiNodes).toBe(3);
-});
-test('the discount is rounded in whole-number arithmetic (half up)', () => {
-  // 5 × M = 3450; 15% off is 2932.5, rounded to 2933.
-  const q = quote([r('M', 1), r('M', 1), r('M', 1), r('M', 1), r('M', 1)], 'USD');
-  expect(q.subtotal).toBe(3450); expect(q.total).toBe(2933);
 });

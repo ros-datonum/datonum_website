@@ -15,19 +15,22 @@ import { cancelJobs, enqueue } from './jobs';
 import { ACTIVE_STATUSES, type OrderStatus } from './orderStatus';
 import { checkCurrency, loadBilling, orderableRows, quoteWith, QuoteError, type BillingRow, type QuoteInput, type ServerQuote, type ServerQuoteLine } from './pricing';
 import { checkVies, type TaxTreatment } from './tax';
+import { goLiveDeadline, WITHDRAWAL_CONSENT } from '../../src/lib/orderView';
 
 export type { OrderStatus };
 export type Actor = 'client' | 'admin' | 'system' | 'stripe';
 
 /**
- * Allowed status changes (P42). `delivered → done` is the admin's, 14+ days after delivery (Task 9, PF2); the other actor
- * rules live with the callers. `refunded` and `cancelled` are final.
+ * Allowed status changes (P42). `delivered → done` is the never-live close, 14+ days after delivery: the `never-live-close`
+ * timer's, or the admin's as the fallback (closeNeverLive, worker/lib/neverLive.ts; plan 3b, Task 8); the other actor
+ * rules live with the callers. `in_progress → cancelled` is a private person's withdrawal only (withdrawOrder, plan 3b, Task 6):
+ * the client's cancel route keeps CANCEL_STATUSES and the admin's status route its own targets. `refunded` and `cancelled` are final.
  */
 export const ALLOWED: Readonly<Record<OrderStatus, readonly OrderStatus[]>> = {
   pending_payment: ['paid'],
   paid: ['data_requested', 'cancelled', 'refunded'],
   data_requested: ['in_progress', 'cancelled', 'refunded'],
-  in_progress: ['delivered', 'refunded'],
+  in_progress: ['delivered', 'refunded', 'cancelled'],
   delivered: ['measuring', 'done', 'refunded'],
   measuring: ['done', 'refunded'],
   done: ['refunded'],
@@ -69,7 +72,7 @@ export class TransitionError extends HttpError {
 /** One order row (service data). Amounts in minor units of `currency`; times epoch ms; `dueDate` a Madrid date. */
 export type Order = {
   id: string; number: number; userId: string | null; status: OrderStatus; currency: 'USD' | 'EUR' | 'GBP';
-  subtotalMinor: number; discountPct: number; netMinor: number; taxKind: TaxTreatment['kind']; taxRatePct: number; taxMinor: number; totalMinor: number;
+  subtotalMinor: number; netMinor: number; taxKind: TaxTreatment['kind']; taxRatePct: number; taxMinor: number; totalMinor: number;
   billingSnapshot: BillingSnapshot; quoteId: string | null; usesN8n: boolean;
   stripeSessionId: string | null; checkoutAttempts: number; stripePaymentIntent: string | null;
   holdedContactId: string | null; holdedInvoiceId: string | null; holdedInvoiceNumber: string | null; holdedInvoiceStartedAt: number | null;
@@ -77,34 +80,35 @@ export type Order = {
   dueDate: string | null; deliveredAt: number | null; liveAt: number | null; measureUntil: number | null; doneAt: number | null;
   refundedAt: number | null; cancelledAt: number | null; guaranteeVoid: string | null; spendProofChecked: boolean | null;
   spendProofMonthlyMinor: number | null; spendProvider: string | null; testedOn: number | null; equalOn: number | null; adminNote: string | null;
+  /** Plan 3b: when a private person asked us to start at once, the wording's version they saw, and when they withdrew. */
+  withdrawalConsentAt: number | null; withdrawalConsentVersion: string | null; withdrawnAt: number | null;
 };
 
-/** The billing details frozen on the order at creation, with the tax treatment they gave. */
-export type BillingSnapshot = {
-  companyName: string; vatId: string | null; viesValid: boolean | null; viesCheckedAt: number | null; billingEmail: string; country: string;
-  addressLine1: string | null; addressLine2: string | null; city: string | null; postcode: string | null; region: string | null;
-  tax: TaxTreatment;
-};
+/**
+ * The billing details frozen on the order at creation (the billing row's fields, without its currency), with the tax treatment
+ * they gave. Read the buyer's name with buyerName() (src/lib/orderView.ts), never `companyName` alone: a private person has none.
+ */
+export type BillingSnapshot = Omit<BillingRow, 'currency'> & { tax: TaxTreatment };
 
 /** One frozen order line. */
 export type OrderLine = {
   id: number; orderId: string; workflowId: string | null; kind: 'fix' | 'custom'; name: string; size: 'S' | 'M' | 'L' | 'custom';
-  unitMinor: number; discountPct: number; amountMinor: number; taxMinor: number;
+  unitMinor: number; amountMinor: number; taxMinor: number;
   guaranteeMinMinor: number | null; guaranteeOffered: boolean; spendBasis: 'estimate' | 'n8n' | 'stated' | null; spendMonthlyMinor: number | null;
 };
 
 // Postgres folds unquoted names to lower case: camelCase aliases are quoted.
 const camel = (c: string) => c.replace(/_([a-z0-9])/g, (_, x: string) => x.toUpperCase());
 const ORDER_FIELDS = [
-  'id', 'number', 'user_id', 'status', 'currency', 'subtotal_minor', 'discount_pct', 'net_minor', 'tax_kind', 'tax_rate_pct', 'tax_minor', 'total_minor',
+  'id', 'number', 'user_id', 'status', 'currency', 'subtotal_minor', 'net_minor', 'tax_kind', 'tax_rate_pct', 'tax_minor', 'total_minor',
   'billing_snapshot', 'quote_id', 'uses_n8n', 'stripe_session_id', 'checkout_attempts', 'stripe_payment_intent', 'holded_contact_id', 'holded_invoice_id',
   'holded_invoice_number', 'holded_invoice_started_at', 'accepted_terms_at', 'created_at', 'paid_at', 'inputs_requested_at', 'inputs_received_at',
   'due_date', 'delivered_at', 'live_at', 'measure_until', 'done_at', 'refunded_at', 'cancelled_at', 'guarantee_void', 'spend_proof_checked',
-  'spend_proof_monthly_minor', 'spend_provider', 'tested_on', 'equal_on', 'admin_note',
+  'spend_proof_monthly_minor', 'spend_provider', 'tested_on', 'equal_on', 'admin_note', 'withdrawal_consent_at', 'withdrawal_consent_version', 'withdrawn_at',
 ];
 export const ORDER_COLUMNS = ORDER_FIELDS.map((c) => (c === camel(c) ? c : `${c} as "${camel(c)}"`)).join(', ');
 const LINE_COLUMNS = [
-  'id', 'order_id', 'workflow_id', 'kind', 'name', 'size', 'unit_minor', 'discount_pct', 'amount_minor', 'tax_minor', 'guarantee_min_minor',
+  'id', 'order_id', 'workflow_id', 'kind', 'name', 'size', 'unit_minor', 'amount_minor', 'tax_minor', 'guarantee_min_minor',
   'guarantee_offered', 'spend_basis', 'spend_monthly_minor',
 ].map((c) => (c === camel(c) ? c : `${c} as "${camel(c)}"`)).join(', ');
 
@@ -149,6 +153,11 @@ export const SPEND_PROOF_KEEP_MS = 150 * 24 * 60 * 60 * 1000;
 export const SPEND_PROOF_UNLIVE_MS = 44 * 24 * 60 * 60 * 1000;
 /** Past inputs, and the spend proof of a refunded or cancelled order, are deleted this long after the order ends. */
 export const AFTER_END_MS = 30 * 24 * 60 * 60 * 1000;
+/**
+ * The client's reminder to click "It’s live" (`go-live-reminder`), about three days before the close. The close itself is due
+ * just after goLiveDeadline() (src/lib/orderView.ts: the end of the Madrid day 14 calendar days after delivery, QB8).
+ */
+export const GO_LIVE_REMINDER_MS = 11 * 24 * 60 * 60 * 1000;
 
 const ENDED: readonly OrderStatus[] = ['done', 'refunded', 'cancelled'];
 
@@ -159,7 +168,10 @@ const ENDED: readonly OrderStatus[] = ['done', 'refunded', 'cancelled'];
  *   paid_at + 60 days (Task 6).
  * - Entering `cancelled` or `refunded` stops those two (Task 11).
  * - Entering `delivered` starts the spend-proof deletion at delivered_at + 44 days; its handler skips an order that went live
- *   within 14 days of delivery (PF2).
+ *   within 14 days of delivery (PF2). It also starts the go-live reminder at delivered_at + 11 days and the never-live close one ms after
+ *   goLiveDeadline(delivered_at), the end of the Madrid day 14 days on (plan 3b, Task 8, QB8). `measuring`, `refunded` and
+ *   `cancelled` stop both; `done` stops the reminder only, so a close job that ran ends `done` (one left after the admin's
+ *   close runs and does nothing).
  * - Entering `measuring` ("It’s live") starts the spend-proof deletion at live_at + 150 days (the claim window closes at
  *   120 days; R18: 30 days after that) (Task 10).
  * - Ending the order (`done`, `refunded`, `cancelled`) starts the input deletion at + 30 days; only the first end does, so a
@@ -182,7 +194,11 @@ export async function onTransition(db: Db, order: Order, from: OrderStatus, to: 
   if (to === 'delivered') {
     const deliveredAt = order.deliveredAt ?? Date.now();
     await enqueue(db, 'order-timer', { action: 'delete-spend-proof', orderId: id, basis: 'delivered' }, { runAt: deliveredAt + SPEND_PROOF_UNLIVE_MS, dedupeKey: `proof:${id}:delivered` });
+    await enqueue(db, 'order-timer', { action: 'go-live-reminder', orderId: id }, { runAt: deliveredAt + GO_LIVE_REMINDER_MS, dedupeKey: `golive:${id}:reminder` });
+    await enqueue(db, 'order-timer', { action: 'never-live-close', orderId: id }, { runAt: goLiveDeadline(deliveredAt) + 1, dedupeKey: `golive:${id}:close` });
   }
+  if (to === 'measuring' || to === 'refunded' || to === 'cancelled') await cancelJobs(db, `golive:${id}:`);
+  if (to === 'done') await cancelJobs(db, `golive:${id}:reminder`);
   if (to === 'measuring') {
     const liveAt = order.liveAt ?? Date.now();
     await enqueue(db, 'order-timer', { action: 'delete-spend-proof', orderId: id, basis: 'live' }, { runAt: liveAt + SPEND_PROOF_KEEP_MS, dedupeKey: `proof:${id}:live` });
@@ -236,7 +252,7 @@ export type MarkPaidInput = {
  * first (confirm or webhook), the webhook still sees `'not_pending'` and alerts the admin (Task 7); the stripe_events row
  * stays, so one Stripe event alerts once. Only an order in `pending_payment` moves:
  * `paid` (paid_at), `stripe_payment_intent`, `data_requested` (inputs_requested_at; onTransition enqueues the payment
- * timers), the `holded-invoice` job and the `paid` funnel event (P5); for an order whose account was deleted before the
+ * timers), the `holded-invoice` job, a private person's `order-received` email (plan 3b) and the `paid` funnel event (P5); for an order whose account was deleted before the
  * payment landed (user_id null), also the admin's `paid-after-deletion` email (QA37). Any throw rolls all of it back, the event row
  * included, so Stripe's redelivery runs it again. Callers check `sessionMatches` first. After commit: the order's new
  * status to its owner and `order_paid` to the admin sessions.
@@ -267,6 +283,11 @@ export async function markPaid(env: Env, p: MarkPaidInput): Promise<MarkPaidResu
     await db.prepare('update orders set stripe_payment_intent = ? where id = ?').bind(p.paymentIntent, order.id).run();
     const after = await transition(db, order.id, 'data_requested', 'system');
     await enqueue(db, 'holded-invoice', { orderId: order.id }, { dedupeKey: `invoice:${order.id}` });
+    // Plan 3b (QB4, art. 8(7)(b)): a private person's confirmation with the consent to start and the withdrawal period goes now,
+    // in this transaction, never waiting for the Holded invoice (email 3 repeats it with the invoice).
+    if (order.userId && order.billingSnapshot.kind === 'private') {
+      await enqueue(db, 'email', { template: 'order-received', orderId: order.id }, { dedupeKey: `email:order-received:${order.id}` });
+    }
     // QA37: the account was deleted before the payment landed. The money was received, so the order is still paid; the
     // admin is told to refund it, and the client gets no email (there is no account to send it to).
     if (!order.userId) await enqueue(db, 'email', { template: 'paid-after-deletion', orderId: order.id }, { dedupeKey: `email:paid-after-deletion:${order.id}` });
@@ -274,7 +295,7 @@ export async function markPaid(env: Env, p: MarkPaidInput): Promise<MarkPaidResu
     await recordEvent(env, {
       kind: 'paid', userId: order.userId, orderId: order.id,
       props: {
-        orderId: order.id, lines: lines.length, ...sizeCounts(lines), netMinor: order.netMinor, currency: order.currency, discountPct: order.discountPct,
+        orderId: order.id, lines: lines.length, ...sizeCounts(lines), netMinor: order.netMinor, currency: order.currency,
         guaranteeOffered: lines.some((l) => l.guaranteeOffered), via: p.via,
       },
     }, db);
@@ -290,27 +311,47 @@ export async function markPaid(env: Env, p: MarkPaidInput): Promise<MarkPaidResu
 /** An unpaid order is removed after this long (handler `remove-unpaid` in worker/lib/orderTimers.ts). */
 export const UNPAID_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
+/** An EU (not Spanish) business with a VAT number VIES has not answered for: such a row cannot be priced yet (QA44). */
+const viesUnknown = (b: BillingRow): boolean =>
+  b.kind === 'business' && !!b.vatId && b.viesValid === null && EU_27.has(b.country) && b.country !== 'ES';
+
 /**
  * The VIES re-check shared by every order path (createOrder, quote acceptance; P43): an EU (not Spanish) account with a VAT
  * number VIES has not answered for (vies_valid null) is asked once, before the order's transaction, and the answer is stored on
- * the billing row. Returns the billing row as it stands afterwards (QuoteError 409 `billing_required` if it vanished). VIES
- * still not answering: QuoteError 503 `vies_unavailable` and no order (QA44, terms §6).
+ * the billing row with its time and consultation number. Returns the billing row as it stands afterwards (QuoteError 409
+ * `billing_required` if it vanished). VIES still not answering: QuoteError 503 `vies_unavailable` and no order (QA44, terms §6).
+ * C7 (plan 3b): the row is read again after the write; if it is still unknown (a save with another number landed in between,
+ * so the answer was not written), the order is refused the same way rather than priced on a check that does not apply.
  */
 export async function ensureVies(env: Env, userId: string, billing: BillingRow): Promise<BillingRow> {
-  if (!(billing.vatId && billing.viesValid === null && EU_27.has(billing.country) && billing.country !== 'ES')) return billing;
-  const r = await checkVies(env, billing.vatId);
+  if (!viesUnknown(billing)) return billing;
+  const r = await checkVies(env, billing.vatId!);
   // QA44 (terms §6): such a business with a valid number pays no Spanish VAT, so an order is never frozen on a check that
-  // did not happen. Nothing is written; the browser asks the client to try again in a few minutes.
+  // did not happen. Nothing is written and nothing is queued here (the billing save that left the number unchecked queued its
+  // `vies-check` chain, worker/lib/viesJob.ts); the browser shows VIES_UNAVAILABLE.
   if (r.valid === null) throw new QuoteError(503, 'vies_unavailable');
-  const checkedAt = r.checkedAt;
   // Only if the number is still the one checked: a save in between keeps its own answer.
-  const res = await env.DB.prepare('update billing set vies_valid = ?, vies_checked_at = ? where user_id = ? and vat_id = ? and vies_valid is null')
-    .bind(r.valid, checkedAt, userId, billing.vatId).run();
+  const res = await env.DB.prepare(
+    'update billing set vies_valid = ?, vies_checked_at = ?, vies_request_id = ? where user_id = ? and vat_id = ? and vies_valid is null',
+  ).bind(r.valid, r.checkedAt, r.requestId, userId, billing.vatId).run();
   // The billing page shows the VAT line: tell it the row changed (no field, no value).
   if (res.meta.changes === 1) publish(userId, { type: 'billing', change: 'saved' });
   const again = await loadBilling(env.DB, userId);
   if (!again) throw new QuoteError(409, 'billing_required');
+  if (viesUnknown(again)) throw new QuoteError(503, 'vies_unavailable');
   return again;
+}
+
+/**
+ * Plan 3b: a private person orders only after asking us to start within the withdrawal period, with the wording of the current
+ * WITHDRAWAL_CONSENT version (`given` must equal it; anything else, an older version included, is QuoteError 400
+ * `withdrawal_consent_required`). Returns the version to store, or null for a business, whose field is ignored. Callers run it
+ * before VIES and before pricing.
+ */
+export function withdrawalConsentFor(billing: Pick<BillingRow, 'kind'>, given: unknown): string | null {
+  if (billing.kind !== 'private') return null;
+  if (given !== WITHDRAWAL_CONSENT.version) throw new QuoteError(400, 'withdrawal_consent_required');
+  return WITHDRAWAL_CONSENT.version;
 }
 
 /** One priced line to freeze: a server quote line, or a custom one (no workflow, no guarantee). */
@@ -320,26 +361,31 @@ export type FrozenQuote = Omit<ServerQuote, 'lines'> & { lines: FrozenLine[] };
 /**
  * The one place an order is written (createOrder and quote acceptance): the order row with its totals and billing snapshot, its
  * lines, the first order_event and the unpaid-order timer, in the caller's transaction `db`. The caller publishes after commit.
+ * `withdrawalConsentVersion` (from withdrawalConsentFor): when not null, the consent is stored with its version and the time now.
  */
 export async function insertOrder(
-  db: Db, o: { orderId: string; userId: string; currency: 'USD' | 'EUR' | 'GBP'; quote: FrozenQuote; billing: BillingRow; quoteId?: string | null },
+  db: Db,
+  o: {
+    orderId: string; userId: string; currency: 'USD' | 'EUR' | 'GBP'; quote: FrozenQuote; billing: BillingRow; quoteId?: string | null;
+    withdrawalConsentVersion: string | null;
+  },
 ): Promise<void> {
   const { orderId, userId, quote: q } = o;
   const { currency: _currency, ...details } = o.billing;
   const snapshot: BillingSnapshot = { ...details, tax: q.tax };
   const now = Date.now();
   await db.prepare(
-    `insert into orders (id, user_id, status, currency, subtotal_minor, discount_pct, net_minor, tax_kind, tax_rate_pct, tax_minor, total_minor,
-       billing_snapshot, quote_id, accepted_terms_at, created_at)
-     values (?, ?, 'pending_payment', ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?)`,
-  ).bind(orderId, userId, o.currency, q.subtotalMinor, q.discountPct, q.netMinor, q.tax.kind, q.tax.ratePct, q.taxMinor, q.totalMinor,
-    JSON.stringify(snapshot), o.quoteId ?? null, now, now).run();
+    `insert into orders (id, user_id, status, currency, subtotal_minor, net_minor, tax_kind, tax_rate_pct, tax_minor, total_minor,
+       billing_snapshot, quote_id, accepted_terms_at, created_at, withdrawal_consent_at, withdrawal_consent_version)
+     values (?, ?, 'pending_payment', ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?)`,
+  ).bind(orderId, userId, o.currency, q.subtotalMinor, q.netMinor, q.tax.kind, q.tax.ratePct, q.taxMinor, q.totalMinor,
+    JSON.stringify(snapshot), o.quoteId ?? null, now, now, o.withdrawalConsentVersion ? now : null, o.withdrawalConsentVersion).run();
   for (const l of q.lines) {
     await db.prepare(
-      `insert into order_lines (order_id, workflow_id, kind, name, size, unit_minor, discount_pct, amount_minor, tax_minor, guarantee_min_minor,
+      `insert into order_lines (order_id, workflow_id, kind, name, size, unit_minor, amount_minor, tax_minor, guarantee_min_minor,
          guarantee_offered, spend_basis, spend_monthly_minor)
-       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).bind(orderId, l.workflowId, l.kind ?? 'fix', l.name, l.size, l.unitMinor, l.discountPct, l.amountMinor, l.taxMinor, l.guarantee.minMinor, l.guarantee.offered,
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(orderId, l.workflowId, l.kind ?? 'fix', l.name, l.size, l.unitMinor, l.amountMinor, l.taxMinor, l.guarantee.minMinor, l.guarantee.offered,
       l.guarantee.basis, l.guarantee.monthlyMinor).run();
   }
   await db.prepare("insert into order_events (order_id, at, actor, from_status, to_status) values (?, ?, 'client', null, 'pending_payment')").bind(orderId, now).run();
@@ -348,19 +394,23 @@ export async function insertOrder(
 
 /**
  * POST /api/orders: freezes the server quote as a `pending_payment` order with its lines, per-line tax, totals, tax treatment
- * and billing snapshot, and enqueues the unpaid-order timer (insertOrder). The VIES re-check (ensureVies) runs before the quote
- * (P43). Throws QuoteError (400/404/409). Publishes the new order's id and status after commit.
+ * and billing snapshot, and enqueues the unpaid-order timer (insertOrder). A private person's consent to start at once
+ * (`withdrawalConsent`, plan 3b) is checked first, then the VIES re-check (ensureVies) runs before the quote (P43). Throws
+ * QuoteError (400/404/409). Publishes the new order's id and status after commit.
  */
-export async function createOrder(env: Env, userId: string, input: QuoteInput): Promise<{ orderId: string }> {
+export async function createOrder(env: Env, userId: string, input: QuoteInput, withdrawalConsent?: unknown): Promise<{ orderId: string }> {
   let billing = await loadBilling(env.DB, userId);
   if (!billing) throw new QuoteError(409, 'billing_required');
+  withdrawalConsentFor(billing, withdrawalConsent);
   checkCurrency(input, billing);
   // Ownership and orderability first: a request that will be refused never reaches VIES.
   const rows = await orderableRows(env, userId, input.workflowIds);
   billing = await ensureVies(env, userId, billing);
+  // The row frozen on the order is the one ensureVies returns (read again after a VIES check): its kind decides the consent.
+  const withdrawalConsentVersion = withdrawalConsentFor(billing, withdrawalConsent);
   const q = await quoteWith(env, userId, input, billing, rows);
   const orderId = randomId();
-  await env.DB.tx((db) => insertOrder(db, { orderId, userId, currency: input.currency, quote: q, billing: billing! }));
+  await env.DB.tx((db) => insertOrder(db, { orderId, userId, currency: input.currency, quote: q, billing: billing!, withdrawalConsentVersion }));
   publish(userId, { type: 'order', orderId, status: 'pending_payment', change: 'status' });
   return { orderId };
 }

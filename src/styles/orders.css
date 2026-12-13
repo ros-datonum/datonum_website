@@ -9,7 +9,9 @@
 .ord-ht{display:flex;flex-direction:column;gap:4px;min-width:0}
 .ord-no{font-size:13px;color:var(--tx3)}
 .ord-head h2{margin:0;font-size:19px;font-weight:600;overflow-wrap:anywhere}
+.ord-qp{display:flex;flex-direction:column;align-items:flex-end;gap:2px;flex-shrink:0}
 .ord-qprice{flex-shrink:0;font-size:19px;font-weight:600;color:var(--tx)}
+.ord-qgross{font-size:13px;color:var(--tx2)}
 .ord-lines{margin:4px 0 0;padding:0;list-style:none;display:flex;flex-direction:column;gap:2px;font-size:13px;color:var(--tx2)}
 .ord-st{display:flex;align-items:center;gap:8px;flex-shrink:0;font-size:14px;font-weight:600;white-space:nowrap}
 .ord-dot{display:inline-block;width:8px;height:8px;border-radius:50%}
@@ -40,6 +42,11 @@
 .ord-need p{margin:4px 0 0;font-size:14px;line-height:1.5;color:var(--tx2)}
 .ord-need .ord-nt{margin:0;font-size:15px;font-weight:600;color:var(--tx)}
 .ord-act{display:flex;gap:10px}
+.ord-agree{display:flex;flex-direction:column;gap:var(--sp-xs)}
+.ord-tick{display:grid;grid-template-columns:22px 1fr;gap:var(--sp-sm);align-items:start;padding:14px var(--sp-md);border-radius:var(--r-lg);background:var(--bg2);font-size:14px;line-height:1.55;cursor:pointer}
+.ord-tick input{width:20px;height:20px;margin:1px 0 0;accent-color:var(--ac);cursor:pointer}
+.ord-tick input:focus-visible{outline:2px solid var(--acx);outline-offset:2px}
+.ord-tick .lnk{font-weight:500}
 .ord-boxes{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px}
 .ord-box{padding:16px 18px;border-radius:var(--r-lg);background:var(--bg2);display:flex;flex-direction:column;gap:10px;min-width:0}
 .ord-bt{margin:0;font-size:13px;font-weight:600;color:var(--tx3)}
@@ -49,6 +56,9 @@
 .ord-meta{margin:0;font-size:13px;line-height:1.5;color:var(--tx3)}
 .ord-more{align-self:flex-start;min-height:40px}
 .ord .note{margin:0}
+/* A visible secondary action, outlined (ruling QB6: "Withdraw from contract"); never the primary. --tx2 passes AA on every ground. */
+.ord .btn.bo{color:var(--tx);background:transparent;box-shadow:inset 0 0 0 1.5px var(--tx2)}
+.ord .btn.bo:hover{background:var(--sf2)}
 .ord .btn[disabled],.ord .btn[aria-disabled='true']{opacity:.5;cursor:default;transform:none}
 /* Delivery (board Portal-Delivery #1): "Put it live", numbered steps, "Write to us" and "It's live". */
 .ord-live,.ord-result{display:flex;flex-direction:column;gap:14px}
@@ -79,6 +89,12 @@ orders-list:focus{outline:none}
 .ord-ask p{margin:0;font-size:14.5px;line-height:1.5}
 .ord-ask .acts{display:flex;gap:10px;flex-wrap:wrap}
 .ord-ask .btn{min-height:44px}
+/* Withdrawal by an individual (plan 3b, Task 6): the labelled control with its last day, then the confirm step. */
+.ord-wd{gap:6px}
+.ord-wd > .btn.bo{align-self:flex-start}
+.ord-ask.ord-wd{gap:10px}
+.ord-ask .ord-wt{font-size:15px;font-weight:600;color:var(--tx)}
+.ord-wb{display:flex;flex-direction:column;gap:6px}
 /* The guarantee claim (board Portal-Delivery #3): its opener on the card, then the panel. */
 .ord-claim{display:flex}
 .ord-claim .btn{min-height:44px;gap:8px}
@@ -132,6 +148,7 @@ invoice-list:focus{outline:none}
 @media (max-width:720px){
   .ord{padding:18px}
   .ord-head{flex-direction:column;gap:8px}
+  .ord-qp{align-items:flex-start}
   .tl{flex-wrap:wrap;row-gap:14px}
   .tl-step{flex:1 1 30%}
   .ord-need{grid-template-columns:1fr}

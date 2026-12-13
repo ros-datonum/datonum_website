@@ -6,6 +6,7 @@ import type { APIRoute } from 'astro';
 import { PRICES } from '../config/pricing.ts';
 import { SIZES, SIZE_COPY, availableCurrencies, formatPrice } from '../lib/quoteView.ts';
 import { routes } from '../lib/routes.ts';
+import { vatLlmsClause } from '../lib/vatCopy.ts';
 import { siteIdentity } from '../data/site.ts';
 
 interface DescribedLink {
@@ -66,7 +67,7 @@ export const GET: APIRoute = ({ site }) => {
     '',
     '## Prices',
     '',
-    `One price per workflow size, set by the scan. One-time, ${inCurrencies}, excluding VAT.`,
+    `One price per workflow size, set by the scan. One-time, ${inCurrencies}, excluding VAT; ${vatLlmsClause()}`,
     '',
     ...sizes,
     '- Custom size: above 15 AI nodes, or more than 10 workflows at once, priced from the scan.',

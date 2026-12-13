@@ -72,6 +72,22 @@ if (!page) throw new Error(`src/content/legal/${entry.id}.md has no title and de
   .prose ol {
     padding-left: 1.4em;
   }
+  .prose pre {
+    margin: var(--sp-md) 0;
+    padding: var(--sp-md);
+    background: var(--sf2);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    color: var(--tx2);
+    font-family: var(--font-mono);
+    font-size: 14px;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .prose pre code {
+    font: inherit;
+  }
   .prose table {
     width: 100%;
     border-collapse: collapse;

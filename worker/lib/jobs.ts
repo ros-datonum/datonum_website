@@ -1,5 +1,5 @@
-// Background jobs (plan 3, Task 2): Holded invoices, emails, refunds, timed order actions and n8n syncs run here, out of
-// the request. Event-driven, never polled (P32): the runner wakes on
+// Background jobs (plan 3, Task 2): Holded invoices, emails, refunds, timed order actions, n8n syncs and VIES re-checks run
+// here, out of the request. Event-driven, never polled (P32): the runner wakes on
 //   - a `jobs` notification (`pg_notify` in the enqueueing transaction, delivered on commit; for a second process),
 //   - an in-process kick after every enqueue commits (QA5: a lost LISTEN never strands jobs this process created),
 //   - one one-shot timer at the earliest time a queued job becomes due (re-armed after every run, never a fixed interval),
@@ -19,8 +19,9 @@ import { publishAdmin } from './bus';
 import { jobFailedEmail } from './emails';
 import { mailerFor } from './mailer';
 
-export type JobKind = 'holded-invoice' | 'email' | 'refund' | 'order-timer' | 'n8n-sync' | 'account-files';
-export type JobHandler = (env: Env, payload: Record<string, unknown>) => Promise<void>;
+export type JobKind = 'holded-invoice' | 'email' | 'refund' | 'order-timer' | 'n8n-sync' | 'account-files' | 'vies-check';
+/** A handler gets the job's JSON payload and the job's own id (to check, in its own transaction, that it was not cancelled). */
+export type JobHandler = (env: Env, payload: Record<string, unknown>, job: { id: number }) => Promise<void>;
 
 /** A claimed job is held this long; another run may take it only after the lease has expired. */
 export const LEASE_MS = 10 * 60_000;
@@ -90,9 +91,12 @@ export async function enqueue(db: Db, kind: JobKind, payload: object, o: { runAt
   return { id: row.id };
 }
 
+/** A LIKE pattern (with `escape '\\'`) matching every dedupe key that starts with `prefix`, taken literally. */
+export const keyPrefixLike = (prefix: string): string => `${prefix.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+
 /** Cancels the queued jobs whose dedupe key starts with `prefix` (taken literally). Returns how many. */
 export async function cancelJobs(db: Db, dedupeKeyPrefix: string): Promise<number> {
-  const like = `${dedupeKeyPrefix.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+  const like = keyPrefixLike(dedupeKeyPrefix);
   const r = await db.prepare("update jobs set status = 'cancelled' where status = 'queued' and dedupe_key like ? escape '\\'").bind(like).run();
   return r.meta.changes;
 }
@@ -146,7 +150,7 @@ async function runOne(env: Env, job: JobRow, clock: () => number): Promise<Outco
   try {
     const handler = handlers.get(job.kind);
     if (!handler) throw new NoHandlerError(job.kind);
-    await withTimeout(Promise.resolve().then(() => handler(env, job.payload)), JOB_TIMEOUT_MS);
+    await withTimeout(Promise.resolve().then(() => handler(env, job.payload, { id: job.id })), JOB_TIMEOUT_MS);
   } catch (err) {
     error = err ?? new Error('job failed');
   }

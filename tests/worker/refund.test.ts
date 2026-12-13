@@ -40,7 +40,7 @@ const stripeRefundCalls = (refundId?: string) => stripe.requests.filter((r) => r
 const runJobs = async (minutes = 0) => runDueJobs(env, () => Date.now() + minutes * MIN);
 
 /** A paid order (data_requested) with its Holded invoice and email 3 done, as the webhook and the invoice job leave it. */
-async function requested(country = 'US', n = 1, o: { vat?: string } = {}) {
+async function requested(country = 'US', n = 1, o: { vat?: string; private?: string } = {}) {
   const p = await paidOrder(country, n, o);
   const pi = stripe.sessions.get(p.sid).payment_intent as string;
   expect(await markPaid(env, { orderId: p.orderId, sessionId: p.sid, paymentIntent: pi, via: 'webhook' })).toBe('paid');
@@ -114,7 +114,7 @@ describe('POST /api/orders/:id/claim (terms §9, P29)', () => {
     idsOnly([...ev.own, ...ev.admins]);
     expect(await count("funnel_events where kind = 'claim_filed' and order_id = ?", o.orderId)).toBe(1);
     const fe = (await one<{ props: Body }>("select props from funnel_events where kind = 'claim_filed' and order_id = ?", o.orderId))!;
-    expect(Object.keys(fe.props).sort()).toEqual(['currency', 'discountPct', 'guaranteeOffered', 'l', 'lines', 'm', 'netMinor', 'orderId', 's']);
+    expect(Object.keys(fe.props).sort()).toEqual(['currency', 'guaranteeOffered', 'l', 'lines', 'm', 'netMinor', 'orderId', 's']);
     expect((await one('select claimed from order_outcomes where order_id = ?', o.orderId))!.claimed).toBe(true);
     await runJobs();
     const mail = testMailer.sent.find((m) => m.to === 'hello@datonum.com' && /claim/i.test(m.subject))!;
@@ -275,7 +275,7 @@ describe('POST /api/orders/:id/cancel (terms §10, P14)', () => {
     const mail = testMailer.sent.find((m) => m.to === o.email)!;
     expect(mail.subject).toBe(`Refund for order #${o.number} sent`);
     expect(mail.text).toContain('We’ve refunded $690 to the card you paid with. Banks usually show it within 5–10 working days.');
-    expect(mail.text).toContain('You cancelled the order before sending inputs, so we refunded it in full.');
+    expect(mail.text).toContain('You canceled the order before sending inputs, so we refunded it in full.');
     expect(mail.text).not.toContain('guarantee applied');
     expect(mail.cc).toEqual(['ap@acme.example']);
     expect(mail.attachments).toHaveLength(1);
@@ -693,6 +693,48 @@ describe('QA35: the credit note\'s lines', () => {
   });
 });
 
+describe('plan 3b, Task 6: the withdrawal refund (reason `withdrawal`)', () => {
+  /** A private person withdrew after sending inputs: the order is cancelled and nothing was refunded yet. */
+  async function withdrawnAfterInputs() {
+    const o = await requested('ES', 1, { private: 'Ana López' });
+    const up = await postMultipart(`/api/orders/${o.orderId}/inputs`, o.cookie, [
+      { name: 'confirmNoPersonalData', data: 'true' }, { name: 'file', filename: 'in.json', data: '[{"a":1},{"a":2}]' },
+    ]);
+    expect(up.status).toBe(200);
+    expect((await asAdmin('POST', `/api/admin/orders/${o.orderId}/status`, { to: 'in_progress' })).status).toBe(200);
+    expect((await call('POST', `/api/orders/${o.orderId}/withdraw`, undefined, o.cookie)).status).toBe(200);
+    await runJobs();
+    testMailer.reset();
+    return o;
+  }
+
+  it('the admin must give the amount: no amount is 400 amount_required, nothing queued', async () => {
+    const o = await withdrawnAfterInputs();
+    const res = await asAdmin('POST', `/api/admin/orders/${o.orderId}/refund`, { reason: 'withdrawal' });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'amount_required' });
+    expect(await refundsOf(o.orderId)).toEqual([]);
+  });
+
+  it('with an amount: a partial credit note of that amount, the order stays cancelled, email 8 gives the withdrawal reason', async () => {
+    const o = await withdrawnAfterInputs();
+    const res = await asAdmin('POST', `/api/admin/orders/${o.orderId}/refund`, { reason: 'withdrawal', amountMinor: 30_000 });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ amountMinor: 30_000 });
+    await runJobs();
+    const [cn] = holded.list('creditnote');
+    expect(cn!.total).toBe(30_000);
+    expect(cn!.raw.items[0]).toMatchObject({ name: `Refund · order #${o.number}` });
+    expect((await one('select status from orders where id = ?', o.orderId))!.status).toBe('cancelled');
+    expect(await count("order_events where order_id = ? and note = 'Partial refund of €300'", o.orderId)).toBe(1);
+    const mail = testMailer.sent.find((m) => m.to === o.email)!;
+    expect(mail.text).toContain('We’ve refunded €300 to the card you paid with.');
+    expect(mail.text).toContain('You withdrew from the order, so we refunded the amount above. The corrective invoice is attached.');
+    const fe = (await one<{ props: Body }>("select props from funnel_events where kind = 'refunded' and order_id = ?", o.orderId))!;
+    expect(fe.props).toMatchObject({ amountMinor: 30_000, reason: 'withdrawal' });
+  });
+});
+
 describe('fix round 1: the minors', () => {
   it('the credit note waits for the invoice: on the last attempt the admins are told once (the money is back, how to re-queue)', async () => {
     const o = await requested();
@@ -841,14 +883,346 @@ describe('refund.updated / charge.refund.updated with status failed (Stripe webh
     expect((await one('select steps, finished_at from refunds where id = ?', refundId))).toMatchObject({ steps: { failed: { why: 'stripe-failed' } }, finished_at: null });
     // The client canceled: the order stays canceled.
     expect((await one('select status from orders where id = ?', o.orderId))!.status).toBe('cancelled');
-    // A refund Stripe reports failed that is not ours (made in the dashboard): recorded, nothing else.
+    // A refund Stripe reports failed that is not ours (made in the dashboard): recorded, and the admins are told (plan 3b,
+    // Task 9: C2); nothing else changes.
+    re.status = 'failed';
     const theirs = await stripe.refundOutside(o.pi, 100);
+    expect(theirs.id).toMatch(/^re_/);
     testMailer.reset();
     const ev = stripeEvent('refund.updated', { ...theirs, status: 'failed' });
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
     expect((await deliver(ev)).status).toBe(200);
     expect(await count('stripe_events where id = ?', ev.id)).toBe(1);
     await runJobs();
-    expect(testMailer.sent).toHaveLength(0);
+    expect(testMailer.sent.map((m) => m.subject)).toEqual([`Failed refund matches no refund of ours: ${theirs.id}`]);
+    expect((await one('select steps from refunds where id = ?', refundId))!.steps.failed).toMatchObject({ why: 'stripe-failed' });
+  });
+});
+
+/* ---------- plan 3b, Task 9: no second credit note after a failed refund (C1, C3) ---------- */
+
+describe('plan 3b, Task 9: a refund Stripe fails after its credit note', () => {
+  const refund = (orderId: string, body: Body) => asAdmin('POST', `/api/admin/orders/${orderId}/refund`, body);
+  const retry = (refundId: string) => asAdmin('POST', `/api/admin/refunds/${refundId}/retry`, {});
+  const creditPosts = () => holded.requests.filter((r) => r.kind === 'creditnote-create');
+  const clientRefundMails = (email: string) => testMailer.sent.filter((m) => m.to === email && m.subject.startsWith('Refund for order'));
+
+  /** Stripe reports the refund failed (the card closed): the fake stops counting it, and refund.updated is delivered. */
+  async function stripeFails(refundId: string) {
+    const id = (await one<{ stripe_refund_id: string }>('select stripe_refund_id from refunds where id = ?', refundId))!.stripe_refund_id;
+    const re = stripe.refunds.get(id)!;
+    re.status = 'failed';
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    expect((await deliver(stripeEvent('refund.updated', { ...re, failure_reason: 'expired_or_canceled_card' }))).status).toBe(200);
+  }
+
+  /** Runs `fn` once, right after the next Holded call of `kind` has answered: the runner is between two of its statements. */
+  function afterHolded(kind: string, fn: () => Promise<void>) {
+    const base = env.OUTBOUND.fetch;
+    let done = false;
+    env.OUTBOUND = {
+      ...env.OUTBOUND,
+      fetch: async (input, init) => {
+        const res = await base(input, init);
+        const url = String(input instanceof Request ? input.url : input);
+        if (!done && url.startsWith('https://api.holded.com/') && holded.requests.at(-1)?.kind === kind) {
+          done = true;
+          await fn();
+        }
+        return res;
+      },
+    };
+  }
+
+  /** A full refund whose credit note was approved, then Stripe failed it before the status step (C3 stops the rest). */
+  async function failedAfterCreditNote() {
+    const o = await requested();
+    const { refundId } = (await (await refund(o.orderId, { reason: 'other' })).json()) as { refundId: string };
+    afterHolded('creditnote-approve', () => stripeFails(refundId));
+    await runJobs();
+    const row = (await one('select * from refunds where id = ?', refundId))!;
+    expect(row.steps.creditNote).toBeTruthy();
+    expect(row.steps.failed).toMatchObject({ why: 'stripe-failed' });
+    return { ...o, refundId, creditNote: row.steps.creditNote as { id: string; number: string } };
+  }
+
+  it('no second credit note: POST /orders/:id/refund refuses while a failed refund holds a credit note; newCreditNote: true overrides', async () => {
+    const o = await failedAfterCreditNote();
+    const res = await refund(o.orderId, { reason: 'other' });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'failed_refund_has_credit_note', refundId: o.refundId });
+    expect((await refund(o.orderId, { reason: 'other', newCreditNote: 'yes' })).status).toBe(400);
+    expect((await refund(o.orderId, { reason: 'other', newCreditNote: false })).status).toBe(400);
+    expect(await refundsOf(o.orderId)).toHaveLength(1);
+    const fresh = await refund(o.orderId, { reason: 'other', newCreditNote: true });
+    expect(fresh.status).toBe(200);
+    expect(await fresh.json()).toMatchObject({ amountMinor: o.total });
+    expect(await refundsOf(o.orderId)).toHaveLength(2);
+  });
+
+  it('the attention email names the retry route and the credit note, never the order refund route', async () => {
+    const o = await failedAfterCreditNote();
+    await runJobs();
+    const notices = testMailer.sent.filter((m) => m.to === 'hello@datonum.com' && m.subject === `Refund needs attention: order #${o.number}`);
+    expect(notices).toHaveLength(1);
+    expect(notices[0]!.text).toContain(`A credit note ${o.creditNote.number} was already issued for this refund.`);
+    expect(notices[0]!.text).toContain(`POST /api/admin/refunds/${o.refundId}/retry`);
+    expect(notices[0]!.text).not.toContain('refund again from the admin API');
+  });
+
+  it('retry reuses the credit note: a new Stripe refund, no second credit note, email 8 with the same one, the order refunded; once only', async () => {
+    const o = await failedAfterCreditNote();
+    expect((await one('select status from orders where id = ?', o.orderId))!.status).toBe('data_requested');
+    expect(clientRefundMails(o.email)).toHaveLength(0);
+    const res = await retry(o.refundId);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { refundId: string; amountMinor: number };
+    expect(body).toEqual({ refundId: expect.any(String), amountMinor: o.total });
+    expect(body.refundId).not.toBe(o.refundId);
+    const [first, second] = await refundsOf(o.orderId);
+    expect(first!.steps.retriedBy).toBe(body.refundId);
+    expect(second).toMatchObject({
+      id: body.refundId, amount_minor: o.total, reason: 'other', note: `Retry of ${o.refundId}`, holded_credit_note_id: first!.holded_credit_note_id,
+      steps: { creditNote: o.creditNote, creditReusedFrom: o.refundId },
+    });
+    await runJobs();
+    await runJobs();
+    expect(stripeRefundCalls(body.refundId)).toHaveLength(1);
+    expect(stripeRefundCalls(body.refundId)[0]!.idempotencyKey).toBe(`refund:${body.refundId}`);
+    expect(creditPosts()).toHaveLength(1);
+    expect(holded.list('creditnote')).toHaveLength(1);
+    const after = (await one('select * from refunds where id = ?', body.refundId))!;
+    expect(after.stripe_refund_id).toMatch(/^re_/);
+    expect(after.finished_at).not.toBeNull();
+    const mails = clientRefundMails(o.email);
+    expect(mails).toHaveLength(1);
+    expect(mails[0]!.attachments!.map((a) => a.name)).toEqual([`credit-note-${o.creditNote.number}.pdf`]);
+    expect((await one('select status from orders where id = ?', o.orderId))!.status).toBe('refunded');
+    expect(await refundedSoFar(env.DB, o.orderId)).toBe(o.total);
+    // QB11: the failed row never reached step 4, so the retry is the client's only email 8 and the only `refunded` event.
+    expect(await count("funnel_events where kind = 'refunded' and order_id = ?", o.orderId)).toBe(1);
+    // Once only; the new row is not failed; an unknown id is 404.
+    const again = await retry(o.refundId);
+    expect(again.status).toBe(409);
+    expect(await again.json()).toEqual({ error: 'already_retried' });
+    const live = await retry(body.refundId);
+    expect(live.status).toBe(409);
+    expect(await live.json()).toEqual({ error: 'not_failed' });
+    expect((await retry('nope')).status).toBe(404);
+    // A retried failure no longer blocks a new refund (nothing is left, so that one is refused on the amount).
+    expect(await (await refund(o.orderId, { reason: 'other' })).json()).toEqual({ error: 'nothing_to_refund' });
+  });
+
+  it('QB11: a retry of a refund whose email 8 already went out sends no second email 8 and no second `refunded` event', async () => {
+    const o = await requested();
+    const { refundId } = (await (await refund(o.orderId, { reason: 'other' })).json()) as { refundId: string };
+    await runJobs();
+    await runJobs();
+    expect(clientRefundMails(o.email)).toHaveLength(1);
+    expect(await count("funnel_events where kind = 'refunded' and order_id = ?", o.orderId)).toBe(1);
+    await stripeFails(refundId);
+    const { refundId: next } = (await (await retry(refundId)).json()) as { refundId: string };
+    expect((await one('select steps from refunds where id = ?', next))!.steps.emailedBy).toBe(refundId);
+    await runJobs();
+    await runJobs();
+    const done = (await one('select * from refunds where id = ?', next))!;
+    expect(done.stripe_refund_id).toMatch(/^re_/);
+    expect(done.finished_at).not.toBeNull();
+    expect(stripeRefundCalls(next)).toHaveLength(1);
+    expect(creditPosts()).toHaveLength(1);
+    expect(clientRefundMails(o.email)).toHaveLength(1);
+    expect(await count("jobs where kind = 'email' and payload->>'template' = 'refund-sent' and payload->>'refundId' = ?", next)).toBe(0);
+    expect(await count("funnel_events where kind = 'refunded' and order_id = ?", o.orderId)).toBe(1);
+    expect((await one('select status from orders where id = ?', o.orderId))!.status).toBe('refunded');
+    // The retry fails too and is retried again: the chain still remembers the email that went out.
+    await stripeFails(next);
+    const { refundId: third } = (await (await retry(next)).json()) as { refundId: string };
+    expect((await one('select steps from refunds where id = ?', third))!.steps.emailedBy).toBe(refundId);
+  });
+
+  it('a retry that would pass the total is refused: 409 exceeds_remaining, nothing written', async () => {
+    const o = await failedAfterCreditNote();
+    expect((await refund(o.orderId, { reason: 'partial', amountMinor: 10_000, newCreditNote: true })).status).toBe(200);
+    const res = await retry(o.refundId);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'exceeds_remaining' });
+    expect(await refundsOf(o.orderId)).toHaveLength(2);
+    expect((await one('select steps from refunds where id = ?', o.refundId))!.steps.retriedBy).toBeUndefined();
+  });
+
+  it('retry of a draft-only failure approves the draft (never posts a second one)', async () => {
+    const o = await requested();
+    const { refundId } = (await (await refund(o.orderId, { reason: 'other' })).json()) as { refundId: string };
+    holded.failNext('creditnote-approve', { status: 500 });
+    await runJobs();
+    const row = (await one('select * from refunds where id = ?', refundId))!;
+    expect(row.holded_credit_note_id).toBeTruthy();
+    expect(row.steps.creditNote).toBeUndefined();
+    await stripeFails(refundId);
+    // The job's retry finds the row failed and stops; the draft stays a draft.
+    await runJobs(2);
+    expect(holded.list('creditnote')[0]!.draft).toBe(true);
+    expect((await refund(o.orderId, { reason: 'other' })).status).toBe(409);
+    const res = await retry(refundId);
+    expect(res.status).toBe(200);
+    const { refundId: next } = (await res.json()) as { refundId: string };
+    const copied = (await one('select * from refunds where id = ?', next))!;
+    expect(copied.holded_credit_note_id).toBe(row.holded_credit_note_id);
+    expect(copied.steps).toEqual({ creditReusedFrom: refundId });
+    await runJobs();
+    await runJobs();
+    expect(creditPosts()).toHaveLength(1);
+    expect(holded.list('creditnote')).toHaveLength(1);
+    expect(holded.list('creditnote')[0]!.draft).toBe(false);
+    const done = (await one('select * from refunds where id = ?', next))!;
+    expect(done.steps.creditNote).toMatchObject({ id: row.holded_credit_note_id, number: holded.list('creditnote')[0]!.number });
+    expect(done.finished_at).not.toBeNull();
+    expect(clientRefundMails(o.email)).toHaveLength(1);
+    expect((await one('select status from orders where id = ?', o.orderId))!.status).toBe('refunded');
+  });
+
+  it('a failure whose credit note may exist (posted, no id saved): the retry keeps the marker and stops for a person, never posts again', async () => {
+    const o = await requested();
+    const { refundId } = (await (await refund(o.orderId, { reason: 'other' })).json()) as { refundId: string };
+    holded.failNext('creditnote-create', { status: 500, after: true });
+    await runJobs();
+    const row = (await one('select * from refunds where id = ?', refundId))!;
+    expect(row.holded_credit_note_id).toBeNull();
+    expect(row.steps.creditStartedAt).toEqual(expect.any(Number));
+    await stripeFails(refundId);
+    // QB10: the credit note may exist, so the order refund route refuses as for one that does, and the email says so.
+    const refused = await refund(o.orderId, { reason: 'other' });
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({ error: 'failed_refund_has_credit_note', refundId });
+    await runJobs();
+    const notice = testMailer.sent.find((m) => m.to === 'hello@datonum.com' && m.text.includes('failed after it was accepted'))!;
+    expect(notice.text).toContain('A credit note may already exist in Holded for this refund');
+    expect(notice.text).toContain(`POST /api/admin/refunds/${refundId}/retry, which never posts a second credit note.`);
+    const { refundId: next } = (await (await retry(refundId)).json()) as { refundId: string };
+    expect((await one('select steps from refunds where id = ?', next))!.steps).toEqual({ creditStartedAt: row.steps.creditStartedAt, creditReusedFrom: refundId });
+    await runJobs();
+    await runJobs();
+    expect(creditPosts()).toHaveLength(1);
+    expect(stripeRefundCalls(next)).toHaveLength(1);
+    expect(await count("jobs where kind = 'email' and payload->>'template' = 'refund-attention' and payload->>'reason' = 'credit-note' and payload->>'refundId' = ?", next)).toBe(1);
+  });
+
+  it('C3: failed after the credit note: the status and email steps do nothing (no transition, no note, no funnel event, no email 8)', async () => {
+    const o = await failedAfterCreditNote();
+    await runJobs(2);
+    const row = (await one('select * from refunds where id = ?', o.refundId))!;
+    expect(row.steps.status).toBeUndefined();
+    expect(row.steps.email).toBeUndefined();
+    expect(row.finished_at).toBeNull();
+    expect((await one('select status from orders where id = ?', o.orderId))!.status).toBe('data_requested');
+    expect(await count("order_events where order_id = ? and note like 'Partial refund%'", o.orderId)).toBe(0);
+    expect(await count("funnel_events where kind = 'refunded' and order_id = ?", o.orderId)).toBe(0);
+    expect(await count("jobs where kind = 'email' and payload->>'template' = 'refund-sent' and payload->>'refundId' = ?", o.refundId)).toBe(0);
+    expect(clientRefundMails(o.email)).toHaveLength(0);
+    // The job ended (a person was told by the webhook's email), it is not retried.
+    expect((await one("select status from jobs where kind = 'refund' and payload->>'refundId' = ?", o.refundId))!.status).toBe('done');
+  });
+
+  it('C3: failed once the credit-note step has started, before the post: the marker is cleared and nothing is posted', async () => {
+    const o = await requested();
+    const { refundId } = (await (await refund(o.orderId, { reason: 'other' })).json()) as { refundId: string };
+    // The failure lands after the invoice is read, before the marker is checked again and the credit note posted.
+    afterHolded('invoice-get', () => stripeFails(refundId));
+    await runJobs();
+    await runJobs(2);
+    expect(creditPosts()).toHaveLength(0);
+    expect(holded.list('creditnote')).toHaveLength(0);
+    const row = (await one('select * from refunds where id = ?', refundId))!;
+    expect(row.steps.failed).toMatchObject({ why: 'stripe-failed' });
+    expect(row.steps.creditStartedAt).toBeUndefined();
+    expect(row.holded_credit_note_id).toBeNull();
+    expect(row.finished_at).toBeNull();
+    // Nothing holds a credit note: a new refund is accepted without newCreditNote.
+    expect((await refund(o.orderId, { reason: 'other' })).status).toBe(200);
+  });
+});
+
+/* ---------- plan 3b final fix wave, QB15: cancel and withdrawal after a failed refund that holds a credit note ---------- */
+
+describe('QB15: the client\'s cancel or withdrawal after a failed refund with a credit note', () => {
+  const refund = (orderId: string, body: Body) => asAdmin('POST', `/api/admin/orders/${orderId}/refund`, body);
+  const creditPosts = () => holded.requests.filter((r) => r.kind === 'creditnote-create');
+
+  async function stripeFails(refundId: string) {
+    const id = (await one<{ stripe_refund_id: string }>('select stripe_refund_id from refunds where id = ?', refundId))!.stripe_refund_id;
+    const re = stripe.refunds.get(id)!;
+    re.status = 'failed';
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    expect((await deliver(stripeEvent('refund.updated', { ...re, failure_reason: 'expired_or_canceled_card' }))).status).toBe(200);
+  }
+
+  /** Sum of the order's refunds that went through Stripe and did not fail, and of its credit notes in Holded. */
+  async function money(orderId: string) {
+    const r = await one<{ n: string | number }>("select coalesce(sum(amount_minor), 0) as n from refunds where order_id = ? and stripe_refund_id is not null and steps->'failed' is null", orderId);
+    const credited = holded.list('creditnote').reduce((t: number, c: Body) => t + Number(c.total), 0);
+    return { refunded: Number(r!.n), credited };
+  }
+
+  for (const via of ['cancel', 'withdraw'] as const) {
+    it(`${via}: the failed partial refund is retried with its credit note, the rest gets one new credit note; refunded and credited = total`, async () => {
+      const o = await requested('ES', 1, { private: 'Ana López' });
+      const { refundId } = (await (await refund(o.orderId, { reason: 'partial', amountMinor: 10_000 })).json()) as { refundId: string };
+      await runJobs();
+      await runJobs();
+      const first = (await one('select * from refunds where id = ?', refundId))!;
+      expect(first.steps.creditNote).toBeTruthy();
+      await stripeFails(refundId);
+      await runJobs();
+      expect(creditPosts()).toHaveLength(1);
+
+      const res = await call('POST', `/api/orders/${o.orderId}/${via}`, via === 'cancel' ? {} : undefined, o.cookie);
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { status: string; refundId: string };
+      expect(body.status).toBe('cancelled');
+      const all = await refundsOf(o.orderId);
+      expect(all).toHaveLength(3);
+      expect(all[0]!.steps.retriedBy).toBe(all[1]!.id);
+      expect(all[1]).toMatchObject({ amount_minor: 10_000, reason: 'partial', note: `Retry of ${refundId}`, holded_credit_note_id: first.holded_credit_note_id });
+      expect(all[2]).toMatchObject({ id: body.refundId, amount_minor: o.total - 10_000, reason: via === 'cancel' ? 'cancelled' : 'withdrawal' });
+
+      await runJobs();
+      await runJobs();
+      // Exactly one credit note posted after the failure: the rest's, with amount lines.
+      expect(creditPosts()).toHaveLength(2);
+      expect(holded.list('creditnote')).toHaveLength(2);
+      expect(holded.list('creditnote')[1]!.total).toBe(o.total - 10_000);
+      expect(await money(o.orderId)).toEqual({ refunded: o.total, credited: o.total });
+      expect(await refundedSoFar(env.DB, o.orderId)).toBe(o.total);
+      for (const r of all.slice(1)) expect((await one('select finished_at from refunds where id = ?', r.id))!.finished_at).not.toBeNull();
+      expect((await one('select status from orders where id = ?', o.orderId))!.status).toBe('cancelled');
+      if (via === 'withdraw') {
+        // The failed refund gave nothing back: the acknowledgement says the full amount.
+        const ack = testMailer.sent.find((m) => m.subject === `We received your withdrawal from order #${o.number}`)!;
+        expect(ack.text).toContain('are refunding the full amount');
+      }
+    });
+  }
+
+  it('cancel after a failure whose credit note may exist (marker, no id): the retry keeps the marker and stops for a person; the rest is credited once', async () => {
+    const o = await requested();
+    const { refundId } = (await (await refund(o.orderId, { reason: 'partial', amountMinor: 10_000 })).json()) as { refundId: string };
+    holded.failNext('creditnote-create', { status: 500, after: true });
+    await runJobs();
+    const row = (await one('select * from refunds where id = ?', refundId))!;
+    expect(row.holded_credit_note_id).toBeNull();
+    expect(row.steps.creditStartedAt).toEqual(expect.any(Number));
+    await stripeFails(refundId);
+    await runJobs();
+    const posted = creditPosts().length;
+    expect((await call('POST', `/api/orders/${o.orderId}/cancel`, {}, o.cookie)).status).toBe(200);
+    const all = await refundsOf(o.orderId);
+    expect(all).toHaveLength(3);
+    expect(all[1]!.steps).toEqual({ creditStartedAt: row.steps.creditStartedAt, creditReusedFrom: refundId });
+    expect(all[2]).toMatchObject({ amount_minor: o.total - 10_000, reason: 'cancelled' });
+    await runJobs();
+    await runJobs();
+    expect(creditPosts()).toHaveLength(posted + 1);
+    expect(await count("jobs where kind = 'email' and payload->>'template' = 'refund-attention' and payload->>'reason' = 'credit-note' and payload->>'refundId' = ?", all[1]!.id)).toBe(1);
   });
 });
 

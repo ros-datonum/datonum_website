@@ -6,7 +6,7 @@
 import { PRICES } from '../config/pricing';
 import type { Currency } from '../lib/scanner/summary';
 import { chooseCurrency, currentCurrency, initCurrency, onCurrencyChange } from '../lib/currencyChoice';
-import { SIZES, SIZE_COPY, formatPrice, hasGuarantee, type Size } from '../lib/quoteView';
+import { SIZES, SIZE_COPY, formatPrice, hasGuarantee, privatePriceLine, type Size } from '../lib/quoteView';
 
 class PricingQuote extends HTMLElement {
   private size: Size = 'M';
@@ -50,6 +50,7 @@ class PricingQuote extends HTMLElement {
     this.setText('[data-q="scope"]', copy.scope);
     this.setText('[data-q="delivery"]', copy.delivery);
     this.setText('[data-q="price"]', price);
+    this.setText('[data-q="private"]', privatePriceLine(this.size, this.currency));
     this.setText('[data-q="zero"]', formatPrice(0, this.currency));
     this.querySelectorAll('[data-price-pending]').forEach((el) => el.removeAttribute('data-price-pending'));
     const g = hasGuarantee(this.size);

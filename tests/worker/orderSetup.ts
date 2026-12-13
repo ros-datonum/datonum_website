@@ -7,6 +7,7 @@ import { expect } from 'vitest';
 import { call as raw, env, NO_NETWORK } from './env';
 import { call, signIn } from './helpers';
 import { currencyFor } from '../../src/lib/currency';
+import { WITHDRAWAL_CONSENT } from '../../src/lib/orderView';
 import { createHoldedFake, createStripeFake, signStripePayload } from '../portal/stubs.mjs';
 
 export type Body = Record<string, any>;
@@ -42,19 +43,29 @@ const fixture = (name: string) => JSON.parse(readFileSync(join(__dirname, '..', 
 export const userIdOf = async (email: string) => (await env.DB.prepare('select id from users where email = ?').bind(email).first<{ id: string }>())!.id;
 
 /** A signed-in account with billing details. `vat` makes an EU business with a VIES-valid number (reverse charge). */
-export async function account(country = 'US', o: { currency?: string; vat?: string } = {}) {
+/** `company`: the company name (default Acme Ltd). `private`: a private person's full name (plan 3b): billing kind 'private', and orders carry the consent to start at once. */
+export type AccountOpts = { currency?: string; vat?: string; private?: string; company?: string };
+
+export async function account(country = 'US', o: AccountOpts = {}) {
   const s = await signIn();
   const userId = await userIdOf(s.email);
   const currency = (o.currency ?? currencyFor(country)) as 'USD' | 'EUR' | 'GBP';
+  if (o.private) {
+    await env.DB.prepare(
+      `insert into billing (user_id, kind, full_name, billing_email, country, address_line1, city, postcode, currency, updated_at)
+       values (?, 'private', ?, 'ap@acme.example', ?, '1 Street', 'Town', '1000', ?, 1)`,
+    ).bind(userId, o.private, country, currency).run();
+    return { ...s, userId, currency };
+  }
   await env.DB.prepare(
     `insert into billing (user_id, company_name, vat_id, vies_valid, billing_email, country, address_line1, city, postcode, currency, updated_at)
-     values (?, 'Acme Ltd', ?, ?, 'ap@acme.example', ?, '1 Street', 'Town', '1000', ?, 1)`,
-  ).bind(userId, o.vat ?? null, o.vat ? true : null, country, currency).run();
+     values (?, ?, ?, ?, 'ap@acme.example', ?, '1 Street', 'Town', '1000', ?, 1)`,
+  ).bind(userId, o.company ?? 'Acme Ltd', o.vat ?? null, o.vat ? true : null, country, currency).run();
   return { ...s, userId, currency };
 }
 
 /** An account with a pending_payment order of `n` workflows (demo-1: size M) named flow-0.json, flow-1.json… */
-export async function withOrder(country = 'US', n = 1, o: { currency?: string; vat?: string } = {}) {
+export async function withOrder(country = 'US', n = 1, o: AccountOpts = {}) {
   const a = await account(country, o);
   const ids: string[] = [];
   for (let i = 0; i < n; i++) {
@@ -64,7 +75,7 @@ export async function withOrder(country = 'US', n = 1, o: { currency?: string; v
     expect(res.status).toBe(200);
     ids.push(((await res.json()) as { saved: { id: string }[] }).saved[0]!.id);
   }
-  const res = await call('POST', '/api/orders', { workflowIds: ids, currency: a.currency, acceptTerms: true }, a.cookie);
+  const res = await call('POST', '/api/orders', { workflowIds: ids, currency: a.currency, acceptTerms: true, ...(o.private ? { withdrawalConsent: WITHDRAWAL_CONSENT.version } : {}) }, a.cookie);
   expect(res.status).toBe(201);
   const { orderId } = (await res.json()) as { orderId: string };
   return { ...a, orderId };
@@ -78,7 +89,7 @@ export async function startCheckout(cookie: string, orderId: string): Promise<st
 }
 
 /** An order whose current Checkout Session the customer has paid (no webhook, no confirm yet). */
-export async function paidOrder(country = 'US', n = 1, o: { currency?: string; vat?: string } = {}) {
+export async function paidOrder(country = 'US', n = 1, o: AccountOpts = {}) {
   const order = await withOrder(country, n, o);
   const sid = await startCheckout(order.cookie, order.orderId);
   stripe.pay(sid);

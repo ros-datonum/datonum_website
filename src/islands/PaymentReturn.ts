@@ -3,8 +3,8 @@
 //                                       POST /api/orders/:id/confirm-payment; paid → "Payment received", pending → "We’re
 //                                       confirming your payment" until the stream's `order` event for this order says it moved;
 //                                       not_paid → the declined state; a paid order cancelled or refunded since →
-//                                       "This order was cancelled" / "This order was refunded" with a link to it (Task 11).
-//   ?cancelled={orderId}             -> one GET /api/orders/:id → "Payment cancelled".
+//                                       "This order was canceled" / "This order was refunded" with a link to it (Task 11).
+//   ?cancelled={orderId}             -> one GET /api/orders/:id → "Payment canceled".
 // "See the invoice" goes to the order's entry in the invoices table (Invoices and billing, Task 8).
 // When the order's `invoice` event arrives (the Holded invoice exists, Task 7), a paid banner adds "See the invoice"; no
 // request is made for it.

@@ -21,9 +21,11 @@ import { sanitizeWorkflow } from '../../src/lib/scanner/parse';
 import { PRICES_V } from '../../src/lib/scanner/prices';
 import { SCANNER_V, scanWorkflow } from '../../src/lib/scanner/scan';
 import { callWith, createEnv, NO_NETWORK, ORIGIN, tempDir } from './env';
-import { markPaid } from '../../worker/lib/orders';
+import { markPaid, transition } from '../../worker/lib/orders';
+import { runOrderTimer } from '../../worker/lib/orderTimers';
 import { deleteAccount } from '../../worker/lib/accounts';
 import { createStripeFake } from '../portal/stubs.mjs';
+import { WITHDRAWAL_CONSENT } from '../../src/lib/orderView';
 
 const execFileP = promisify(execFile);
 
@@ -86,8 +88,8 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
     expect(await migrate(db)).toEqual(['0002_orders.sql']);
     expect(await migrate(db)).toEqual([]);
     // Money and order numbers as numbers; the outcome and funnel links set null with the order; one outcome per order.
-    await db.exec(`insert into orders (id, user_id, status, currency, subtotal_minor, discount_pct, net_minor, tax_kind, tax_rate_pct, tax_minor, total_minor, billing_snapshot, created_at)
-      values ('o', 'u', 'paid', 'USD', 429900000, 0, 429900000, 'not-subject', 0, 0, 429900000, '{}', 1)`);
+    await db.exec(`insert into orders (id, user_id, status, currency, subtotal_minor, net_minor, tax_kind, tax_rate_pct, tax_minor, total_minor, billing_snapshot, created_at)
+      values ('o', 'u', 'paid', 'USD', 429900000, 429900000, 'not-subject', 0, 0, 429900000, '{}', 1)`);
     expect(await db.prepare("select number, total_minor from orders where id = 'o'").first()).toEqual({ number: 1001, total_minor: 429_900_000 });
     await db.exec("insert into order_outcomes (order_id, at) values ('o', 1); insert into funnel_events (at, order_id, kind) values (1, 'o', 'paid')");
     await expect(db.exec("insert into order_outcomes (order_id, at) values ('o', 2)")).rejects.toMatchObject({ code: '23505' });
@@ -882,7 +884,150 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
       expect([cancel.status, refund.status]).toContain(200);
       expect(await sum(c.orderId)).toBeLessThanOrEqual(c.total);
       expect(await target.DB.prepare('select count(*) as n from refunds where order_id = ?').bind(c.orderId).first<number>('n')).toBe(1);
+
+      // Plan 3b, Task 9 (C1): a failed refund that holds a credit note. Four retries at once: one new row.
+      const failedRefund = async (orderId: string, amountMinor: number) => {
+        const id = `failed-${orderId}`;
+        await target.DB.prepare("insert into refunds (id, order_id, amount_minor, reason, note, steps, holded_credit_note_id, created_at) values (?, ?, ?, 'other', null, ?::jsonb, 'cn_race', ?)")
+          .bind(id, orderId, amountMinor, JSON.stringify({ failed: { at: 1, why: 'stripe-failed' }, creditNote: { id: 'cn_race', number: 'R1', at: 1 } }), Date.now()).run();
+        return id;
+      };
+      const d = await paid();
+      const dFailed = await failedRefund(d.orderId, d.total);
+      const retries = await Promise.all(Array.from({ length: 4 }, () => admin(`/api/admin/refunds/${dFailed}/retry`, {})));
+      expect(retries.map((r) => r.status).sort(), `round ${round}`).toEqual([200, 409, 409, 409]);
+      expect(await sum(d.orderId)).toBe(d.total);
+      expect(await target.DB.prepare('select count(*) as n from refunds where order_id = ?').bind(d.orderId).first<number>('n')).toBe(2);
+
+      // A retry and a new refund of the whole total (newCreditNote) at once: one is accepted, the total is never passed.
+      const e = await paid();
+      const eFailed = await failedRefund(e.orderId, e.total);
+      const both = await Promise.all([
+        admin(`/api/admin/refunds/${eFailed}/retry`, {}), admin(`/api/admin/orders/${e.orderId}/refund`, { reason: 'other', newCreditNote: true }),
+      ]);
+      expect(both.map((r) => r.status).sort()).toEqual([200, 409]);
+      expect(await sum(e.orderId)).toBe(e.total);
     }
+  });
+
+  it('withdrawals (plan 3b, Task 6): two at once, and a withdrawal racing a cancel, leave one cancel, one refund row and one acknowledgement', async () => {
+    const fake = createStripeFake();
+    Object.assign(target, {
+      STRIPE_SECRET_KEY: 'sk_test_withdraw', STRIPE_TAX_RATE_ES: 'txr_test_es', FEATURES: { orders: true, billing: true, n8n: true },
+      OUTBOUND: { ...NO_NETWORK, fetch: (input: RequestInfo | URL, init?: RequestInit) => fake.fetch(input, init) },
+    });
+    const wf = JSON.parse(readFileSync(join(process.cwd(), 'tests/fixtures/demo-1-before.json'), 'utf8'));
+    let k = 0;
+    const one = (q: string, ...v: unknown[]) => target.DB.prepare(q).bind(...v).first<number>('n').then(Number);
+
+    /** A private person's paid order (data_requested) on its own account; returns the client's request function. */
+    async function paid() {
+      const n = ++k;
+      const email = `withdraw-race-${n}-${Date.now()}@acme.io`;
+      const ip = `192.0.2.${100 + n}`;
+      await post('/api/auth/code', { email, purpose: 'sign-in' }, ip);
+      const m = /(\d{3}) (\d{3})/.exec(testMailer.sent.at(-1)!.text)!;
+      const cookie = (await post('/api/auth/verify', { email, code: m[1]! + m[2]! }, ip)).headers.get('set-cookie')!.split(';')[0]!;
+      const as = (path: string, body: unknown) =>
+        call(path, { method: 'POST', headers: { Origin: ORIGIN, 'content-type': 'application/json', 'CF-Connecting-IP': ip, cookie }, body: JSON.stringify(body) });
+      const userId = (await target.DB.prepare('select id from users where email = ?').bind(email).first<string>('id'))!;
+      await target.DB.prepare(`insert into billing (user_id, kind, full_name, billing_email, country, address_line1, city, postcode, currency, updated_at)
+        values (?, 'private', 'Ana López', 'ana@example.com', 'ES', '1 Calle', 'Alicante', '03001', 'EUR', 1)`).bind(userId).run();
+      const saved = await as('/api/workflows', { items: [{ fileName: 'a.json', workflow: { ...wf, id: `withdraw-race-${n}` } }], source: 'upload' });
+      const wfId = ((await saved.json()) as { saved: { id: string }[] }).saved[0]!.id;
+      const made = await as('/api/orders', { workflowIds: [wfId], currency: 'EUR', acceptTerms: true, withdrawalConsent: WITHDRAWAL_CONSENT.version });
+      expect(made.status).toBe(201);
+      const { orderId } = (await made.json()) as { orderId: string };
+      const { url } = (await (await as(`/api/orders/${orderId}/checkout`, {})).json()) as { url: string };
+      const sessionId = url.split('/').at(-1)!;
+      fake.pay(sessionId);
+      expect(await markPaid(target, { orderId, sessionId, paymentIntent: `pi_${sessionId.slice(3)}`, via: 'webhook' })).toBe('paid');
+      return { orderId, as };
+    }
+    const acks = (orderId: string) => one('select count(*) as n from jobs where dedupe_key = ?', `email:withdrawal-ack:${orderId}`);
+    const refunds = (orderId: string) => one('select count(*) as n from refunds where order_id = ?', orderId);
+
+    for (let round = 0; round < ROUNDS; round++) {
+      const a = await paid();
+      const both = await Promise.all([1, 2].map(() => a.as(`/api/orders/${a.orderId}/withdraw`, {})));
+      expect(both.map((r) => r.status).sort(), `round ${round}`).toEqual([200, 409]);
+      expect(await refunds(a.orderId)).toBe(1);
+      expect(await acks(a.orderId)).toBe(1);
+      expect(await one("select count(*) as n from order_events where order_id = ? and to_status = 'cancelled'", a.orderId)).toBe(1);
+
+      // A withdrawal and a cancel at once: one wins, one refund; the ack only if the withdrawal won.
+      const b = await paid();
+      const [w, c] = await Promise.all([b.as(`/api/orders/${b.orderId}/withdraw`, {}), b.as(`/api/orders/${b.orderId}/cancel`, {})]);
+      expect([w.status, c.status].sort()).toEqual([200, 409]);
+      expect(await refunds(b.orderId)).toBe(1);
+      expect(await acks(b.orderId)).toBe(w.status === 200 ? 1 : 0);
+      const withdrawn = await target.DB.prepare('select withdrawn_at as w from orders where id = ?').bind(b.orderId).first<{ w: number | null }>();
+      expect(withdrawn!.w !== null).toBe(w.status === 200);
+    }
+  });
+
+  it('the never-live close handler (plan 3b, Task 8) racing "It’s live" after the last day: one outcome per order, never both emails, 20 rounds', async () => {
+    const fake = createStripeFake();
+    Object.assign(target, {
+      STRIPE_SECRET_KEY: 'sk_test_golive', STRIPE_TAX_RATE_ES: 'txr_test_es', FEATURES: { orders: true, billing: true, n8n: true },
+      OUTBOUND: { ...NO_NETWORK, fetch: (input: RequestInfo | URL, init?: RequestInit) => fake.fetch(input, init) },
+    });
+    const wf = JSON.parse(readFileSync(join(process.cwd(), 'tests/fixtures/demo-1-before.json'), 'utf8'));
+    const email = `golive-race-${Date.now()}@acme.io`;
+    const ip = '192.0.2.240';
+    await post('/api/auth/code', { email, purpose: 'sign-in' }, ip);
+    const m = /(\d{3}) (\d{3})/.exec(testMailer.sent.at(-1)!.text)!;
+    const cookie = (await post('/api/auth/verify', { email, code: m[1]! + m[2]! }, ip)).headers.get('set-cookie')!.split(';')[0]!;
+    const as = (path: string, body: unknown) =>
+      call(path, { method: 'POST', headers: { Origin: ORIGIN, 'content-type': 'application/json', 'CF-Connecting-IP': ip, cookie }, body: JSON.stringify(body) });
+    const userId = (await target.DB.prepare('select id from users where email = ?').bind(email).first<string>('id'))!;
+    await target.DB.prepare(`insert into billing (user_id, company_name, billing_email, country, address_line1, city, postcode, currency, updated_at)
+      values (?, 'Acme Ltd', 'ap@acme.example', 'US', '1 Street', 'Town', '1000', 'USD', 1)`).bind(userId).run();
+    const jobs = (key: string) => count('jobs where dedupe_key = ?', key).then(Number);
+
+    let live = 0;
+    let closed = 0;
+    for (let round = 0; round < 20; round++) {
+      // A paid order delivered 15 days ago, so its last day (QB8: the Madrid day 14 days after delivery) has ended and the
+      // close is due, as onTransition leaves it.
+      const saved = await as('/api/workflows', { items: [{ fileName: 'a.json', workflow: { ...wf, id: `golive-race-${round}-${Date.now()}` } }], source: 'upload' });
+      const wfId = ((await saved.json()) as { saved: { id: string }[] }).saved[0]!.id;
+      const { orderId } = (await (await as('/api/orders', { workflowIds: [wfId], currency: 'USD', acceptTerms: true })).json()) as { orderId: string };
+      const { url } = (await (await as(`/api/orders/${orderId}/checkout`, {})).json()) as { url: string };
+      const sessionId = url.split('/').at(-1)!;
+      fake.pay(sessionId);
+      expect(await markPaid(target, { orderId, sessionId, paymentIntent: `pi_${sessionId.slice(3)}`, via: 'webhook' })).toBe('paid');
+      await target.DB.tx((db) => transition(db, orderId, 'in_progress', 'system'));
+      await target.DB.tx((db) => transition(db, orderId, 'delivered', 'system'));
+      await target.DB.prepare('update orders set delivered_at = ? where id = ?').bind(Date.now() - 15 * 86_400_000, orderId).run();
+
+      // The test calls the `never-live-close` handler (runOrderTimer) directly, not through the job runner. It starts 0 to 9 ms
+      // after the request (the request's session and ownership reads come before its lock), so both orders of arrival at the
+      // order lock happen across the rounds.
+      const delay = round % 10;
+      const [res] = await Promise.all([
+        as(`/api/orders/${orderId}/live`, {}),
+        new Promise((r) => setTimeout(r, delay)).then(() => runOrderTimer(target, { action: 'never-live-close', orderId })),
+      ]);
+      const order = await target.DB.prepare('select status, guarantee_void as "guaranteeVoid" from orders where id = ?').bind(orderId).first<{ status: string; guaranteeVoid: string | null }>();
+      const liveMail = await jobs(`email:order-live:${orderId}`);
+      const closeMail = await jobs(`email:never-live-closed:${orderId}`);
+      if (res.status === 200) {
+        live++;
+        expect(order, `round ${round}`).toEqual({ status: 'measuring', guaranteeVoid: 'late_go_live' });
+        expect([liveMail, closeMail], `round ${round}`).toEqual([1, 0]);
+      } else {
+        closed++;
+        expect(res.status, `round ${round}`).toBe(409);
+        expect(order, `round ${round}`).toEqual({ status: 'done', guaranteeVoid: 'never_live' });
+        expect([liveMail, closeMail], `round ${round}`).toEqual([0, 1]);
+      }
+      expect(await count("order_events where order_id = ? and to_status in ('measuring', 'done')", orderId), `round ${round}`).toBe(1);
+    }
+    expect(live + closed).toBe(20);
+    // Both outcomes came up (the delays above spread the order of arrival), so both sides of the lock were exercised.
+    expect(live).toBeGreaterThan(0);
+    expect(closed).toBeGreaterThan(0);
   });
 
   it('custom quotes (Task 13): two accepts at once leave exactly one order and one 409 quote_accepted, round after round', async () => {
@@ -908,7 +1053,7 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
       const made = await admin('/api/admin/quotes', { email, title: 'Race', workflows: 3, aiNodes: 9, amountMinor: 123456, currency: 'EUR', deliveryDays: 10, validUntil });
       expect(made.status).toBe(201);
       const { quoteId } = (await made.json()) as { quoteId: string };
-      const res = await Promise.all([as(`/api/quotes/${quoteId}/accept`, {}), as(`/api/quotes/${quoteId}/accept`, {})]);
+      const res = await Promise.all([as(`/api/quotes/${quoteId}/accept`, { acceptTerms: true }), as(`/api/quotes/${quoteId}/accept`, { acceptTerms: true })]);
       expect(res.map((r) => r.status).sort(), `round ${round}`).toEqual([201, 409]);
       expect(await count('orders where quote_id = ?', quoteId), `round ${round}`).toBe(1);
       expect(await count("funnel_events where kind = 'custom_quote_accepted' and props->>'quoteId' = ?", quoteId)).toBe(1);

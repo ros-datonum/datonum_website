@@ -213,31 +213,39 @@ const workflowName = (name: string) => name.replace(/\.json$/i, '');
 
 /**
  * Email 3, "Order confirmed" (board Emails #3), after payment once the Holded invoice exists; the invoice PDF goes with it
- * as an attachment (the email job adds it). Amounts are already formatted with formatMinor; `total` is the net (ex. VAT).
- * The guarantee sentence shows only when a line carries the payback guarantee.
+ * as an attachment (the email job adds it). Amounts are already formatted with formatMinor; `total` goes under `totalLabel`:
+ * the net ("Total, ex. VAT") for a business, the total with VAT ("Total, incl. VAT") for a private person (plan 3b).
+ * The guarantee sentence shows only when a line carries the payback guarantee. `private` (a private person's order, plan 3b)
+ * adds the withdrawal block after the inputs request, with the last day of the withdrawal period (`until`, already formatted).
+ * `vat` (plan 3b, QB5): a row between the lines and a total that includes VAT, so the figures add up.
  */
 export function orderConfirmedEmail(o: {
   number: number;
   lines: { name: string; size: string; kind: 'fix' | 'custom'; amount: string }[];
+  vat: { label: string; amount: string } | null;
+  totalLabel: 'Total, ex. VAT' | 'Total, incl. VAT';
   total: string;
   inputsUrl: string;
   termsUrl: string;
   invoiceNumber: string;
   guarantee: boolean;
+  private: { until: string } | null;
 }): Email {
   const preheader = 'Next: send 10–20 past inputs for each workflow.';
   const label = (l: (typeof o.lines)[number]) => (l.kind === 'custom' ? workflowName(l.name) : `${workflowName(l.name)} · Size ${l.size}`);
   const need = '10–20 past inputs for each workflow, so we can test the fixed copies. Pick them from n8n or upload files in your account.';
   const invoice = `Your invoice ${o.invoiceNumber} is attached.`;
+  const withdraw = o.private ? withdrawalBlock(o.private.until) : null;
   const html = layout(preheader, [
     p('Thanks for the order. Here’s what you bought:'),
     {
       html: `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse;margin:0 0 16px;">${o.lines
         .map((l) => row(label(l), l.amount))
-        .join('')}${row('Total, ex. VAT', o.total)}</table>`,
+        .join('')}${o.vat ? row(o.vat.label, o.vat.amount) : ''}${row(o.totalLabel, o.total)}</table>`,
     },
     p(`<b>One thing we need from you:</b> ${esc(need)}`),
     button('Send past inputs', o.inputsUrl),
+    ...(withdraw ? [p(withdraw.html)] : []),
     small(`${esc(invoice)}${o.guarantee ? ` 90-day payback guarantee: see the <a href="${esc(o.termsUrl)}" style="color:${TEAL};">Terms</a>.` : ''}`),
   ]);
   const text = `Datonum
@@ -245,15 +253,42 @@ export function orderConfirmedEmail(o: {
 Thanks for the order. Here’s what you bought:
 
 ${o.lines.map((l) => `${label(l)}  ${l.amount}`).join('\n')}
-Total, ex. VAT  ${o.total}
+${o.vat ? `${o.vat.label}  ${o.vat.amount}\n` : ''}${o.totalLabel}  ${o.total}
 
 One thing we need from you: ${need}
 
 Send past inputs: ${o.inputsUrl}
 
-${invoice}${o.guarantee ? ` 90-day payback guarantee: see the Terms (${o.termsUrl}).` : ''}
+${withdraw ? `${withdraw.text}\n\n` : ''}${invoice}${o.guarantee ? ` 90-day payback guarantee: see the Terms (${o.termsUrl}).` : ''}
 `;
   return { subject: `Order #${o.number} confirmed`, preheader, html, text };
+}
+
+/** Where a private person can write to withdraw (email 3's withdrawal block). */
+const LEGAL_EMAIL = 'legal@datonum.com';
+
+/** Email 3's withdrawal block for a private person (plan 3b): the last day to withdraw, the two ways to do it and what it costs. */
+function withdrawalBlock(until: string): { html: string; text: string } {
+  const lead = `You asked us to start the work right away. You can withdraw from this order until ${until}. Use “Withdraw from contract” on the order page, or email `;
+  const tail = '. Once we deliver the fixed workflow, you can’t withdraw anymore. If you withdraw before that, you pay for the work done up to that point.';
+  return {
+    html: `${esc(lead)}<a href="mailto:${LEGAL_EMAIL}" style="color:${TEAL};">${LEGAL_EMAIL}</a>${esc(tail)}`,
+    text: `${lead}${LEGAL_EMAIL}${tail}`,
+  };
+}
+
+/**
+ * The order-received email (plan 3b, QB4: art. 8(7)(b) LGDCU/CRD), sent to a private person when the payment is recorded,
+ * without waiting for the Holded invoice: the consent to start at once and the withdrawal period, ending `until` (formatted).
+ */
+export function orderReceivedEmail(o: { number: number; until: string }): Email {
+  const withdraw = withdrawalBlock(o.until);
+  const thanks = 'Thanks for your order.';
+  const follows = 'Your invoice follows in a separate email.';
+  const preheader = `You can withdraw from this order until ${o.until}.`;
+  const html = layout(preheader, [p(esc(thanks)), p(withdraw.html), p(esc(follows))]);
+  const text = `Datonum\n\n${thanks}\n\n${withdraw.text}\n\n${follows}\n`;
+  return { subject: `We received your order #${o.number}`, preheader, html, text };
 }
 
 /**
@@ -421,6 +456,52 @@ See the order: ${o.orderUrl}
 }
 
 /**
+ * The go-live reminder (plan 3b, Task 8; Ros, 13 Dec 2026), three days before the never-live close. `delivered` and `closeOn` are
+ * Madrid days as the boards show them ("2 Dec"). `guarantee`: a line of the order carries the 90-day payback guarantee, which
+ * going live keeps and the close ends; without one neither sentence is there. Several workflows say "copies", "they’re" and
+ * "If they aren’t" (QB9).
+ */
+export function goLiveReminderEmail(o: { names: string[]; delivered: string; closeOn: string; guarantee: boolean; orderUrl: string }): Email {
+  const many = o.names.length > 1;
+  const preheader = `Click “It’s live” by ${o.closeOn}.`;
+  const lead = (names: string) =>
+    `We delivered the fixed ${many ? 'copies' : 'copy'} of ${names} on ${o.delivered}. Once ${many ? 'they’re' : 'it’s'} running, click “It’s live” on the order page by ${o.closeOn}. That starts the measurement week.${o.guarantee ? ' It also keeps your 90-day payback guarantee.' : ''}`;
+  const close = `If ${many ? 'they aren’t' : 'it isn’t'} marked live by then, we’ll close the order.${o.guarantee ? ' After that, the guarantee no longer applies.' : ''}`;
+  const html = layout(preheader, [p(lead(bold(o.names))), p(esc(close)), button('Open the order', o.orderUrl)]);
+  const text = `Datonum
+
+${lead(nameList(o.names))}
+
+${close}
+
+Open the order: ${o.orderUrl}
+`;
+  return { subject: many ? 'Are your fixed workflows live?' : 'Is your fixed workflow live?', preheader, html, text };
+}
+
+/**
+ * The never-live close (plan 3b, Task 8): the order closed at goLiveDeadline (the end of the 14th day after delivery, Madrid
+ * time) without "It’s live", by the timer or by the admin. `guarantee` as in goLiveReminderEmail. The deliverables stay on
+ * the order page. Several workflows say "They weren’t" (QB9).
+ */
+export function neverLiveClosedEmail(o: { number: number; names: string[]; delivered: string; guarantee: boolean; orderUrl: string }): Email {
+  const many = o.names.length > 1;
+  const lead = (names: string) =>
+    `We delivered ${names} on ${o.delivered}. ${many ? 'They weren’t' : 'It wasn’t'} marked live within 14 days, so we closed the order.${o.guarantee ? ' The 90-day payback guarantee no longer applies.' : ''}`;
+  const keep = many ? 'The fixed workflows and their report stay in your account.' : 'The fixed workflow and its report stay in your account.';
+  const html = layout(keep, [p(lead(bold(o.names))), p(esc(keep)), button('Open the order', o.orderUrl)]);
+  const text = `Datonum
+
+${lead(nameList(o.names))}
+
+${keep}
+
+Open the order: ${o.orderUrl}
+`;
+  return { subject: `Order #${o.number} is closed`, preheader: keep, html, text };
+}
+
+/**
  * Email 7, "Done" (board Emails #7). Amounts are already formatted with formatMinor. `weeks` is how many weeks were measured:
  * "Week after" is then the average weekly cost. `saving` false (nothing saved, or a loss) leaves out "Saved per week" and the
  * payback sentence and says so plainly.
@@ -460,15 +541,77 @@ ${scan}
   return { subject, preheader, html, text };
 }
 
+/* ---------- plan 3b, Task 6: withdrawal by a private person ---------- */
+
+/**
+ * The acknowledgement of a withdrawal on a durable medium (art. 11a CRD), to the account email (the billing email copied when
+ * it differs). `at` is the withdrawal time as "13 Dec 2026, 14:05 (Madrid time)"; `refund` says whether the whole total is on
+ * its way (`full`, withdrawn before any input) or we refund the share for work not done (`share`, art. 14(3)).
+ */
+/**
+ * The withdrawal acknowledgement's refund sentence: `full` the whole total refunded now; `rest` what is left after an earlier
+ * refund; `none` nothing left to refund; `share` (after inputs) the part for work not done, decided by a person.
+ */
+export type WithdrawalAckRefund = 'full' | 'rest' | 'none' | 'share';
+
+const WITHDRAWAL_ACK_REFUND: Record<WithdrawalAckRefund, string> = {
+  full: 'We’ve canceled the order and are refunding the full amount to the card you paid with.',
+  rest: 'We’ve canceled the order and are refunding the rest of what you paid to the card you paid with.',
+  none: 'We’ve canceled the order. There’s nothing left to refund.',
+  share: 'We’ve canceled the order. Within 14 days, we’ll refund the part of the price for work we hadn’t done yet and email you the amount.',
+};
+
+export function withdrawalAckEmail(o: { number: number; at: string; name: string; refund: WithdrawalAckRefund }): Email {
+  const lead = `You withdrew from order #${o.number} on ${o.at}. Name on the order: ${o.name}.`;
+  const refund = WITHDRAWAL_ACK_REFUND[o.refund];
+  const keep = 'Keep this email as your confirmation.';
+  const preheader = `You withdrew from order #${o.number}.`;
+  return {
+    subject: `We received your withdrawal from order #${o.number}`,
+    preheader,
+    html: layout(preheader, [p(esc(lead)), p(esc(refund)), p(esc(keep))]),
+    text: `Datonum\n\n${lead}\n\n${refund}\n\n${keep}\n`,
+  };
+}
+
+/** How the admin refunds a withdrawal (both admin notices). */
+const WITHDRAWAL_REFUND_HOWTO = 'Refund with reason "withdrawal" and the amount in amountMinor (POST /api/admin/orders/:id/refund); the site refunds nothing by itself for a withdrawal after inputs. The law gives 14 days from the withdrawal to refund (TRLGDCU art. 107); the client pays only for the work done up to the withdrawal (art. 108.3).';
+
+/** Admin notice (plan 3b, Task 6): a private person withdrew after sending inputs. Ros decides the share and refunds it. Internal copy. */
+export function withdrawalAdminEmail(o: { orderId: string; number: number; at: string }): Email {
+  const lines = [
+    `A private client withdrew from order #${o.number} on ${o.at}, after sending inputs. The order is canceled and the work stops.`,
+    `Order: ${o.orderId}`,
+    `Work out the price of the work not done yet. ${WITHDRAWAL_REFUND_HOWTO} We remind you on day 10 if no withdrawal refund is recorded.`,
+  ];
+  const preheader = 'Decide the refund and send it within 14 days.';
+  const html = layout(preheader, [p(esc(lines[0]!)), p(`Order: <span style="${MONO}">${esc(o.orderId)}</span>`), p(esc(lines[2]!))]);
+  return { subject: `Withdrawal after inputs: order #${o.number}`, preheader, html, text: `Datonum\n\n${lines.join('\n\n')}\n` };
+}
+
+/** Admin notice (plan 3b, Task 6): 10 days after a withdrawal after inputs, no withdrawal refund is recorded. Internal copy. */
+export function withdrawalRefundDueEmail(o: { orderId: string; number: number; at: string }): Email {
+  const lines = [
+    `Order #${o.number}: the client withdrew on ${o.at} and no withdrawal refund is recorded yet. It is due within 14 days of the withdrawal.`,
+    `Order: ${o.orderId}`,
+    WITHDRAWAL_REFUND_HOWTO,
+  ];
+  const preheader = 'The refund is due within 14 days of the withdrawal.';
+  const html = layout(preheader, [p(esc(lines[0]!)), p(`Order: <span style="${MONO}">${esc(o.orderId)}</span>`), p(esc(lines[2]!))]);
+  return { subject: `Refund due for withdrawal: order #${o.number}`, preheader, html, text: `Datonum\n\n${lines.join('\n\n')}\n` };
+}
+
 /* ---------- plan 3, Task 11: email 8 and the refund notices to the admin ---------- */
 
-export type RefundReason = 'guarantee' | 'partial' | 'cancelled' | 'no_inputs' | 'other';
+export type RefundReason = 'guarantee' | 'partial' | 'cancelled' | 'no_inputs' | 'withdrawal' | 'other';
 
 /** Why the refund happened, after "We’ve refunded …" (board Emails #8 for the guarantee; the others are not on the board). */
 const REFUND_WHY: Record<RefundReason, string> = {
   guarantee: 'The fix saved less than its price within 90 days, so the guarantee applied. You keep the fixed workflow. The corrective invoice is attached.',
-  cancelled: 'You cancelled the order before sending inputs, so we refunded it in full. The corrective invoice is attached.',
+  cancelled: 'You canceled the order before sending inputs, so we refunded it in full. The corrective invoice is attached.',
   no_inputs: 'We didn’t get your past inputs within 60 days of payment, so we closed the order and refunded it. The corrective invoice is attached.',
+  /** Plan 3b, Task 6: a private person withdrew (the whole total before inputs, the admin's share after). */
+  withdrawal: 'You withdrew from the order, so we refunded the amount above. The corrective invoice is attached.',
   partial: 'The corrective invoice is attached.',
   other: 'The corrective invoice is attached.',
 };
@@ -529,11 +672,15 @@ export function claimFiledEmail(o: {
  * approved (its id is saved); `stripe-refused`: Stripe refused the refund for good (nothing refunded, the row no longer
  * counts); `stripe-failed`: Stripe accepted the refund, then reported it failed (the money did not go back, the row no
  * longer counts); `no-payment`: the order has no Stripe payment to refund. Internal copy.
+ * `creditNote` (`stripe-failed` only, read from the refund row when the email is sent, plan 3b Task 9: C1): the refund already
+ * has a Holded credit note (approved, or a draft whose number is not known), so the advice is the retry route, which reuses it,
+ * never the order refund route, which would issue a second one. `creditNoteMaybe` (QB10): no id was saved but the credit
+ * note's creation started (the marker), so one may exist in Holded: check Holded first, then the same retry route.
  */
 export function refundAttentionEmail(o: {
   orderId: string; refundId: string; number: number; amount: string;
   reason: 'credit-note' | 'credit-total' | 'stripe-refused' | 'stripe-failed' | 'no-payment' | 'invoice-wait';
-  expected?: string | null; holdedTotal?: string | null;
+  expected?: string | null; holdedTotal?: string | null; creditNote?: { number: string | null } | null; creditNoteMaybe?: boolean;
 }): Email {
   const first =
     o.reason === 'invoice-wait'
@@ -555,6 +702,10 @@ export function refundAttentionEmail(o: {
       ? `Search Holded for the order number. If the credit note is there, set holded_credit_note_id on the refund and queue the job again. If it isn’t, remove creditStartedAt from the refund’s steps and queue the job again. The client gets the refund email when it finishes. ${REQUEUE_HOWTO}`
       : o.reason === 'credit-total'
       ? `Check the lines and tax keys on the draft in Holded and correct them, then queue the job again: it checks the total again, numbers that same draft and sends the client the refund email. It never posts a second one. ${REQUEUE_HOWTO}`
+      : o.reason === 'stripe-failed' && o.creditNote
+      ? `A credit note${o.creditNote.number ? ` ${o.creditNote.number}` : ''} was already issued for this refund. Don’t refund from POST /api/admin/orders/:id/refund: that issues a second credit note. Refund it again with POST /api/admin/refunds/${o.refundId}/retry: a new Stripe refund that reuses this credit note and sends the client the refund email.`
+      : o.reason === 'stripe-failed' && o.creditNoteMaybe
+      ? `A credit note may already exist in Holded for this refund: its creation started but no id was saved. Check Holded first. Don’t refund from POST /api/admin/orders/:id/refund: that can issue a second credit note. Refund it again with POST /api/admin/refunds/${o.refundId}/retry, which never posts a second credit note.`
       : o.reason === 'stripe-failed'
       ? 'Check the refund in the Stripe dashboard (the card may be closed), then refund again from the admin API, or by another route, if it is still due. The order’s status was not changed.'
       : 'Check the payment in the Stripe dashboard, then refund again from the admin API if it is still due.';
@@ -573,6 +724,21 @@ export function outsideRefundEmail(o: { orderId: string | null; number: number |
   const lines = [first, ...(o.orderId ? [`Order: ${o.orderId}`] : []), next];
   const html = layout('A refund made in Stripe.', [p(esc(first)), ...(o.orderId ? [p(`Order: <span style="${MONO}">${esc(o.orderId)}</span>`)] : []), p(esc(next))]);
   return { subject: `Refund made in Stripe: ${what}`, preheader: 'A refund made in Stripe.', html, text: `Datonum\n\n${lines.join('\n\n')}\n` };
+}
+
+/**
+ * Admin notice (plan 3b, Task 9: C2): Stripe reports a refund failed that matches no refund row of ours (not by its Stripe id,
+ * not by its metadata.refundId among the rows with no Stripe id yet). Nothing on the site changed. Internal copy.
+ */
+export function refundUnmatchedEmail(o: { stripeRefundId: string; paymentIntent: string | null; amount: string }): Email {
+  const first = `Stripe reports that refund ${o.stripeRefundId} of ${o.amount} failed, and it matches no refund the site started.`;
+  const pi = `Payment intent: ${o.paymentIntent ?? 'unknown'}`;
+  const next = 'Nothing on the site changed. Find the payment in the Stripe dashboard and check who made this refund. If it was made in the dashboard, settle it there and in Holded by hand.';
+  const lines = [first, `Stripe refund: ${o.stripeRefundId}`, pi, next];
+  const html = layout('A failed refund we can’t match.', [
+    p(esc(first)), p(`Stripe refund: <span style="${MONO}">${esc(o.stripeRefundId)}</span>`), p(esc(pi)), p(esc(next)),
+  ]);
+  return { subject: `Failed refund matches no refund of ours: ${o.stripeRefundId}`, preheader: 'A failed refund we can’t match.', html, text: `Datonum\n\n${lines.join('\n\n')}\n` };
 }
 
 /* ---------- plan 3, Task 12: the day-60 notice ---------- */
@@ -628,17 +794,22 @@ export function paymentNotRecordedEmail(o: { orderId: string; number: number; se
 /**
  * Email 9, "Custom quote" (board Emails #9, sent from the back-office). The board's "90-day payback guarantee" clause is left
  * out of its "It includes…" sentence (QA39): terms §9 covers S and M fixes only, and a custom line has no guarantee.
- * `scope` is "14 workflows, 61 AI nodes", `amount` is formatMinor
- * of the quote, `delivery` "15 working days", `validUntil` a date such as "20 Jan 2027". `workflows` is the count the quote covers
- * ("We scanned all 14 workflows"), or null when the quote has none.
+ * `scope` is "14 workflows, 61 AI nodes", `amount` is formatMinor of the quote (shown "ex. VAT"; an individual also gets the
+ * row "For you, incl. 21% VAT", QB16), `delivery` "15 working days", `validUntil` a date such as "20 Jan 2027". `workflows` is
+ * the count the quote covers ("We scanned all 14 workflows"), or null when the quote has none.
  */
-export function customQuoteEmail(o: { workflows: number | null; scope: string; amount: string; delivery: string | null; validUntil: string; quoteUrl: string }): Email {
+export function customQuoteEmail(o: {
+  workflows: number | null; scope: string; amount: string; delivery: string | null; validUntil: string; quoteUrl: string;
+  /** QB16: an individual's amount with VAT, and the treatment's rate; null for a business, a 0% treatment or no billing row. */
+  privateGross?: { amount: string; ratePct: number } | null;
+}): Email {
   const n = o.workflows;
   const scanned = n === null ? 'We scanned your workflows.' : n === 1 ? 'We scanned your workflow.' : `We scanned all ${n} workflows.`;
   const preheader = n === null ? 'Fixed price.' : `Fixed price for ${n} ${n === 1 ? 'workflow' : 'workflows'}.`;
   const intro = `Thanks for sending the files. ${scanned} Here is the quote:`;
   const incl = 'It includes the same as a standard size: tested on your past inputs, cost checked on your invoice.';
-  const rows: [string, string][] = [[o.scope || 'Custom fix', o.amount]];
+  const rows: [string, string][] = [[o.scope || 'Custom fix', `${o.amount} ex. VAT`]];
+  if (o.privateGross) rows.push([`For you, incl. ${o.privateGross.ratePct}% VAT`, o.privateGross.amount]);
   if (o.delivery) rows.push(['Delivery', o.delivery]);
   rows.push(['Valid until', o.validUntil]);
   const html = layout(preheader, [

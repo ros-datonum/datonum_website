@@ -3,7 +3,7 @@
 // normal checkout. Expired (410), already accepted (409) and not yours (404) are refused; two accepts at once make one order.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { call as raw, env, NO_NETWORK } from './env';
-import { call, signIn } from './helpers';
+import { call, ORIGIN, signIn } from './helpers';
 import { account, admin, count, postMultipart, stripe, useFakes, type Body } from './orderSetup';
 import { openBus, subscribe, type LiveEvent } from '../../worker/lib/bus';
 import { runDueJobs } from '../../worker/lib/jobs';
@@ -53,7 +53,7 @@ async function quoteFor(email: string, o: Body = {}): Promise<string> {
   expect(res.status).toBe(201);
   return ((await res.json()) as { quoteId: string }).quoteId;
 }
-const accept = (cookie: string | undefined, id: string) => call('POST', `/api/quotes/${id}/accept`, {}, cookie);
+const accept = (cookie: string | undefined, id: string, body: Body = { acceptTerms: true }) => call('POST', `/api/quotes/${id}/accept`, body, cookie);
 
 /** Streams events of one user (and the admin's) while `fn` runs. */
 async function listen(userId: string, fn: () => Promise<void>) {
@@ -142,7 +142,8 @@ describe('email 9', () => {
     for (const part of [m[0]!.text, m[0]!.html]) {
       expect(part).toContain('Thanks for sending the files. We scanned all 14 workflows. Here is the quote:');
       expect(part).toContain('14 workflows, 61 AI nodes');
-      expect(part).toContain('€4,500.50');
+      expect(part).toContain('€4,500.50 ex. VAT');
+      expect(part).not.toContain('For you');
       expect(part).toContain('15 working days');
       expect(part).toContain('20 Jan 2099');
       // QA39: a custom line carries no guarantee; the rest of the board's sentence stays (final fix 9).
@@ -153,6 +154,16 @@ describe('email 9', () => {
     }
     expect(m[0]!.text).toContain(`https://datonum.com/account/orders#quote-${id}`);
     expect(m[0]!.cc).toEqual(['ap@acme.example']);
+  });
+
+  it('QB16: an individual\'s email 9 adds "For you, incl. 21% VAT: {gross}" under the amount ex. VAT', async () => {
+    const a = await account('ES', { private: 'Ana López' });
+    await quoteFor(a.email, { amountMinor: 450050, currency: 'EUR' });
+    await runDueJobs(env);
+    const [m] = testMailer.sent.filter((x) => x.to === a.email);
+    expect(m!.text).toContain('14 workflows, 61 AI nodes: €4,500.50 ex. VAT\nFor you, incl. 21% VAT: €5,445.61\nDelivery: 15 working days');
+    expect(m!.html).toContain('For you, incl. 21% VAT');
+    expect(m!.html).toContain('€5,445.61');
   });
 
   it('is copied to the billing email when there is one and it differs from the account email', async () => {
@@ -205,6 +216,53 @@ describe('POST /api/quotes/:id/accept', () => {
     expect((await accept(a.cookie, id)).status).toBe(201);
   });
 
+  it('quote accept needs terms: no acceptTerms is 400 terms_required, no order, the quote stays open', async () => {
+    const a = await account();
+    const id = await quoteFor(a.email);
+    for (const body of [{}, { acceptTerms: false }, { acceptTerms: 'true' }]) {
+      const res = await accept(a.cookie, id, body);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: 'terms_required' });
+    }
+    // No body at all, or one that is not JSON.
+    const bare = await call('POST', `/api/quotes/${id}/accept`, undefined, a.cookie);
+    const notJson = await raw(`/api/quotes/${id}/accept`, { method: 'POST', headers: { Origin: ORIGIN, 'content-type': 'application/json', cookie: a.cookie! }, body: 'nope' });
+    for (const res of [bare, notJson]) {
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: 'terms_required' });
+    }
+    expect(await count('orders where quote_id = ?', id)).toBe(0);
+    expect((await one('select accepted_order_id as a from quotes where id = ?', id))!.a).toBeNull();
+    const res = await accept(a.cookie, id);
+    expect(res.status).toBe(201);
+    expect((await one('select accepted_terms_at as t from orders where quote_id = ?', id))!.t).toEqual(expect.any(Number));
+  });
+
+  it('quote accept needs consent: a private person with acceptTerms only is 400 withdrawal_consent_required; with it, 201 and the consent recorded', async () => {
+    const a = await account('ES', { private: 'Ana López' });
+    const id = await quoteFor(a.email, { currency: 'EUR' });
+    for (const body of [{ acceptTerms: true }, { acceptTerms: true, withdrawalConsent: '2026-01-01' }]) {
+      const res = await accept(a.cookie, id, body);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: 'withdrawal_consent_required' });
+    }
+    expect(await count('orders where quote_id = ?', id)).toBe(0);
+    const before = Date.now();
+    expect((await accept(a.cookie, id, { acceptTerms: true, withdrawalConsent: '2026-12-13' })).status).toBe(201);
+    const o = (await one('select * from orders where quote_id = ?', id))!;
+    expect(o.withdrawal_consent_at).toBeGreaterThanOrEqual(before);
+    expect(o.withdrawal_consent_version).toBe('2026-12-13');
+    expect(o.billing_snapshot).toMatchObject({ kind: 'private', fullName: 'Ana López', vatId: null, tax: { kind: 'spanish-vat', ratePct: 21 } });
+    expect(o).toMatchObject({ tax_kind: 'spanish-vat', net_minor: 450000, tax_minor: 94500, total_minor: 544500 });
+  });
+
+  it('a business accepting with a consent field: ignored, nothing recorded', async () => {
+    const a = await account();
+    const id = await quoteFor(a.email);
+    expect((await accept(a.cookie, id, { acceptTerms: true, withdrawalConsent: '2026-12-13' })).status).toBe(201);
+    expect(await one('select withdrawal_consent_at as at, withdrawal_consent_version as v from orders where quote_id = ?', id)).toEqual({ at: null, v: null });
+  });
+
   it('no billing row: 409 billing_required, the quote stays open', async () => {
     const s = await signIn();
     const id = await quoteFor(s.email);
@@ -214,25 +272,25 @@ describe('POST /api/quotes/:id/accept', () => {
     expect(await count('orders where quote_id = ?', id)).toBe(0);
   });
 
-  it('creates one pending order priced exactly at the quote, in the quote currency, with one custom line, no discount and no guarantee', async () => {
+  it('creates one pending order priced exactly at the quote, in the quote currency, with one custom line and no guarantee', async () => {
     const a = await account('US', { currency: 'USD' });
     const id = await quoteFor(a.email, { amountMinor: 450050, currency: 'EUR' });
     const got = await listen(a.userId, async () => {
-      const res = await call('POST', `/api/quotes/${id}/accept`, { amountMinor: 1, price: 1, currency: 'USD' }, a.cookie); // a price from the browser is ignored
+      const res = await call('POST', `/api/quotes/${id}/accept`, { acceptTerms: true, amountMinor: 1, price: 1, currency: 'USD' }, a.cookie); // a price from the browser is ignored
       expect(res.status).toBe(201);
       const { orderId } = (await res.json()) as { orderId: string };
       expect(orderId).toEqual(expect.any(String));
     });
     const o = (await one('select * from orders where quote_id = ?', id))!;
     expect(o).toMatchObject({
-      user_id: a.userId, status: 'pending_payment', currency: 'EUR', subtotal_minor: 450050, discount_pct: 0, net_minor: 450050, tax_kind: 'not-subject',
+      user_id: a.userId, status: 'pending_payment', currency: 'EUR', subtotal_minor: 450050, net_minor: 450050, tax_kind: 'not-subject',
       tax_rate_pct: 0, tax_minor: 0, total_minor: 450050, quote_id: id,
     });
     expect(o.billing_snapshot).toMatchObject({ companyName: 'Acme Ltd', country: 'US', billingEmail: 'ap@acme.example', tax: { kind: 'not-subject', ratePct: 0 } });
     const lines = await sql('select * from order_lines where order_id = ?', o.id);
     expect(lines).toHaveLength(1);
     expect(lines[0]).toMatchObject({
-      kind: 'custom', size: 'custom', name: QUOTE.title, workflow_id: null, unit_minor: 450050, discount_pct: 0, amount_minor: 450050, tax_minor: 0,
+      kind: 'custom', size: 'custom', name: QUOTE.title, workflow_id: null, unit_minor: 450050, amount_minor: 450050, tax_minor: 0,
       guarantee_offered: false, guarantee_min_minor: null, spend_basis: null, spend_monthly_minor: null,
     });
     expect((await one('select accepted_order_id as a from quotes where id = ?', id))!.a).toBe(o.id);
@@ -373,6 +431,7 @@ describe('the quotes on the Orders page', () => {
     expect(body.quotes.map((q) => q.id)).toEqual([second, first]);
     expect(body.quotes[0]).toEqual({
       id: second, title: 'Second', workflows: 14, aiNodes: 61, amountMinor: 450000, currency: 'USD', deliveryDays: 15, validUntil: inDays(30), expired: false,
+      grossMinor: 450000, vatPct: 0,
     });
     expect((await accept(a.cookie, first)).status).toBe(201);
     const after = (await (await call('GET', '/api/orders', undefined, a.cookie)).json()) as { orders: Body[]; quotes: Body[] };
@@ -384,8 +443,29 @@ describe('the quotes on the Orders page', () => {
     expect(late.quotes[0]).toMatchObject({ id: second, expired: true });
   });
 
+  it('QB16: each quote carries what the billing row now pays (taxTreatment + taxForLines): 21% for an individual, null without a billing row', async () => {
+    const p = await account('ES', { private: 'Ana López' });
+    await quoteFor(p.email, { amountMinor: 450050, currency: 'EUR' });
+    const mine = (await (await call('GET', '/api/orders', undefined, p.cookie)).json()) as { quotes: Body[] };
+    // 450050 × 21% = 94510.5, rounded per line to 94511.
+    expect(mine.quotes[0]).toMatchObject({ amountMinor: 450050, grossMinor: 544561, vatPct: 21 });
+    const es = await account('ES', { company: 'Acme SL' });
+    await quoteFor(es.email, { amountMinor: 100000, currency: 'EUR' });
+    expect(((await (await call('GET', '/api/orders', undefined, es.cookie)).json()) as { quotes: Body[] }).quotes[0]).toMatchObject({ grossMinor: 121000, vatPct: 21 });
+    const bare = await signIn();
+    await quoteFor(bare.email);
+    expect(((await (await call('GET', '/api/orders', undefined, bare.cookie)).json()) as { quotes: Body[] }).quotes[0]).toMatchObject({ grossMinor: null, vatPct: null });
+  });
+
   const item = (o: Partial<QuoteItem> = {}): QuoteItem => ({
-    id: 'q1', title: 'Support stack', workflows: 14, aiNodes: 61, amountMinor: 450000, currency: 'USD', deliveryDays: 15, validUntil: '2027-01-20', expired: false, ...o,
+    id: 'q1', title: 'Support stack', workflows: 14, aiNodes: 61, amountMinor: 450000, currency: 'USD', deliveryDays: 15, validUntil: '2027-01-20', expired: false,
+    grossMinor: 544500, vatPct: 21, ...o,
+  });
+  it('QB16: an individual sees "{gross} incl. {rate}% VAT" under the price; a business, a 0% treatment and no billing row see nothing', () => {
+    expect(quoteCardView(item(), 'private').privateGross).toBe('$5,445 incl. 21% VAT');
+    expect(quoteCardView(item({ grossMinor: 450000, vatPct: 0 }), 'private').privateGross).toBeNull();
+    expect(quoteCardView(item(), 'business').privateGross).toBeNull();
+    expect(quoteCardView(item({ grossMinor: null, vatPct: null }), null).privateGross).toBeNull();
   });
   it('the row reads "Quote · valid until {date}" with one action, "Accept and pay"; an expired one says so and has none', () => {
     const open = quoteCardView(item());

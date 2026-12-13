@@ -80,7 +80,6 @@ test('Order 2 fixes: board copy, server amounts, the box gates the button, one q
   await expect(lines.nth(0)).toContainText('lead-qualifier.json · Size M');
   await expect(lines.nth(0)).toContainText('$690');
   await expect(lines.nth(0)).toContainText(/\d+ nodes · 3 cost hotspots/);
-  await expect(dialog.getByText('Volume discount starts at 3 workflows')).toBeVisible();
   await expect(dialog.getByText('Total, one-time')).toBeVisible();
   await expect(dialog.getByText('ex. VAT · USD')).toBeVisible();
   await expect(dialog.getByTestId('order-total')).toHaveText('$1,380');

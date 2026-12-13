@@ -5,9 +5,16 @@
 //   GET   /orders/:id                    the whole order: lines, events, every file, testing, measurement, outcome rows, refunds, claims
 //   GET   /orders/:id/files/:fileId      any stored file of the order, streamed
 //   POST  /orders/:id/status             { to: 'in_progress' | 'delivered' | 'done', note? } (refunds and cancels: below and Task 11)
-//   POST  /orders/:id/refund             { amountMinor?, reason: 'guarantee' | 'partial' | 'cancelled' | 'no_inputs' | 'other', note? }
+//                                        (delivered → done: the never-live close, 14+ days after delivery with a note; the fallback for
+//                                        the `never-live-close` timer, through closeNeverLive, plan 3b Task 8)
+//   POST  /orders/:id/refund             { amountMinor?, reason: 'guarantee' | 'partial' | 'cancelled' | 'no_inputs' | 'withdrawal' | 'other', note? }
 //                                        -> { refundId, amountMinor } (Task 11, P30: default = what is left of the total, VAT included;
-//                                        for `guarantee`, the covered fixes' net plus tax, QA36; 400 amount_required when none is covered)
+//                                        for `guarantee`, the covered fixes' net plus tax, QA36; 400 amount_required when none is covered,
+//                                        and always for `withdrawal`: the admin sets the share, plan 3b Task 6; `newCreditNote: true`
+//                                        is needed while a failed refund holds a credit note, else 409 failed_refund_has_credit_note
+//                                        with its refundId, plan 3b Task 9: C1)
+//   POST  /refunds/:refundId/retry       {} -> { refundId, amountMinor } (plan 3b Task 9, C1: a failed refund again, reusing its credit
+//                                        note; 409 not_failed | already_retried | exceeds_remaining)
 //   POST  /orders/:id/claim/close        { note } -> { status: 'rejected' } (QA34: the open guarantee claim closed without a refund)
 //   POST  /orders/:id/deliverables       multipart: kind=fixed (.json) | report (.pdf) + one file, 8 MiB at most
 //   POST  /orders/:id/testing            { testedOn, equalOn }
@@ -16,6 +23,10 @@
 //   POST  /orders/:id/hours              { hours }
 //   POST  /orders/:id/fixes              { fixes: [{ ruleId, fixCode, applied }] }
 //   POST  /orders/:id/reminder           email 4 again
+//   POST  /orders/:id/withdraw           { receivedAt } -> { status: 'cancelled', refundId } (QB13: a private person's withdrawal that
+//                                        came by email; receivedAt is epoch ms, not in the future and not before payment (400
+//                                        bad_request); the window is checked at that time, 409 not_withdrawable outside it; the
+//                                        same refund rules, acknowledgement and notices as the client's button)
 //   PATCH /orders/:id                    { dueDate?, note? }
 //   POST  /quotes                        { email, title, workflows, aiNodes, amountMinor, currency, deliveryDays, validUntil } -> 201 { quoteId }
 //                                        (Task 13: a custom quote for an email; the account is made if needed; email 9 is queued with it)
@@ -24,7 +35,7 @@
 // request's own writes (worker/lib/outcomes.ts), never failing the request and never for an account that objected.
 // Errors: 400 bad_request | note_required, 404 not_found, 409 invalid_transition | invalid_status | missing_deliverables |
 // missing_testing | results_differ | no_measurement | too_early | not_accepting_files | not_waiting | no_account | not_paid |
-// nothing_to_refund | exceeds_remaining | no_open_claim, 413 too_large.
+// nothing_to_refund | exceeds_remaining | no_open_claim | failed_refund_has_credit_note | not_failed | already_retried, 413 too_large.
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import type { AppEnv, Env } from '../env';
 import { isAdminEmail } from '../lib/admin';
@@ -39,14 +50,16 @@ import { madridDate } from '../lib/workdays';
 import { normalizeEmail } from '../lib/codes';
 import { findOrCreateUser } from '../lib/users';
 import { availableCurrencies } from '../../src/lib/quoteView';
+import { closeNeverLive } from '../lib/neverLive';
+import { withdrawOrderByEmail } from '../lib/withdrawal';
 import { ALLOWED, ORDER_COLUMNS, OrderNotFoundError, orderLines, sizeCounts, transition, TransitionError, type Order } from '../lib/orders';
 import { ORDER_STATUSES, type OrderStatus } from '../lib/orderStatus';
 import { replaceFixes, spendBand, upsertOutcome, type FixEntry } from '../lib/outcomes';
-import { defaultRefund, queueRefund, refundedSoFar, REFUND_REASONS } from '../lib/refund';
+import { defaultRefund, failedWithCreditNote, loadRefund, queueRefund, queueRetry, refundedSoFar, REFUND_REASONS } from '../lib/refund';
 import type { RefundReason } from '../lib/emails';
 import { downloadFile, readUpload, sniffJson, sniffProof } from '../lib/uploads';
 import { RULES } from '../../src/lib/scanner/features';
-import { FIX_CODES, SPEND_PROVIDERS, savingView, type MeasurementInput, type FixCode, type SpendProvider } from '../../src/lib/orderView';
+import { FIX_CODES, SPEND_PROVIDERS, buyerName, goLiveDeadline, savingView, type MeasurementInput, type FixCode, type SpendProvider } from '../../src/lib/orderView';
 
 export const admin = new Hono<AppEnv>();
 
@@ -63,9 +76,6 @@ const adminOnly: MiddlewareHandler<AppEnv> = async (c, next) => {
 };
 admin.use('*', adminOnly);
 
-const DAY_MS = 86_400_000;
-/** `delivered → done` (never live) waits this long after delivery (PF2). */
-const NEVER_LIVE_MS = 14 * DAY_MS;
 const MAX_BODY = 16 * 1024;
 const MAX_NOTE = 500;
 const MAX_ADMIN_NOTE = 2000;
@@ -118,7 +128,8 @@ admin.get('/orders', async (c) => {
   if (s !== undefined && !ORDER_STATUSES.includes(s as OrderStatus)) return fail(c, 400, 'bad_request');
   const rows = (await c.env.DB.prepare(
     `select o.id, o.number, o.status, o.currency, o.net_minor as "netMinor", o.created_at as "createdAt", o.paid_at as "paidAt", o.due_date as "dueDate",
-       o.delivered_at as "deliveredAt", u.email, o.billing_snapshot->>'companyName' as "companyName",
+       o.delivered_at as "deliveredAt", u.email,
+       coalesce(o.billing_snapshot->>'companyName', o.billing_snapshot->>'fullName') as "companyName",
        (select count(*) from order_lines l where l.order_id = o.id) as lines
      from orders o left join users u on u.id = o.user_id
      where (?::text is null or o.status = ?) order by o.created_at desc, o.number desc limit 200`,
@@ -147,7 +158,7 @@ admin.get('/orders/:id', async (c) => {
   ).bind(o.id).all()).results;
   const claims = (await c.env.DB.prepare('select id, at, message, status, closed_at as "closedAt", close_note as "closeNote" from claims where order_id = ? order by at, id').bind(o.id).all()).results;
   return json(c, {
-    ...rest, email: user?.email ?? null, companyName: billingSnapshot.companyName, billingEmail: billingSnapshot.billingEmail, country: billingSnapshot.country,
+    ...rest, email: user?.email ?? null, companyName: buyerName(billingSnapshot), billingEmail: billingSnapshot.billingEmail, country: billingSnapshot.country,
     lines: await orderLines(c.env.DB, o.id), events, files, measurement, saving: m ? savingView(m, o.netMinor) : null, outcome, fixes, refunds, claims,
   });
 });
@@ -187,19 +198,21 @@ admin.post('/orders/:id/status', async (c) => {
       if (!weeks?.length) throw new HttpError(409, 'no_measurement');
       measured = true;
     } else if (target === 'done') {
-      // PF2: delivered, never put live: done only 14+ days after delivery, with a reason, and the payback guarantee is void.
-      if (o.deliveredAt === null || Date.now() < o.deliveredAt + NEVER_LIVE_MS) throw new HttpError(409, 'too_early');
+      // PF2: delivered, never put live: done only after goLiveDeadline (the end of the Madrid day 14 days on, QB8), with a reason. This is the fallback for a
+      // never-live-close timer that failed for good (plan 3b, Task 8): the same helper, the same client email.
+      if (o.deliveredAt === null || Date.now() <= goLiveDeadline(o.deliveredAt)) throw new HttpError(409, 'too_early');
       if (!note) throw new HttpError(400, 'note_required');
+      await closeNeverLive(c.env, db, orderId, 'admin', note);
+      return { userId: o.userId, netMinor: o.netMinor, measured };
     }
     const after = await transition(db, orderId, target, 'admin', note);
-    if (target === 'done' && !measured) await db.prepare("update orders set guarantee_void = 'never_live' where id = ?").bind(orderId).run();
-    // The funnel event (catalogue section E), in this transaction (P5); the never-live close records `done` too.
+    // The funnel event (catalogue section E), in this transaction (P5); the never-live close records it in closeNeverLive.
     if (target === 'delivered' || target === 'done') {
       const lines = await orderLines(db, orderId);
       await recordEvent(c.env, {
         kind: target, userId: o.userId, orderId,
         props: {
-          orderId, lines: lines.length, ...sizeCounts(lines), netMinor: after.netMinor, currency: after.currency, discountPct: after.discountPct,
+          orderId, lines: lines.length, ...sizeCounts(lines), netMinor: after.netMinor, currency: after.currency,
           guaranteeOffered: lines.some((l) => l.guaranteeOffered),
         },
       }, db);
@@ -389,6 +402,7 @@ admin.post('/orders/:id/refund', async (c) => {
   if (typeof b.reason !== 'string' || !(REFUND_REASONS as readonly string[]).includes(b.reason)) return fail(c, 400, 'bad_request');
   if (b.amountMinor !== undefined && !wholeNumber(b.amountMinor, 1, 1e12)) return fail(c, 400, 'bad_request');
   if (b.note !== undefined && (typeof b.note !== 'string' || b.note.length > MAX_NOTE)) return fail(c, 400, 'bad_request');
+  if (b.newCreditNote !== undefined && b.newCreditNote !== true) return fail(c, 400, 'bad_request');
   const reason = b.reason as RefundReason;
   const note = typeof b.note === 'string' && b.note.trim() ? b.note.trim() : null;
   const orderId = c.req.param('id')!;
@@ -397,6 +411,12 @@ admin.post('/orders/:id/refund', async (c) => {
     const o = await db.prepare(`select ${ORDER_COLUMNS} from orders where id = ? for update`).bind(orderId).first<Order>();
     if (!o) return 'gone' as const;
     if (o.paidAt === null || o.status === 'pending_payment') return 'not_paid' as const;
+    // C1: a failed refund whose credit note exists is refunded again with its retry, which reuses that credit note. A new
+    // refund here would issue a second one, so the admin must ask for it.
+    if (b.newCreditNote !== true) {
+      const held = await failedWithCreditNote(db, orderId);
+      if (held) return { held };
+    }
     const left = o.totalMinor - (await refundedSoFar(db, orderId));
     if (left <= 0) return 'nothing_to_refund' as const;
     // Without an amount: the rest of the total; for a guarantee refund, the covered fixes only (QA36).
@@ -408,8 +428,32 @@ admin.post('/orders/:id/refund', async (c) => {
   if (r === 'gone') return notFound(c);
   if (r === 'amount_required') return fail(c, 400, r);
   if (typeof r === 'string') return fail(c, 409, r);
+  if ('held' in r) return json(c, { error: 'failed_refund_has_credit_note', refundId: r.held }, 409);
   touched(orderId);
   return json(c, r);
+});
+
+// C1 (plan 3b, Task 9): a refund Stripe failed is refunded again with its own credit note (queueRetry). One transaction: the
+// order locked, then the failed row, so the retry, a second retry and any other refund of the order are serialised. 404 for an
+// unknown refund; 409 not_failed (not marked failed), already_retried (retried before), exceeds_remaining (its amount is more
+// than what is left of the total now).
+admin.post('/refunds/:refundId/retry', async (c) => {
+  const refundId = c.req.param('refundId')!;
+  const r = await c.env.DB.tx(async (db) => {
+    const found = await db.prepare('select order_id as "orderId" from refunds where id = ?').bind(refundId).first<{ orderId: string }>();
+    if (!found) return 'not_found' as const;
+    const o = await db.prepare(`select ${ORDER_COLUMNS} from orders where id = ? for update`).bind(found.orderId).first<Order>();
+    const failed = o ? await loadRefund(db, refundId, true) : null;
+    if (!o || !failed) return 'not_found' as const;
+    if (!failed.steps.failed) return 'not_failed' as const;
+    if (failed.steps.retriedBy) return 'already_retried' as const;
+    if (failed.amountMinor > o.totalMinor - (await refundedSoFar(db, o.id))) return 'exceeds_remaining' as const;
+    return { refundId: await queueRetry(db, failed), amountMinor: failed.amountMinor, orderId: o.id };
+  });
+  if (r === 'not_found') return notFound(c);
+  if (typeof r === 'string') return fail(c, 409, r);
+  touched(r.orderId);
+  return json(c, { refundId: r.refundId, amountMinor: r.amountMinor });
 });
 
 /** Longest reason for closing a claim. */
@@ -441,6 +485,14 @@ admin.post('/orders/:id/claim/close', async (c) => {
   if (r.userId) publish(r.userId, { type: 'order', orderId, status: r.status, change: 'claim' });
   touched(orderId);
   return json(c, { status: 'rejected' });
+});
+
+// QB13: terms §15 accepts a withdrawal by email, which no screen records. The admin enters when it reached us.
+admin.post('/orders/:id/withdraw', async (c) => {
+  const b = await body(c);
+  const receivedAt = b.receivedAt;
+  if (typeof receivedAt !== 'number' || !Number.isSafeInteger(receivedAt) || receivedAt <= 0 || receivedAt > Date.now()) return fail(c, 400, 'bad_request');
+  return json(c, await withdrawOrderByEmail(c.env, c.req.param('id')!, receivedAt));
 });
 
 /* ---------- custom quotes (Task 13) ---------- */

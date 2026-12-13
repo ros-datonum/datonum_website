@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { env } from './env';
-import { fullReportEmail, fullReportsEmail, signInCodeEmail } from '../../worker/lib/emails';
+import { fullReportEmail, fullReportsEmail, orderConfirmedEmail, orderReceivedEmail, refundAttentionEmail, refundUnmatchedEmail, signInCodeEmail } from '../../worker/lib/emails';
 import { BrevoMailer, MailError, MemoryMailer, mailerFor } from '../../worker/lib/mailer';
 
 const FOOTER = 'You got this because you scanned a workflow on datonum.com and asked for the report.';
@@ -110,6 +110,72 @@ describe('fullReportsEmail (several workflows in one save)', () => {
   });
 });
 
+describe('orderConfirmedEmail (email 3), plan 3b: a private order', () => {
+  const base3 = {
+    number: 1042, lines: [{ name: 'flow-0.json', size: 'M', kind: 'fix' as const, amount: '€639' }], inputsUrl: 'https://datonum.com/account/orders#order-o1',
+    termsUrl: 'https://datonum.com/terms', invoiceNumber: 'F260001', guarantee: false,
+  };
+  const WITHDRAW = 'You asked us to start the work right away. You can withdraw from this order until 28 Dec 2026. Use “Withdraw from contract” on the order page, or email legal@datonum.com. Once we deliver the fixed workflow, you can’t withdraw anymore. If you withdraw before that, you pay for the work done up to that point.';
+
+  it('private: the lines, "VAT 21%" and "Total, incl. VAT" add up; the withdrawal block after the inputs request, before the invoice line', () => {
+    const e = orderConfirmedEmail({ ...base3, vat: { label: 'VAT 21%', amount: '€134.19' }, totalLabel: 'Total, incl. VAT', total: '€773.19', private: { until: '28 Dec 2026' } });
+    expect(e.text).toBe(`Datonum
+
+Thanks for the order. Here’s what you bought:
+
+flow-0 · Size M  €639
+VAT 21%  €134.19
+Total, incl. VAT  €773.19
+
+One thing we need from you: 10–20 past inputs for each workflow, so we can test the fixed copies. Pick them from n8n or upload files in your account.
+
+Send past inputs: https://datonum.com/account/orders#order-o1
+
+${WITHDRAW}
+
+Your invoice F260001 is attached.
+`);
+    expect(e.html).toContain('>VAT 21%<');
+    expect(e.html).toContain('>€134.19<');
+    expect(e.html.indexOf('>VAT 21%<')).toBeLessThan(e.html.indexOf('>Total, incl. VAT<'));
+    expect(e.html).toContain('>Total, incl. VAT<');
+    expect(e.html).toContain('>€773.19<');
+    expect(e.html).toContain('You can withdraw from this order until 28 Dec 2026.');
+    expect(e.html).toContain('<a href="mailto:legal@datonum.com"');
+    expect(e.html.indexOf('Send past inputs')).toBeLessThan(e.html.indexOf('You asked us to start'));
+    expect(e.html.indexOf('You asked us to start')).toBeLessThan(e.html.indexOf('Your invoice F260001'));
+    expect(e.html).not.toContain('ex. VAT');
+  });
+
+  it('business: "Total, ex. VAT", no withdrawal block', () => {
+    const e = orderConfirmedEmail({ ...base3, vat: null, totalLabel: 'Total, ex. VAT', total: '€639', private: null });
+    for (const body of [e.text, e.html]) {
+      expect(body).toContain('Total, ex. VAT');
+      expect(body).not.toContain('incl. VAT');
+      expect(body).not.toContain('withdraw');
+      expect(body).not.toContain('VAT 21%');
+    }
+  });
+});
+
+describe('orderReceivedEmail (plan 3b, QB4: a private person, sent with the payment)', () => {
+  it('copy: the subject, thanks, the withdrawal block with the date, the invoice to follow', () => {
+    const e = orderReceivedEmail({ number: 1042, until: '28 Dec 2026' });
+    expect(e.subject).toBe('We received your order #1042');
+    expect(e.text).toBe(`Datonum
+
+Thanks for your order.
+
+You asked us to start the work right away. You can withdraw from this order until 28 Dec 2026. Use “Withdraw from contract” on the order page, or email legal@datonum.com. Once we deliver the fixed workflow, you can’t withdraw anymore. If you withdraw before that, you pay for the work done up to that point.
+
+Your invoice follows in a separate email.
+`);
+    expect(e.html).toContain('<a href="mailto:legal@datonum.com"');
+    expect(e.html).toContain('You can withdraw from this order until 28 Dec 2026.');
+    expect(e.html).toContain('Your invoice follows in a separate email.');
+  });
+});
+
 describe('BrevoMailer', () => {
   afterEach(() => vi.unstubAllGlobals());
   const msg = { to: 'a@b.co', subject: 'S', html: '<p>h</p>', text: 't', tags: ['sign-in'] };
@@ -184,5 +250,59 @@ describe('mailerFor', () => {
   });
   it('returns a BrevoMailer otherwise', () => {
     expect(mailerFor({ BREVO_API_KEY: 'k', MAIL_FROM: 'Datonum <hello@datonum.com>' } as never)).toBeInstanceOf(BrevoMailer);
+  });
+});
+
+describe('refundAttentionEmail, stripe-failed (plan 3b, Task 9: C1)', () => {
+  const base = { orderId: 'ord_1', refundId: 'ref_1', number: 1042, amount: '$690', reason: 'stripe-failed' as const };
+
+  it('with a credit note already issued: never points to the order refund route, names the retry route', () => {
+    const e = refundAttentionEmail({ ...base, creditNote: { number: 'R260007' } });
+    for (const body of [e.text, e.html]) {
+      expect(body).toContain('failed after it was accepted');
+      expect(body).toContain(
+        'A credit note R260007 was already issued for this refund. Don’t refund from POST /api/admin/orders/:id/refund: that issues a second credit note. Refund it again with POST /api/admin/refunds/ref_1/retry: a new Stripe refund that reuses this credit note and sends the client the refund email.',
+      );
+      expect(body).not.toContain('refund again from the admin API');
+    }
+  });
+
+  it('a credit note whose number is not known yet (a draft): the same advice without a number', () => {
+    const e = refundAttentionEmail({ ...base, creditNote: { number: null } });
+    expect(e.text).toContain('A credit note was already issued for this refund. Don’t refund from POST /api/admin/orders/:id/refund');
+    expect(e.text).toContain('POST /api/admin/refunds/ref_1/retry');
+  });
+
+  it('QB10: a credit note that may exist (its creation started, no id saved): check Holded first, then the retry route', () => {
+    const e = refundAttentionEmail({ ...base, creditNoteMaybe: true });
+    for (const body of [e.text, e.html]) {
+      expect(body).toContain(
+        'A credit note may already exist in Holded for this refund: its creation started but no id was saved. Check Holded first. Don’t refund from POST /api/admin/orders/:id/refund: that can issue a second credit note. Refund it again with POST /api/admin/refunds/ref_1/retry, which never posts a second credit note.',
+      );
+      expect(body).not.toContain('refund again from the admin API');
+    }
+    // A known credit note wins over the marker.
+    expect(refundAttentionEmail({ ...base, creditNote: { number: 'R1' }, creditNoteMaybe: true }).text).toContain('A credit note R1 was already issued');
+  });
+
+  it('without a credit note: today’s advice', () => {
+    for (const creditNote of [null, undefined]) {
+      const e = refundAttentionEmail({ ...base, creditNote });
+      expect(e.text).toContain('Check the refund in the Stripe dashboard (the card may be closed), then refund again from the admin API, or by another route, if it is still due. The order’s status was not changed.');
+      expect(e.text).not.toContain('/retry');
+    }
+  });
+});
+
+describe('refundUnmatchedEmail (plan 3b, Task 9: C2)', () => {
+  it('names the Stripe refund, the payment intent and the amount; internal copy', () => {
+    const e = refundUnmatchedEmail({ stripeRefundId: 're_123', paymentIntent: 'pi_456', amount: '€300' });
+    expect(e.subject).toBe('Failed refund matches no refund of ours: re_123');
+    for (const body of [e.text, e.html]) {
+      expect(body).toContain('re_123');
+      expect(body).toContain('pi_456');
+      expect(body).toContain('€300');
+    }
+    expect(refundUnmatchedEmail({ stripeRefundId: 're_9', paymentIntent: null, amount: '$1' }).text).toContain('Payment intent: unknown');
   });
 });

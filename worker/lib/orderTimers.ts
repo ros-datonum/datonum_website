@@ -13,19 +13,26 @@
 //   n8n-key-cleanup     { userId }: the n8n connection, once a disconnect was asked for and no active order uses n8n
 //   remove-unpaid       created_at + 30 days: the order, if still pending_payment and its Checkout Session is not open (P4);
 //                       a completed session leaves it in place and emails the admin once (payment taken, not recorded)
+//   withdrawal-refund-due  withdrawn_at + 10 days, queued by a private person's withdrawal after inputs (plan 3b, Task 6,
+//                       worker/lib/withdrawal.ts): one admin email unless a `withdrawal` refund (not failed) is recorded
+//   go-live-reminder    delivered_at + 11 days (plan 3b, Task 8): the client's reminder to click "It’s live", once, if the
+//                       order is still delivered and not live
+//   never-live-close    just after the end of the Madrid day 14 days after delivery (goLiveDeadline; plan 3b, Task 8): the order closed as `system` (closeNeverLive,
+//                       worker/lib/neverLive.ts) if it is still delivered and not live, under the order lock
 import type { Env } from '../env';
 import { publish, publishAdmin } from './bus';
 import { adminAddresses, registerEmailTemplate } from './emailJob';
-import { inputs60DayEmail, paymentNotRecordedEmail } from './emails';
+import { inputs60DayEmail, paymentNotRecordedEmail, withdrawalRefundDueEmail } from './emails';
 import { enqueue, registerJob } from './jobs';
 import type { MailMessage } from './mailer';
 import { ACTIVE_STATUSES, type OrderStatus } from './orderStatus';
-import { AFTER_END_MS, SPEND_PROOF_KEEP_MS, SPEND_PROOF_UNLIVE_MS } from './orders';
+import { AUTO_CLOSE_NOTE, closeNeverLive } from './neverLive';
+import { goLiveDeadline } from '../../src/lib/orderView';
+import { AFTER_END_MS, ORDER_COLUMNS, SPEND_PROOF_KEEP_MS, SPEND_PROOF_UNLIVE_MS, type Order } from './orders';
 import { retrieveSession } from './stripe';
+import { withdrawalRefundRecorded, withdrawalTimeText } from './withdrawal';
 
 const DAY = 86_400_000;
-/** PF2: an order that goes live within this long after delivery keeps its proof until live_at + 150 days. */
-export const GO_LIVE_WINDOW_MS = 14 * DAY;
 /** A spend proof kept for an open claim is looked at again this long later (QA37). */
 export const CLAIM_RECHECK_MS = 30 * DAY;
 /** An open Checkout Session is looked at again this long after Stripe says it expires. */
@@ -114,7 +121,7 @@ async function deleteSpendProof(env: Env, orderId: string, basis: string, at: nu
   } else if (basis === 'delivered') {
     if (o.deliveredAt === null) return;
     // Live in time: the live timer (live_at + 150 days) covers it.
-    if (o.liveAt !== null && o.liveAt <= o.deliveredAt + GO_LIVE_WINDOW_MS) return;
+    if (o.liveAt !== null && o.liveAt <= goLiveDeadline(o.deliveredAt)) return;
   } else if (basis === 'ended') {
     if (o.status !== 'refunded' && o.status !== 'cancelled') return;
   } else {
@@ -184,6 +191,38 @@ async function removeUnpaid(env: Env, orderId: string): Promise<void> {
   if (keys.length) await env.FILES.delete(keys);
 }
 
+/** Ten days after a withdrawal after inputs: the admin is reminded once, unless a withdrawal refund is under way or made. */
+async function withdrawalRefundDue(env: Env, orderId: string): Promise<void> {
+  const o = await env.DB.prepare('select withdrawn_at as "withdrawnAt" from orders where id = ?').bind(orderId).first<{ withdrawnAt: number | null }>();
+  if (!o || o.withdrawnAt === null || (await withdrawalRefundRecorded(env.DB, orderId))) return;
+  await queueOnce(env, { template: 'withdrawal-refund-due', orderId }, `email:withdrawal-refund-due:${orderId}`);
+}
+
+/** Three days before the never-live close: the client is reminded once, if the order is still delivered and not live. */
+async function goLiveReminder(env: Env, orderId: string): Promise<void> {
+  const o = await loadRow(env, orderId);
+  if (!o?.userId || o.status !== 'delivered' || o.liveAt !== null) return;
+  await queueOnce(env, { template: 'go-live-reminder', orderId }, `email:go-live-reminder:${orderId}`);
+}
+
+/**
+ * Just after goLiveDeadline(delivered_at) (the end of the Madrid day 14 days after delivery, QB8): an order still delivered and not live is closed (closeNeverLive) in one transaction under
+ * the order lock, so "It’s live" at the same moment either wins (the order is measuring here and nothing happens) or waits and
+ * finds it done (409). An order early (a moved delivered_at), live, or in any other status is left alone. After commit: the
+ * owner's `order` event and the admin's `order` change.
+ */
+async function neverLiveClose(env: Env, orderId: string): Promise<void> {
+  const r = await env.DB.tx(async (db) => {
+    const o = await db.prepare(`select ${ORDER_COLUMNS} from orders where id = ? for update`).bind(orderId).first<Order>();
+    if (!o || o.status !== 'delivered' || o.liveAt !== null || o.deliveredAt === null) return null;
+    if (Date.now() <= goLiveDeadline(o.deliveredAt)) return null;
+    return closeNeverLive(env, db, orderId, 'system', AUTO_CLOSE_NOTE);
+  });
+  if (!r) return;
+  if (r.userId) publish(r.userId, { type: 'order', orderId, status: 'done', change: 'status' });
+  publishAdmin({ type: 'admin', change: 'order', orderId });
+}
+
 /** The `order-timer` job. */
 export async function runOrderTimer(env: Env, payload: Record<string, unknown>): Promise<void> {
   const orderId = String(payload.orderId ?? '');
@@ -200,6 +239,12 @@ export async function runOrderTimer(env: Env, payload: Record<string, unknown>):
       return n8nKeyCleanup(env, String(payload.userId ?? ''));
     case 'remove-unpaid':
       return removeUnpaid(env, orderId);
+    case 'withdrawal-refund-due':
+      return withdrawalRefundDue(env, orderId);
+    case 'go-live-reminder':
+      return goLiveReminder(env, orderId);
+    case 'never-live-close':
+      return neverLiveClose(env, orderId);
     default:
       throw new UnknownTimerError(String(payload.action).slice(0, 40));
   }
@@ -224,4 +269,13 @@ registerEmailTemplate('payment-not-recorded', async (env, p): Promise<MailMessag
   if (!o || o.status !== 'pending_payment') return [];
   const mail = paymentNotRecordedEmail({ orderId, number: Number(o.number), sessionId: o.stripeSessionId ?? '' });
   return adminAddresses(env).map((to) => ({ to, subject: mail.subject, html: mail.html, text: mail.text, tags: ['admin', 'payment-not-recorded'] }));
+});
+
+// To the admins (plan 3b, Task 6): 10 days after a withdrawal after inputs, no withdrawal refund is recorded. Nothing once one is.
+registerEmailTemplate('withdrawal-refund-due', async (env, p): Promise<MailMessage[]> => {
+  const orderId = String(p.orderId ?? '');
+  const o = await env.DB.prepare('select number, withdrawn_at as "withdrawnAt" from orders where id = ?').bind(orderId).first<{ number: number; withdrawnAt: number | null }>();
+  if (!o || o.withdrawnAt === null || (await withdrawalRefundRecorded(env.DB, orderId))) return [];
+  const mail = withdrawalRefundDueEmail({ orderId, number: Number(o.number), at: withdrawalTimeText(Number(o.withdrawnAt)) });
+  return adminAddresses(env).map((to) => ({ to, subject: mail.subject, html: mail.html, text: mail.text, tags: ['admin', 'withdrawal-refund-due'] }));
 });

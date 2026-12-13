@@ -3,16 +3,18 @@
 // provider invoice for the payback guarantee (P15), for a delivered order "Put it live" with "It’s live" (board Portal-Delivery
 // #1), for a done one the result (#2) and, for an unpaid order, "Continue to payment". Task 11: "Cancel order" (with its
 // question) while paid and no input has arrived, and "Ask for your money back" (board #3, src/islands/ClaimDialog.ts) while the
-// guarantee claim is possible: worked out each time the cards are drawn (the load and each event), never on a timer.
+// guarantee claim is possible: worked out each time the cards are drawn (the load and each event), never on a timer. Plan 3b,
+// Task 6: "Withdraw from contract" for an individual until the last withdrawal day (art. 11a CRD), with a confirm step that
+// names where the acknowledgement goes; it too is judged when the cards are drawn, never on a timer.
 // Loads once (GET /api/orders, every order with its details) on the portal shell's first live signal, then updates from the
 // stream: an `order` event reads that one order (GET /api/orders/:id; the `invoice` change needs nothing here), a `quotes` event
 // (a new or accepted custom quote, Task 13) and a reconnect read the list again. Nothing runs on a timer. Each card has the id `order-{id}`, the target of the payment
 // banner's links and email 3. One primary button per page: the first card that waits for the client, unless the payment
 // banner shows its own. Pure view logic and copy: src/lib/orderView.ts.
-import { ApiError, acceptQuote, cancelOrder, getOrder, listOrders, markLive, startCheckout, uploadOrderFile } from '../lib/api';
+import { ApiError, acceptQuote, cancelOrder, getOrder, listOrders, markLive, startCheckout, uploadOrderFile, withdrawOrder } from '../lib/api';
 import { iconSvg } from '../lib/icons';
 import { onLive } from '../lib/live';
-import { CANCEL_COPY, CLAIM_COPY, ORDERS_COPY, ORDER_COPY, PAYMENT_BANNER_EVENT, PAYMENT_COPY, QUOTE_COPY, VIES_UNAVAILABLE, orderCardView, pageActions, quoteCardView, uploadErrorText, type OrderCard, type OrderDetail, type QuoteCard, type QuoteItem } from '../lib/orderView';
+import { BILLING_CHANGED, CANCEL_COPY, CLAIM_COPY, ORDERS_COPY, ORDER_COPY, PAYMENT_BANNER_EVENT, PAYMENT_COPY, QUOTE_COPY, VIES_UNAVAILABLE, WITHDRAWAL_CONSENT, WITHDRAW_COPY, liveRefusedText, orderCardView, pageActions, quoteCardView, uploadErrorText, type BuyerKind, type OrderCard, type OrderDetail, type QuoteCard, type QuoteItem } from '../lib/orderView';
 import { openClaimDialog } from './ClaimDialog';
 import { openInputsDialog } from './InputsDialog';
 
@@ -24,6 +26,12 @@ class OrdersList extends HTMLElement {
   private quotes: QuoteItem[] = [];
   /** Quotes whose accept answered `billing_required`: their message carries the link to the billing page. */
   private needsBilling = new Set<string>();
+  /** GET /api/orders' `buyer`: who the quote card's boxes are for (an individual also consents to start now); null before billing details. */
+  private buyer: BuyerKind | null = null;
+  /** GET /api/orders' `email`: the account email the withdrawal confirm step names. */
+  private email: string | null = null;
+  /** The boxes ticked on each quote row; "Accept and pay" waits for all of them. */
+  private ticks = new Map<string, { terms: boolean; consent: boolean }>();
   private state: 'loading' | 'ready' | 'error' = 'loading';
   private loading: Promise<void> | null = null;
   private again = false;
@@ -34,6 +42,8 @@ class OrdersList extends HTMLElement {
   private busy = new Set<string>();
   /** Orders whose "Cancel order" question is open. */
   private confirming = new Set<string>();
+  /** The order whose "Withdraw from contract" confirm step is open (one at a time). */
+  private withdrawing: string | null = null;
   /** Redrawn on every change; the picker below lives outside it, so an event while it is open loses no file. */
   private cards!: HTMLDivElement;
   /** One spend-proof picker for the page, kept across redraws; `proofFor` is the order it was opened for. */
@@ -52,6 +62,7 @@ class OrdersList extends HTMLElement {
     this.picker.setAttribute('data-proof-file', '');
     this.replaceChildren(this.cards, this.picker);
     this.addEventListener('click', (e) => this.onClick(e));
+    this.addEventListener('change', (e) => this.onTick(e));
     this.picker.addEventListener('change', () => this.onPicked());
     window.addEventListener(PAYMENT_BANNER_EVENT, () => this.draw());
     onLive((sig) => {
@@ -86,6 +97,10 @@ class OrdersList extends HTMLElement {
       const all = await listOrders();
       this.orders = all.orders;
       this.quotes = all.quotes;
+      // The quote rows' boxes were for the old buyer (an individual has a second one): a new buyer kind starts them unticked.
+      if (all.buyer !== this.buyer) this.ticks.clear();
+      this.buyer = all.buyer;
+      this.email = all.email;
       this.state = 'ready';
     } catch (err) {
       if (err instanceof ApiError && err.code === 'signed_out') return;
@@ -112,8 +127,23 @@ class OrdersList extends HTMLElement {
     return this.orders.find((o) => o.id === id);
   }
 
+  /** A box on a quote row: kept per quote, and the row is drawn again so the button follows (focus returns by its key). */
+  private onTick(e: Event): void {
+    const t = e.target as HTMLInputElement;
+    const kind = t.hasAttribute('data-q-terms') ? 'terms' : t.hasAttribute('data-q-consent') ? 'consent' : null;
+    const id = t.closest<HTMLElement>('[data-quote]')?.dataset.quote;
+    if (!kind || !id) return;
+    this.ticks.set(id, { ...(this.ticks.get(id) ?? { terms: false, consent: false }), [kind]: t.checked });
+    this.draw();
+  }
+
+  private quoteReady(q: Pick<QuoteCard, 'id' | 'agree'>): boolean {
+    const t = this.ticks.get(q.id);
+    return !!t?.terms && (q.agree.consent === null || t.consent);
+  }
+
   private onClick(e: Event): void {
-    const t = (e.target as HTMLElement).closest<HTMLElement>('[data-inputs],[data-proof],[data-pay],[data-live],[data-retry],[data-cancel],[data-cancel-yes],[data-cancel-no],[data-claim],[data-accept]');
+    const t = (e.target as HTMLElement).closest<HTMLElement>('[data-inputs],[data-proof],[data-pay],[data-live],[data-retry],[data-cancel],[data-cancel-yes],[data-cancel-no],[data-withdraw],[data-withdraw-yes],[data-withdraw-no],[data-claim],[data-accept]');
     if (!t) return;
     if (t.hasAttribute('data-retry')) {
       this.state = 'loading';
@@ -138,6 +168,9 @@ class OrdersList extends HTMLElement {
     if (t.hasAttribute('data-cancel')) return this.ask(o.id, true);
     if (t.hasAttribute('data-cancel-no')) return this.ask(o.id, false);
     if (t.hasAttribute('data-cancel-yes')) void this.cancel(o.id);
+    if (t.hasAttribute('data-withdraw')) return this.askWithdraw(o.id, true);
+    if (t.hasAttribute('data-withdraw-no')) return this.askWithdraw(o.id, false);
+    if (t.hasAttribute('data-withdraw-yes')) void this.withdraw(o.id);
     if (t.hasAttribute('data-claim')) openClaimDialog(o, (outcome) => this.afterClaim(o.id, outcome));
   }
 
@@ -151,15 +184,17 @@ class OrdersList extends HTMLElement {
     this.cards.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(key)}"]`)?.focus();
   }
 
-  /** "Cancel and refund". The order's `status` event redraws the card as Cancelled; 409 means the inputs arrived meanwhile. */
+  /** "Cancel and refund": on success the order is read again and drawn as Cancelled; 409 means the inputs arrived meanwhile. */
   private async cancel(id: string): Promise<void> {
     if (this.busy.has(id)) return;
     this.busy.add(id);
     this.notes.delete(id);
     this.draw();
+    let done = false;
     try {
       await cancelOrder(id);
       this.confirming.delete(id);
+      done = true;
     } catch (err) {
       this.confirming.delete(id);
       if (err instanceof ApiError && (err.code === 'inputs_received' || err.code === 'not_cancellable')) {
@@ -168,7 +203,46 @@ class OrdersList extends HTMLElement {
       } else this.notes.set(id, { text: CANCEL_COPY.failed, err: true });
     }
     this.busy.delete(id);
+    // Canceled: the order is read again (its status, refund and timeline), not drawn from the copy held before the click; a
+    // failed read leaves the drawing to the order's `status` event.
+    if (done) await this.refresh(id);
     this.draw();
+  }
+
+  /** Opens or closes the withdrawal confirm step; focus goes to its first button, or back to "Withdraw from contract". */
+  private askWithdraw(id: string, open: boolean): void {
+    this.withdrawing = open ? id : null;
+    this.notes.delete(id);
+    this.draw();
+    const key = open ? `withdraw-no-${id}` : `withdraw-${id}`;
+    this.cards.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(key)}"]`)?.focus();
+  }
+
+  /**
+   * "Confirm withdrawal". The step closes, the order is read again and drawn as Cancelled, and focus goes to the card. 409
+   * not_withdrawable: the last day passed or the work was delivered meanwhile, so the order is read again.
+   */
+  private async withdraw(id: string): Promise<void> {
+    if (this.busy.has(id)) return;
+    this.busy.add(id);
+    this.notes.delete(id);
+    this.draw();
+    let done = false;
+    try {
+      await withdrawOrder(id);
+      done = true;
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'not_withdrawable') {
+        this.notes.set(id, { text: WITHDRAW_COPY.tooLate, err: true });
+        void this.refresh(id);
+      } else this.notes.set(id, { text: WITHDRAW_COPY.failed, err: true });
+    }
+    this.withdrawing = null;
+    this.busy.delete(id);
+    // Withdrawn: the order is read again (cancelled, withdrawn), not drawn from the copy held before the click.
+    if (done) await this.refresh(id);
+    this.draw();
+    if (done) this.cards.querySelector<HTMLElement>(`[data-order="${CSS.escape(id)}"]`)?.focus();
   }
 
   /** The claim panel closed: sent or refused, the order is read again (its event may already be on the way); focus on the card. */
@@ -211,7 +285,10 @@ class OrdersList extends HTMLElement {
     this.draw();
   }
 
-  /** "It’s live". The order's `status` event redraws the card as Measuring; a 409 means it already is, so read the order again. */
+  /**
+   * "It’s live". The order's `status` event redraws the card as Measuring; a 409 means it no longer is delivered, so the order
+   * is read again: already live, or closed 14 days after delivery (plan 3b, Task 8), which the card's note then says.
+   */
   private async live(id: string): Promise<void> {
     if (this.busy.has(id)) return;
     this.busy.add(id);
@@ -220,8 +297,11 @@ class OrdersList extends HTMLElement {
     try {
       await markLive(id);
     } catch (err) {
-      if (err instanceof ApiError && err.code === 'not_delivered') void this.refresh(id);
-      else this.notes.set(id, { text: ORDERS_COPY.liveFailed, err: true });
+      if (err instanceof ApiError && err.code === 'not_delivered') {
+        await this.refresh(id);
+        const closed = liveRefusedText(this.order(id));
+        if (closed) this.notes.set(id, { text: closed, err: true });
+      } else this.notes.set(id, { text: ORDERS_COPY.liveFailed, err: true });
     }
     this.busy.delete(id);
     this.draw();
@@ -238,7 +318,8 @@ class OrdersList extends HTMLElement {
     this.needsBilling.delete(id);
     this.draw();
     try {
-      const { orderId } = await acceptQuote(id);
+      // The button waited for the row's boxes; an individual's consent goes as the WITHDRAWAL_CONSENT version.
+      const { orderId } = await acceptQuote(id, this.buyer === 'private' ? { acceptTerms: true, withdrawalConsent: WITHDRAWAL_CONSENT.version } : { acceptTerms: true });
       try {
         const { url } = await startCheckout(orderId);
         location.assign(url);
@@ -256,8 +337,13 @@ class OrdersList extends HTMLElement {
         if (q) q.expired = true;
       }
       if (code === 'quote_accepted') void this.load();
+      // The billing row became an individual's since the page read it: read the list again (the row gets the consent box).
+      if (code === 'withdrawal_consent_required') {
+        await this.load();
+        this.ticks.delete(id);
+      }
       this.notes.set(id, {
-        text: code === 'billing_required' ? QUOTE_COPY.billing : code === 'quote_expired' ? QUOTE_COPY.expired : code === 'quote_accepted' ? QUOTE_COPY.accepted
+        text: code === 'withdrawal_consent_required' ? BILLING_CHANGED : code === 'billing_required' ? QUOTE_COPY.billing : code === 'quote_expired' ? QUOTE_COPY.expired : code === 'quote_accepted' ? QUOTE_COPY.accepted
           : code === 'vies_unavailable' ? VIES_UNAVAILABLE : QUOTE_COPY.failed,
         err: true,
       });
@@ -295,9 +381,12 @@ class OrdersList extends HTMLElement {
       this.cards.innerHTML = `<p class="ords-msg" role="alert">${esc(ORDERS_COPY.loadFailed)} <button type="button" class="linkbtn" data-retry data-focus-key="retry">${esc(ORDERS_COPY.retry)}</button></p>`;
     } else {
       if (empty) empty.hidden = this.orders.length > 0 || this.quotes.length > 0 || !!document.querySelector('payment-return:not([hidden])');
-      const cards = this.orders.map((o) => orderCardView(o, { n8n: this.dataset.n8n === '1' }));
-      const quotes = this.quotes.map(quoteCardView);
-      const primary = banner ? null : pageActions(cards, quotes).primary;
+      // `now` is this draw's time (the load, an event or a click), never a timer: a card past its last withdrawal day loses the control.
+      const cards = this.orders.map((o) => orderCardView(o, { n8n: this.dataset.n8n === '1', email: this.email }));
+      const quotes = this.quotes.map((q) => quoteCardView(q, this.buyer));
+      // An open withdrawal confirm step holds the page's one primary button ("Confirm withdrawal").
+      const asking = this.withdrawing !== null && cards.some((c) => c.id === this.withdrawing && c.withdraw);
+      const primary = banner || asking ? null : pageActions(cards, quotes).primary;
       this.cards.innerHTML = quotes.map((q) => this.quoteCard(q, q.id === primary)).join('') + cards.map((c) => this.card(c, c.id === primary)).join('');
     }
     if (active) this.restoreFocus(focusKey, focusOrder);
@@ -324,11 +413,20 @@ class OrdersList extends HTMLElement {
     const busy = this.busy.has(q.id);
     const note = this.notes.get(q.id);
     const detail = [q.scope, q.delivery].filter(Boolean).join(' · ');
+    const tick = this.ticks.get(q.id);
+    const t = ORDER_COPY.terms;
+    const termsLabel = q.agree.dpa
+      ? `${esc(t.before)}<a href="/terms" class="lnk" target="_blank" rel="noopener">${esc(t.terms)}</a>${esc(t.mid)}<a href="/dpa" class="lnk" target="_blank" rel="noopener">${esc(t.dpa)}</a>${esc(t.after)}`
+      : esc(ORDER_COPY.termsPrivate).replace(t.terms, `<a href="/terms" class="lnk" target="_blank" rel="noopener">${esc(t.terms)}</a>`);
+    const agree = q.action ? `<div class="ord-agree">
+        <label class="ord-tick"><input type="checkbox" data-q-terms data-focus-key="qterms-${esc(q.id)}"${tick?.terms ? ' checked' : ''}><span>${termsLabel}</span></label>
+        ${q.agree.consent ? `<label class="ord-tick"><input type="checkbox" data-q-consent data-focus-key="qconsent-${esc(q.id)}"${tick?.consent ? ' checked' : ''}><span>${esc(q.agree.consent)}</span></label>` : ''}</div>` : '';
     return `<article class="card ord ord-quote" id="${esc(q.anchor)}" data-quote="${esc(q.id)}" data-focus-key="qcard-${esc(q.id)}" tabindex="-1" aria-labelledby="${esc(q.anchor)}-h">
       <div class="ord-head"><div class="ord-ht"><span class="mono ord-no">${esc(q.head)}</span><h2 id="${esc(q.anchor)}-h">${esc(q.title)}</h2>
         ${detail ? `<p class="ord-meta">${esc(detail)}</p>` : ''}</div>
-        <span class="mono ord-qprice">${esc(q.price)}</span></div>
-      ${q.action ? `<div class="ord-act"><button type="button" class="${primary ? 'btn bp' : 'btn btnq'}" data-accept data-focus-key="accept-${esc(q.id)}" aria-disabled="${busy}">${esc(q.action.label)}</button></div>` : ''}
+        <div class="ord-qp"><span class="mono ord-qprice">${esc(q.price)}</span>${q.privateGross ? `<span class="ord-qgross" data-testid="quote-gross">${esc(q.privateGross)}</span>` : ''}</div></div>
+      ${agree}
+      ${q.action ? `<div class="ord-act"><button type="button" class="${primary ? 'btn bp' : 'btn btnq'}" data-accept data-focus-key="accept-${esc(q.id)}" aria-disabled="${busy || !this.quoteReady(q)}">${esc(q.action.label)}</button></div>` : ''}
       <p class="note${note?.err ? ' err' : ''}" role="${note?.err ? 'alert' : 'status'}"${note ? '' : ' hidden'}>${esc(note?.text ?? '')}${note && this.needsBilling.has(q.id) ? ` <a class="lnk" href="/account/billing" data-focus-key="qbilling-${esc(q.id)}">${esc(ORDER_COPY.addBilling)}</a>` : ''}</p>
     </article>`;
   }
@@ -371,6 +469,7 @@ class OrdersList extends HTMLElement {
     if (c.live) {
       parts.push(`<section class="ord-live" data-testid="put-it-live" aria-labelledby="${esc(c.anchor)}-live"><h3 id="${esc(c.anchor)}-live" class="ord-lt">${esc(c.live.title)}</h3>
         <ol class="ord-steps">${c.live.steps.map((st, i) => `<li class="ord-step"><span class="mono ord-sn" aria-hidden="true">${i + 1}</span><div><p>${esc(st.text)}</p>${st.sub ? `<p class="ord-meta">${esc(st.sub)}</p>` : ''}</div></li>`).join('')}</ol>
+        <p class="ord-meta" data-testid="live-deadline">${esc(c.live.deadline)}</p>
         <div class="ord-livebar"><a class="lnk" href="${esc(c.live.help.href)}" data-focus-key="help-${esc(c.id)}">${esc(c.live.help.label)}</a>
           <button type="button" class="${cls(true)}" data-live data-focus-key="live-${esc(c.id)}" aria-disabled="${busy}">${esc(c.live.action)}</button></div></section>`);
     }
@@ -381,6 +480,19 @@ class OrdersList extends HTMLElement {
             <div class="acts"><button type="button" class="btn btnq" data-cancel-no data-focus-key="cancel-no-${esc(c.id)}" aria-disabled="${busy}">${esc(c.cancel.no)}</button>
             <button type="button" class="btn btnq" data-cancel-yes data-focus-key="cancel-yes-${esc(c.id)}" aria-disabled="${busy}">${esc(c.cancel.yes)}</button></div></div>`
         : `<div class="ord-cancel" data-testid="cancel"><button type="button" class="linkbtn" data-cancel data-focus-key="cancel-${esc(c.id)}">${esc(c.cancel.label)}</button></div>`);
+    }
+    if (c.withdraw) {
+      const w = c.withdraw;
+      const asking = this.withdrawing === c.id;
+      const banner = !!document.querySelector('payment-return:not([hidden]) .bp');
+      parts.push(asking
+        ? `<div class="ord-cancel ord-ask ord-wd" data-testid="withdraw" role="group" aria-labelledby="${esc(c.anchor)}-wt" aria-describedby="${esc(c.anchor)}-wb">
+            <p class="ord-wt" id="${esc(c.anchor)}-wt">${esc(w.title)}</p>
+            <div class="ord-wb" id="${esc(c.anchor)}-wb"><p>${esc(w.body)}</p><p>${esc(w.sendTo)}</p></div>
+            <div class="acts"><button type="button" class="btn btnq" data-withdraw-no data-focus-key="withdraw-no-${esc(c.id)}" aria-disabled="${busy}">${esc(w.no)}</button>
+            <button type="button" class="${banner ? 'btn btnq' : 'btn bp'}" data-withdraw-yes data-focus-key="withdraw-yes-${esc(c.id)}" aria-disabled="${busy}">${esc(w.yes)}</button></div></div>`
+        : `<div class="ord-cancel ord-wd" data-testid="withdraw"><button type="button" class="btn bo" data-withdraw data-focus-key="withdraw-${esc(c.id)}" aria-describedby="${esc(c.anchor)}-wu">${esc(w.label)}</button>
+            <p class="ord-meta" id="${esc(c.anchor)}-wu">${esc(w.until)}</p></div>`);
     }
     if (c.result) {
       const r = c.result;

@@ -1,79 +1,21 @@
 // Launch guard: fails while any open decision is still a bracketed placeholder in shipped copy.
 // Run it with `npm run prelaunch`. The default `npm test` skips it (see vitest.config.ts).
 // The failure message is Ros's launch checklist: one "file: [placeholder]" line per open item.
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { DISCOUNTS_CONFIRMED, PRICES } from '../../src/config/pricing';
+import { GLOBAL, GUARD_DIRS, MECHANISM, ROOT, copyOf, files, legalOpenItems } from './support/launchGuard';
+import { PRICES } from '../../src/config/pricing';
 import { LEGAL_PUBLISHED, formatLegalDate } from '../../src/config/legal';
-
-const PLACEHOLDER =
-  /\[(n|NIF|date|Email provider|region|10|15|5|1|Exact terms to confirm|Proposal: confirm\.|Confirm with your gestor\.|if kept|Terms to agree[^\]]*)\]/;
-const GLOBAL = new RegExp(PLACEHOLDER.source, 'g');
-const ROOT = join(__dirname, '..', '..');
-const EXT = /\.(md|astro|ts)$/;
-
-function files(dir: string, ext: RegExp = EXT): string[] {
-  const abs = join(ROOT, dir);
-  return readdirSync(abs).flatMap((name) => {
-    const p = join(abs, name);
-    return statSync(p).isDirectory() ? files(relative(ROOT, p), ext) : ext.test(name) ? [p] : [];
-  });
-}
-
-// Legal copy is prose, so any bracketed text that is not a Markdown link [text](url) is an open item.
-// "[date]" is filled in at render time from LEGAL_PUBLISHED and has its own test below.
-const ANY_BRACKET = /\[(?!date\])[^\]\n]+\](?!\()/g;
-
-// In code (.ts files) only text inside string literals is copy; `words[n]` or `a[1]` is indexing,
-// and so is code inside a template literal's ${...}. A placeholder built from code, such as the
-// discount's "[−10%, to confirm]", is guarded by its own flag below (DISCOUNTS_CONFIRMED).
-const INTERPOLATION = /\$\{[^}]*\}/g;
-const STRING_LITERAL = /'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`/g;
-
-// src/config/legal.ts holds the code that fills in "[date]"; its own test is LEGAL_PUBLISHED below.
-const MECHANISM = new Set([join(ROOT, 'src/config/legal.ts')]);
-
-/**
- * Blanks whole-line comments (a line that starts with `//`, and a block from a line that starts with `/*` to its `*\/`),
- * so a comment that names a placeholder ("[n]" comes from DELIVERY_DAYS) is not read as copy. A comment after code on the
- * same line is kept and still checked.
- */
-function withoutComments(text: string): string {
-  let inBlock = false;
-  return text
-    .split('\n')
-    .map((line) => {
-      const t = line.trimStart();
-      if (inBlock) {
-        if (t.includes('*/')) inBlock = false;
-        return '';
-      }
-      if (t.startsWith('//')) return '';
-      if (t.startsWith('/*')) {
-        inBlock = !t.includes('*/');
-        return '';
-      }
-      return line;
-    })
-    .join('\n');
-}
-
-/** The text of `f` that can reach a reader: string literals (without `${...}`) in .ts files, the whole file otherwise. */
-function copyOf(f: string): string[] {
-  const text = readFileSync(f, 'utf8');
-  if (!f.endsWith('.ts')) return [text];
-  return [...withoutComments(text).matchAll(STRING_LITERAL)].map((lit) => lit[0].replace(INTERPOLATION, ''));
-}
 
 function open(dir: string): string[] {
   return files(dir).filter((f) => !MECHANISM.has(f)).flatMap((f) => {
     const where = `${relative(ROOT, f)}: `;
-    if (dir === 'src/content/legal') return [...readFileSync(f, 'utf8').matchAll(ANY_BRACKET)].map((m) => where + m[0]);
+    if (dir === 'src/content/legal') return legalOpenItems(readFileSync(f, 'utf8')).map((m) => where + m);
     return copyOf(f).flatMap((t) => [...t.matchAll(GLOBAL)].map((m) => where + m[0]));
   });
 }
 
-test.each(['src/content/legal', 'src/components', 'src/pages', 'src/config', 'src/lib', 'src/islands', 'src/data'])(
+test.each(GUARD_DIRS)(
   'no open placeholders in %s',
   (dir) => {
     const found = open(dir);
@@ -125,14 +67,6 @@ test('insights articles make no case-study, v1 package or "we build" claims', ()
     found,
     `Insights articles with v1 claims (case studies, Inbox Desk / Team Answers / Doc Intake, "we build"):\n  ${found.join('\n  ')}\n`,
   ).toEqual([]);
-});
-
-test('the volume discount is confirmed', () => {
-  expect(
-    DISCOUNTS_CONFIRMED,
-    'DISCOUNTS in src/config/pricing.ts (10% from 3 workflows, 15% from 5) is not confirmed; the scan shows ' +
-      '"[−10%, to confirm]". Confirm or change it, then set DISCOUNTS_CONFIRMED = true.\n',
-  ).toBe(true);
 });
 
 // Live copy that promises what the site does not have (a currency switch at the top of the page, connected workflows

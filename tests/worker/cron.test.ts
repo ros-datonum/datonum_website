@@ -228,8 +228,8 @@ let orderSeq = 0;
 async function order(userId: string | null, status: string, at: Record<string, number | null> = {}): Promise<string> {
   const id = `ord${++orderSeq}`;
   await env.DB.prepare(
-    `insert into orders (id, user_id, status, currency, subtotal_minor, discount_pct, net_minor, tax_kind, tax_rate_pct, tax_minor, total_minor, billing_snapshot, created_at)
-     values (?, ?, ?, 'USD', 100, 0, 100, 'not-subject', 0, 0, 100, '{"companyName":"Acme"}'::jsonb, ?)`,
+    `insert into orders (id, user_id, status, currency, subtotal_minor, net_minor, tax_kind, tax_rate_pct, tax_minor, total_minor, billing_snapshot, created_at)
+     values (?, ?, ?, 'USD', 100, 100, 'not-subject', 0, 0, 100, '{"companyName":"Acme"}'::jsonb, ?)`,
   ).bind(id, userId, status, at.created_at ?? NOW).run();
   for (const [col, v] of Object.entries(at)) if (col !== 'created_at') await env.DB.prepare(`update orders set ${col} = ? where id = ?`).bind(v, id).run();
   return id;
@@ -282,7 +282,7 @@ describe('pruneOrderRecords (6 years)', () => {
 
     const key = `u/client/orders/${old}/delivery/fixed-f1.json`;
     await env.FILES.put(key, '{}');
-    await env.DB.prepare("insert into order_lines (order_id, kind, name, size, unit_minor, discount_pct, amount_minor, tax_minor, guarantee_offered) values (?, 'fix', 'f', 'M', 100, 0, 100, 0, false)").bind(old).run();
+    await env.DB.prepare("insert into order_lines (order_id, kind, name, size, unit_minor, amount_minor, tax_minor, guarantee_offered) values (?, 'fix', 'f', 'M', 100, 100, 0, false)").bind(old).run();
     await env.DB.prepare("insert into order_events (order_id, at, actor, to_status) values (?, ?, 'system', 'done')").bind(old, SIX - 1).run();
     await env.DB.prepare("insert into order_files (id, order_id, kind, name, file_key, size, created_at) values ('f1', ?, 'fixed', 'f', ?, 2, ?)").bind(old, key, SIX).run();
     await env.DB.prepare("insert into measurements (order_id, weeks) values (?, '[]'::jsonb)").bind(old).run();

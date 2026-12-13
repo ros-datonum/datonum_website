@@ -1,7 +1,7 @@
 // The server quote (plan 3, Task 5). Every order amount comes from here, in the order's currency and in minor units; the
 // browser never sends a price. POST /api/orders/quote shows it, POST /api/orders freezes it on the order.
 //
-// Per line: list price (PRICES) → volume discount (DISCOUNTS by line count) → tax per line (P7). The payback guarantee is
+// Per line: list price (PRICES) → tax per line (P7). The payback guarantee is
 // offered when the monthly model spend reaches the size's threshold (GUARANTEE_MIN_SPEND, the same number in the order's
 // currency, QA1); the spend is the largest of
 //   'estimate' — the dollar view's estimate from the runs and model the client entered (workflows.runs_per_month),
@@ -10,10 +10,10 @@
 // The order currency is the billing row's (QA19). L is never offered. VIES is never called here: a stored vies_valid null counts as not valid (P43); order creation asks
 // VIES once and refuses the order while it does not answer (QA44, worker/lib/orders.ts).
 import type { Db, Env } from '../env';
-import { DISCOUNTS, PRICES } from '../../src/config/pricing';
+import { PRICES } from '../../src/config/pricing';
 import { currencyFor, type Currency } from '../../src/lib/currency';
-import { MAX_STATED_SPEND, type ServerQuote, type ServerQuoteLine, type SpendBasis } from '../../src/lib/orderView';
-import { availableCurrencies, guaranteeCovered, guaranteeMinSpend, lineAmount, toMinor } from '../../src/lib/quoteView';
+import { MAX_STATED_SPEND, type BuyerKind, type ServerQuote, type ServerQuoteLine, type SpendBasis } from '../../src/lib/orderView';
+import { availableCurrencies, guaranteeCovered, guaranteeMinSpend, toMinor } from '../../src/lib/quoteView';
 import type { N8nWorkflow, ScanResult } from '../../src/lib/scanner/scan';
 import { estimatedMonthlySpend } from '../../src/lib/spend';
 import { HttpError } from './http';
@@ -58,11 +58,14 @@ export function parseQuoteInput(body: unknown): QuoteInput {
 export type BillingRow = {
   /** The order currency (QA19): the billing row's currency, set from the country. */
   currency: Currency;
-  companyName: string; vatId: string | null; viesValid: boolean | null; viesCheckedAt: number | null; billingEmail: string; country: string;
+  /** Plan 3b: a business (company name, optional VAT number) or a private person (full name, no VAT fields). */
+  kind: BuyerKind; companyName: string | null; fullName: string | null;
+  vatId: string | null; viesValid: boolean | null; viesCheckedAt: number | null; viesRequestId: string | null; billingEmail: string; country: string;
   addressLine1: string | null; addressLine2: string | null; city: string | null; postcode: string | null; region: string | null;
 };
 const BILLING_COLUMNS =
-  'company_name as "companyName", vat_id as "vatId", vies_valid as "viesValid", vies_checked_at as "viesCheckedAt", billing_email as "billingEmail", ' +
+  'kind, company_name as "companyName", full_name as "fullName", vat_id as "vatId", vies_valid as "viesValid", vies_checked_at as "viesCheckedAt", ' +
+  'vies_request_id as "viesRequestId", billing_email as "billingEmail", ' +
   'country, address_line1 as "addressLine1", address_line2 as "addressLine2", city, postcode, region, currency';
 
 export async function loadBilling(db: Db, userId: string): Promise<BillingRow | null> {
@@ -115,21 +118,20 @@ export async function quoteWith(env: Env, userId: string, input: QuoteInput, bil
   checkCurrency(input, billing);
   const rows = checked ?? (await orderableRows(env, userId, input.workflowIds));
 
-  const discountPct = DISCOUNTS.reduce((p, d) => (rows.length >= d.from ? d.pct : p), 0);
-  const tax = taxTreatment({ country: billing.country, vatId: billing.vatId, viesValid: billing.viesValid });
+  const tax = taxTreatment({ kind: billing.kind, country: billing.country, vatId: billing.vatId, viesValid: billing.viesValid });
   const priced = await Promise.all(rows.map(async (r) => {
     const size = r.size;
     const unitMinor = toMinor(PRICES[size][input.currency] as number);
-    return { r, size, unitMinor, amountMinor: lineAmount(unitMinor, discountPct), guarantee: await guaranteeFor(env, r, size, input) };
+    return { r, size, unitMinor, amountMinor: unitMinor, guarantee: await guaranteeFor(env, r, size, input) };
   }));
   const { perLine, total: taxMinor } = taxForLines(priced.map((p) => p.amountMinor), tax.ratePct);
   const lines: ServerQuoteLine[] = priced.map((p, i) => ({
-    workflowId: p.r.id, name: p.r.fileName || p.r.name, size: p.size, unitMinor: p.unitMinor, discountPct, amountMinor: p.amountMinor,
+    workflowId: p.r.id, name: p.r.fileName || p.r.name, size: p.size, unitMinor: p.unitMinor, amountMinor: p.amountMinor,
     taxMinor: perLine[i]!, guarantee: p.guarantee,
   }));
   const subtotalMinor = lines.reduce((s, l) => s + l.unitMinor, 0);
   const netMinor = lines.reduce((s, l) => s + l.amountMinor, 0);
-  return { lines, subtotalMinor, discountPct, netMinor, tax, taxMinor, totalMinor: netMinor + taxMinor };
+  return { lines, subtotalMinor, netMinor, tax, taxMinor, totalMinor: netMinor + taxMinor };
 }
 
 /** The guarantee of one line: the largest known spend and where it came from (estimate, then n8n, then stated on a tie). */

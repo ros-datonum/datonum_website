@@ -19,6 +19,9 @@ export default defineConfig({
   output: 'static',
   trailingSlash: 'never',
   build: { format: 'file' },
+  // The model withdrawal form in terms.md is a ```form fence: plain text for the reader to copy, not code. Shiki would paint it
+  // with its own theme colours and font; [legal].astro styles `.prose pre` with tokens instead.
+  markdown: { syntaxHighlight: { type: 'shiki', excludeLangs: ['form', 'math'] } },
   integrations: [
     sitemap({
       filter: (page) => {

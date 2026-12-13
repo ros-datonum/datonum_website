@@ -1,64 +1,65 @@
 // Orders API (plan 3, Task 5), mounted behind requireFeature('orders'). Owner only; the browser never sends a price.
 //   POST /api/orders/quote { workflowIds, currency, statedMonthlySpend? }               -> ServerQuote (never calls VIES)
-//   POST /api/orders { workflowIds, currency, statedMonthlySpend?, acceptTerms: true } -> 201 { orderId } in pending_payment
+//   POST /api/orders { workflowIds, currency, statedMonthlySpend?, acceptTerms: true, withdrawalConsent? } -> 201 { orderId } in pending_payment
+//        (plan 3b: a private person's billing row needs withdrawalConsent = WITHDRAWAL_CONSENT.version, checked before VIES and
+//        the quote, and stored on the order; a business's is ignored)
 // `currency` must be the billing row's (QA19). Any other body field (price, amount, guarantee…) is ignored.
 // Errors: 400 bad_request | bad_currency | currency_mismatch | not_orderable |
-// terms_required, 404 not_found (a workflow that is not the caller's), 409 billing_required, 413 too_large (over 16 KiB),
+// terms_required | withdrawal_consent_required, 404 not_found (a workflow that is not the caller's), 409 billing_required, 413 too_large (over 16 KiB),
 // 429 too_many (per account: QUOTES_PER_HOUR quotes, ORDERS_PER_HOUR orders), 503 vies_unavailable (QA44: an EU business
 // outside Spain with a VAT number VIES has not answered for, and VIES still does not answer: no order is made).
 // Payment (Task 6):
 //   POST /api/orders/:id/checkout                       -> { url } (Stripe Checkout; one open session per order, P4)
 //   POST /api/orders/:id/confirm-payment { sessionId }  -> { status: 'paid' | 'pending' | 'not_paid' | 'cancelled' | 'refunded' } (the return page, R25;
 //        10 per order per hour; 400 session_mismatch when the session is not this order's current, matching payment)
-//   GET  /api/orders                                    -> { orders: OrderDetail[], quotes: QuoteItem[] } (orders newest first, Task 8; the open custom quotes, Task 13)
+//   GET  /api/orders                                    -> { orders: OrderDetail[], quotes: QuoteItem[], buyer: BuyerKind | null, email } (orders newest
+//        first, Task 8; the open custom quotes, Task 13, each with grossMinor and vatPct for the billing row now, QB16; the billing
+//        row's kind now, null without one, and the account email, plan 3b)
 //   GET  /api/orders/:id                                -> OrderDetail (lines, events, visible files, due date)
 // Payment errors: 404 not_found, 409 not_payable | already_paid | busy, 429 too_many, 502 stripe_unavailable, 503 unavailable.
 // Delivery (Task 10):
 //   POST /api/orders/:id/live                           -> { status: 'measuring', liveAt, measureUntil } ("It's live"; only from delivered, else
-//        409 not_delivered; after 14 days from delivery it still goes live, with guarantee_void 'late_go_live' unless one is set)
+//        409 not_delivered; after goLiveDeadline (the end of the Madrid day 14 days after delivery, QB8) and before the never-live
+//        close has run it still goes live, with guarantee_void 'late_go_live' unless one is set)
 // Claims and cancelling (Task 11):
 //   POST /api/orders/:id/claim { message? }             -> { claimId } (the payback guarantee, terms §9: claimEligibility re-run
 //        here, 409 { error: 'not_eligible', reasons }; one open claim per order, 409 claim_open; message ≤ 2,000 characters)
 //   POST /api/orders/:id/cancel                         -> { status: 'cancelled', refundId } (terms §10: only paid or data_requested
 //        with no input, else 409 inputs_received | not_cancellable; the order, its refund row and the refund job in one transaction)
+// Withdrawal by a private person (plan 3b, Task 6; worker/lib/withdrawal.ts):
+//   POST /api/orders/:id/withdraw                       -> { status: 'cancelled', refundId: string | null } (no body; a private order
+//        paid, data_requested or in_progress until the end of its last withdrawal day, else 409 not_withdrawable; 404 not_found)
 import { Hono, type Context } from 'hono';
 import type { AppEnv, Env } from '../env';
 import { publish, publishAdmin } from '../lib/bus';
 import { reserveKeySlot } from '../lib/codes';
 import { fail, HttpError, json } from '../lib/http';
-import { readLimited, recordEvent } from '../lib/facts';
+import { recordEvent } from '../lib/facts';
+import { readJsonBody, TOO_LARGE } from '../lib/jsonBody';
 import { enqueue } from '../lib/jobs';
 import { loadMeasurement } from '../lib/orderEmails';
 import { createOrder, loadOwnOrder, markPaid, orderLines, ORDER_COLUMNS, sizeCounts, transition, type Order, type OrderStatus } from '../lib/orders';
-import { parseQuoteInput, serverQuote } from '../lib/pricing';
+import { loadBilling, parseQuoteInput, serverQuote } from '../lib/pricing';
 import { requireUser } from '../lib/session';
 import { HoldedError, holdedFor } from '../lib/holded';
 import { madridDate } from '../lib/workdays';
 import { paymentIntentOf, retrieveSession, sessionMatches, startCheckout, stripeFor, type ConfirmStatus } from '../lib/stripe';
-import { claimFacts, claimWindow, queueRefund, refundedSoFar } from '../lib/refund';
+import { claimFacts, claimWindow, refundedSoFar, refundRest } from '../lib/refund';
+import { withdrawOrder } from '../lib/withdrawal';
 import { upsertOutcome } from '../lib/outcomes';
 import { randomId } from '../lib/ids';
-import { QUOTE_COLUMNS, quoteExpired, type QuoteRow } from '../lib/quotes';
-import { CANCEL_STATUSES, MAX_CLAIM_MESSAGE, claimEligibility, savingView, type InvoiceItem, type OrderDetail, type QuoteItem } from '../../src/lib/orderView';
+import { QUOTE_COLUMNS, quoteExpired, quoteGross, type QuoteRow } from '../lib/quotes';
+import { CANCEL_STATUSES, MAX_CLAIM_MESSAGE, buyerName, claimEligibility, goLiveDeadline, savingView, type InvoiceItem, type OrderDetail, type QuoteItem } from '../../src/lib/orderView';
 
 export const orders = new Hono<AppEnv>();
 
 /** Bodies are a few ids and two numbers. */
 const MAX_BODY = 16 * 1024;
 
-const TOO_LARGE = Symbol('too_large');
 const HOUR_MS = 3_600_000;
 
-/** The parsed body; `too_large` past MAX_BODY whatever Content-Length says (the read stops there); null when not JSON. */
-async function body(req: Request): Promise<unknown> {
-  const text = await readLimited(req, MAX_BODY);
-  if (text === null) return TOO_LARGE;
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-}
+/** The parsed body (readJsonBody, at most MAX_BODY bytes): TOO_LARGE past it, null when empty or not JSON. */
+const body = (req: Request): Promise<unknown> => readJsonBody(req, MAX_BODY);
 
 /** Quote previews per account per hour (one per change in the order dialog). */
 export const QUOTES_PER_HOUR = 300;
@@ -90,7 +91,7 @@ orders.post('/', requireUser(), async (c) => {
   const input = parseQuoteInput(b);
   const refused = await limited(c, 'order', ORDERS_PER_HOUR);
   if (refused) return refused;
-  return json(c, await createOrder(c.env, c.get('user')!.id, input), 201);
+  return json(c, await createOrder(c.env, c.get('user')!.id, input, (b as Record<string, unknown>).withdrawalConsent), 201);
 });
 
 orders.post('/:id/checkout', requireUser(), async (c) => {
@@ -137,8 +138,6 @@ orders.post('/:id/confirm-payment', requireUser(), async (c) => {
 const DAY_MS = 86_400_000;
 /** The measurement week: seven days from "It's live" (email 6: "the 7 days from today"). */
 const MEASURE_MS = 7 * DAY_MS;
-/** Past this long after delivery the guarantee no longer applies to an order put live (PF2). */
-const GUARANTEE_GO_LIVE_MS = 14 * DAY_MS;
 
 // "It's live" (board Portal-Delivery #1). One transaction: the order is locked, so a second click or a refund in between wins
 // or loses cleanly; transition() writes the status, the order_event and (in onTransition) the spend-proof timer; the `live`
@@ -153,15 +152,15 @@ orders.post('/:id/live', requireUser(), async (c) => {
     if (o.status !== 'delivered') return 'not_delivered' as const;
     const after = await transition(db, orderId, 'measuring', 'client');
     const liveAt = after.liveAt!;
-    // More than 14 days since delivery (the locked row's delivered_at): still live, but the guarantee is void. A reason already
-    // on the order stays.
-    const late = o.deliveredAt !== null && liveAt - o.deliveredAt > GUARANTEE_GO_LIVE_MS;
+    // Past goLiveDeadline (the end of the Madrid day 14 days after the locked row's delivered_at, QB8; the day the card and the
+    // reminder name): still live, but the guarantee is void. A reason already on the order stays.
+    const late = o.deliveredAt !== null && liveAt > goLiveDeadline(o.deliveredAt);
     await db.prepare('update orders set measure_until = ?, guarantee_void = coalesce(guarantee_void, ?) where id = ?').bind(liveAt + MEASURE_MS, late ? 'late_go_live' : null, orderId).run();
     const lines = await orderLines(db, orderId);
     await recordEvent(c.env, {
       kind: 'live', userId: user.id, orderId,
       props: {
-        orderId, lines: lines.length, ...sizeCounts(lines), netMinor: after.netMinor, currency: after.currency, discountPct: after.discountPct,
+        orderId, lines: lines.length, ...sizeCounts(lines), netMinor: after.netMinor, currency: after.currency,
         guaranteeOffered: lines.some((l) => l.guaranteeOffered),
       },
     }, db);
@@ -204,7 +203,7 @@ orders.post('/:id/claim', requireUser(), async (c) => {
     await recordEvent(c.env, {
       kind: 'claim_filed', userId: user.id, orderId,
       props: {
-        orderId, lines: lines.length, ...sizeCounts(lines), netMinor: o.netMinor, currency: o.currency, discountPct: o.discountPct,
+        orderId, lines: lines.length, ...sizeCounts(lines), netMinor: o.netMinor, currency: o.currency,
         guaranteeOffered: lines.some((l) => l.guaranteeOffered),
       },
     }, db);
@@ -233,8 +232,8 @@ orders.post('/:id/cancel', requireUser(), async (c) => {
     const input = await db.prepare("select 1 as x from order_files where order_id = ? and kind = 'input' limit 1").bind(orderId).first<{ x: number }>();
     if (o.inputsReceivedAt !== null || input) return 'inputs_received' as const;
     await transition(db, orderId, 'cancelled', 'client');
-    const left = o.totalMinor - (await refundedSoFar(db, orderId));
-    const refundId = left > 0 ? await queueRefund(db, orderId, left, 'cancelled', null) : null;
+    // QB15: a failed refund holding a credit note is refunded again with that credit note; the rest gets its own.
+    const { refundId } = await refundRest(db, o, 'cancelled');
     return { refundId };
   });
   if (r === 'gone') return fail(c, 404, 'not_found');
@@ -242,6 +241,11 @@ orders.post('/:id/cancel', requireUser(), async (c) => {
   publish(user.id, { type: 'order', orderId, status: 'cancelled', change: 'status' });
   publishAdmin({ type: 'admin', change: 'order', orderId });
   return json(c, { status: 'cancelled', refundId: r.refundId });
+});
+
+// "Withdraw from contract" (art. 11a CRD): the confirm step on the card shows the name and the email this uses; no body.
+orders.post('/:id/withdraw', requireUser(), async (c) => {
+  return json(c, await withdrawOrder(c.env, c.get('user')!.id, c.req.param('id')));
 });
 
 // Every order of the account with its details, newest first: the Orders page renders from this one read (Task 8).
@@ -254,12 +258,20 @@ orders.get('/', requireUser(), async (c) => {
     if (d) list.push(d);
   }
   // The open quotes (Task 13): an accepted quote is the order above. `expired` is judged now, on the Madrid day (P44).
+  // QB16: each quote's gross for the billing row now (null without one); the card shows it to an individual.
+  const billing = await loadBilling(c.env.DB, userId);
   const open = (await c.env.DB.prepare(`select ${QUOTE_COLUMNS} from quotes where user_id = ? and accepted_order_id is null order by created_at desc, id`).bind(userId).all<QuoteRow>()).results;
-  const quotes: QuoteItem[] = open.map((q) => ({
-    id: q.id, title: q.title, workflows: q.workflows, aiNodes: q.aiNodes, amountMinor: q.amountMinor, currency: q.currency, deliveryDays: q.deliveryDays,
-    validUntil: q.validUntil, expired: quoteExpired(q),
-  }));
-  return json(c, { orders: list, quotes });
+  const quotes: QuoteItem[] = open.map((q) => {
+    const gross = quoteGross(billing, q.amountMinor);
+    return {
+      id: q.id, title: q.title, workflows: q.workflows, aiNodes: q.aiNodes, amountMinor: q.amountMinor, currency: q.currency, deliveryDays: q.deliveryDays,
+      validUntil: q.validUntil, expired: quoteExpired(q), grossMinor: gross?.grossMinor ?? null, vatPct: gross?.vatPct ?? null,
+    };
+  });
+  // The buyer kind of the billing row now (plan 3b): the quote row asks a private person for the consent to start at once.
+  const buyer = billing?.kind ?? null;
+  // The account's email (plan 3b, Task 6): the withdraw confirm step says where the acknowledgement goes.
+  return json(c, { orders: list, quotes, buyer, email: c.get('user')!.email });
 });
 
 orders.get('/:id', requireUser(), async (c) => {
@@ -299,12 +311,13 @@ async function orderDetail(env: Env, userId: string, orderId: string): Promise<O
   const claim = await env.DB.prepare('select status, at from claims where order_id = ? order by at desc, id limit 1').bind(o.id).first<NonNullable<OrderDetail['claim']>>();
   return {
     id: o.id, number: o.number, status: o.status, currency: o.currency, invoiceIssued: o.holdedInvoiceNumber !== null,
-    subtotalMinor: o.subtotalMinor, discountPct: o.discountPct, netMinor: o.netMinor, taxKind: o.taxKind, taxRatePct: o.taxRatePct, taxMinor: o.taxMinor, totalMinor: o.totalMinor,
-    companyName: o.billingSnapshot.companyName, billingEmail: o.billingSnapshot.billingEmail,
+    subtotalMinor: o.subtotalMinor, netMinor: o.netMinor, taxKind: o.taxKind, taxRatePct: o.taxRatePct, taxMinor: o.taxMinor, totalMinor: o.totalMinor,
+    buyerKind: o.billingSnapshot.kind === 'private' ? 'private' : 'business', buyerName: buyerName(o.billingSnapshot), billingEmail: o.billingSnapshot.billingEmail,
     createdAt: o.createdAt, paidAt: o.paidAt, inputsRequestedAt: o.inputsRequestedAt, inputsReceivedAt: o.inputsReceivedAt, dueDate: o.dueDate,
     deliveredAt: o.deliveredAt, liveAt: o.liveAt, measureUntil: o.measureUntil, doneAt: o.doneAt, refundedAt: o.refundedAt, cancelledAt: o.cancelledAt,
+    withdrawnAt: o.withdrawnAt,
     lines: lines.map((l) => ({
-      id: l.id, workflowId: l.workflowId, kind: l.kind, name: l.name, size: l.size, unitMinor: l.unitMinor, discountPct: l.discountPct, amountMinor: l.amountMinor, taxMinor: l.taxMinor,
+      id: l.id, workflowId: l.workflowId, kind: l.kind, name: l.name, size: l.size, unitMinor: l.unitMinor, amountMinor: l.amountMinor, taxMinor: l.taxMinor,
       guarantee: { offered: l.guaranteeOffered, minMinor: l.guaranteeMinMinor, basis: l.spendBasis, monthlyMinor: l.spendMonthlyMinor },
       n8n: l.workflowId !== null && synced.has(l.workflowId),
     })),

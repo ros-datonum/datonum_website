@@ -22,6 +22,8 @@ import {
   guardedGet,
   guardedGetWith,
   isBlockedAddress,
+  parseDenyEntry,
+  skippedDenyEntries,
   parseN8nUrl,
   pinnedLookup,
   pinnedRequest,
@@ -134,6 +136,18 @@ describe('parseN8nUrl', () => {
 
   it('denies datonum.com host suffixes', () => {
     expect(N8N_DENY_HOST_SUFFIXES).toEqual(['datonum.com']);
+  });
+});
+
+describe('parseDenyEntry and skippedDenyEntries (plan 3b, C4)', () => {
+  it('reads an address, an IPv4 or IPv6 subnet; anything else is null', () => {
+    expect(parseDenyEntry('1.2.3.4')).toEqual({ addr: '1.2.3.4', prefix: null, family: 'ipv4' });
+    expect(parseDenyEntry('51.15.20.0/24')).toEqual({ addr: '51.15.20.0', prefix: 24, family: 'ipv4' });
+    expect(parseDenyEntry('2a01::/64')).toEqual({ addr: '2a01::', prefix: 64, family: 'ipv6' });
+    for (const bad of ['nope', '1.2.3.4/33', '2a01::/129', '1.2.3.4/x', '1.2.3.4/8/8', '']) expect(parseDenyEntry(bad)).toBeNull();
+  });
+  it('lists the entries isBlockedAddress would skip', () => {
+    expect(skippedDenyEntries(['1.2.3.4', 'nope', '2a01::/64', '1.2.3.4/33'])).toEqual(['nope', '1.2.3.4/33']);
   });
 });
 

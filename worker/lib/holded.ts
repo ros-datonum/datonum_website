@@ -20,6 +20,7 @@ import type { BillingSnapshot, Order, OrderLine } from './orders';
 import { stripeLineName } from './stripe';
 import type { TaxTreatment } from './tax';
 import { madridDate } from './workdays';
+import { buyerName } from '../../src/lib/orderView';
 
 /** Per request. A job run has room for many (JOB_TIMEOUT_MS is 120 s). */
 export const HOLDED_TIMEOUT_MS = 10_000;
@@ -209,21 +210,26 @@ export function holdedFor(
     }
   };
 
-  const contactBody = (s: BillingSnapshot) => ({
-    name: s.companyName,
-    code: s.vatId,
-    vat_number: s.tax.kind === 'reverse-charge' ? s.vatId : null,
-    email: s.billingEmail,
-    type: 'client',
-    is_person: false,
-    bill_address: {
-      address: [s.addressLine1, s.addressLine2].filter(Boolean).join(', '),
-      city: s.city ?? '',
-      postal_code: s.postcode ?? '',
-      province: s.region ?? '',
-      country_code: s.country,
-    },
-  });
+  // A private person (plan 3b) is a person contact named by full name, with no tax code or VAT number; a business is a company
+  // with its VAT number as the code (and as the VAT number on a reverse-charge invoice).
+  const contactBody = (s: BillingSnapshot) => {
+    const person = s.kind === 'private';
+    return {
+      name: buyerName(s),
+      code: person ? null : s.vatId,
+      vat_number: !person && s.tax.kind === 'reverse-charge' ? s.vatId : null,
+      email: s.billingEmail,
+      type: 'client',
+      is_person: person,
+      bill_address: {
+        address: [s.addressLine1, s.addressLine2].filter(Boolean).join(', '),
+        city: s.city ?? '',
+        postal_code: s.postcode ?? '',
+        province: s.region ?? '',
+        country_code: s.country,
+      },
+    };
+  };
 
   /** A document as Holded shows it; `pendingMinor` is null when Holded did not give a readable `payments_pending`. */
   const readDoc = async (type: DocType, docId: string) => {
@@ -292,7 +298,7 @@ export function holdedFor(
       const at = order.paidAt ?? Date.now();
       const made = await call<{ id?: string }>('invoice-create', 'POST', '/invoices', {
         contact_id: order.holdedContactId,
-        contact_name: snapshot.companyName,
+        contact_name: buyerName(snapshot),
         number_line_id: env.HOLDED_SERIES_ID,
         date: madridDay(at),
         currency: order.currency,
@@ -303,7 +309,7 @@ export function holdedFor(
         body: tax.note,
         items: lines.map((l) => ({
           name: stripeLineName(l),
-          description: l.discountPct > 0 ? `volume discount −${l.discountPct}%` : null,
+          description: null,
           units: 1,
           price: decimal(l.amountMinor),
           taxes: TAX_KEYS[tax.kind],
@@ -346,6 +352,8 @@ export function holdedFor(
       const series = env.HOLDED_CREDIT_SERIES_ID?.trim();
       return createDoc('creditnote', {
         contact_id: order.holdedContactId,
+        // The invoice's contact, named as on the invoice (the company, or a private person's full name).
+        contact_name: buyerName(order.billingSnapshot),
         ...(series ? { number_line_id: series } : {}),
         date: madridDay(refund.at),
         currency: order.currency,

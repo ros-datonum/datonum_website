@@ -3,12 +3,19 @@
 import { currencyFor } from './currency';
 import { COUNTRY_CODES, countryName } from './countries';
 import type { Billing, BillingInput } from './api';
+import { tooManyText, type BuyerKind } from './orderView';
+import { PRIVATE_NON_EU_RULE } from '../config/tax';
 
 export const COPY = {
   title: 'Billing details',
   sub: 'Used on your next invoice.',
   save: 'Save details',
   company: 'Company name',
+  // Plan 3b: the opt-in checkbox (business is the default) and the individual's field.
+  individual: 'I’m buying as an individual, not a business',
+  fullName: 'Full name',
+  privateHint: 'We invoice you by name. 21% Spanish VAT is added at checkout.',
+  privateHintNotSubject: 'We invoice you by name. Any VAT shows at checkout.',
   vatId: 'VAT or tax ID',
   vatIdOptional: 'optional',
   email: 'Billing email',
@@ -32,23 +39,36 @@ export const COPY = {
 /** "Currency: GBP, set from your country" (board). Empty until a country is chosen. */
 export const currencyLine = (country: string): string => (country ? `Currency: ${currencyFor(country)}, set from your country` : '');
 
-/** One sentence on the VAT that applies to the saved details. */
-export function taxLine(b: Pick<Billing, 'tax' | 'country' | 'vatId' | 'viesValid'>): string {
+/** One sentence on the VAT that applies to the saved details. A private person (plan 3b) has no VAT number, so no VIES sentence. */
+export function taxLine(b: Pick<Billing, 'tax' | 'country' | 'vatId' | 'viesValid'> & { kind?: BuyerKind }): string {
   if (b.tax.kind === 'not-subject') return 'No Spanish VAT on your invoices.';
+  if (b.kind === 'private' && b.tax.kind === 'spanish-vat') return '21% Spanish VAT applies.';
   if (b.tax.kind === 'reverse-charge') return 'No Spanish VAT on your invoices. Your VAT number is valid in VIES.';
-  if (b.country !== 'ES' && b.vatId && b.viesValid === null) return 'We couldn’t check your VAT number just now. We’ll check it again when you place an order.';
-  if (b.country !== 'ES' && b.vatId && b.viesValid === false) return 'VIES doesn’t list that VAT number, so 21% Spanish VAT applies. Correct it and save to check again.';
+  // Plan 3b, Task 3: no answer is asked again by the `vies-check` job (worker/lib/viesJob.ts); a false one on the next save.
+  if (b.country !== 'ES' && b.vatId && b.viesValid === null) return 'We couldn’t check your VAT number just now. We’ll try again over the next day, or you can save again to check now.';
+  if (b.country !== 'ES' && b.vatId && b.viesValid === false) return 'VIES doesn’t list that VAT number, so 21% Spanish VAT applies. Fix it, or save again and we’ll check once more.';
   return '21% Spanish VAT applies.';
 }
 
+/** The line under the checkbox when ticked; follows the rule that taxes an individual outside the EU (src/config/tax.ts). */
+export const privateHint = (rule: 'spanish-vat' | 'not-subject' = PRIVATE_NON_EU_RULE): string => (rule === 'spanish-vat' ? COPY.privateHint : COPY.privateHintNotSubject);
+
 export type FieldKey = keyof BillingInput;
-/** The message and the field to focus for a failed save. */
-export function saveError(code: string): { text: string; field: FieldKey | null } {
+/** The message and the field to focus for a failed save; `kind` is the buyer the form was saving (plan 3b); `retryAfter` the wait a 429 named. */
+export function saveError(code: string, o: { kind?: BuyerKind; retryAfter?: number } = {}): { text: string; field: FieldKey | null } {
+  const kind = o.kind ?? 'business';
+  if (code === 'too_many') return { text: tooManyText(o.retryAfter), field: null };
   if (code === 'company_required') return { text: 'Add your company name.', field: 'companyName' };
+  if (code === 'name_required') return { text: 'Add your full name.', field: 'fullName' };
   if (code === 'bad_email') return { text: 'Enter a billing email like name@company.com.', field: 'billingEmail' };
   if (code === 'bad_country') return { text: 'Pick your country from the list.', field: 'country' };
   if (code === 'bad_vat_id') return { text: 'That VAT number doesn’t look right. Use letters and digits only.', field: 'vatId' };
-  if (code === 'bad_request') return { text: 'Fill in your company name, email, address, city, postcode and country.', field: null };
+  if (code === 'bad_request') {
+    const text = kind === 'private'
+      ? 'Fill in your name, email, address, city, postcode and country.'
+      : 'Fill in your company name, email, address, city, postcode and country.';
+    return { text, field: null };
+  }
   return { text: COPY.saveFailed, field: null };
 }
 

@@ -126,6 +126,23 @@ function v6Groups(ip: string): number[] | null {
 }
 
 /**
+ * One N8N_DENY_IPS entry: a single address, or a subnet in CIDR form (`51.15.20.0/24`, the VPS's IPv6 `/64`). Anything
+ * else (not an IP, a prefix out of range, a second `/`) is null.
+ */
+export function parseDenyEntry(d: string): { addr: string; prefix: number | null; family: 'ipv4' | 'ipv6' } | null {
+  const [addr = '', prefix, extra] = d.split('/');
+  const f = net.isIP(addr);
+  if (!f || extra !== undefined) return null;
+  const family = f === 4 ? 'ipv4' : 'ipv6';
+  if (prefix === undefined) return { addr, prefix: null, family };
+  if (/^\d{1,3}$/.test(prefix) && Number(prefix) <= (f === 4 ? 32 : 128)) return { addr, prefix: Number(prefix), family };
+  return null;
+}
+
+/** The entries of an N8N_DENY_IPS list that `isBlockedAddress` skips (so a typo does not silently block nothing). */
+export const skippedDenyEntries = (list: string[]): string[] => list.filter((d) => parseDenyEntry(d) === null);
+
+/**
  * True when `ip` must never be connected to: the private, reserved and special ranges, anything outside 2000::/3 for
  * IPv6 (which takes in every IPv4-mapped ::ffff:0:0/96 and NAT64 64:ff9b::/96 address, whatever IPv4 it embeds,
  * QA15), every address and CIDR subnet in `denyIps` (the VPS's own), and anything that is not an IP address.
@@ -133,13 +150,10 @@ function v6Groups(ip: string): number[] | null {
 export function isBlockedAddress(ip: string, denyIps: string[]): boolean {
   const deny = new net.BlockList();
   for (const d of denyIps) {
-    // A single address, or a subnet in CIDR form (`51.15.20.0/24`, the VPS's IPv6 `/64`). Anything else is skipped.
-    const [addr = '', prefix, extra] = d.split('/');
-    const f = net.isIP(addr);
-    if (!f || extra !== undefined) continue;
-    const family = f === 4 ? 'ipv4' : 'ipv6';
-    if (prefix === undefined) deny.addAddress(addr, family);
-    else if (/^\d{1,3}$/.test(prefix) && Number(prefix) <= (f === 4 ? 32 : 128)) deny.addSubnet(addr, Number(prefix), family);
+    const e = parseDenyEntry(d);
+    if (!e) continue; // not an address or subnet: skipped (startServer logs it once)
+    if (e.prefix === null) deny.addAddress(e.addr, e.family);
+    else deny.addSubnet(e.addr, e.prefix, e.family);
   }
   const v4 = (a: string) => BLOCKED.check(a, 'ipv4') || deny.check(a, 'ipv4');
   if (net.isIPv4(ip)) return v4(ip);

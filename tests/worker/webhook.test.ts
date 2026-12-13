@@ -12,6 +12,7 @@ import { registerJob, runDueJobs } from '../../worker/lib/jobs';
 import { markPaid } from '../../worker/lib/orders';
 import { testMailer } from '../../worker/lib/mailer';
 import '../../worker/lib/invoiceJob';
+import '../../worker/lib/orderEmails';
 import { runEmailJob } from '../../worker/lib/emailJob';
 import { runHoldedInvoice } from '../../worker/lib/invoiceJob';
 import { signStripePayload } from '../portal/stubs.mjs';
@@ -190,6 +191,59 @@ describe('webhook is idempotent', () => {
     await runDueJobs(env);
     expect(confirmed(o.email)).toHaveLength(1);
     expect(adminMail()).toHaveLength(0);
+  });
+});
+
+describe('order received for a private person (plan 3b, QB4: art. 8(7)(b))', () => {
+  const receivedJobs = (orderId: string) => count("jobs where kind = 'email' and dedupe_key = ?", `email:order-received:${orderId}`);
+  const received = (email: string) => testMailer.sent.filter((m) => m.to === email && /^We received your order #\d+$/.test(m.subject));
+
+  it('queued in markPaid\'s transaction (its failure rolls the payment back) and sent with Holded down; a redelivery or a new event id adds none', async () => {
+    const o = await paidOrder('ES', 1, { private: 'Ana López' });
+    const ev = completed(o.sid);
+    // The email's job insert fails: the whole payment rolls back with it (one transaction), and Stripe would redeliver.
+    await env.DB.exec(`create or replace function fail_received() returns trigger language plpgsql as $$
+      begin if new.payload->>'template' = 'order-received' then raise exception 'boom'; end if; return new; end $$;
+      create trigger fail_received before insert on jobs for each row execute function fail_received();`);
+    quiet();
+    try {
+      expect((await deliver(ev)).status).toBe(500);
+    } finally {
+      await env.DB.exec('drop trigger fail_received on jobs; drop function fail_received();');
+    }
+    expect((await orderRow(o.orderId))!.status).toBe('pending_payment');
+    expect(await stripeEvents(ev.id)).toBe(0);
+    expect(await receivedJobs(o.orderId)).toBe(0);
+
+    // Holded down: the invoice job cannot run, the order-received email still goes.
+    env.HOLDED_API_KEY = '';
+    expect(await (await deliver(ev)).json()).toEqual({ received: true });
+    expect(await receivedJobs(o.orderId)).toBe(1);
+    await runDueJobs(env);
+    const row = (await orderRow(o.orderId))!;
+    const [mail] = received(o.email);
+    expect(mail!.subject).toBe(`We received your order #${row.number}`);
+    expect(mail!.text).toContain('Thanks for your order.');
+    expect(mail!.text).toContain('You can withdraw from this order until ');
+    expect(mail!.text).toContain('Your invoice follows in a separate email.');
+    expect(mail!.tags).toEqual(['order-received']);
+    expect(confirmed(o.email)).toHaveLength(0);
+    expect(holded.list('invoice')).toHaveLength(0);
+
+    await deliver(ev);
+    await deliver(completed(o.sid));
+    await runDueJobs(env);
+    expect(await receivedJobs(o.orderId)).toBe(1);
+    expect(received(o.email)).toHaveLength(1);
+  });
+
+  it('a business order gets none', async () => {
+    const o = await paidOrder('ES');
+    expect((await deliver(completed(o.sid))).status).toBe(200);
+    await runDueJobs(env);
+    expect(await receivedJobs(o.orderId)).toBe(0);
+    expect(received(o.email)).toHaveLength(0);
+    expect(confirmed(o.email)).toHaveLength(1);
   });
 });
 
@@ -403,5 +457,90 @@ describe('other event types', () => {
     const res = await deliver(ev);
     expect(res.status).toBe(200);
     expect(await stripeEvents(ev.id)).toBe(0);
+  });
+});
+
+/* ---------- plan 3b, Task 9: C2, a failed refund the site cannot find by its Stripe id ---------- */
+
+describe('refund.updated failed before the Stripe id is stored (C2)', () => {
+  /** A paid order with a refund row the runner has not taken through Stripe yet (no stripe_refund_id). */
+  async function refundWithoutStripeId(amountMinor = 10_000) {
+    const o = await paidOrder();
+    const pi = stripe.sessions.get(o.sid).payment_intent as string;
+    expect(await markPaid(env, { orderId: o.orderId, sessionId: o.sid, paymentIntent: pi, via: 'webhook' })).toBe('paid');
+    await env.DB.exec('delete from jobs');
+    const refundId = `ref_c2_${Math.random().toString(36).slice(2)}`;
+    await env.DB.prepare("insert into refunds (id, order_id, amount_minor, reason, note, steps, created_at) values (?, ?, ?, 'other', null, '{}'::jsonb, ?)")
+      .bind(refundId, o.orderId, amountMinor, Date.now()).run();
+    return { ...o, pi, refundId };
+  }
+  const stripeRefund = (o: { id: string; pi: string | null; amount?: number; status?: string; metadata?: Record<string, string> }) => ({
+    id: o.id, object: 'refund', amount: o.amount ?? 10_000, currency: 'usd', payment_intent: o.pi, status: o.status ?? 'failed', metadata: o.metadata ?? {},
+  });
+  const refundRow = (id: string) => env.DB.prepare('select stripe_refund_id, steps from refunds where id = ?').bind(id).first<Body>();
+  const jobsOf = (template: string) => count("jobs where kind = 'email' and payload->>'template' = ?", template);
+
+  it('failed before the id is stored: found by metadata.refundId, marked failed with the Stripe id stored, the attention email queued', async () => {
+    const o = await refundWithoutStripeId();
+    quiet();
+    const ev = stripeEvent('refund.updated', stripeRefund({ id: 're_c2_early', pi: o.pi, metadata: { refundId: o.refundId, orderId: o.orderId } }));
+    let res!: Response;
+    const seen = await listen(o.userId, async () => {
+      res = await deliver(ev);
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ received: true });
+    expect(await env.DB.prepare('select order_id from stripe_events where id = ?').bind(ev.id).first('order_id')).toBe(o.orderId);
+    const row = (await refundRow(o.refundId))!;
+    expect(row.stripe_refund_id).toBe('re_c2_early');
+    expect(row.steps.failed).toMatchObject({ why: 'stripe-failed' });
+    expect(await count("jobs where kind = 'email' and payload->>'template' = 'refund-attention' and payload->>'refundId' = ? and payload->>'reason' = 'stripe-failed'", o.refundId)).toBe(1);
+    expect(await jobsOf('stripe-refund-unmatched')).toBe(0);
+    expect(seen.admin).toContainEqual({ type: 'admin', change: 'order', orderId: o.orderId });
+    expect(seen.user).toEqual([{ type: 'order', orderId: o.orderId, status: 'data_requested', change: 'refund' }]);
+    // Redelivered, and the same failure under the other event types: nothing more.
+    expect(await (await deliver(ev)).json()).toEqual({ duplicate: true });
+    const again = stripeRefund({ id: 're_c2_early', pi: o.pi, metadata: { refundId: o.refundId, orderId: o.orderId } });
+    for (const type of ['refund.failed', 'charge.refund.updated']) expect((await deliver(stripeEvent(type, again))).status).toBe(200);
+    expect(await count("jobs where kind = 'email' and payload->>'template' = 'refund-attention'")).toBe(1);
+    expect(await jobsOf('stripe-refund-unmatched')).toBe(0);
+  });
+
+  it('metadata naming another order, or a status other than failed: the row is left alone', async () => {
+    const o = await refundWithoutStripeId();
+    quiet();
+    expect((await deliver(stripeEvent('refund.updated', stripeRefund({ id: 're_c2_pending', pi: o.pi, status: 'pending', metadata: { refundId: o.refundId } })))).status).toBe(200);
+    expect(await deliver(stripeEvent('refund.updated', stripeRefund({ id: 're_c2_other', pi: o.pi, metadata: { refundId: o.refundId, orderId: 'another-order' } }))).then((r) => r.status)).toBe(200);
+    expect(await refundRow(o.refundId)).toEqual({ stripe_refund_id: null, steps: {} });
+    expect(await count("jobs where kind = 'email' and payload->>'template' = 'refund-attention'")).toBe(0);
+    // The one naming another order matches no row: the admins are told.
+    expect(await jobsOf('stripe-refund-unmatched')).toBe(1);
+  });
+
+  it('unmatched failed refund: one stripe-refund-unmatched email per Stripe refund, naming it, the payment intent and the amount; a redelivery or another event type adds none', async () => {
+    const o = await refundWithoutStripeId();
+    const spy = quiet();
+    const ev = stripeEvent('refund.updated', stripeRefund({ id: 're_c2_unknown', pi: o.pi, amount: 4_200 }));
+    expect(await (await deliver(ev)).json()).toEqual({ received: true });
+    expect(await jobsOf('stripe-refund-unmatched')).toBe(1);
+    expect(await (await deliver(ev)).json()).toEqual({ duplicate: true });
+    expect(await jobsOf('stripe-refund-unmatched')).toBe(1);
+    expect(spy).toHaveBeenCalledWith('stripe refund re_c2_unknown failed and matches no refund of ours');
+    expect(await refundRow(o.refundId)).toEqual({ stripe_refund_id: null, steps: {} });
+    await runDueJobs(env);
+    const mail = adminMail();
+    expect(mail.map((m) => m.subject)).toEqual(['Failed refund matches no refund of ours: re_c2_unknown']);
+    expect(mail[0]!.text).toContain(o.pi);
+    expect(mail[0]!.text).toContain('$42');
+    // The same failure under the other event types (new event ids), after the email went out: still one per Stripe refund.
+    for (const type of ['refund.failed', 'charge.refund.updated']) {
+      expect(await (await deliver(stripeEvent(type, stripeRefund({ id: 're_c2_unknown', pi: o.pi, amount: 4_200 })))).json()).toEqual({ received: true });
+    }
+    expect(await jobsOf('stripe-refund-unmatched')).toBe(1);
+    await runDueJobs(env);
+    expect(adminMail()).toHaveLength(1);
+    // A refund that is not failed and matches nothing: recorded only.
+    expect((await deliver(stripeEvent('refund.updated', stripeRefund({ id: 're_c2_fine', pi: o.pi, status: 'succeeded' })))).status).toBe(200);
+    expect(await jobsOf('stripe-refund-unmatched')).toBe(1);
   });
 });

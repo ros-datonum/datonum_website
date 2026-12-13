@@ -11,6 +11,7 @@ test('USD by default, with all three currencies on the price card', async ({ pag
   for (const c of ['USD', 'EUR', 'GBP']) await expect(group.getByRole('button', { name: c, exact: true })).toBeVisible();
   await expect(group.getByRole('button', { name: 'USD', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByTestId('quote-total')).toHaveText('$690');
+  await expect(page.locator('pricing-quote [data-q="private"]')).toHaveText('Individuals: $834.90 incl. 21% VAT');
   await expect(page.getByTestId('step-price-m')).toHaveText('$690');
   await expect(page.getByTestId('step-price-s')).toHaveText('$199');
   await expect(page.getByTestId('scan-free')).toHaveText('$0');
@@ -21,9 +22,11 @@ test('switching the currency changes the quote, the step prices and the scan tot
   await page.goto('/');
   await page.setInputFiles('input[type=file]', ['tests/fixtures/demo-1-before.json', 'tests/fixtures/demo-3-before.json']);
   await expect(page.getByTestId('scan-total')).toHaveText('$889');
+  await expect(page.getByTestId('scan-private')).toHaveText('Individuals: $1,075.69 incl. 21% VAT');
 
   await pick(page, 'EUR');
   await expect(page.getByTestId('quote-total')).toHaveText('€639');
+  await expect(page.locator('pricing-quote [data-q="private"]')).toHaveText('Individuals: €773.19 incl. 21% VAT');
   await expect(page.getByTestId('step-price-m')).toHaveText('€639');
   await expect(page.getByTestId('step-price-s')).toHaveText('€179');
   await expect(page.getByTestId('scan-free')).toHaveText('€0');
@@ -96,7 +99,7 @@ test('delivery follows the size on the price card', async ({ page }) => {
 
 test('the scan marks the guarantee only on S and M rows', async ({ page }) => {
   await page.goto('/');
-  // M, S and L (three-agents-l.json: three agents, 9 AI nodes): 3 workflows, 10% off.
+  // M, S and L (three-agents-l.json: three agents, 9 AI nodes): 3 workflows.
   await page.setInputFiles('input[type=file]', ['tests/fixtures/demo-1-before.json', 'tests/fixtures/demo-3-before.json', 'tests/fixtures/three-agents-l.json']);
   const rows = page.getByTestId('workflow-row');
   await expect(rows).toHaveCount(3);
@@ -107,10 +110,10 @@ test('the scan marks the guarantee only on S and M rows', async ({ page }) => {
   await expect(rows.nth(0).getByTestId('row-guarantee')).toHaveText('90-day guarantee from $1,000/mo');
   await expect(rows.nth(1).getByTestId('row-guarantee')).toHaveText('90-day guarantee from $300/mo');
   await expect(page.getByTestId('scan-guarantee')).toContainText('The 90-day payback guarantee covers the S and M fixes.');
-  await expect(page.getByTestId('scan-total')).toHaveText('$2,321');
+  await expect(page.getByTestId('scan-total')).toHaveText('$2,579');
   await pick(page, 'EUR');
-  // (639 + 179 + 1549) × 0.9 = 2130.3
-  await expect(page.getByTestId('scan-total')).toHaveText('€2,130');
+  // 639 + 179 + 1549 = 2367
+  await expect(page.getByTestId('scan-total')).toHaveText('€2,367');
   await expect(rows.nth(0).getByTestId('row-guarantee')).toHaveText('90-day guarantee from €1,000/mo');
 });
 
