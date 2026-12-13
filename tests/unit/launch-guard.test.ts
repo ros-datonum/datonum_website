@@ -15,7 +15,6 @@ function open(dir: string): string[] {
   });
 }
 
-
 test.each(GUARD_DIRS)(
   'no open placeholders in %s',
   (dir) => {

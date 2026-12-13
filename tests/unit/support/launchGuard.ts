@@ -18,7 +18,7 @@ export function files(dir: string, ext: RegExp = EXT): string[] {
 }
 
 // Legal copy is prose, so any bracketed text that is not a Markdown link [text](url) is an open item.
-// "[date]" is filled in at render time from LEGAL_PUBLISHED and has its own test below.
+// "[date]" is filled in at render time from LEGAL_PUBLISHED and has its own test in launch-guard.test.ts.
 // A fenced block (```) holds the model withdrawal form, whose brackets are blanks for the reader to fill in.
 const ANY_BRACKET = /\[(?!date\])[^\]\n]+\](?!\()/g;
 const FENCED_BLOCK = /^```[^\n]*\n[\s\S]*?^```[^\n]*$/gm;
@@ -68,7 +68,6 @@ export function copyOf(f: string): string[] {
   if (!f.endsWith('.ts')) return [text];
   return [...withoutComments(text).matchAll(STRING_LITERAL)].map((lit) => lit[0].replace(INTERPOLATION, ''));
 }
-
 
 /** The directories the guard scans: dropping one must fail launch-guard-mechanics.test.ts. */
 export const GUARD_DIRS = ['src/content/legal', 'src/components', 'src/pages', 'src/config', 'src/lib', 'src/islands', 'src/data', 'worker/lib'] as const;

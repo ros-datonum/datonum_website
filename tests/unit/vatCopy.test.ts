@@ -12,6 +12,9 @@ test('with the rule flipped, individuals in the EU pay and individuals outside t
   expect(faq).not.toContain('and individuals pay');
   expect(vatLlmsClause('not-subject', 21)).toBe('individuals in the EU pay 21% Spanish VAT on top, individuals outside the EU pay none.');
 });
+test('both rule states say EU businesses without a valid VAT number pay Spanish VAT', () => {
+  for (const rule of ['spanish-vat', 'not-subject'] as const) expect(vatFaqAnswer(rule, 21)).toContain('EU businesses without a valid VAT number pay it too.');
+});
 test('the rate is the argument, not a literal', () => {
   expect(vatFaqAnswer('spanish-vat', 19)).toContain('pay 19%');
 });

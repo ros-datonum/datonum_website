@@ -6,7 +6,7 @@ type Rule = typeof PRIVATE_NON_EU_RULE;
 
 /** The FAQ answer "Do prices include VAT?". */
 export function vatFaqAnswer(rule: Rule = PRIVATE_NON_EU_RULE, pct: number = SPANISH_VAT_PCT): string {
-  const head = 'Prices on the site are without VAT. Businesses outside the EU, and EU businesses with a valid VAT number, pay no Spanish VAT.';
+  const head = 'Prices on the site are without VAT. Businesses outside the EU, and EU businesses with a valid VAT number, pay no Spanish VAT. EU businesses without a valid VAT number pay it too.';
   const tail = 'The order shows your total before you pay.';
   return rule === 'spanish-vat'
     ? `${head} Businesses in Spain and individuals pay ${pct}%. ${tail}`

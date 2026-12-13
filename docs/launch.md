@@ -159,7 +159,7 @@ and step 2 says not to start the API by hand. Do the first list before merging a
   `.env.api`, and `PUBLIC_FEATURES` in `.env` and `FEATURES` in `.env.api` set to `orders,billing,n8n`; nothing is
   restarted before the merge), and the Holded tax keys and credit-note series are confirmed with the gestor (step 3).
   The site copy promises orders, inputs and the n8n connection, so the first deploy must turn them on.
-- [ ] The gestor's questions of plan 3b are answered ([`Gestor questions`](docs/plans/2026-12-13-site-v2-plan-3b-private-clients-and-fixes.md#gestor-questions-tax-only-the-gestor-can-answer))
+- [ ] The gestor's questions of plan 3b are answered ([`Gestor questions`](plans/2026-12-13-site-v2-plan-3b-private-clients-and-fixes.md#gestor-questions-tax-only-the-gestor-can-answer))
   and the `[Gestor: …]` placeholder in `src/config/tax.ts` (`PRIVATE_NON_EU_NOTE`) is replaced with the article they give.
   `npm run prelaunch` lists it until then. Today individuals outside the EU pay Spanish VAT
   (`PRIVATE_NON_EU_RULE = 'spanish-vat'`). If the gestor confirms art. 69.Dos and you flip it to `'not-subject'`, the FAQ and
@@ -169,7 +169,7 @@ and step 2 says not to start the API by hand. Do the first list before merging a
 - [ ] `LEGAL_PUBLISHED` is set to the launch date (section 1), Ros has approved the legal pages (the Task 16 proposal
   in the commit `docs: orders launch steps, processors and copy guard`, and the plan 3b legal text in the commit
   `docs(legal): individuals, withdrawal, automatic close; launch guard and launch steps`), the lawyer's questions are answered or
-  accepted as open ([`Conflicts found`](docs/plans/2026-12-13-site-v2-plan-3b-private-clients-and-fixes.md#conflicts-found-requirements-vs-code-terms-or-law-and-the-resolution-in-this-plan),
+  accepted as open ([`Conflicts found`](plans/2026-12-13-site-v2-plan-3b-private-clients-and-fixes.md#conflicts-found-requirements-vs-code-terms-or-law-and-the-resolution-in-this-plan),
   last paragraph: delivery vs "fully performed", consent required to order, the terms as a PDF, the model form's address,
   third parties' data in an individual's inputs, Spain's label for the withdrawal button), and `npm run prelaunch` passes.
 
@@ -604,8 +604,9 @@ click only, so when such an email arrives, record it as an admin (until the admi
 
 ```sh
 curl -s -X POST https://datonum.com/api/admin/orders/<order id>/withdraw \
-  -H 'Cookie: <your admin session cookie>' -H 'Content-Type: application/json' \
-  -d "{\"receivedAt\": $(date -d '2026-12-17 14:05 Europe/Madrid' +%s%3N)}"
+  -H 'Cookie: __Host-dn_session=<your admin session cookie value>' -H 'Origin: https://datonum.com' \
+  -H 'Content-Type: application/json' \
+  -d "{\"receivedAt\": $(date -d 'TZ="Europe/Madrid" 2026-12-17 14:05' +%s%3N)}"
 ```
 
 `receivedAt` is when the email reached you, in milliseconds since 1970, not in the future and not before the payment. The
