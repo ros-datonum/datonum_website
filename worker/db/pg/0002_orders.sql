@@ -27,7 +27,8 @@ create table billing (
   currency text check (currency in ('USD', 'EUR', 'GBP')),
   updated_at bigint,
   check ((kind = 'business' and company_name is not null)
-    or (kind = 'private' and full_name is not null and company_name is null and vat_id is null and vies_valid is null and vies_request_id is null))
+    or (kind = 'private' and full_name is not null and company_name is null and vat_id is null and vies_valid is null and vies_checked_at is null
+      and vies_request_id is null))
 );
 
 create table orders (

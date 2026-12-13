@@ -56,6 +56,9 @@
 .ord-meta{margin:0;font-size:13px;line-height:1.5;color:var(--tx3)}
 .ord-more{align-self:flex-start;min-height:40px}
 .ord .note{margin:0}
+/* A visible secondary action, outlined (ruling QB6: "Withdraw from contract"); never the primary. --tx2 passes AA on every ground. */
+.ord .btn.bo{color:var(--tx);background:transparent;box-shadow:inset 0 0 0 1.5px var(--tx2)}
+.ord .btn.bo:hover{background:var(--sf2)}
 .ord .btn[disabled],.ord .btn[aria-disabled='true']{opacity:.5;cursor:default;transform:none}
 /* Delivery (board Portal-Delivery #1): "Put it live", numbered steps, "Write to us" and "It's live". */
 .ord-live,.ord-result{display:flex;flex-direction:column;gap:14px}
@@ -88,6 +91,7 @@ orders-list:focus{outline:none}
 .ord-ask .btn{min-height:44px}
 /* Withdrawal by an individual (plan 3b, Task 6): the labelled control with its last day, then the confirm step. */
 .ord-wd{gap:6px}
+.ord-wd > .btn.bo{align-self:flex-start}
 .ord-ask.ord-wd{gap:10px}
 .ord-ask .ord-wt{font-size:15px;font-weight:600;color:var(--tx)}
 .ord-wb{display:flex;flex-direction:column;gap:6px}

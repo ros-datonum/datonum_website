@@ -184,15 +184,17 @@ class OrdersList extends HTMLElement {
     this.cards.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(key)}"]`)?.focus();
   }
 
-  /** "Cancel and refund". The order's `status` event redraws the card as Cancelled; 409 means the inputs arrived meanwhile. */
+  /** "Cancel and refund": on success the order is read again and drawn as Cancelled; 409 means the inputs arrived meanwhile. */
   private async cancel(id: string): Promise<void> {
     if (this.busy.has(id)) return;
     this.busy.add(id);
     this.notes.delete(id);
     this.draw();
+    let done = false;
     try {
       await cancelOrder(id);
       this.confirming.delete(id);
+      done = true;
     } catch (err) {
       this.confirming.delete(id);
       if (err instanceof ApiError && (err.code === 'inputs_received' || err.code === 'not_cancellable')) {
@@ -201,6 +203,9 @@ class OrdersList extends HTMLElement {
       } else this.notes.set(id, { text: CANCEL_COPY.failed, err: true });
     }
     this.busy.delete(id);
+    // Canceled: the order is read again (its status, refund and timeline), not drawn from the copy held before the click; a
+    // failed read leaves the drawing to the order's `status` event.
+    if (done) await this.refresh(id);
     this.draw();
   }
 
@@ -214,7 +219,7 @@ class OrdersList extends HTMLElement {
   }
 
   /**
-   * "Confirm withdrawal". The step closes and focus goes to the card; the order's `status` event redraws it as Cancelled. 409
+   * "Confirm withdrawal". The step closes, the order is read again and drawn as Cancelled, and focus goes to the card. 409
    * not_withdrawable: the last day passed or the work was delivered meanwhile, so the order is read again.
    */
   private async withdraw(id: string): Promise<void> {
@@ -234,6 +239,8 @@ class OrdersList extends HTMLElement {
     }
     this.withdrawing = null;
     this.busy.delete(id);
+    // Withdrawn: the order is read again (cancelled, withdrawn), not drawn from the copy held before the click.
+    if (done) await this.refresh(id);
     this.draw();
     if (done) this.cards.querySelector<HTMLElement>(`[data-order="${CSS.escape(id)}"]`)?.focus();
   }
@@ -484,7 +491,7 @@ class OrdersList extends HTMLElement {
             <div class="ord-wb" id="${esc(c.anchor)}-wb"><p>${esc(w.body)}</p><p>${esc(w.sendTo)}</p></div>
             <div class="acts"><button type="button" class="btn btnq" data-withdraw-no data-focus-key="withdraw-no-${esc(c.id)}" aria-disabled="${busy}">${esc(w.no)}</button>
             <button type="button" class="${banner ? 'btn btnq' : 'btn bp'}" data-withdraw-yes data-focus-key="withdraw-yes-${esc(c.id)}" aria-disabled="${busy}">${esc(w.yes)}</button></div></div>`
-        : `<div class="ord-cancel ord-wd" data-testid="withdraw"><button type="button" class="linkbtn" data-withdraw data-focus-key="withdraw-${esc(c.id)}" aria-describedby="${esc(c.anchor)}-wu">${esc(w.label)}</button>
+        : `<div class="ord-cancel ord-wd" data-testid="withdraw"><button type="button" class="btn bo" data-withdraw data-focus-key="withdraw-${esc(c.id)}" aria-describedby="${esc(c.anchor)}-wu">${esc(w.label)}</button>
             <p class="ord-meta" id="${esc(c.anchor)}-wu">${esc(w.until)}</p></div>`);
     }
     if (c.result) {

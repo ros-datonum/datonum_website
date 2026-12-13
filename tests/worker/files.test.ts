@@ -216,7 +216,8 @@ describe('POST /api/orders/:id/inputs', () => {
     expect(row!.name).toBe('passwd.json');
     expect(row!.file_key).not.toContain('..');
     const all = (await env.FILES.list()).objects.map((f) => f.key);
-    expect(all.filter((k) => k.includes('passwd') || k.includes('etc'))).toEqual([]);
+    // By path segment: a random id may contain "etc" (final fix wave: the old substring check flaked).
+    expect(all.filter((k) => k.split('/').some((seg) => seg === 'etc' || seg === '..' || seg.includes('passwd')))).toEqual([]);
   });
 
   it('a 61st upload in an hour → 429 with Retry-After (60 per hour per account)', async () => {

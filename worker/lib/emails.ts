@@ -480,8 +480,8 @@ Open the order: ${o.orderUrl}
 }
 
 /**
- * The never-live close (plan 3b, Task 8): the order closed GO_LIVE_DAYS after delivery without "It’s live", by the timer or by
- * the admin. `guarantee` as in goLiveReminderEmail. The deliverables stay on the order page. Several workflows say "They
+ * The never-live close (plan 3b, Task 8): the order closed at goLiveDeadline (the end of the 14th day after delivery, Madrid
+ * time) without "It’s live", by the timer or by the admin. `guarantee` as in goLiveReminderEmail. The deliverables stay on the order page. Several workflows say "They
  * weren’t" (QB9).
  */
 export function neverLiveClosedEmail(o: { number: number; names: string[]; delivered: string; guarantee: boolean; orderUrl: string }): Email {

@@ -327,7 +327,8 @@ export async function ensureVies(env: Env, userId: string, billing: BillingRow):
   if (!viesUnknown(billing)) return billing;
   const r = await checkVies(env, billing.vatId!);
   // QA44 (terms §6): such a business with a valid number pays no Spanish VAT, so an order is never frozen on a check that
-  // did not happen. Nothing is written; the browser asks the client to try again in a few minutes.
+  // did not happen. Nothing is written and nothing is queued here (the billing save that left the number unchecked queued its
+  // `vies-check` chain, worker/lib/viesJob.ts); the browser shows VIES_UNAVAILABLE.
   if (r.valid === null) throw new QuoteError(503, 'vies_unavailable');
   // Only if the number is still the one checked: a save in between keeps its own answer.
   const res = await env.DB.prepare(

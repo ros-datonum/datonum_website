@@ -202,7 +202,7 @@ test('the guarantee refund: email 8 with the credit note, the order refunded on 
   expect(mail.attachments).toEqual([expect.stringMatching(/^credit-note-R26\d{4}\.pdf$/)]);
 });
 
-test('cancel before inputs, by keyboard: the question, then Cancelled at once and email 8; focus stays on the card', async ({ page }) => {
+test('cancel before inputs, by keyboard: the question, then Canceled at once and email 8; focus stays on the card', async ({ page }) => {
   const o = await paidOrder(page);
   await page.goto('/account/orders');
   const card = page.locator(`#order-${o.orderId}`);

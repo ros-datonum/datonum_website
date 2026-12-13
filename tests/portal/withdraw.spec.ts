@@ -83,6 +83,11 @@ test('withdraw by keyboard: the control and its last day, the confirm step, focu
   await expect(page.locator('main .bp')).toHaveCount(1);
 
   const control = card.getByRole('button', { name: 'Withdraw from contract' });
+  // QB6: a visible secondary (outlined) button, not a text link and not the primary.
+  await expect(control).toHaveClass(/\bbtn\b/);
+  await expect(control).toHaveClass(/\bbo\b/);
+  await expect(control).not.toHaveClass(/\b(linkbtn|bp)\b/);
+  expect(await control.evaluate((el) => getComputedStyle(el).boxShadow)).toMatch(/inset/);
   await control.focus();
   await page.keyboard.press('Enter');
   const step = card.getByRole('group', { name: `Withdraw from order #${o.number}?` });

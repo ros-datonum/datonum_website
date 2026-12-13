@@ -41,7 +41,7 @@ describe('billing view', () => {
     expect(saveError('bad_request', { kind: 'private' })).toEqual({ text: 'Fill in your name, email, address, city, postcode and country.', field: null });
     expect(saveError('bad_request')).toEqual({ text: 'Fill in your company name, email, address, city, postcode and country.', field: null });
     expect(saveError('bad_request', { kind: 'business' }).text).toBe(saveError('bad_request').text);
-    expect(saveError('bad_request', { kind: 'private' }).text).toBe(saveError('bad_request', { kind: 'private' }).text);
+    expect(saveError('bad_request', { kind: 'private' }).text).not.toBe(saveError('bad_request').text);
     expect(saveError('too_many', { retryAfter: 3000 })).toEqual({ text: 'Too many tries. Try again in 50 minutes.', field: null });
     expect(saveError('too_many').text).toBe('Too many tries. Try again within the hour.');
   });

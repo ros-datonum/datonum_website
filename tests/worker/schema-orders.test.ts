@@ -223,6 +223,7 @@ describe('0002 constraints', () => {
     await refused({ kind: 'private', full_name: 'Ana López', vat_id: 'ESB12345678' });
     await refused({ kind: 'private', full_name: 'Ana López', vies_valid: true });
     await refused({ kind: 'private', full_name: 'Ana López', vies_request_id: 'WAPIAAAAW1234567' });
+    await refused({ kind: 'private', full_name: 'Ana López', vies_checked_at: 1 });
     expect(await count(db, 'billing')).toBe(0);
     await bill({ kind: 'private', full_name: 'Ana López' });
     expect(await db.prepare("select kind, full_name, company_name, vies_request_id from billing where user_id = 'u9'").first())

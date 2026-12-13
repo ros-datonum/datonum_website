@@ -150,7 +150,7 @@ test('declined (an expired, unpaid session): the board copy; Try again opens a n
   expect(page.url()).not.toContain(sessionId);
 });
 
-test('cancelled on the Stripe page: "Payment cancelled" with the quote; Continue to payment opens a new session (the old one expired)', async ({ page }) => {
+test('canceled on the Stripe page: "Payment canceled" with the quote; Continue to payment opens a new session (the old one expired)', async ({ page }) => {
   const ids = await setup(page, 2);
   const { sessionId, stub } = await orderWithSession(page, ids);
   await page.goto(`${stub}/pay/${sessionId}`);
@@ -182,7 +182,7 @@ test('already paid: "Continue to payment" on a session Stripe completed shows "P
   await expect(page).toHaveURL(/\/account\/orders$/);
 });
 
-test('paid, then cancelled by the client: the open return page shows the cancelled state from the server, never "Try again"; a later return says the same', async ({ page, playwright }) => {
+test('paid, then canceled by the client: the open return page shows the canceled state from the server, never "Try again"; a later return says the same', async ({ page, playwright }) => {
   const ids = await setup(page, 1);
   const { orderId, sessionId, stub } = await orderWithSession(page, ids);
   await page.goto(`/account/orders?paid=${orderId}&session_id=${sessionId}`);

@@ -572,7 +572,7 @@ export const ORDERS_COPY = {
   resultPdf: 'Result as PDF',
   /** Not on the board: "It’s live" could not be saved. */
   liveFailed: 'We couldn’t save that. Try again in a minute.',
-  /** Not on the board (plan 3b, Task 8): "It’s live" refused because the order closed at GO_LIVE_DAYS after delivery. */
+  /** Not on the board (plan 3b, Task 8): "It’s live" refused because the order closed at goLiveDeadline (end of the 14th day after delivery, Madrid). */
   liveClosed: 'This order closed 14 days after delivery, so you can’t mark it live now.',
   loading: 'Loading your orders.',
   loadFailed: 'We couldn’t load your orders. Try again in a minute.',
@@ -603,7 +603,7 @@ export interface OrderCard {
   delivered: { title: string; files: FileLink[]; tested: string | null } | null;
   /**
    * Board Portal-Delivery #1, "Put it live": the import steps, "It’s live" and "Write to us". Only while the order is delivered.
-   * `deadline` (plan 3b, Task 8): the last day to click it before the order closes (delivered + GO_LIVE_DAYS).
+   * `deadline` (plan 3b, Task 8): the last day to click it before the order closes (goLiveLastDay: the 14th day after delivery, Madrid).
    */
   live: { title: string; steps: { text: string; sub: string | null }[]; action: string; deadline: string; help: { label: string; href: string } } | null;
   /** Board Portal-Delivery #2, the result: only for a done order that was measured. */

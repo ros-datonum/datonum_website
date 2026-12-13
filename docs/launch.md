@@ -165,7 +165,9 @@ and step 2 says not to start the API by hand. Do the first list before merging a
   (`PRIVATE_NON_EU_RULE = 'spanish-vat'`). If the gestor confirms art. 69.Dos and you flip it to `'not-subject'`, the FAQ and
   `llms.txt` follow the constant by themselves. Two things are still yours: terms §6 gets the sentences "Individuals in the EU
   pay Spanish VAT at the current rate. Individuals outside the EU pay no Spanish VAT." in place of "Individuals pay Spanish
-  VAT at the current rate, wherever they live.", and you decide what email 3's "Total, incl. VAT" label says for a 0% private order.
+  VAT at the current rate, wherever they live.", and you decide what an individual's 0% order shows: email 3's "Total, incl. VAT"
+  label, and the order dialog's total, whose label reads "ex. VAT · {currency}" at 0% (`orderDialogView` in `src/lib/orderView.ts`)
+  and whose small print (`taxNote`) is `PRIVATE_NON_EU_NOTE` itself, the invoice's Spanish note, shown to the client as written.
 - [ ] `LEGAL_PUBLISHED` is set to the launch date (section 1), Ros has approved the legal pages (the Task 16 proposal
   in the commit `docs: orders launch steps, processors and copy guard`, and the plan 3b legal text in the commit
   `docs(legal): individuals, withdrawal, automatic close; launch guard and launch steps`), the lawyer's questions are answered or
