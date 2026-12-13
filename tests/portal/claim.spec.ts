@@ -223,17 +223,17 @@ test('cancel before inputs, by keyboard: the question, then Cancelled at once an
   await expect(ask.getByRole('button', { name: 'Cancel and refund' })).toBeFocused();
   await page.keyboard.press('Enter');
 
-  await expect(card.getByTestId('order-status')).toHaveText('Cancelled');
+  await expect(card.getByTestId('order-status')).toHaveText('Canceled');
   await expect(card.getByTestId('cancel')).toHaveCount(0);
   await expect(card.getByTestId('inputs-card')).toHaveCount(0);
   await expect(card).toBeFocused();
   await expect.poll(async () => (await lastMail(page, o.email)())?.subject).toBe(`Refund for order #${o.number} sent`);
   const mail = (await lastMail(page, o.email)())!;
-  expect(mail.text).toContain('You cancelled the order before sending inputs, so we refunded it in full.');
+  expect(mail.text).toContain('You canceled the order before sending inputs, so we refunded it in full.');
   expect(mail.attachments).toEqual([expect.stringMatching(/^credit-note-R26\d{4}\.pdf$/)]);
   // The order stays cancelled after the refund ran; an upload is refused.
   await page.reload();
-  await expect(card.getByTestId('order-status')).toHaveText('Cancelled');
+  await expect(card.getByTestId('order-status')).toHaveText('Canceled');
   const up = await page.request.post(`/api/orders/${o.orderId}/inputs`, {
     headers: hdr, multipart: { confirmNoPersonalData: 'true', file: { name: 'in.json', mimeType: 'application/json', buffer: Buffer.from('[{"a":1}]') } },
   });

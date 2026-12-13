@@ -207,7 +207,7 @@ test('paid, then cancelled by the client: the open return page shows the cancell
   await page.goto(`/account/orders?paid=${orderId}&session_id=${sessionId}`);
   await expect(banner(page).getByRole('heading', { name: 'This order was canceled' })).toBeVisible();
   await expect(banner(page).getByRole('button', { name: 'Try again' })).toHaveCount(0);
-  await expect(page.locator(`#order-${orderId}`).getByTestId('order-status')).toHaveText('Cancelled');
+  await expect(page.locator(`#order-${orderId}`).getByTestId('order-status')).toHaveText('Canceled');
 });
 
 test('the webhook confirms a pending return; "See the invoice" appears on the invoice event with no request; email 3 carries the PDF', async ({ page, playwright }) => {
