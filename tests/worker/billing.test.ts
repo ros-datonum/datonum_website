@@ -18,9 +18,12 @@ const OUTBOUND: Env['OUTBOUND'] = {
   ...NO_NETWORK,
   fetch: async (input, init) => {
     if (!String(input).endsWith('/check-vat-number')) throw new Error(`unexpected outbound call: ${String(input)}`);
-    viesCalls.push(JSON.parse(String(init?.body)));
+    const body = JSON.parse(String(init?.body));
+    viesCalls.push(body);
     if (viesAnswer === 'down') return new Response('{}', { status: 503 });
-    return new Response(JSON.stringify({ valid: viesAnswer === 'valid' }), { status: 200, headers: { 'content-type': 'application/json' } });
+    // Like VIES: a consultation number only when the request names a requester (DATONUM_VAT_ID set).
+    const requestIdentifier = body.requesterNumber ? `WAPIAAAAW${String(viesCalls.length).padStart(7, '0')}` : '';
+    return new Response(JSON.stringify({ valid: viesAnswer === 'valid', requestIdentifier }), { status: 200, headers: { 'content-type': 'application/json' } });
   },
 };
 const userIdOf = async (email: string) => (await env.DB.prepare('select id from users where email = ?').bind(email).first<{ id: string }>())!.id;
@@ -29,6 +32,7 @@ beforeEach(async () => {
   viesCalls = [];
   viesAnswer = 'valid';
   env.OUTBOUND = OUTBOUND;
+  env.DATONUM_VAT_ID = '';
   env.FEATURES = { orders: true, billing: true, n8n: true };
   await env.DB.prepare('delete from billing').run();
 });
@@ -345,7 +349,7 @@ describe('billing: outbound', () => {
 });
 
 describe('final fix 2: VIES only when the number changes, and 10 saves an hour', () => {
-  it('an unchanged country and VAT id with a stored answer (true or false) is not sent to VIES again; null is asked again', async () => {
+  it('an unchanged country and VAT id stored valid is not sent to VIES again; a stored false or null is asked again (C1)', async () => {
     const { cookie } = await signIn();
     expect((await put(cookie, GOOD)).status).toBe(200);
     expect(viesCalls).toHaveLength(1);
@@ -354,19 +358,18 @@ describe('final fix 2: VIES only when the number changes, and 10 saves an hour',
     expect(viesCalls).toHaveLength(1);
     expect(again).toMatchObject({ companyName: 'Acme Two GmbH', viesValid: true, tax: { kind: 'reverse-charge' } });
     expect(again.viesCheckedAt).toBeGreaterThan(0);
-    // A new number is checked: false is stored, and kept on the next unchanged save.
+    // A new number is checked: false is stored, and asked again on the next unchanged save.
     expect(((await (await put(cookie, { ...GOOD, vatId: 'DE999999999' })).json()) as Body).viesValid).toBe(false);
     expect(viesCalls).toHaveLength(2);
-    viesAnswer = 'valid';
     expect(((await (await put(cookie, { ...GOOD, vatId: 'DE999999999', city: 'Hamburg' })).json()) as Body).viesValid).toBe(false);
-    expect(viesCalls).toHaveLength(2);
+    expect(viesCalls).toHaveLength(3);
     // No answer stored (VIES was down): asked again.
     viesAnswer = 'down';
     await put(cookie, { ...GOOD, vatId: 'DE111111111' });
-    expect(viesCalls).toHaveLength(3);
+    expect(viesCalls).toHaveLength(4);
     viesAnswer = 'valid';
     expect(((await (await put(cookie, { ...GOOD, vatId: 'DE111111111' })).json()) as Body).viesValid).toBe(true);
-    expect(viesCalls).toHaveLength(4);
+    expect(viesCalls).toHaveLength(5);
   });
 
   it('the 11th PUT in an hour is 429 too_many with Retry-After, and VIES is not called', async () => {
@@ -384,5 +387,41 @@ describe('final fix 2: VIES only when the number changes, and 10 saves an hour',
     expect(((await (await get(cookie)).json()) as Body).city).toBe('City 9');
     // Another account has its own limit.
     expect((await put((await signIn()).cookie, GOOD)).status).toBe(200);
+  });
+});
+
+describe('plan 3b, Task 3: the consultation number and the re-check rule (C1)', () => {
+  const dbRow = async (email: string) => env.DB.prepare('select * from billing where user_id = ?').bind(await userIdOf(email)).first<Body>();
+  it('a stored false is checked again', async () => {
+    const { email, cookie } = await signIn();
+    env.DATONUM_VAT_ID = 'ES12345678Z';
+    viesAnswer = 'invalid';
+    const first = (await (await put(cookie, GOOD)).json()) as Body;
+    expect(first).toMatchObject({ viesValid: false, viesRequestId: 'WAPIAAAAW0000001', tax: { kind: 'spanish-vat' } });
+    viesAnswer = 'valid';
+    const second = (await (await put(cookie, GOOD)).json()) as Body;
+    expect(viesCalls).toHaveLength(2);
+    expect(viesCalls[1]).toEqual({ countryCode: 'DE', vatNumber: '123456789', requesterMemberStateCode: 'ES', requesterNumber: '12345678Z' });
+    expect(second).toMatchObject({ viesValid: true, viesRequestId: 'WAPIAAAAW0000002', tax: { kind: 'reverse-charge' } });
+    expect(await dbRow(email)).toMatchObject({ vies_valid: true, vies_request_id: 'WAPIAAAAW0000002' });
+  });
+
+  it('a stored true is kept', async () => {
+    const { email, cookie } = await signIn();
+    env.DATONUM_VAT_ID = 'ES12345678Z';
+    const first = (await (await put(cookie, GOOD)).json()) as Body;
+    expect(first).toMatchObject({ viesValid: true, viesRequestId: 'WAPIAAAAW0000001' });
+    viesAnswer = 'invalid';
+    const second = (await (await put(cookie, { ...GOOD, city: 'Hamburg' })).json()) as Body;
+    expect(viesCalls).toHaveLength(1);
+    expect(second).toMatchObject({ city: 'Hamburg', viesValid: true, viesRequestId: 'WAPIAAAAW0000001', viesCheckedAt: first.viesCheckedAt });
+    expect(await dbRow(email)).toMatchObject({ vies_valid: true, vies_request_id: 'WAPIAAAAW0000001', vies_checked_at: first.viesCheckedAt });
+  });
+
+  it('without our VAT number the check still runs, with no consultation number', async () => {
+    const { cookie } = await signIn();
+    const row = (await (await put(cookie, GOOD)).json()) as Body;
+    expect(viesCalls).toEqual([{ countryCode: 'DE', vatNumber: '123456789' }]);
+    expect(row).toMatchObject({ viesValid: true, viesRequestId: null });
   });
 });

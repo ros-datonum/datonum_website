@@ -2,6 +2,8 @@
 // variables (honoured only with TEST_HOOKS=1). scripts/e2e-api.mjs starts it. One HTTP server, a prefix per service:
 //   /vies/check-vat-number   EU VIES REST API. The answer depends on the number:
 //                              ends in 000 -> valid: false; ends in 999 -> 503 (VIES unavailable); otherwise valid: true.
+//                              With a requester (requesterMemberStateCode, requesterNumber: DATONUM_VAT_ID set) the answer
+//                              carries a consultation number in requestIdentifier; without one it is an empty string.
 //   /stripe/v1/...           Stripe API, the Checkout Session calls the API makes (createStripeFake below, Task 6):
 //                              POST /v1/checkout/sessions, GET /v1/checkout/sessions/:id, POST /v1/checkout/sessions/:id/expire,
 //                              and POST /v1/refunds (Task 11).
@@ -31,6 +33,7 @@ function send(res, status, data) {
   res.end(JSON.stringify(data));
 }
 
+let viesRequests = 0;
 async function vies(req, res) {
   const b = await readJson(req);
   if (!b || typeof b.countryCode !== 'string' || typeof b.vatNumber !== 'string') return send(res, 400, { errorWrappers: [{ error: 'INVALID_INPUT' }] });
@@ -41,6 +44,7 @@ async function vies(req, res) {
     vatNumber: b.vatNumber,
     requestDate: new Date().toISOString(),
     valid,
+    requestIdentifier: typeof b.requesterNumber === 'string' && b.requesterNumber ? `WAPIAAAAW${String(++viesRequests).padStart(7, '0')}` : '',
     name: valid ? 'Example Company' : '---',
     address: valid ? 'Example Street 1' : '---',
   });

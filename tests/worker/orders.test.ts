@@ -24,22 +24,29 @@ const fixture = (name: string) => JSON.parse(readFileSync(join(__dirname, '..', 
 
 let viesCalls = 0;
 let viesAnswer: 'valid' | 'invalid' | 'down' | 'timeout' = 'valid';
+/** Runs inside the VIES call, before the answer: a test's concurrent billing save. */
+let onViesCall: (() => Promise<void>) | null = null;
 const OUTBOUND: Env['OUTBOUND'] = {
   ...NO_NETWORK,
-  fetch: async (input) => {
+  fetch: async (input, init) => {
     if (!String(input).endsWith('/check-vat-number')) throw new Error(`unexpected outbound call: ${String(input)}`);
     viesCalls += 1;
+    await onViesCall?.();
     if (viesAnswer === 'down') return new Response('{}', { status: 503 });
     // What AbortSignal.timeout(5 s) does to the fetch.
     if (viesAnswer === 'timeout') throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
-    return new Response(JSON.stringify({ valid: viesAnswer === 'valid' }), { status: 200, headers: { 'content-type': 'application/json' } });
+    // Like VIES: a consultation number only when the request names a requester (DATONUM_VAT_ID set).
+    const requestIdentifier = JSON.parse(String(init?.body)).requesterNumber ? 'WAPIAAAAW7654321' : '';
+    return new Response(JSON.stringify({ valid: viesAnswer === 'valid', requestIdentifier }), { status: 200, headers: { 'content-type': 'application/json' } });
   },
 };
 
 beforeEach(async () => {
   viesCalls = 0;
   viesAnswer = 'valid';
+  onViesCall = null;
   env.OUTBOUND = OUTBOUND;
+  env.DATONUM_VAT_ID = '';
   env.FEATURES = { orders: true, billing: true, n8n: true };
 });
 
@@ -388,6 +395,33 @@ describe('POST /api/orders', () => {
     const { orderId } = (await made.json()) as { orderId: string };
     expect(await env.DB.prepare('select tax_kind as k, tax_minor as t, total_minor as total, net_minor as n from orders where id = ?').bind(orderId).first<Body>())
       .toEqual({ k: 'reverse-charge', t: 0, total: q.netMinor, n: q.netMinor });
+  });
+
+  it('C7: the answer is stored with its consultation number', async () => {
+    env.DATONUM_VAT_ID = 'ES12345678Z';
+    const a = await account('DE', { vatId: 'DE123456789', viesValid: null });
+    const id = await seed(a.cookie, 'demo-1-before');
+    const { orderId } = (await (await create(a.cookie, { workflowIds: [id], currency: 'EUR', acceptTerms: true })).json()) as { orderId: string };
+    expect(await env.DB.prepare('select vies_valid as v, vies_request_id as r from billing where user_id = ?').bind(a.userId).first<Body>())
+      .toEqual({ v: true, r: 'WAPIAAAAW7654321' });
+    const o = await env.DB.prepare('select billing_snapshot as s from orders where id = ?').bind(orderId).first<Body>();
+    expect(o!.s).toMatchObject({ viesValid: true, viesRequestId: 'WAPIAAAAW7654321' });
+  });
+
+  it('C7 reloaded row still unknown', async () => {
+    const a = await account('DE', { vatId: 'DE123456789', viesValid: null });
+    const id = await seed(a.cookie, 'demo-1-before');
+    // VIES answers for DE123456789, but a save with another number (VIES unanswered) lands before the reload.
+    onViesCall = async () => {
+      await env.DB.prepare('update billing set vat_id = ?, vies_valid = null, vies_checked_at = null where user_id = ?').bind('DE987654321', a.userId).run();
+    };
+    const res = await create(a.cookie, { workflowIds: [id], currency: 'EUR', acceptTerms: true });
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'vies_unavailable' });
+    expect(viesCalls).toBe(1);
+    expect(await env.DB.prepare('select count(*) as n from orders where user_id = ?').bind(a.userId).first<number>('n')).toBe(0);
+    // The answer for the old number was not written onto the new one.
+    expect(await env.DB.prepare('select vat_id as id, vies_valid as v from billing where user_id = ?').bind(a.userId).first<Body>()).toEqual({ id: 'DE987654321', v: null });
   });
 
   it('QA44: a VAT number VIES says is invalid still orders, with 21% Spanish VAT (only an unanswered check refuses)', async () => {

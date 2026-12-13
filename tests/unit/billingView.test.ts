@@ -19,8 +19,9 @@ describe('billing view', () => {
     const tax = (kind: 'not-subject' | 'reverse-charge' | 'spanish-vat') => ({ kind, ratePct: kind === 'spanish-vat' ? (21 as const) : (0 as const), note: null });
     expect(taxLine({ tax: tax('not-subject'), country: 'US', vatId: null, viesValid: null })).toMatch(/^No Spanish VAT/);
     expect(taxLine({ tax: tax('reverse-charge'), country: 'DE', vatId: 'DE1', viesValid: true })).toMatch(/is valid in VIES/);
-    expect(taxLine({ tax: tax('spanish-vat'), country: 'DE', vatId: 'DE1', viesValid: null })).toBe('We couldn’t check your VAT number just now. We’ll check it again when you place an order.');
-    expect(taxLine({ tax: tax('spanish-vat'), country: 'DE', vatId: 'DE1', viesValid: false })).toMatch(/doesn’t list that VAT number/);
+    // Plan 3b, Task 3: an unanswered check is asked again by the vies-check job; a false one again on every save (C1).
+    expect(taxLine({ tax: tax('spanish-vat'), country: 'DE', vatId: 'DE1', viesValid: null })).toBe('We couldn’t check your VAT number just now. We’ll try again in a few minutes.');
+    expect(taxLine({ tax: tax('spanish-vat'), country: 'DE', vatId: 'DE1', viesValid: false })).toBe('VIES doesn’t list that VAT number, so 21% Spanish VAT applies. Fix it, or save again and we’ll check once more.');
     expect(taxLine({ tax: tax('spanish-vat'), country: 'ES', vatId: 'ESB1', viesValid: null })).toBe('21% Spanish VAT applies.');
   });
   it('a private person pays 21% Spanish VAT in Spain and the rest of the EU (plan 3b)', () => {

@@ -94,6 +94,7 @@ export function buildEnv(source: Source, db: Db, dataDir: string): Env {
     HOLDED_TREASURY_ID: source.HOLDED_TREASURY_ID ?? '',
     N8N_KEY_SECRET: source.N8N_KEY_SECRET ?? '',
     N8N_DENY_IPS: list(source.N8N_DENY_IPS),
+    DATONUM_VAT_ID: (source.DATONUM_VAT_ID ?? '').trim(),
     FEATURES: apiFeatures(source),
     OUTBOUND: outboundConfig(source),
   };

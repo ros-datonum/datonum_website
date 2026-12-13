@@ -1,5 +1,5 @@
-// Background jobs (plan 3, Task 2): Holded invoices, emails, refunds, timed order actions and n8n syncs run here, out of
-// the request. Event-driven, never polled (P32): the runner wakes on
+// Background jobs (plan 3, Task 2): Holded invoices, emails, refunds, timed order actions, n8n syncs and VIES re-checks run
+// here, out of the request. Event-driven, never polled (P32): the runner wakes on
 //   - a `jobs` notification (`pg_notify` in the enqueueing transaction, delivered on commit; for a second process),
 //   - an in-process kick after every enqueue commits (QA5: a lost LISTEN never strands jobs this process created),
 //   - one one-shot timer at the earliest time a queued job becomes due (re-armed after every run, never a fixed interval),
@@ -19,7 +19,7 @@ import { publishAdmin } from './bus';
 import { jobFailedEmail } from './emails';
 import { mailerFor } from './mailer';
 
-export type JobKind = 'holded-invoice' | 'email' | 'refund' | 'order-timer' | 'n8n-sync' | 'account-files';
+export type JobKind = 'holded-invoice' | 'email' | 'refund' | 'order-timer' | 'n8n-sync' | 'account-files' | 'vies-check';
 export type JobHandler = (env: Env, payload: Record<string, unknown>) => Promise<void>;
 
 /** A claimed job is held this long; another run may take it only after the lease has expired. */

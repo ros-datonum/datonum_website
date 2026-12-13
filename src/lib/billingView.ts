@@ -38,8 +38,9 @@ export function taxLine(b: Pick<Billing, 'tax' | 'country' | 'vatId' | 'viesVali
   if (b.tax.kind === 'not-subject') return 'No Spanish VAT on your invoices.';
   if (b.kind === 'private' && b.tax.kind === 'spanish-vat') return '21% Spanish VAT applies.';
   if (b.tax.kind === 'reverse-charge') return 'No Spanish VAT on your invoices. Your VAT number is valid in VIES.';
-  if (b.country !== 'ES' && b.vatId && b.viesValid === null) return 'We couldn’t check your VAT number just now. We’ll check it again when you place an order.';
-  if (b.country !== 'ES' && b.vatId && b.viesValid === false) return 'VIES doesn’t list that VAT number, so 21% Spanish VAT applies. Correct it and save to check again.';
+  // Plan 3b, Task 3: no answer is asked again by the `vies-check` job (worker/lib/viesJob.ts); a false one on the next save.
+  if (b.country !== 'ES' && b.vatId && b.viesValid === null) return 'We couldn’t check your VAT number just now. We’ll try again in a few minutes.';
+  if (b.country !== 'ES' && b.vatId && b.viesValid === false) return 'VIES doesn’t list that VAT number, so 21% Spanish VAT applies. Fix it, or save again and we’ll check once more.';
   return '21% Spanish VAT applies.';
 }
 

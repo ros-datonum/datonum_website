@@ -2,10 +2,12 @@
 // Plan 3b: the buyer is a business (`kind` 'business', the default: company name required, VAT number optional) or a private
 // person (`kind` 'private': full name required; a company name or VAT number in the body is dropped, VIES is never asked and
 // the VIES fields are stored null).
-// VIES is asked on PUT and never on a read, and only when the country or VAT number changed or no answer is stored; when it
-// does not answer, vies_valid stays null and order creation (Task 5) asks once more (P43), refusing the order if VIES still
-// does not answer (QA44). PUT is limited to BILLING_PUTS_PER_HOUR per account (429 too_many). Mounted behind
-// requireFeature('billing').
+// VIES is asked on PUT and never on a read, unless the stored row has the same country and number and VIES said valid
+// (plan 3b C1: a stored false or no answer is asked again on every save). The answer is stored with its time and consultation
+// number (`vies_request_id`, when DATONUM_VAT_ID is set). When VIES does not answer, vies_valid stays null and the save queues
+// a `vies-check` job (worker/lib/viesJob.ts) that asks again a few times; order creation asks once more too (P43) and refuses
+// the order while VIES still does not answer (QA44). PUT is limited to BILLING_PUTS_PER_HOUR per account (429 too_many).
+// Mounted behind requireFeature('billing').
 import { Hono } from 'hono';
 import type { AppEnv } from '../env';
 import { isCountryCode } from '../../src/lib/countries';
@@ -13,8 +15,10 @@ import { currencyFor, EU_27 } from '../../src/lib/currency';
 import { publish } from '../lib/bus';
 import { reserveKeySlot } from '../lib/codes';
 import { fail, json } from '../lib/http';
+import { cancelJobs } from '../lib/jobs';
 import { requireUser } from '../lib/session';
 import { checkVies, normalizeVatId, taxTreatment } from '../lib/tax';
+import { enqueueViesCheck, viesJobPrefix } from '../lib/viesJob';
 import type { BuyerKind } from '../../src/lib/orderView';
 
 export const billing = new Hono<AppEnv>();
@@ -111,42 +115,51 @@ billing.put('/', requireUser(), async (c) => {
 
   // VIES only for an EU business outside Spain with a number (a private person never has one): Spanish clients pay IVA
   // whatever the number says, and a client outside the EU is never subject. Nothing is stored for a call that did not happen.
-  // The same country and number with a stored answer (valid or not) keep that answer, with its consultation number: VIES is
-  // asked when the number changes, or had not answered.
+  // The same country and number stored valid keep that answer, with its time and consultation number; anything else (a new
+  // number, a stored false, no answer yet) is asked (C1).
+  const viesApplies = kind === 'business' && vatId !== null && EU_27.has(country) && country !== 'ES';
   let viesValid: boolean | null = null;
   let viesCheckedAt: number | null = null;
   let viesRequestId: string | null = null;
-  if (kind === 'business' && vatId && EU_27.has(country) && country !== 'ES') {
+  if (viesApplies) {
     const before = await c.env.DB.prepare(
       'select country, vat_id as "vatId", vies_valid as "viesValid", vies_checked_at as "viesCheckedAt", vies_request_id as "viesRequestId" from billing where user_id = ?',
     ).bind(userId).first<Pick<Row, 'country' | 'vatId' | 'viesValid' | 'viesCheckedAt' | 'viesRequestId'>>();
-    if (before && before.country.trim() === country && before.vatId === vatId && before.viesValid !== null) {
-      viesValid = before.viesValid;
+    if (before && before.country.trim() === country && before.vatId === vatId && before.viesValid === true) {
+      viesValid = true;
       viesCheckedAt = before.viesCheckedAt;
       viesRequestId = before.viesRequestId;
     } else {
-      const r = await checkVies(c.env, vatId);
+      const r = await checkVies(c.env, vatId!);
       viesValid = r.valid;
       viesCheckedAt = r.valid === null ? null : r.checkedAt;
+      viesRequestId = r.valid === null ? null : r.requestId;
     }
   }
 
   const now = Date.now();
   const currency = currencyFor(country);
-  await c.env.DB.prepare(
-    `insert into billing (user_id, kind, company_name, full_name, vat_id, vies_valid, vies_checked_at, vies_request_id, billing_email, country, address_line1,
-       address_line2, city, postcode, region, currency, updated_at)
-     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     on conflict (user_id) do update set kind = excluded.kind, company_name = excluded.company_name, full_name = excluded.full_name,
-       vat_id = excluded.vat_id, vies_valid = excluded.vies_valid, vies_checked_at = excluded.vies_checked_at, vies_request_id = excluded.vies_request_id,
-       billing_email = excluded.billing_email, country = excluded.country, address_line1 = excluded.address_line1,
-       address_line2 = excluded.address_line2, city = excluded.city, postcode = excluded.postcode, region = excluded.region,
-       currency = excluded.currency, updated_at = excluded.updated_at`,
-  )
-    .bind(userId, kind, companyName, fullName, vatId, viesValid, viesCheckedAt, viesRequestId, billingEmail, country, addressLine1, addressLine2, city, postcode, region,
-      currency, now)
-    .run();
-  // The write is one statement and has committed. The event names no field and no value.
+  // One transaction: the row, then the account's queued VIES re-checks cancelled (whatever number they were for), and a new
+  // one queued when VIES gave no answer. The upsert comes first so a re-check job queueing its next attempt (it locks the
+  // row) either finishes before this save and is cancelled here, or waits and sees the new row.
+  await c.env.DB.tx(async (db) => {
+    await db.prepare(
+      `insert into billing (user_id, kind, company_name, full_name, vat_id, vies_valid, vies_checked_at, vies_request_id, billing_email, country, address_line1,
+         address_line2, city, postcode, region, currency, updated_at)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       on conflict (user_id) do update set kind = excluded.kind, company_name = excluded.company_name, full_name = excluded.full_name,
+         vat_id = excluded.vat_id, vies_valid = excluded.vies_valid, vies_checked_at = excluded.vies_checked_at, vies_request_id = excluded.vies_request_id,
+         billing_email = excluded.billing_email, country = excluded.country, address_line1 = excluded.address_line1,
+         address_line2 = excluded.address_line2, city = excluded.city, postcode = excluded.postcode, region = excluded.region,
+         currency = excluded.currency, updated_at = excluded.updated_at`,
+    )
+      .bind(userId, kind, companyName, fullName, vatId, viesValid, viesCheckedAt, viesRequestId, billingEmail, country, addressLine1, addressLine2, city, postcode, region,
+        currency, now)
+      .run();
+    await cancelJobs(db, viesJobPrefix(userId));
+    if (viesApplies && viesValid === null) await enqueueViesCheck(db, { userId, vatId: vatId!, attempt: 0 }, now);
+  });
+  // The save has committed. The event names no field and no value.
   publish(userId, { type: 'billing', change: 'saved' });
   const row = await c.env.DB.prepare(`select ${COLUMNS} from billing where user_id = ?`).bind(userId).first<Row>();
   return json(c, view(row!));

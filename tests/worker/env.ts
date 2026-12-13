@@ -32,6 +32,7 @@ export const BINDINGS = {
   HOLDED_CREDIT_SERIES_ID: '',
   HOLDED_TREASURY_ID: '',
   N8N_KEY_SECRET: '',
+  DATONUM_VAT_ID: '',
 } as const;
 
 /** Route tests run with every feature on; a test of the off state passes its own FEATURES. */

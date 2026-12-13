@@ -98,6 +98,7 @@ describe('normalizeVatId', () => {
 
 describe('checkVies', () => {
   const answering = (status: number, body: unknown, seen: { url?: string; body?: unknown } = {}): Parameters<typeof checkVies>[0] => ({
+    DATONUM_VAT_ID: '',
     OUTBOUND: {
       ...NO_NETWORK,
       vies: 'http://vies.test/rest-api',
@@ -129,12 +130,13 @@ describe('checkVies', () => {
     expect((await checkVies(answering(503, { errorWrappers: [] }), 'DE1')).valid).toBeNull();
     expect((await checkVies(answering(200, { nope: 1 }), 'DE1')).valid).toBeNull();
     expect((await checkVies(answering(200, { valid: false, userError: 'MS_UNAVAILABLE' }), 'DE1')).valid).toBeNull();
-    const down: Parameters<typeof checkVies>[0] = { OUTBOUND: { ...NO_NETWORK, fetch: async () => { throw new Error('connect ECONNREFUSED'); } } };
+    const down: Parameters<typeof checkVies>[0] = { DATONUM_VAT_ID: '', OUTBOUND: { ...NO_NETWORK, fetch: async () => { throw new Error('connect ECONNREFUSED'); } } };
     expect((await checkVies(down, 'DE1')).valid).toBeNull();
   });
   it('gives up after 5 seconds: the request carries an abort signal and an abort answers null', async () => {
     let signal: AbortSignal | undefined;
     const slow: Parameters<typeof checkVies>[0] = {
+      DATONUM_VAT_ID: '',
       OUTBOUND: { ...NO_NETWORK, fetch: (_i, init) => ((signal = init?.signal ?? undefined), new Promise<Response>((_res, rej) => init?.signal?.addEventListener('abort', () => rej(new Error('aborted'))))) },
     };
     const t0 = Date.now();

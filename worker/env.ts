@@ -34,6 +34,11 @@ export type Env = {
   N8N_KEY_SECRET: string;
   /** The VPS's own public addresses, refused as n8n targets (from the comma list in N8N_DENY_IPS). */
   N8N_DENY_IPS: string[];
+  /**
+   * Plan 3b: our own EU VAT number (Spanish NIF-IVA, e.g. ES12345678Z), sent to VIES as the requester so each answer carries a
+   * consultation number (worker/lib/tax.ts checkVies). '' when unset: VIES checks still run, without a consultation number.
+   */
+  DATONUM_VAT_ID: string;
   /** From FEATURES (worker/lib/features.ts); a route behind a flag that is off answers 404. */
   FEATURES: { orders: boolean; billing: boolean; n8n: boolean };
   /**

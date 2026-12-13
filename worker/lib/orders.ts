@@ -289,26 +289,33 @@ export async function markPaid(env: Env, p: MarkPaidInput): Promise<MarkPaidResu
 /** An unpaid order is removed after this long (handler `remove-unpaid` in worker/lib/orderTimers.ts). */
 export const UNPAID_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
+/** An EU (not Spanish) business with a VAT number VIES has not answered for: such a row cannot be priced yet (QA44). */
+const viesUnknown = (b: BillingRow): boolean =>
+  b.kind === 'business' && !!b.vatId && b.viesValid === null && EU_27.has(b.country) && b.country !== 'ES';
+
 /**
  * The VIES re-check shared by every order path (createOrder, quote acceptance; P43): an EU (not Spanish) account with a VAT
  * number VIES has not answered for (vies_valid null) is asked once, before the order's transaction, and the answer is stored on
- * the billing row. Returns the billing row as it stands afterwards (QuoteError 409 `billing_required` if it vanished). VIES
- * still not answering: QuoteError 503 `vies_unavailable` and no order (QA44, terms §6).
+ * the billing row with its time and consultation number. Returns the billing row as it stands afterwards (QuoteError 409
+ * `billing_required` if it vanished). VIES still not answering: QuoteError 503 `vies_unavailable` and no order (QA44, terms §6).
+ * C7 (plan 3b): the row is read again after the write; if it is still unknown (a save with another number landed in between,
+ * so the answer was not written), the order is refused the same way rather than priced on a check that does not apply.
  */
 export async function ensureVies(env: Env, userId: string, billing: BillingRow): Promise<BillingRow> {
-  if (!(billing.kind === 'business' && billing.vatId && billing.viesValid === null && EU_27.has(billing.country) && billing.country !== 'ES')) return billing;
-  const r = await checkVies(env, billing.vatId);
+  if (!viesUnknown(billing)) return billing;
+  const r = await checkVies(env, billing.vatId!);
   // QA44 (terms §6): such a business with a valid number pays no Spanish VAT, so an order is never frozen on a check that
   // did not happen. Nothing is written; the browser asks the client to try again in a few minutes.
   if (r.valid === null) throw new QuoteError(503, 'vies_unavailable');
-  const checkedAt = r.checkedAt;
   // Only if the number is still the one checked: a save in between keeps its own answer.
-  const res = await env.DB.prepare('update billing set vies_valid = ?, vies_checked_at = ? where user_id = ? and vat_id = ? and vies_valid is null')
-    .bind(r.valid, checkedAt, userId, billing.vatId).run();
+  const res = await env.DB.prepare(
+    'update billing set vies_valid = ?, vies_checked_at = ?, vies_request_id = ? where user_id = ? and vat_id = ? and vies_valid is null',
+  ).bind(r.valid, r.checkedAt, r.requestId, userId, billing.vatId).run();
   // The billing page shows the VAT line: tell it the row changed (no field, no value).
   if (res.meta.changes === 1) publish(userId, { type: 'billing', change: 'saved' });
   const again = await loadBilling(env.DB, userId);
   if (!again) throw new QuoteError(409, 'billing_required');
+  if (viesUnknown(again)) throw new QuoteError(503, 'vies_unavailable');
   return again;
 }
 
