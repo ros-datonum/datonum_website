@@ -13,9 +13,11 @@ Last updated: [date]. The controller of your personal data is Rostyslav Bachyk (
 | Name, company, email, sign-in method | You create an account | To run your account | Contract (b) |
 | Signed-in devices: browser and system, city and country | You sign in | To show your active sessions and let you end them | Contract (b) |
 | A keyed hash of your network address | You ask for a sign-in code or run a free scan | To limit code requests and automated scans | Legitimate interest (f) |
-| Billing name, address, VAT number, order history | You order | To deliver, invoice and keep tax records | Contract (b), legal obligation (c) |
+| Billing details: company name or your full name, address, billing email, VAT number for businesses, order history | You order | To deliver, invoice and keep tax records | Contract (b), legal obligation (c) |
+| Your request to start work at once (when, and which wording), and any withdrawal | You order or withdraw as an individual | To show you asked us to start, and to handle your withdrawal | Contract (b), legal obligation (c) |
+| The VIES consultation number for your VAT number | You save an EU VAT number as a business | To prove we checked the number | Legal obligation (c) |
 | Your n8n URL and API key, the workflows we read through it with how often each ran in the last 30 days, and the executions you pick as past inputs | You connect n8n | To sync and scan your workflows, and to collect inputs for an order | Contract (b) |
-| Past inputs you send or pick from your n8n executions. From an execution we keep only the data its trigger received | You fulfil an order | To test the fix | Contract (b); see the DPA |
+| Past inputs you send or pick from your n8n executions. From an execution we keep only the data its trigger received | You fulfil an order | To test the fix | Contract (b); see the DPA if you buy as a business |
 | Your model provider's invoice (the spend proof) and the monthly spend we read from it | You order a fix that carries the payback guarantee | To check the guarantee's conditions | Contract (b) |
 | Your message when you claim the payback guarantee | You claim | To decide the refund | Contract (b) |
 | Messages and request forms | You write to us | To answer you | Legitimate interest (f) |
@@ -62,18 +64,18 @@ To object, write to legal@datonum.com. We then remove the links between your acc
 - Backups: server database backups are kept for up to 7 days (nightly) and pre-deploy backups for up to 30 days. Off-site backups are encrypted before they leave our server and kept for up to 30 days. Deleted data leaves backups when they expire.
 - Past inputs, uploaded or picked from n8n executions: deleted 30 days after the order is done, refunded or canceled.
 - n8n API key: deleted when you disconnect, or when the last order that uses your n8n data ends if that is later. It always goes with your account.
-- Spend proof: deleted 30 days after the guarantee's claim window closes (120 days after go-live), 44 days after delivery if the order didn't go live within 14 days of delivery, or 30 days after a refund or cancellation. While a guarantee claim is open we keep it, and delete it within 30 days after the claim is closed.
+- Spend proof: deleted 30 days after the guarantee's claim window closes (120 days after go-live), 44 days after delivery if the order didn’t go live by the end of the 14th day after delivery (Madrid time), or 30 days after a refund or cancellation. While a guarantee claim is open we keep it, and delete it within 30 days after the claim is closed.
 - Fixed workflows and their reports: until you delete your account, at most 6 years after payment, or after the last refund if that is later.
 - Custom quotes: an accepted quote is part of its order's records and is kept with them. Other quotes: until you delete your account.
 - Orders never paid: deleted with their files about 30 days after they were created.
-- Order and payment records (the order, the billing details on it, refunds and guarantee claims): 6 years after payment, or after the last refund if that is later, as Spanish commercial law requires. Invoices and credit notes are kept in Holded.
+- Order and payment records (the order, the billing details on it, the times you gave your consent to start at once and withdrew, refunds and guarantee claims): 6 years after payment, or after the last refund if that is later, as Spanish commercial law requires. Invoices and credit notes are kept in Holded.
 - Messages: 2 years.
 
 You can delete your account from your profile. You can't delete it while an order is active: wait until the order is done, refunded or canceled. If you delete it during the 120 days after an order went live, or while a guarantee claim is open, you lose the right to claim the payback guarantee, and we ask you to confirm first. When you delete your account, we delete its files: workflows, inputs, spend proofs, fixed workflows and reports. Order and payment records stay for the 6 years above, with no link to an account.
 
 ## Automated decisions
 
-The scan sets a workflow's size, and so its price, automatically from the number of AI nodes. This affects the price offered to a business, not your legal rights as a person. You can ask for a custom quote instead.
+The scan sets a workflow's size, and so its price, automatically from the number of AI nodes. This affects the price offered, not your legal rights as a person. You can ask for a custom quote instead.
 
 ## Your rights
 

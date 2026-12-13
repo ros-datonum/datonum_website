@@ -157,6 +157,13 @@ and step 2 says not to start the API by hand. Do the first list before merging a
   `.env.api`, and `PUBLIC_FEATURES` in `.env` and `FEATURES` in `.env.api` set to `orders,billing,n8n`; nothing is
   restarted before the merge), and the Holded tax keys and credit-note series are confirmed with the gestor (step 3).
   The site copy promises orders, inputs and the n8n connection, so the first deploy must turn them on.
+- [ ] The gestor's questions of plan 3b are answered (`docs/plans/2026-12-13-site-v2-plan-3b-private-clients-and-fixes.md`,
+  the questions for the gestor) and the `[Gestor: …]` placeholder in `src/config/tax.ts` (`PRIVATE_NON_EU_NOTE`) is replaced
+  with the article they give. `npm run prelaunch` lists it until then. Today individuals outside the EU pay Spanish VAT
+  (`PRIVATE_NON_EU_RULE = 'spanish-vat'`). If the gestor confirms art. 69.Dos and you flip it to `'not-subject'`, two more
+  things change with it: terms §6 gets the variant "Individuals in the EU pay Spanish VAT at the current rate. Individuals
+  outside the EU pay no Spanish VAT." in place of "Individuals pay Spanish VAT at the current rate, wherever they live.",
+  and you decide what email 3's "Total, incl. VAT" label says for a 0% private order.
 - [ ] `LEGAL_PUBLISHED` is set to the launch date (section 1), Ros has approved the legal pages (the Task 16 proposal
   in the commit `docs: orders launch steps, processors and copy guard`), and `npm run prelaunch` passes.
 
@@ -180,6 +187,9 @@ stopped, and the current site keeps serving unchanged):
 - [ ] The features are on (section 6, step 6): `/api/orders` answers 401 signed out (not 404), and the Orders page shows
   when signed in.
 - [ ] Section 6, step 7: a full test order in Stripe test mode, then one small live order, refunded.
+- [ ] One real billing save with an EU VAT number, with `DATONUM_VAT_ID` set, stores a `vies_request_id`
+  (`select vies_valid, vies_request_id from billing where user_id = '<your id>';`). The names of the requester fields in the
+  VIES request were confirmed only from a secondary source, so this is the first proof they are right.
 
 ### One-time setup
 
@@ -212,6 +222,9 @@ stopped, and the current site keeps serving unchanged):
    ```
 
    `SITE_URL`, `MAIL_FROM` and `ADMIN_EMAILS` are public and already set in `docker-compose.yml`.
+   `DATONUM_VAT_ID` (your Spanish NIF-IVA, `ES…`) goes into `.env.api` too (section 6, step 5): the API sends it to VIES as
+   the requester, so each check of a client's VAT number returns a consultation number that is stored as proof. Without it
+   VIES checks still run, but without a number.
    `TEST_HOOKS` and `JOBS` must never be set there (`TEST_HOOKS` exposes sign-in codes).
 2. Do not start the API by hand: the first deploy of the merged branch (step 5) creates `datonum-db`, builds and
    starts `datonum-api`, and the API creates and migrates its schema at start. After that deploy,
@@ -463,6 +476,7 @@ in this order. Every value goes into `.env.api` on the VPS (names only in `.env.
    read -rp 'HOLDED_SERIES_ID: ' v; set_env .env.api HOLDED_SERIES_ID "$v"
    read -rp 'HOLDED_CREDIT_SERIES_ID (Enter for none): ' v; set_env .env.api HOLDED_CREDIT_SERIES_ID "$v"
    read -rp 'HOLDED_TREASURY_ID: ' v; set_env .env.api HOLDED_TREASURY_ID "$v"
+   read -rp 'DATONUM_VAT_ID (ES…): ' v; set_env .env.api DATONUM_VAT_ID "$v"
    grep -q '^N8N_KEY_SECRET=.' .env.api || set_env .env.api N8N_KEY_SECRET "$(openssl rand -base64 32 | tr -d '\n')"
    set_env .env.api N8N_DENY_IPS "$(curl -4s ifconfig.co),$(curl -6s ifconfig.co | cut -d: -f1-4)::/64"
    unset v
@@ -555,11 +569,27 @@ in this order. Every value goes into `.env.api` on the VPS (names only in `.env.
 
    **After a rollback to the plan 2b API image.** That image's nightly retention run (03:17 UTC) deletes dormant accounts
    without looking at orders, so it could delete an account with an active order or an open claim window. Until this
-   branch's image is deployed again, stop its housekeeping: `set_env .env.api JOBS off`, then
-   `docker compose --project-name "$project" up -d --force-recreate --no-deps datonum-api`. That also stops the API's
-   own nightly `pg_dump` (03:47 UTC); the off-site copy (03:40 UTC, section 4, "Backups") still takes its own. Once the
-   new image is back, remove the line (`grep -v '^JOBS=' .env.api > .env.api.new && mv .env.api.new .env.api`) and
-   recreate the API.
+   branch's image is deployed again, stop its housekeeping. That also stops the API's own nightly `pg_dump` (03:47 UTC);
+   the off-site copy (03:40 UTC, section 4, "Backups") still takes its own:
+
+   ```sh
+   cd /path/to/datonum-website
+   umask 077
+   set_env() { { grep -v "^$2=" "$1" || true; printf '%s=%s\n' "$2" "$3"; } > "$1.new" && mv "$1.new" "$1"; }
+   project=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' datonum-website)
+   set_env .env.api JOBS off
+   docker compose --project-name "$project" up -d --force-recreate --no-deps datonum-api
+   ```
+
+   Once this branch's image is back, remove the line and recreate the API:
+
+   ```sh
+   cd /path/to/datonum-website
+   umask 077
+   project=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' datonum-website)
+   grep -v '^JOBS=' .env.api > .env.api.new && mv .env.api.new .env.api
+   docker compose --project-name "$project" up -d --force-recreate --no-deps datonum-api
+   ```
 10. **CI.** No new service: the existing `check` job runs the new tests (`npm test`, `npm run test:pg`,
     `npm run test:e2e:portal`). If the job hits its timeout, raise it (snippet in "CI steps for Ros" below).
 
@@ -588,6 +618,15 @@ forever. It now plays three times (about 31 s) and rests with every step lit (WC
   check the note below."
 - A failed send (HubSpot down, network, missing config) says "We couldn’t send it just now. Try
   again in a minute." "Check the address and try again." stays for an address HubSpot refuses.
+
+**Plan 3b changes**
+- The order dialog has no discount row: the volume discount is gone.
+- Screens without a board: the buyer choice in billing ("I’m buying as an individual, not a business"), the consent box
+  for starting at once, the "Withdraw from contract" control with its confirm step, and the go-live deadline line on the
+  order card.
+- Emails not on the Emails board: the order-received email for individuals (consent and withdrawal block), the go-live
+  reminder, the never-live close, the withdrawal acknowledgement, and the VAT row and private block in individuals' email 3.
+- Admin notices: withdrawal, withdrawal refund due, unmatched failed refund.
 
 ## CI steps for Ros (`.github/workflows/website.yml`)
 

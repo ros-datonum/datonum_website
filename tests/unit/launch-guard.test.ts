@@ -1,13 +1,14 @@
 // Launch guard: fails while any open decision is still a bracketed placeholder in shipped copy.
 // Run it with `npm run prelaunch`. The default `npm test` skips it (see vitest.config.ts).
 // The failure message is Ros's launch checklist: one "file: [placeholder]" line per open item.
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { PRICES } from '../../src/config/pricing';
 import { LEGAL_PUBLISHED, formatLegalDate } from '../../src/config/legal';
 
 const PLACEHOLDER =
-  /\[(n|NIF|date|Email provider|region|10|15|5|1|Exact terms to confirm|Proposal: confirm\.|Confirm with your gestor\.|if kept|Terms to agree[^\]]*)\]/;
+  /\[(n|NIF|date|Email provider|region|10|15|5|1|Exact terms to confirm|Proposal: confirm\.|Confirm with your gestor\.|if kept|Terms to agree[^\]]*|Gestor:[^\]]*)\]/;
 const GLOBAL = new RegExp(PLACEHOLDER.source, 'g');
 const ROOT = join(__dirname, '..', '..');
 const EXT = /\.(md|astro|ts)$/;
@@ -22,7 +23,14 @@ function files(dir: string, ext: RegExp = EXT): string[] {
 
 // Legal copy is prose, so any bracketed text that is not a Markdown link [text](url) is an open item.
 // "[date]" is filled in at render time from LEGAL_PUBLISHED and has its own test below.
+// A fenced block (```) holds the model withdrawal form, whose brackets are blanks for the reader to fill in.
 const ANY_BRACKET = /\[(?!date\])[^\]\n]+\](?!\()/g;
+const FENCED_BLOCK = /^```[^\n]*\n[\s\S]*?^```[^\n]*$/gm;
+
+/** Open items in legal prose: every bracket outside a fenced block. */
+export function legalOpenItems(text: string): string[] {
+  return [...text.replace(FENCED_BLOCK, '').matchAll(ANY_BRACKET)].map((m) => m[0]);
+}
 
 // In code (.ts files) only text inside string literals is copy; `words[n]` or `a[1]` is indexing,
 // and so is code inside a template literal's ${...}. A placeholder built from code is guarded
@@ -68,12 +76,12 @@ function copyOf(f: string): string[] {
 function open(dir: string): string[] {
   return files(dir).filter((f) => !MECHANISM.has(f)).flatMap((f) => {
     const where = `${relative(ROOT, f)}: `;
-    if (dir === 'src/content/legal') return [...readFileSync(f, 'utf8').matchAll(ANY_BRACKET)].map((m) => where + m[0]);
+    if (dir === 'src/content/legal') return legalOpenItems(readFileSync(f, 'utf8')).map((m) => where + m);
     return copyOf(f).flatMap((t) => [...t.matchAll(GLOBAL)].map((m) => where + m[0]));
   });
 }
 
-test.each(['src/content/legal', 'src/components', 'src/pages', 'src/config', 'src/lib', 'src/islands', 'src/data'])(
+test.each(['src/content/legal', 'src/components', 'src/pages', 'src/config', 'src/lib', 'src/islands', 'src/data', 'worker/lib'])(
   'no open placeholders in %s',
   (dir) => {
     const found = open(dir);
@@ -170,3 +178,28 @@ test('no portal copy or email ships a board placeholder', () => {
   );
   expect(found, `Board placeholders in portal copy or emails:\n  ${found.join('\n  ')}\n`).toEqual([]);
 });
+
+// The guard's own mechanics, on fixtures (these pass even while open items remain).
+describe('guard mechanics', () => {
+  test('finds [Gestor: x] in a string literal of a .ts file', () => {
+    const fixture = "export const NOTE = 'No sujeta — [Gestor: article]';\nconst a = words[n];\n";
+    const found = copyOf(writeFixture('gestor.ts', fixture)).flatMap((t) => [...t.matchAll(GLOBAL)].map((m) => m[0]));
+    expect(found).toEqual(['[Gestor: article]']);
+  });
+  test('scans worker/lib', () => {
+    const scanned = files('worker/lib').map((f) => relative(ROOT, f));
+    expect(scanned).toContain('worker/lib/orderEmails.ts');
+  });
+  test('a bracket outside a fenced block in legal text is an open item, one inside is not', () => {
+    const text = 'Intro [Open item].\n\n```\nOrder [order number], name [your name].\n```\n\nSee [terms](/terms).\n';
+    expect(legalOpenItems(text)).toEqual(['[Open item]']);
+    expect(legalOpenItems('```\n[a]\n```\n')).toEqual([]);
+  });
+});
+
+function writeFixture(name: string, text: string): string {
+  const dir = mkdtempSync(join(tmpdir(), 'guard-'));
+  const p = join(dir, name);
+  writeFileSync(p, text);
+  return p;
+}

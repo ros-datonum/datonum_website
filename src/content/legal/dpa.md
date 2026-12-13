@@ -1,6 +1,6 @@
 # Data Processing Agreement
 
-Last updated: [date]. This agreement is part of the Terms of Service. It applies when we process personal data on your behalf while doing work you ordered, under GDPR article 28 and the UK GDPR. You are the controller; Datonum (Rostyslav Bachyk) is the processor.
+Last updated: [date]. This agreement is part of the Terms of Service. It applies when we process personal data on your behalf while doing work you ordered, under GDPR article 28 and the UK GDPR. You are the controller; Datonum (Rostyslav Bachyk) is the processor. It applies only to business clients. If you buy as an individual, the Privacy Policy covers the data you send us.
 
 ## 1. What we process
 

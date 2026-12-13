@@ -27,4 +27,4 @@ By ticking the box, you confirm that the inputs contain no personal or sensitive
 - If we find personal data anyway, we stop using that input, delete it and tell you.
 - We delete all inputs 30 days after the order is done, refunded or canceled.
 
-Any personal data that still reaches us is handled under the Data Processing Agreement.
+Any personal data that still reaches us is handled under the Data Processing Agreement if you buy as a business, and under the Privacy Policy if you buy as an individual.
