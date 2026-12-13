@@ -66,7 +66,7 @@ export const GET: APIRoute = ({ site }) => {
     '',
     '## Prices',
     '',
-    `One price per workflow size, set by the scan. One-time, ${inCurrencies}, excluding VAT.`,
+    `One price per workflow size, set by the scan. One-time, ${inCurrencies}, excluding VAT; individuals pay 21% Spanish VAT on top.`,
     '',
     ...sizes,
     '- Custom size: above 15 AI nodes, or more than 10 workflows at once, priced from the scan.',

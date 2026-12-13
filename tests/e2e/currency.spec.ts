@@ -11,6 +11,7 @@ test('USD by default, with all three currencies on the price card', async ({ pag
   for (const c of ['USD', 'EUR', 'GBP']) await expect(group.getByRole('button', { name: c, exact: true })).toBeVisible();
   await expect(group.getByRole('button', { name: 'USD', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByTestId('quote-total')).toHaveText('$690');
+  await expect(page.locator('pricing-quote [data-q="private"]')).toHaveText('Individuals: $834.90 incl. 21% VAT');
   await expect(page.getByTestId('step-price-m')).toHaveText('$690');
   await expect(page.getByTestId('step-price-s')).toHaveText('$199');
   await expect(page.getByTestId('scan-free')).toHaveText('$0');
@@ -21,9 +22,11 @@ test('switching the currency changes the quote, the step prices and the scan tot
   await page.goto('/');
   await page.setInputFiles('input[type=file]', ['tests/fixtures/demo-1-before.json', 'tests/fixtures/demo-3-before.json']);
   await expect(page.getByTestId('scan-total')).toHaveText('$889');
+  await expect(page.getByTestId('scan-private')).toHaveText('Individuals: $1,075.69 incl. 21% VAT');
 
   await pick(page, 'EUR');
   await expect(page.getByTestId('quote-total')).toHaveText('€639');
+  await expect(page.locator('pricing-quote [data-q="private"]')).toHaveText('Individuals: €773.19 incl. 21% VAT');
   await expect(page.getByTestId('step-price-m')).toHaveText('€639');
   await expect(page.getByTestId('step-price-s')).toHaveText('€179');
   await expect(page.getByTestId('scan-free')).toHaveText('€0');

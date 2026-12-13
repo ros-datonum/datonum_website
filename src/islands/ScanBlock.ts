@@ -14,7 +14,7 @@ import { attachFacts } from '../lib/factsClient';
 import { ApiError, type ApiErrorCode, me, requestCode, saveWorkflows, sendAnonymousScan, verifyCode, type SessionUser } from '../lib/api';
 import { clearCode, codeValue, wireCodeInput } from '../lib/codeInput';
 import { COPY as AUTH_COPY, noticeCopy, type Notice } from '../lib/authView';
-import { formatPrice } from '../lib/quoteView';
+import { formatPrice, privateTotalLine } from '../lib/quoteView';
 import { currentCurrency, initCurrency, onCurrencyChange } from '../lib/currencyChoice';
 import { iconSvg } from '../lib/icons';
 import { esc, hotspotCardsMarkup, mapMarkup, nodeListMarkup } from '../lib/reportHtml';
@@ -424,7 +424,8 @@ class ScanBlock extends HTMLElement {
     const note = guaranteeNote(q);
     return `
         <div class="totals">
-          <div class="total-line"><span class="total-l">${esc(totalLabel(priced))}</span><span class="mono total-v" data-testid="scan-total">${esc(formatPrice(q.total, cur))}</span><span class="dim small">one-time · ex. VAT</span></div>${note ? `
+          <div class="total-line"><span class="total-l">${esc(totalLabel(priced))}</span><span class="mono total-v" data-testid="scan-total">${esc(formatPrice(q.total, cur))}</span><span class="dim small">one-time · ex. VAT</span></div>
+          <p class="dim small private-line" data-testid="scan-private">${esc(privateTotalLine(q.lines.flatMap((l) => (l.price === null ? [] : [l.price])), cur))}</p>${note ? `
           <p class="g-note" data-testid="scan-guarantee">${esc(note)}</p>` : ''}
         </div>`;
   }
