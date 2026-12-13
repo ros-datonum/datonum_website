@@ -11,7 +11,7 @@
 **Tech Stack:** unchanged from plan 3 (Node 22, Hono, Postgres 17 / PGlite, Vitest, Playwright, Stripe Node SDK, Holded API v2, VIES REST API). No new dependency.
 
 **Spec:**
-- `.superpowers/plan3b-requirements.md` — Ros's decisions of 11 and 13 Dec 2026 and the carries. Binding.
+- `docs/plans/2026-12-13-site-v2-plan-3b-requirements.md` — Ros's decisions of 11 and 13 Dec 2026 and the carries. Binding.
 - `docs/plans/2026-12-11-site-v2-plan-3-rulings.md` — rulings QA1–QA44 and carries C1–C9; current truth where they differ from the plan 3 text.
 - `docs/plans/2026-12-11-site-v2-plan-3-orders-and-delivery.md` — interfaces built by plan 3 (Tasks 4–12).
 - `CLAUDE.md` (repo), `src/content/legal/{terms,privacy,dpa,data-terms}.md`, `docs/data-catalogue.md`.
