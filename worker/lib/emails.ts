@@ -481,8 +481,8 @@ Open the order: ${o.orderUrl}
 
 /**
  * The never-live close (plan 3b, Task 8): the order closed at goLiveDeadline (the end of the 14th day after delivery, Madrid
- * time) without "It’s live", by the timer or by the admin. `guarantee` as in goLiveReminderEmail. The deliverables stay on the order page. Several workflows say "They
- * weren’t" (QB9).
+ * time) without "It’s live", by the timer or by the admin. `guarantee` as in goLiveReminderEmail. The deliverables stay on
+ * the order page. Several workflows say "They weren’t" (QB9).
  */
 export function neverLiveClosedEmail(o: { number: number; names: string[]; delivered: string; guarantee: boolean; orderUrl: string }): Email {
   const many = o.names.length > 1;
@@ -794,9 +794,9 @@ export function paymentNotRecordedEmail(o: { orderId: string; number: number; se
 /**
  * Email 9, "Custom quote" (board Emails #9, sent from the back-office). The board's "90-day payback guarantee" clause is left
  * out of its "It includes…" sentence (QA39): terms §9 covers S and M fixes only, and a custom line has no guarantee.
- * `scope` is "14 workflows, 61 AI nodes", `amount` is formatMinor
- * of the quote (shown "ex. VAT"; an individual also gets the row "For you, incl. 21% VAT", QB16), `delivery` "15 working days", `validUntil` a date such as "20 Jan 2027". `workflows` is the count the quote covers
- * ("We scanned all 14 workflows"), or null when the quote has none.
+ * `scope` is "14 workflows, 61 AI nodes", `amount` is formatMinor of the quote (shown "ex. VAT"; an individual also gets the
+ * row "For you, incl. 21% VAT", QB16), `delivery` "15 working days", `validUntil` a date such as "20 Jan 2027". `workflows` is
+ * the count the quote covers ("We scanned all 14 workflows"), or null when the quote has none.
  */
 export function customQuoteEmail(o: {
   workflows: number | null; scope: string; amount: string; delivery: string | null; validUntil: string; quoteUrl: string;
