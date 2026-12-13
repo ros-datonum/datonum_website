@@ -27,14 +27,16 @@ export async function signIn(email = fresh()) {
 /**
  * A stand-in for the VIES REST API (`POST {vies}/check-vat-number`), used as OUTBOUND. `answer` sets the reply: 'valid' or
  * 'invalid' answer 200, 'down' answers 503. Like VIES, the reply carries `requestIdentifier` (the consultation number) only
- * when the request named a requester, and an empty string otherwise. `calls` holds every request body; `onCall` runs before
- * the reply (a test's concurrent write).
+ * when the request named a requester, and an empty string otherwise. `requesterError` (a code such as INVALID_REQUESTER_INFO)
+ * makes VIES refuse every request that names a requester. `calls` holds every request body; `onCall` runs before the reply (a
+ * test's concurrent write).
  */
 export function createViesStub(requestIdentifier = 'WAPIAAAAW1234567') {
   const stub = {
     calls: [] as Record<string, unknown>[],
     answer: 'valid' as 'valid' | 'invalid' | 'down',
     requestIdentifier,
+    requesterError: null as string | null,
     onCall: null as null | (() => Promise<void>),
     outbound: null as unknown as Env['OUTBOUND'],
   };
@@ -46,6 +48,9 @@ export function createViesStub(requestIdentifier = 'WAPIAAAAW1234567') {
       stub.calls.push(body);
       await stub.onCall?.();
       if (stub.answer === 'down') return new Response('{}', { status: 503 });
+      if (stub.requesterError && body.requesterNumber) {
+        return new Response(JSON.stringify({ valid: false, userError: stub.requesterError }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
       const valid = stub.answer === 'valid';
       const id = typeof body.requesterNumber === 'string' && body.requesterNumber ? stub.requestIdentifier : '';
       return new Response(

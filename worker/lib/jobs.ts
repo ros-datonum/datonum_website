@@ -20,7 +20,8 @@ import { jobFailedEmail } from './emails';
 import { mailerFor } from './mailer';
 
 export type JobKind = 'holded-invoice' | 'email' | 'refund' | 'order-timer' | 'n8n-sync' | 'account-files' | 'vies-check';
-export type JobHandler = (env: Env, payload: Record<string, unknown>) => Promise<void>;
+/** A handler gets the job's JSON payload and the job's own id (to check, in its own transaction, that it was not cancelled). */
+export type JobHandler = (env: Env, payload: Record<string, unknown>, job: { id: number }) => Promise<void>;
 
 /** A claimed job is held this long; another run may take it only after the lease has expired. */
 export const LEASE_MS = 10 * 60_000;
@@ -90,9 +91,12 @@ export async function enqueue(db: Db, kind: JobKind, payload: object, o: { runAt
   return { id: row.id };
 }
 
+/** A LIKE pattern (with `escape '\\'`) matching every dedupe key that starts with `prefix`, taken literally. */
+export const keyPrefixLike = (prefix: string): string => `${prefix.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+
 /** Cancels the queued jobs whose dedupe key starts with `prefix` (taken literally). Returns how many. */
 export async function cancelJobs(db: Db, dedupeKeyPrefix: string): Promise<number> {
-  const like = `${dedupeKeyPrefix.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+  const like = keyPrefixLike(dedupeKeyPrefix);
   const r = await db.prepare("update jobs set status = 'cancelled' where status = 'queued' and dedupe_key like ? escape '\\'").bind(like).run();
   return r.meta.changes;
 }
@@ -146,7 +150,7 @@ async function runOne(env: Env, job: JobRow, clock: () => number): Promise<Outco
   try {
     const handler = handlers.get(job.kind);
     if (!handler) throw new NoHandlerError(job.kind);
-    await withTimeout(Promise.resolve().then(() => handler(env, job.payload)), JOB_TIMEOUT_MS);
+    await withTimeout(Promise.resolve().then(() => handler(env, job.payload, { id: job.id })), JOB_TIMEOUT_MS);
   } catch (err) {
     error = err ?? new Error('job failed');
   }

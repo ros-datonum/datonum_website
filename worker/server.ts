@@ -10,6 +10,7 @@ import { closeAll, openBus } from './lib/bus';
 import { apiFeatures } from './lib/features';
 import { startJobRunner } from './lib/jobs';
 import { outboundConfig } from './lib/outbound';
+import { requesterFields } from './lib/tax';
 import { runBackup, type DumpFn } from './platform/backup';
 import { openFiles } from './platform/files';
 import { MIGRATIONS_DIR, migrate } from './platform/migrate';
@@ -116,6 +117,11 @@ export async function startServer(opts: ServerOptions): Promise<ServerHandle> {
   const exit = opts.exit ?? ((code: number) => process.exit(code));
   const withJobs = jobsEnabled(opts.env);
   const env = buildEnv(opts.env, db, opts.dataDir);
+  // Ruling QB2: a malformed DATONUM_VAT_ID is not sent to VIES (checks run without a consultation number). Said once, at
+  // startup, without the value.
+  if (env.DATONUM_VAT_ID && !requesterFields(env.DATONUM_VAT_ID)) {
+    console.warn('DATONUM_VAT_ID is not a VAT number like ES12345678Z: VIES checks run without a consultation number');
+  }
   // A previous server in this process (tests) may have closed the bus on shutdown.
   openBus();
 

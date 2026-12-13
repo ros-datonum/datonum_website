@@ -242,6 +242,19 @@ describe('jobs', () => {
     await handle.close();
     expect(order).toEqual(['runner', 'db']);
   });
+  it('warns once at startup when DATONUM_VAT_ID is set but malformed, without the value (Ruling QB2)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await boot();
+    await boot({ env: { ...ENV, DATONUM_VAT_ID: 'ES 12345678-Z' } });
+    expect(warn).not.toHaveBeenCalled();
+    await boot({ env: { ...ENV, DATONUM_VAT_ID: 'not-a-vat-id!' } });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0]![0])).toMatch(/^DATONUM_VAT_ID is not a VAT number/);
+    expect(warn.mock.calls.flat().join(' ')).not.toContain('not-a-vat-id');
+    warn.mockRestore();
+    log.mockRestore();
+  });
   it('the startup line says whether the jobs are on', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     await boot();

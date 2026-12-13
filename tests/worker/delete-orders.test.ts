@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { call as raw, env } from './env';
-import { call } from './helpers';
+import { call, createViesStub, signIn } from './helpers';
 import { admin, paidOrder, startCheckout, stripe, useFakes, withOrder, type Body } from './orderSetup';
 import { openBus } from '../../worker/lib/bus';
 import { testMailer } from '../../worker/lib/mailer';
@@ -130,6 +130,8 @@ describe('deletion keeps tax records', () => {
       at(/^update orders set user_id = null where user_id = \$1/),
       at(/^delete from n8n_connections/),
       at(/^delete from billing/),
+      // Ruling QB1: the account's VIES re-checks, after the billing row (whose lock a re-check holds to queue the next).
+      at(/^delete from jobs where kind = 'vies-check' and dedupe_key like \$1 escape/),
       at(/^delete from quotes where .*accepted_order_id is null/),
       at(/^update quotes set user_id = null where .*accepted_order_id is not null/),
       at(/^update scan_facts/),
@@ -137,7 +139,7 @@ describe('deletion keeps tax records', () => {
       at(/^delete from sessions/),
       at(/^delete from users/),
     ];
-    expect(order).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, texts.length - 1]);
+    expect(order).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, texts.length - 1]);
     // Only the statements before `update orders` may look the orders up by user.
     for (const t of texts.slice(5)) expect(t).not.toMatch(/from orders where user_id/);
 
@@ -385,5 +387,26 @@ describe('cancelled timers do not come back', () => {
     await env.DB.tx((db) => enqueue(db, 'order-timer', { action: 'delete-inputs', orderId: o.orderId }, { runAt: Date.now() + DAY, dedupeKey: `test:${o.orderId}` }));
     expect((await del(o.cookie)).status).toBe(204);
     expect((await one('select status from jobs where dedupe_key = ?', `test:${o.orderId}`))!.status).toBe('cancelled');
+  });
+});
+
+describe('Ruling QB1: VIES re-check jobs go with the account', () => {
+  it('deletion removes the account\'s vies-check jobs, queued or ended, and no other account\'s', async () => {
+    const vies = createViesStub();
+    vies.answer = 'down';
+    env.OUTBOUND = vies.outbound;
+    const billing = { companyName: 'Acme GmbH', vatId: 'DE123456789', billingEmail: 'ap@acme.example', country: 'DE', addressLine1: 'Hauptstr. 1', city: 'Berlin', postcode: '10115' };
+    const a = await signIn();
+    const b = await signIn();
+    expect((await call('PUT', '/api/billing', billing, a.cookie)).status).toBe(200);
+    expect((await call('PUT', '/api/billing', { ...billing, city: 'Hamburg' }, a.cookie)).status).toBe(200);
+    expect((await call('PUT', '/api/billing', billing, b.cookie)).status).toBe(200);
+    const idOf = async (email: string) => (await one<{ id: string }>('select id from users where email = ?', email))!.id;
+    const [ua, ub] = [await idOf(a.email), await idOf(b.email)];
+    // One queued and one cancelled job for a, one queued for b.
+    expect(await n("jobs where kind = 'vies-check' and dedupe_key like ?", `vies:${ua}:%`)).toBe(2);
+    expect((await del(a.cookie)).status).toBe(204);
+    expect(await n("jobs where kind = 'vies-check' and dedupe_key like ?", `vies:${ua}:%`)).toBe(0);
+    expect(await n("jobs where kind = 'vies-check' and dedupe_key like ?", `vies:${ub}:%`)).toBe(1);
   });
 });

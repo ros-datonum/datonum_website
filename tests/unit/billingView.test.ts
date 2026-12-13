@@ -20,7 +20,7 @@ describe('billing view', () => {
     expect(taxLine({ tax: tax('not-subject'), country: 'US', vatId: null, viesValid: null })).toMatch(/^No Spanish VAT/);
     expect(taxLine({ tax: tax('reverse-charge'), country: 'DE', vatId: 'DE1', viesValid: true })).toMatch(/is valid in VIES/);
     // Plan 3b, Task 3: an unanswered check is asked again by the vies-check job; a false one again on every save (C1).
-    expect(taxLine({ tax: tax('spanish-vat'), country: 'DE', vatId: 'DE1', viesValid: null })).toBe('We couldn’t check your VAT number just now. We’ll try again in a few minutes.');
+    expect(taxLine({ tax: tax('spanish-vat'), country: 'DE', vatId: 'DE1', viesValid: null })).toBe('We couldn’t check your VAT number just now. We’ll try again over the next day, or you can save again to check now.');
     expect(taxLine({ tax: tax('spanish-vat'), country: 'DE', vatId: 'DE1', viesValid: false })).toBe('VIES doesn’t list that VAT number, so 21% Spanish VAT applies. Fix it, or save again and we’ll check once more.');
     expect(taxLine({ tax: tax('spanish-vat'), country: 'ES', vatId: 'ESB1', viesValid: null })).toBe('21% Spanish VAT applies.');
   });

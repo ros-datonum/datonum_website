@@ -18,7 +18,7 @@ import { fail, json } from '../lib/http';
 import { cancelJobs } from '../lib/jobs';
 import { requireUser } from '../lib/session';
 import { checkVies, normalizeVatId, taxTreatment } from '../lib/tax';
-import { enqueueViesCheck, viesJobPrefix } from '../lib/viesJob';
+import { enqueueViesCheck, viesJobPrefix, viesVatKey } from '../lib/viesJob';
 import type { BuyerKind } from '../../src/lib/orderView';
 
 export const billing = new Hono<AppEnv>();
@@ -137,6 +137,8 @@ billing.put('/', requireUser(), async (c) => {
     }
   }
 
+  // The re-check job carries a keyed hash of the number, never the number (Ruling QB1).
+  const vatKey = viesApplies && viesValid === null ? await viesVatKey(c.env, vatId!) : null;
   const now = Date.now();
   const currency = currencyFor(country);
   // One transaction: the row, then the account's queued VIES re-checks cancelled (whatever number they were for), and a new
@@ -157,7 +159,7 @@ billing.put('/', requireUser(), async (c) => {
         currency, now)
       .run();
     await cancelJobs(db, viesJobPrefix(userId));
-    if (viesApplies && viesValid === null) await enqueueViesCheck(db, { userId, vatId: vatId!, attempt: 0 }, now);
+    if (vatKey) await enqueueViesCheck(db, { userId, vatKey, attempt: 0 }, now);
   });
   // The save has committed. The event names no field and no value.
   publish(userId, { type: 'billing', change: 'saved' });

@@ -3,7 +3,8 @@ import type { Stmt } from '../platform/pg';
 import { CLAIM_CLOSES_DAYS } from '../../src/lib/orderView';
 import { endSessions } from './bus';
 import { HttpError } from './http';
-import { enqueue, registerJob } from './jobs';
+import { enqueue, keyPrefixLike, registerJob } from './jobs';
+import { viesJobPrefix } from './viesJob';
 import { ACTIVE_STATUSES } from './orderStatus';
 
 /** The order statuses that block account deletion (R17), as an SQL list. */
@@ -59,9 +60,9 @@ async function checkDeletable(db: Db, userId: string, forfeitClaim: boolean): Pr
  * runs before the orders lose user_id): the orders' section F rows unlinked (order_outcomes, fix_outcomes), their queued order
  * timers cancelled (except `remove-unpaid`: an unpaid order still goes at day 30), their file rows marked removed (P34), the
  * orders unlinked from the account (the order rows and their billing snapshot are tax records, kept 6 years, R17); then the
- * n8n connection, billing details, the quotes never accepted (an accepted quote stays with its order, unlinked, QA37), the
- * facts' and events' links to the person (set to null), the sessions, identities, workflows, pending provider links and unused
- * codes for its email, and the user row.
+ * n8n connection, billing details and the account's `vies-check` jobs (deleted, Ruling QB1), the quotes never accepted (an
+ * accepted quote stays with its order, unlinked, QA37), the facts' and events' links to the person (set to null), the
+ * sessions, identities, workflows, pending provider links and unused codes for its email, and the user row.
  */
 export function accountDeletionStatements(db: Db, userId: string, email: string, now: number): Stmt[] {
   const mine = 'select id from orders where user_id = ?';
@@ -76,6 +77,9 @@ export function accountDeletionStatements(db: Db, userId: string, email: string,
     db.prepare('update orders set user_id = null where user_id = ?').bind(userId),
     db.prepare('delete from n8n_connections where user_id = ?').bind(userId),
     db.prepare('delete from billing where user_id = ?').bind(userId),
+    // Ruling QB1: the account's VIES re-checks go (any status), after the billing row: a re-check queueing its next attempt
+    // holds that row's lock, so its new job is committed before this runs.
+    db.prepare("delete from jobs where kind = 'vies-check' and dedupe_key like ? escape '\\'").bind(keyPrefixLike(viesJobPrefix(userId))),
     db.prepare('delete from quotes where user_id = ? and accepted_order_id is null').bind(userId),
     db.prepare('update quotes set user_id = null where user_id = ? and accepted_order_id is not null').bind(userId),
     // Class B goes (data catalogue): the facts and events stay as de-identified rows, without the person or the workflow.
