@@ -64,6 +64,8 @@ Executed 11–12 Dec 2026 on branch site-v2-orders (718f89c..HEAD). Plan: docs/p
 
 ## Carries for plan 4 and before launch
 
+Status (14 Dec 2026): C1–C9 are implemented by plan 3b (docs/plans/2026-12-13-site-v2-plan-3b-private-clients-and-fixes.md; rulings in docs/plans/2026-12-13-site-v2-plan-3b-rulings.md). The list below is kept as the record of what was carried.
+
 Fix before the first real refund (plan 4 refund work, launch blocker):
 - C1. The `stripe-failed` admin email (worker/lib/emails.ts) must check whether a credit note was already approved for the failed refund; if so, it must not point to the admin API refund (that issues a second credit note) and must say how to refund without step 2.
 - C2. A failed refund event that arrives before `stripe_refund_id` is stored falls back to `refund.metadata.refundId`; a failed refund that matches no row sends an admin notice.
@@ -92,7 +94,7 @@ Launch blockers already listed in docs/launch.md: SSE through Cloudflare and Cad
 ## Open for Ros
 
 - Not yet done: the off-site backup (ai_stack_infra PR #49, R2 token, env file, test restore) and `.env.api` in a password manager.
-- Plan 3b's open decision (price display for private buyers) and its gestor questions: see the plan 3b document.
+- Plan 3b decided the price display (option B) and lists the open gestor and lawyer questions: see docs/plans/2026-12-13-site-v2-plan-3b-rulings.md.
 
 ## Deferred minor findings
 
