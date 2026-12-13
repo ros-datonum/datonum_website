@@ -2,7 +2,8 @@
 // shell's first live signal, then again on a `billing` event or after a reconnect (never on a timer); saves with PUT /api/billing.
 // The currency line follows the chosen country in the browser (same rule as the API: src/lib/currency.ts). Copy: src/lib/billingView.ts.
 import { ApiError, getBilling, saveBilling, type Billing, type BillingInput } from '../lib/api';
-import { COPY, countryOptions, currencyLine, saveError, taxLine, type FieldKey } from '../lib/billingView';
+import { COPY, countryOptions, currencyLine, privateHint, saveError, taxLine, type FieldKey } from '../lib/billingView';
+import type { BuyerKind } from '../lib/orderView';
 import { onLive } from '../lib/live';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -13,6 +14,10 @@ class BillingForm extends HTMLElement {
   private saving = false;
   private fetching: Promise<void> | null = null;
   private again = false;
+  /** The buyer the form shows: the saved row's, or the visitor's choice. The checkbox is the opt-in to 'private' (plan 3b). */
+  private kind: BuyerKind = 'business';
+  /** What the visitor typed, kept across a switch of buyer (a field that left the DOM keeps its text here). */
+  private typed: Partial<Record<FieldKey, string>> = {};
 
   private $<T extends HTMLElement>(sel: string): T | null {
     return this.querySelector<T>(sel);
@@ -24,7 +29,16 @@ class BillingForm extends HTMLElement {
       void this.save();
     });
     this.addEventListener('input', () => this.sync());
-    this.addEventListener('change', () => this.sync());
+    this.addEventListener('change', (e) => {
+      const t = e.target as HTMLInputElement;
+      if (t.name === 'individual') {
+        this.remember();
+        this.kind = t.checked ? 'private' : 'business';
+        this.draw();
+        return;
+      }
+      this.sync();
+    });
     this.addEventListener('click', (e) => {
       const t = (e.target as HTMLElement).closest<HTMLElement>('[data-retry]');
       if (t?.hasAttribute('data-retry')) {
@@ -59,6 +73,8 @@ class BillingForm extends HTMLElement {
   private async loadOnce(): Promise<void> {
     try {
       this.billing = await getBilling();
+      this.kind = this.billing?.kind ?? 'business';
+      this.typed = {};
       this.loaded = 'ready';
     } catch (err) {
       if (err instanceof ApiError && err.code === 'signed_out') return; // the portal shell sends the visitor to /sign-in
@@ -79,10 +95,21 @@ class BillingForm extends HTMLElement {
     return this.querySelector<HTMLInputElement | HTMLSelectElement>(`[name="${name}"]`);
   }
 
+  /** Saves what is in the form's fields into `typed`, before a redraw swaps them. */
+  private remember(): void {
+    for (const el of this.querySelectorAll<HTMLInputElement | HTMLSelectElement>('.inp[name]')) this.typed[el.name as FieldKey] = el.value;
+  }
+
+  /** The fields the form shows for the chosen buyer; the others are not in the DOM and are not sent. */
+  private shown(): FieldKey[] {
+    const base: FieldKey[] = ['billingEmail', 'country', 'addressLine1', 'addressLine2', 'city', 'postcode', 'region'];
+    return this.kind === 'private' ? ['fullName', ...base] : ['companyName', 'vatId', ...base];
+  }
+
   private values(): BillingInput {
     const v = (n: FieldKey) => (this.field(n)?.value ?? '').trim();
     return {
-      companyName: v('companyName'), vatId: v('vatId'), billingEmail: v('billingEmail'), country: v('country'),
+      kind: this.kind, companyName: v('companyName'), fullName: v('fullName'), vatId: v('vatId'), billingEmail: v('billingEmail'), country: v('country'),
       addressLine1: v('addressLine1'), addressLine2: v('addressLine2'), city: v('city'), postcode: v('postcode'), region: v('region'),
     };
   }
@@ -90,7 +117,7 @@ class BillingForm extends HTMLElement {
   private original(): BillingInput {
     const b = this.billing;
     return {
-      companyName: b?.companyName ?? '', vatId: b?.vatId ?? '', billingEmail: b?.billingEmail ?? '', country: b?.country ?? '',
+      kind: b?.kind ?? 'business', companyName: b?.companyName ?? '', fullName: b?.fullName ?? '', vatId: b?.vatId ?? '', billingEmail: b?.billingEmail ?? '', country: b?.country ?? '',
       addressLine1: b?.addressLine1 ?? '', addressLine2: b?.addressLine2 ?? '', city: b?.city ?? '', postcode: b?.postcode ?? '', region: b?.region ?? '',
     };
   }
@@ -99,7 +126,7 @@ class BillingForm extends HTMLElement {
     if (!this.$('form')) return false;
     const now = this.values();
     const was = this.original();
-    return (Object.keys(now) as FieldKey[]).some((k) => (now[k] ?? '') !== (was[k] ?? ''));
+    return now.kind !== was.kind || this.shown().some((k) => (now[k] ?? '') !== (was[k] ?? ''));
   }
 
   /** The save button and the currency line follow the form. */
@@ -121,15 +148,19 @@ class BillingForm extends HTMLElement {
     const input = this.values();
     // Empty optional fields are sent as missing: the API stores null.
     const body: BillingInput = { ...input };
+    // An individual has no company name or VAT number; a business has no full name. They are not sent.
+    if (input.kind === 'private') { delete body.companyName; delete body.vatId; } else delete body.fullName;
     for (const k of ['vatId', 'addressLine2', 'region'] as const) if (!body[k]) delete body[k];
     try {
       this.billing = await saveBilling(body);
+      this.kind = this.billing.kind ?? this.kind;
+      this.typed = {};
       this.saving = false;
-      this.draw('companyName');
+      this.draw(this.kind === 'private' ? 'fullName' : 'companyName');
       this.status(COPY.saved);
     } catch (err) {
       this.saving = false;
-      const e = saveError(err instanceof ApiError ? err.code : 'network');
+      const e = saveError(err instanceof ApiError ? err.code : 'network', this.kind);
       this.sync();
       this.status(e.text, true);
       if (e.field) {
@@ -161,7 +192,7 @@ class BillingForm extends HTMLElement {
     if (this.loaded === 'error') {
       return `<p class="note err" role="alert">${esc(COPY.loadFailed)} <button type="button" class="linkbtn" data-retry>${COPY.tryAgain}</button></p>`;
     }
-    const o = this.original();
+    const o = { ...this.original(), ...this.typed };
     const input = (name: FieldKey, label: string, o2: { auto?: string; type?: string; optional?: boolean; hint?: string; max?: number } = {}) => {
       const hint = o2.hint ? `<small class="hint" id="h-${name}">${esc(o2.hint)}</small>` : '';
       return `<div class="field"><label for="f-${name}">${label}${o2.optional ? ` <span class="opt">${COPY.optional}</span>` : ''}</label>
@@ -174,10 +205,16 @@ class BillingForm extends HTMLElement {
     return `<form class="card pad" novalidate aria-labelledby="bill-h">
       <div class="card-head"><div><h2 id="bill-h">${COPY.title}</h2><p class="sub">${COPY.sub}</p></div>
 </div>
-      <div class="two">
+      <div class="field indiv">
+        <label class="check" for="f-individual"><input id="f-individual" name="individual" type="checkbox" aria-describedby="h-individual"${this.kind === 'private' ? ' checked' : ''}><span>${esc(COPY.individual)}</span></label>
+        <small class="hint" id="h-individual"${this.kind === 'private' ? '' : ' hidden'}>${this.kind === 'private' ? esc(privateHint()) : ''}</small>
+      </div>
+      ${this.kind === 'private'
+        ? input('fullName', COPY.fullName, { auto: 'name' })
+        : `<div class="two">
         ${input('companyName', COPY.company, { auto: 'organization' })}
         ${input('vatId', COPY.vatId, { optional: true, hint: COPY.vatHint, max: 60 })}
-      </div>
+      </div>`}
       ${input('billingEmail', COPY.email, { auto: 'email', type: 'email', max: 254 })}
       <div class="two">
         <div class="field"><label for="f-country">${COPY.country}</label>

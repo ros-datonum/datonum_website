@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { COPY, countryOptions, currencyLine, saveError, taxLine } from '../../src/lib/billingView';
+import { COPY, countryOptions, currencyLine, privateHint, saveError, taxLine } from '../../src/lib/billingView';
 import { COUNTRY_CODES, isCountryCode } from '../../src/lib/countries';
 
 describe('billing view', () => {
@@ -41,5 +41,18 @@ describe('billing view', () => {
     expect(saveError('bad_request', 'private')).toEqual({ text: 'Fill in your name, email, address, city, postcode and country.', field: null });
     expect(saveError('bad_request')).toEqual({ text: 'Fill in your company name, email, address, city, postcode and country.', field: null });
     expect(saveError('bad_request', 'business').text).toBe(saveError('bad_request').text);
+  });
+});
+
+describe('the individual checkbox copy (plan 3b)', () => {
+  test('the keys and strings', () => {
+    expect(COPY.individual).toBe('I’m buying as an individual, not a business');
+    expect(COPY.fullName).toBe('Full name');
+    expect(COPY.privateHint).toBe('We invoice you by name. 21% Spanish VAT is added at checkout.');
+    expect(COPY.privateHintNotSubject).toBe('We invoice you by name. Any VAT shows at checkout.');
+  });
+  test('the hint follows PRIVATE_NON_EU_RULE', () => {
+    expect(privateHint('spanish-vat')).toBe(COPY.privateHint);
+    expect(privateHint('not-subject')).toBe(COPY.privateHintNotSubject);
   });
 });

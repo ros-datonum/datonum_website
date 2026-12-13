@@ -56,6 +56,8 @@ export const ORDER_COPY = {
   total: 'Total, one-time',
   nextTitle: 'What happens next',
   terms: { before: 'I agree to the ', terms: 'Terms', mid: ' and the ', dpa: 'Data Processing Agreement', after: '.' },
+  /** An individual agrees to the Terms only (no DPA: they have no personal-data processor role for a business). */
+  termsPrivate: 'I agree to the Terms.',
   edit: 'Edit',
   cancel: 'Cancel',
   cont: 'Continue to payment',
@@ -96,8 +98,7 @@ export function deliveryDaysText(sizes: readonly Size[]): string {
 export type DialogRow = { id: string; name: string; nodes: number; hotspots: number };
 /** The saved billing details the dialog needs. The order is priced in their currency (QA19). */
 export type DialogBilling = {
-  // Plan 3b: the buyer kind and full name (Task 5 reshapes this type around buyerName).
-  kind?: BuyerKind; companyName: string | null; fullName?: string | null; country: string; vatId: string | null; viesValid: boolean | null;
+  kind: BuyerKind; name: string; country: string; vatId: string | null; viesValid: boolean | null;
 };
 
 export interface OrderDialogView {
@@ -114,6 +115,10 @@ export interface OrderDialogView {
   /** The stated-spend field: shown while an S or M line does not carry the guarantee. */
   spendField: boolean;
   invoiceTo: string;
+  /** What the label links: the Terms always, the DPA for a business only (plan 3b). */
+  terms: { dpa: boolean };
+  /** An individual's second box: the withdrawal consent (WITHDRAWAL_CONSENT.text); null for a business. */
+  consent: { text: string } | null;
 }
 
 // QA44: the preview (never VIES, P43) prices an unchecked number with 21%; placing the order checks it again and refuses the
@@ -156,7 +161,9 @@ export function orderDialogView(q: ServerQuote, rows: readonly DialogRow[], bill
     },
     refund: q.lines.some((l) => l.guarantee.offered) ? GUARANTEE.refund : null,
     spendField: q.lines.some((l) => l.guarantee.minMinor !== null && !l.guarantee.offered),
-    invoiceTo: `Invoice to ${buyerName({ ...billing, fullName: billing.fullName ?? null })}`,
+    invoiceTo: `Invoice to ${billing.name}`,
+    terms: { dpa: billing.kind !== 'private' },
+    consent: billing.kind === 'private' ? { text: WITHDRAWAL_CONSENT.text } : null,
   };
 }
 
@@ -784,9 +791,12 @@ export interface QuoteCard {
   expired: boolean;
   /** The one action; none once the quote has expired. */
   action: { label: string } | null;
+  /** The boxes "Accept and pay" waits for: the Terms (and the DPA for a business), and an individual's withdrawal consent. */
+  agree: { dpa: boolean; consent: string | null };
 }
 
-export function quoteCardView(q: QuoteItem): QuoteCard {
+/** `buyer` is GET /api/orders' `buyer`: null before billing details exist, which is shown as a business (the API asks for them first). */
+export function quoteCardView(q: QuoteItem, buyer: BuyerKind | null = null): QuoteCard {
   const date = dayText(q.validUntil, true);
   return {
     id: q.id,
@@ -798,6 +808,7 @@ export function quoteCardView(q: QuoteItem): QuoteCard {
     delivery: q.deliveryDays ? quoteDelivery(q.deliveryDays) : null,
     expired: q.expired,
     action: q.expired ? null : { label: QUOTE_COPY.accept },
+    agree: { dpa: buyer !== 'private', consent: buyer === 'private' ? WITHDRAWAL_CONSENT.text : null },
   };
 }
 

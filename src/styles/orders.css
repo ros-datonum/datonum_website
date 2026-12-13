@@ -40,6 +40,11 @@
 .ord-need p{margin:4px 0 0;font-size:14px;line-height:1.5;color:var(--tx2)}
 .ord-need .ord-nt{margin:0;font-size:15px;font-weight:600;color:var(--tx)}
 .ord-act{display:flex;gap:10px}
+.ord-agree{display:flex;flex-direction:column;gap:var(--sp-xs)}
+.ord-tick{display:grid;grid-template-columns:22px 1fr;gap:var(--sp-sm);align-items:start;padding:14px var(--sp-md);border-radius:var(--r-lg);background:var(--bg2);font-size:14px;line-height:1.55;cursor:pointer}
+.ord-tick input{width:20px;height:20px;margin:1px 0 0;accent-color:var(--ac);cursor:pointer}
+.ord-tick input:focus-visible{outline:2px solid var(--acx);outline-offset:2px}
+.ord-tick .lnk{font-weight:500}
 .ord-boxes{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px}
 .ord-box{padding:16px 18px;border-radius:var(--r-lg);background:var(--bg2);display:flex;flex-direction:column;gap:10px;min-width:0}
 .ord-bt{margin:0;font-size:13px;font-weight:600;color:var(--tx3)}

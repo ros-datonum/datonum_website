@@ -3,7 +3,7 @@
 import { describe, expect, test } from 'vitest';
 import {
   MAX_PROOF_FILES, MAX_UPLOAD_BYTES, cleanFileName, uploadErrorText, countItems, fileExt, inputsDialogView, invoiceRows, orderCardView, personalDataHints, personalDataWarning,
-  pageActions, type OrderDetail,
+  pageActions, quoteCardView, WITHDRAWAL_CONSENT, type OrderDetail, type QuoteItem,
 } from '../../src/lib/orderView';
 
 const D = (iso: string) => Date.parse(`${iso}T10:00:00Z`);
@@ -237,5 +237,17 @@ describe('file checks shared by the dialog and the API', () => {
     expect(personalDataWarning(['phone'])).toBe('This file looks like it has phone numbers in it. Remove them or replace them with made-up ones.');
     expect(personalDataWarning(['email', 'phone'])).toBe('This file looks like it has email addresses and phone numbers in it. Remove them or replace them with made-up ones.');
     expect(personalDataWarning([])).toBeNull();
+  });
+});
+
+describe('quoteCardView: what the buyer agrees to (plan 3b)', () => {
+  const item: QuoteItem = { id: 'q1', title: 'Support stack', workflows: 14, aiNodes: 61, amountMinor: 450000, currency: 'USD', deliveryDays: 15, validUntil: '2027-01-10', expired: false } as QuoteItem;
+  test('an individual carries the withdrawal consent and no DPA', () => {
+    expect(quoteCardView(item, 'private').agree).toEqual({ dpa: false, consent: WITHDRAWAL_CONSENT.text });
+  });
+  test('a business, or no billing yet, agrees to the Terms and the DPA', () => {
+    expect(quoteCardView(item, 'business').agree).toEqual({ dpa: true, consent: null });
+    expect(quoteCardView(item, null).agree).toEqual({ dpa: true, consent: null });
+    expect(quoteCardView(item).agree).toEqual({ dpa: true, consent: null });
   });
 });

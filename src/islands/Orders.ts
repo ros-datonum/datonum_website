@@ -12,7 +12,7 @@
 import { ApiError, acceptQuote, cancelOrder, getOrder, listOrders, markLive, startCheckout, uploadOrderFile } from '../lib/api';
 import { iconSvg } from '../lib/icons';
 import { onLive } from '../lib/live';
-import { CANCEL_COPY, CLAIM_COPY, ORDERS_COPY, ORDER_COPY, PAYMENT_BANNER_EVENT, PAYMENT_COPY, QUOTE_COPY, VIES_UNAVAILABLE, orderCardView, pageActions, quoteCardView, uploadErrorText, type OrderCard, type OrderDetail, type QuoteCard, type QuoteItem } from '../lib/orderView';
+import { CANCEL_COPY, CLAIM_COPY, ORDERS_COPY, ORDER_COPY, PAYMENT_BANNER_EVENT, PAYMENT_COPY, QUOTE_COPY, VIES_UNAVAILABLE, WITHDRAWAL_CONSENT, orderCardView, pageActions, quoteCardView, uploadErrorText, type BuyerKind, type OrderCard, type OrderDetail, type QuoteCard, type QuoteItem } from '../lib/orderView';
 import { openClaimDialog } from './ClaimDialog';
 import { openInputsDialog } from './InputsDialog';
 
@@ -24,6 +24,10 @@ class OrdersList extends HTMLElement {
   private quotes: QuoteItem[] = [];
   /** Quotes whose accept answered `billing_required`: their message carries the link to the billing page. */
   private needsBilling = new Set<string>();
+  /** GET /api/orders' `buyer`: who the quote card's boxes are for (an individual also consents to start now); null before billing details. */
+  private buyer: BuyerKind | null = null;
+  /** The boxes ticked on each quote row; "Accept and pay" waits for all of them. */
+  private ticks = new Map<string, { terms: boolean; consent: boolean }>();
   private state: 'loading' | 'ready' | 'error' = 'loading';
   private loading: Promise<void> | null = null;
   private again = false;
@@ -52,6 +56,7 @@ class OrdersList extends HTMLElement {
     this.picker.setAttribute('data-proof-file', '');
     this.replaceChildren(this.cards, this.picker);
     this.addEventListener('click', (e) => this.onClick(e));
+    this.addEventListener('change', (e) => this.onTick(e));
     this.picker.addEventListener('change', () => this.onPicked());
     window.addEventListener(PAYMENT_BANNER_EVENT, () => this.draw());
     onLive((sig) => {
@@ -86,6 +91,7 @@ class OrdersList extends HTMLElement {
       const all = await listOrders();
       this.orders = all.orders;
       this.quotes = all.quotes;
+      this.buyer = all.buyer;
       this.state = 'ready';
     } catch (err) {
       if (err instanceof ApiError && err.code === 'signed_out') return;
@@ -110,6 +116,21 @@ class OrdersList extends HTMLElement {
 
   private order(id: string | null): OrderDetail | undefined {
     return this.orders.find((o) => o.id === id);
+  }
+
+  /** A box on a quote row: kept per quote, and the row is drawn again so the button follows (focus returns by its key). */
+  private onTick(e: Event): void {
+    const t = e.target as HTMLInputElement;
+    const kind = t.hasAttribute('data-q-terms') ? 'terms' : t.hasAttribute('data-q-consent') ? 'consent' : null;
+    const id = t.closest<HTMLElement>('[data-quote]')?.dataset.quote;
+    if (!kind || !id) return;
+    this.ticks.set(id, { ...(this.ticks.get(id) ?? { terms: false, consent: false }), [kind]: t.checked });
+    this.draw();
+  }
+
+  private quoteReady(q: Pick<QuoteCard, 'id' | 'agree'>): boolean {
+    const t = this.ticks.get(q.id);
+    return !!t?.terms && (q.agree.consent === null || t.consent);
   }
 
   private onClick(e: Event): void {
@@ -238,8 +259,8 @@ class OrdersList extends HTMLElement {
     this.needsBilling.delete(id);
     this.draw();
     try {
-      // Task 5 puts the terms box (and a private person's consent box) on the quote row; until then the row's button stands for it.
-      const { orderId } = await acceptQuote(id, { acceptTerms: true });
+      // The button waited for the row's boxes; an individual's consent goes as the WITHDRAWAL_CONSENT version.
+      const { orderId } = await acceptQuote(id, this.buyer === 'private' ? { acceptTerms: true, withdrawalConsent: WITHDRAWAL_CONSENT.version } : { acceptTerms: true });
       try {
         const { url } = await startCheckout(orderId);
         location.assign(url);
@@ -297,7 +318,7 @@ class OrdersList extends HTMLElement {
     } else {
       if (empty) empty.hidden = this.orders.length > 0 || this.quotes.length > 0 || !!document.querySelector('payment-return:not([hidden])');
       const cards = this.orders.map((o) => orderCardView(o, { n8n: this.dataset.n8n === '1' }));
-      const quotes = this.quotes.map(quoteCardView);
+      const quotes = this.quotes.map((q) => quoteCardView(q, this.buyer));
       const primary = banner ? null : pageActions(cards, quotes).primary;
       this.cards.innerHTML = quotes.map((q) => this.quoteCard(q, q.id === primary)).join('') + cards.map((c) => this.card(c, c.id === primary)).join('');
     }
@@ -325,11 +346,20 @@ class OrdersList extends HTMLElement {
     const busy = this.busy.has(q.id);
     const note = this.notes.get(q.id);
     const detail = [q.scope, q.delivery].filter(Boolean).join(' · ');
+    const tick = this.ticks.get(q.id);
+    const t = ORDER_COPY.terms;
+    const termsLabel = q.agree.dpa
+      ? `${esc(t.before)}<a href="/terms" class="lnk" target="_blank" rel="noopener">${esc(t.terms)}</a>${esc(t.mid)}<a href="/dpa" class="lnk" target="_blank" rel="noopener">${esc(t.dpa)}</a>${esc(t.after)}`
+      : esc(ORDER_COPY.termsPrivate).replace(t.terms, `<a href="/terms" class="lnk" target="_blank" rel="noopener">${esc(t.terms)}</a>`);
+    const agree = q.action ? `<div class="ord-agree">
+        <label class="ord-tick"><input type="checkbox" data-q-terms data-focus-key="qterms-${esc(q.id)}"${tick?.terms ? ' checked' : ''}><span>${termsLabel}</span></label>
+        ${q.agree.consent ? `<label class="ord-tick"><input type="checkbox" data-q-consent data-focus-key="qconsent-${esc(q.id)}"${tick?.consent ? ' checked' : ''}><span>${esc(q.agree.consent)}</span></label>` : ''}</div>` : '';
     return `<article class="card ord ord-quote" id="${esc(q.anchor)}" data-quote="${esc(q.id)}" data-focus-key="qcard-${esc(q.id)}" tabindex="-1" aria-labelledby="${esc(q.anchor)}-h">
       <div class="ord-head"><div class="ord-ht"><span class="mono ord-no">${esc(q.head)}</span><h2 id="${esc(q.anchor)}-h">${esc(q.title)}</h2>
         ${detail ? `<p class="ord-meta">${esc(detail)}</p>` : ''}</div>
         <span class="mono ord-qprice">${esc(q.price)}</span></div>
-      ${q.action ? `<div class="ord-act"><button type="button" class="${primary ? 'btn bp' : 'btn btnq'}" data-accept data-focus-key="accept-${esc(q.id)}" aria-disabled="${busy}">${esc(q.action.label)}</button></div>` : ''}
+      ${agree}
+      ${q.action ? `<div class="ord-act"><button type="button" class="${primary ? 'btn bp' : 'btn btnq'}" data-accept data-focus-key="accept-${esc(q.id)}" aria-disabled="${busy || !this.quoteReady(q)}">${esc(q.action.label)}</button></div>` : ''}
       <p class="note${note?.err ? ' err' : ''}" role="${note?.err ? 'alert' : 'status'}"${note ? '' : ' hidden'}>${esc(note?.text ?? '')}${note && this.needsBilling.has(q.id) ? ` <a class="lnk" href="/account/billing" data-focus-key="qbilling-${esc(q.id)}">${esc(ORDER_COPY.addBilling)}</a>` : ''}</p>
     </article>`;
   }

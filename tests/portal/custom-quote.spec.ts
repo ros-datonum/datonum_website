@@ -68,6 +68,11 @@ test('a new quote appears from the event, then Accept and pay: billing first, th
   // No billing details yet: the message says so and links to them. Nothing was created.
   const sent: string[] = [];
   page.on('request', (r) => { if (r.method() === 'POST' && r.url().includes('/api/')) sent.push(`${new URL(r.url()).pathname} ${r.postData() ?? ''}`); });
+  // The button waits for the terms box (plan 3b); a business has no consent box.
+  await expect(accept).toHaveAttribute('aria-disabled', 'true');
+  await expect(row.getByRole('checkbox')).toHaveCount(1);
+  await row.getByRole('checkbox', { name: /I agree to the Terms and the Data Processing Agreement/ }).check();
+  await expect(accept).toHaveAttribute('aria-disabled', 'false');
   await accept.focus();
   await page.keyboard.press('Enter');
   await expect(row.getByRole('alert')).toContainText('Add your billing details first');
@@ -113,6 +118,7 @@ test('final fix 9: a link to #quote-{id} scrolls to that quote; the payment page
   await expect(row).toBeInViewport();
 
   await page.route('**/api/orders/*/checkout', (route) => route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'stripe_unavailable' }) }));
+  await row.getByRole('checkbox', { name: /I agree to the Terms/ }).check();
   await row.getByRole('button', { name: 'Accept and pay' }).click();
   // The quote became an order: its row goes, and the note is on the order's card.
   await expect(page.locator('[data-order]')).toHaveCount(1);

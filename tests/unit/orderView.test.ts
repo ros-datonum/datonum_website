@@ -22,7 +22,7 @@ const rows = [
   { id: 'b', name: 'support-inbox', nodes: 6, hotspots: 1 },
   { id: 'c', name: 'big-one', nodes: 30, hotspots: 9 },
 ];
-const GB = { companyName: 'Acme Automation Ltd', country: 'GB', vatId: null, viesValid: null };
+const GB = { kind: 'business' as const, name: 'Acme Automation Ltd', country: 'GB', vatId: null, viesValid: null };
 
 describe('deliveryDaysText fills "[n]" from DELIVERY_DAYS', () => {
   test('one size', () => {
@@ -37,6 +37,24 @@ describe('deliveryDaysText fills "[n]" from DELIVERY_DAYS', () => {
   });
 });
 
+describe('orderDialogView: the buyer kind (plan 3b)', () => {
+  const q = () => quote([line({ workflowId: 'a', size: 'M', unitMinor: 69000 })]);
+  test('an individual: the consent box, the Terms-only label, invoiced by name', () => {
+    const v = orderDialogView(q(), rows, { kind: 'private', name: 'Ana López', country: 'ES', vatId: null, viesValid: null }, 'EUR');
+    expect(v.consent).toEqual({ text: WITHDRAWAL_CONSENT.text });
+    expect(v.terms).toEqual({ dpa: false });
+    expect(v.invoiceTo).toBe('Invoice to Ana López');
+  });
+  test('a business: no consent box, Terms and the DPA', () => {
+    const v = orderDialogView(q(), rows, GB, 'USD');
+    expect(v.consent).toBeNull();
+    expect(v.terms).toEqual({ dpa: true });
+  });
+  test('the label copy', () => {
+    expect(ORDER_COPY.termsPrivate).toBe('I agree to the Terms.');
+  });
+});
+
 describe('orderDialogView', () => {
   test('two M lines in USD: board copy, amounts through formatMinor', () => {
     const v = orderDialogView(quote([line({ workflowId: 'a', size: 'M', unitMinor: 69000 }), line({ workflowId: 'b', size: 'M', unitMinor: 69000 })]), rows, GB, 'USD');
@@ -46,7 +64,7 @@ describe('orderDialogView', () => {
       ['lead-qualifier', 'M', '12 nodes · 4 cost hotspots', '$690'],
       ['support-inbox', 'M', '6 nodes · 1 cost hotspot', '$690'],
     ]);
-    expect(Object.keys(v).sort()).toEqual(['invoiceTo', 'lines', 'next', 'refund', 'spendField', 'sub', 'taxNote', 'title', 'total', 'vat']);
+    expect(Object.keys(v).sort()).toEqual(['consent', 'invoiceTo', 'lines', 'next', 'refund', 'spendField', 'sub', 'taxNote', 'terms', 'title', 'total', 'vat']);
     expect(v.vat).toBeNull();
     expect(v.total).toEqual({ label: 'Total, one-time', sub: 'ex. VAT · USD', value: '$1,380' });
     expect(v.next.title).toBe('What happens next');
@@ -98,20 +116,20 @@ describe('orderDialogView', () => {
 
   test('spanish-vat: a "VAT 21%" row, the total includes it, no treatment note', () => {
     const ls = [line({ workflowId: 'a', size: 'M', unitMinor: 63900, taxMinor: 13419 })];
-    const v = orderDialogView(quote(ls, VAT), rows, { companyName: 'Acme SL', country: 'ES', vatId: 'ESB12345678', viesValid: null }, 'EUR');
+    const v = orderDialogView(quote(ls, VAT), rows, { kind: 'business' as const, name: 'Acme SL', country: 'ES', vatId: 'ESB12345678', viesValid: null }, 'EUR');
     expect(v.vat).toEqual({ label: 'VAT 21%', value: '€134.19' });
     expect(v.total).toEqual({ label: 'Total, one-time', sub: 'incl. VAT · EUR', value: '€773.19' });
     expect(v.taxNote).toBeNull();
   });
 
   test('spanish-vat for an EU number VIES could not check: the preview has 21%, and says the VAT comes off if the number is valid (QA44)', () => {
-    const v = orderDialogView(quote([line({ workflowId: 'a', size: 'M', unitMinor: 63900, taxMinor: 13419 })], VAT), rows, { companyName: 'Acme GmbH', country: 'DE', vatId: 'DE123456789', viesValid: null }, 'EUR');
+    const v = orderDialogView(quote([line({ workflowId: 'a', size: 'M', unitMinor: 63900, taxMinor: 13419 })], VAT), rows, { kind: 'business' as const, name: 'Acme GmbH', country: 'DE', vatId: 'DE123456789', viesValid: null }, 'EUR');
     expect(v.vat!.label).toBe('VAT 21%');
     expect(v.taxNote).toBe('We couldn’t check your VAT number just now, so this total includes 21% Spanish VAT. We check it again when you place the order. If the number is valid, the VAT comes off.');
   });
 
   test('reverse charge: no VAT row, the treatment note in small print', () => {
-    const v = orderDialogView(quote([line({ workflowId: 'a', size: 'M', unitMinor: 63900 })], { kind: 'reverse-charge', ratePct: 0, note: 'Inversión del sujeto pasivo' }), rows, { companyName: 'Acme GmbH', country: 'DE', vatId: 'DE123456789', viesValid: true }, 'EUR');
+    const v = orderDialogView(quote([line({ workflowId: 'a', size: 'M', unitMinor: 63900 })], { kind: 'reverse-charge', ratePct: 0, note: 'Inversión del sujeto pasivo' }), rows, { kind: 'business' as const, name: 'Acme GmbH', country: 'DE', vatId: 'DE123456789', viesValid: true }, 'EUR');
     expect(v.vat).toBeNull();
     expect(v.taxNote).toBe('Inversión del sujeto pasivo');
     expect(v.total.sub).toBe('ex. VAT · EUR');

@@ -4,12 +4,18 @@ import { currencyFor } from './currency';
 import { COUNTRY_CODES, countryName } from './countries';
 import type { Billing, BillingInput } from './api';
 import type { BuyerKind } from './orderView';
+import { PRIVATE_NON_EU_RULE } from '../config/tax';
 
 export const COPY = {
   title: 'Billing details',
   sub: 'Used on your next invoice.',
   save: 'Save details',
   company: 'Company name',
+  // Plan 3b: the opt-in checkbox (business is the default) and the individual's field.
+  individual: 'I’m buying as an individual, not a business',
+  fullName: 'Full name',
+  privateHint: 'We invoice you by name. 21% Spanish VAT is added at checkout.',
+  privateHintNotSubject: 'We invoice you by name. Any VAT shows at checkout.',
   vatId: 'VAT or tax ID',
   vatIdOptional: 'optional',
   email: 'Billing email',
@@ -43,6 +49,9 @@ export function taxLine(b: Pick<Billing, 'tax' | 'country' | 'vatId' | 'viesVali
   if (b.country !== 'ES' && b.vatId && b.viesValid === false) return 'VIES doesn’t list that VAT number, so 21% Spanish VAT applies. Fix it, or save again and we’ll check once more.';
   return '21% Spanish VAT applies.';
 }
+
+/** The line under the checkbox when ticked; follows the rule that taxes an individual outside the EU (src/config/tax.ts). */
+export const privateHint = (rule: 'spanish-vat' | 'not-subject' = PRIVATE_NON_EU_RULE): string => (rule === 'spanish-vat' ? COPY.privateHint : COPY.privateHintNotSubject);
 
 export type FieldKey = keyof BillingInput;
 /** The message and the field to focus for a failed save; `kind` is the buyer the form was saving (plan 3b). */
