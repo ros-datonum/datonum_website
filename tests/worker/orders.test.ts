@@ -443,6 +443,87 @@ describe('POST /api/orders', () => {
   });
 });
 
+describe('private orders (plan 3b, Task 4): the consent to start at once', () => {
+  const CONSENT = '2026-12-13';
+  /** A signed-in private person (Ana López) with billing details in `country`. */
+  async function person(country = 'ES') {
+    const s = await signIn();
+    const userId = await userIdOf(s.email);
+    await env.DB.prepare(
+      `insert into billing (user_id, kind, full_name, billing_email, country, address_line1, city, postcode, currency, updated_at)
+       values (?, 'private', 'Ana López', 'ana@example.com', ?, 'Calle 1', 'Alicante', '03001', ?, 1)`,
+    ).bind(userId, country, currencyFor(country)).run();
+    return { ...s, userId };
+  }
+  const consentOf = (orderId: string) =>
+    env.DB.prepare('select withdrawal_consent_at as at, withdrawal_consent_version as v, withdrawn_at as w from orders where id = ?').bind(orderId).first<Body>();
+  const ordersOf = (userId: string) => env.DB.prepare('select count(*) as n from orders where user_id = ?').bind(userId).first<number>('n');
+
+  it('private order needs consent: none or an old version is 400 withdrawal_consent_required (no VIES, no order); the current one is recorded', async () => {
+    const a = await person();
+    const id = await seed(a.cookie, 'demo-1-before');
+    for (const extra of [{}, { withdrawalConsent: '2026-01-01' }, { withdrawalConsent: true }, { withdrawalConsent: null }]) {
+      const res = await create(a.cookie, { workflowIds: [id], currency: 'EUR', acceptTerms: true, ...extra });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: 'withdrawal_consent_required' });
+    }
+    expect(viesCalls).toBe(0);
+    expect(await ordersOf(a.userId)).toBe(0);
+    // The terms come first: no acceptTerms is still terms_required.
+    expect(await (await create(a.cookie, { workflowIds: [id], currency: 'EUR', withdrawalConsent: CONSENT })).json()).toEqual({ error: 'terms_required' });
+
+    const before = Date.now();
+    const res = await create(a.cookie, { workflowIds: [id], currency: 'EUR', acceptTerms: true, withdrawalConsent: CONSENT });
+    expect(res.status).toBe(201);
+    const { orderId } = (await res.json()) as { orderId: string };
+    const c = await consentOf(orderId);
+    expect(c!.at).toBeGreaterThanOrEqual(before);
+    expect(c!.at).toBeLessThanOrEqual(Date.now());
+    expect(c!.v).toBe(CONSENT);
+    expect(c!.w).toBeNull();
+  });
+
+  it('business order ignores consent: with or without the field, 201 and both columns null', async () => {
+    const a = await account('ES');
+    const id = await seed(a.cookie, 'demo-1-before');
+    for (const extra of [{}, { withdrawalConsent: CONSENT }]) {
+      const res = await create(a.cookie, { workflowIds: [id], currency: 'EUR', acceptTerms: true, ...extra });
+      expect(res.status).toBe(201);
+      const { orderId } = (await res.json()) as { orderId: string };
+      expect(await consentOf(orderId)).toEqual({ at: null, v: null, w: null });
+    }
+  });
+
+  it('order freezes the buyer at creation: a private snapshot with Spanish VAT per line, unchanged when billing becomes a business', async () => {
+    const a = await person('ES');
+    const ids = [await seed(a.cookie, 'demo-1-before'), await seed(a.cookie, 'demo-3-before')];
+    const { orderId } = (await (await create(a.cookie, { workflowIds: ids, currency: 'EUR', acceptTerms: true, withdrawalConsent: CONSENT })).json()) as { orderId: string };
+    const o = await env.DB.prepare('select * from orders where id = ?').bind(orderId).first<Body>();
+    expect(o!.billing_snapshot).toMatchObject({ kind: 'private', fullName: 'Ana López', companyName: null, vatId: null, viesValid: null, tax: { kind: 'spanish-vat', ratePct: 21 } });
+    const { perLine, total } = taxForLines([63900, 17900], 21);
+    expect(o).toMatchObject({ tax_kind: 'spanish-vat', tax_rate_pct: 21, net_minor: 81800, tax_minor: total, total_minor: 81800 + total });
+    const lines = await env.DB.prepare('select tax_minor as t from order_lines where order_id = ? order by id').bind(orderId).all<{ t: number }>();
+    expect(lines.results.map((r) => r.t)).toEqual(perLine);
+
+    await env.DB.prepare("update billing set kind = 'business', full_name = null, company_name = 'Ana SL' where user_id = ?").bind(a.userId).run();
+    const after = await env.DB.prepare('select billing_snapshot as s from orders where id = ?').bind(orderId).first<Body>();
+    expect(after!.s).toEqual(o!.billing_snapshot);
+    const detail = (await (await call('GET', `/api/orders/${orderId}`, undefined, a.cookie)).json()) as Body;
+    expect(detail).toMatchObject({ buyerKind: 'private', buyerName: 'Ana López', withdrawnAt: null, billingEmail: 'ana@example.com' });
+    expect(detail).not.toHaveProperty('companyName');
+  });
+
+  it('GET /api/orders returns buyer: the billing row\'s kind now, null without one', async () => {
+    const s = await signIn();
+    expect(((await (await call('GET', '/api/orders', undefined, s.cookie)).json()) as Body).buyer).toBeNull();
+    const p = await person();
+    expect(((await (await call('GET', '/api/orders', undefined, p.cookie)).json()) as Body).buyer).toBe('private');
+    const b = await account();
+    const list = (await (await call('GET', '/api/orders', undefined, b.cookie)).json()) as Body;
+    expect(list).toEqual({ orders: [], quotes: [], buyer: 'business' });
+  });
+});
+
 describe('final fix 2: per-account limits', () => {
   it('POST /api/orders: 30 an hour per account, then 429 too_many with Retry-After; another account is not affected', async () => {
     const a = await account();

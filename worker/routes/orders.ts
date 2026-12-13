@@ -1,16 +1,19 @@
 // Orders API (plan 3, Task 5), mounted behind requireFeature('orders'). Owner only; the browser never sends a price.
 //   POST /api/orders/quote { workflowIds, currency, statedMonthlySpend? }               -> ServerQuote (never calls VIES)
-//   POST /api/orders { workflowIds, currency, statedMonthlySpend?, acceptTerms: true } -> 201 { orderId } in pending_payment
+//   POST /api/orders { workflowIds, currency, statedMonthlySpend?, acceptTerms: true, withdrawalConsent? } -> 201 { orderId } in pending_payment
+//        (plan 3b: a private person's billing row needs withdrawalConsent = WITHDRAWAL_CONSENT.version, checked before VIES and
+//        the quote, and stored on the order; a business's is ignored)
 // `currency` must be the billing row's (QA19). Any other body field (price, amount, guarantee…) is ignored.
 // Errors: 400 bad_request | bad_currency | currency_mismatch | not_orderable |
-// terms_required, 404 not_found (a workflow that is not the caller's), 409 billing_required, 413 too_large (over 16 KiB),
+// terms_required | withdrawal_consent_required, 404 not_found (a workflow that is not the caller's), 409 billing_required, 413 too_large (over 16 KiB),
 // 429 too_many (per account: QUOTES_PER_HOUR quotes, ORDERS_PER_HOUR orders), 503 vies_unavailable (QA44: an EU business
 // outside Spain with a VAT number VIES has not answered for, and VIES still does not answer: no order is made).
 // Payment (Task 6):
 //   POST /api/orders/:id/checkout                       -> { url } (Stripe Checkout; one open session per order, P4)
 //   POST /api/orders/:id/confirm-payment { sessionId }  -> { status: 'paid' | 'pending' | 'not_paid' | 'cancelled' | 'refunded' } (the return page, R25;
 //        10 per order per hour; 400 session_mismatch when the session is not this order's current, matching payment)
-//   GET  /api/orders                                    -> { orders: OrderDetail[], quotes: QuoteItem[] } (orders newest first, Task 8; the open custom quotes, Task 13)
+//   GET  /api/orders                                    -> { orders: OrderDetail[], quotes: QuoteItem[], buyer: BuyerKind | null } (orders newest first,
+//        Task 8; the open custom quotes, Task 13; the billing row's kind now, null without one, plan 3b)
 //   GET  /api/orders/:id                                -> OrderDetail (lines, events, visible files, due date)
 // Payment errors: 404 not_found, 409 not_payable | already_paid | busy, 429 too_many, 502 stripe_unavailable, 503 unavailable.
 // Delivery (Task 10):
@@ -30,7 +33,7 @@ import { readLimited, recordEvent } from '../lib/facts';
 import { enqueue } from '../lib/jobs';
 import { loadMeasurement } from '../lib/orderEmails';
 import { createOrder, loadOwnOrder, markPaid, orderLines, ORDER_COLUMNS, sizeCounts, transition, type Order, type OrderStatus } from '../lib/orders';
-import { parseQuoteInput, serverQuote } from '../lib/pricing';
+import { loadBilling, parseQuoteInput, serverQuote } from '../lib/pricing';
 import { requireUser } from '../lib/session';
 import { HoldedError, holdedFor } from '../lib/holded';
 import { madridDate } from '../lib/workdays';
@@ -90,7 +93,7 @@ orders.post('/', requireUser(), async (c) => {
   const input = parseQuoteInput(b);
   const refused = await limited(c, 'order', ORDERS_PER_HOUR);
   if (refused) return refused;
-  return json(c, await createOrder(c.env, c.get('user')!.id, input), 201);
+  return json(c, await createOrder(c.env, c.get('user')!.id, input, (b as Record<string, unknown>).withdrawalConsent), 201);
 });
 
 orders.post('/:id/checkout', requireUser(), async (c) => {
@@ -259,7 +262,9 @@ orders.get('/', requireUser(), async (c) => {
     id: q.id, title: q.title, workflows: q.workflows, aiNodes: q.aiNodes, amountMinor: q.amountMinor, currency: q.currency, deliveryDays: q.deliveryDays,
     validUntil: q.validUntil, expired: quoteExpired(q),
   }));
-  return json(c, { orders: list, quotes });
+  // The buyer kind of the billing row now (plan 3b): the quote row asks a private person for the consent to start at once.
+  const buyer = (await loadBilling(c.env.DB, userId))?.kind ?? null;
+  return json(c, { orders: list, quotes, buyer });
 });
 
 orders.get('/:id', requireUser(), async (c) => {
@@ -300,9 +305,10 @@ async function orderDetail(env: Env, userId: string, orderId: string): Promise<O
   return {
     id: o.id, number: o.number, status: o.status, currency: o.currency, invoiceIssued: o.holdedInvoiceNumber !== null,
     subtotalMinor: o.subtotalMinor, netMinor: o.netMinor, taxKind: o.taxKind, taxRatePct: o.taxRatePct, taxMinor: o.taxMinor, totalMinor: o.totalMinor,
-    companyName: buyerName(o.billingSnapshot), billingEmail: o.billingSnapshot.billingEmail,
+    buyerKind: o.billingSnapshot.kind === 'private' ? 'private' : 'business', buyerName: buyerName(o.billingSnapshot), billingEmail: o.billingSnapshot.billingEmail,
     createdAt: o.createdAt, paidAt: o.paidAt, inputsRequestedAt: o.inputsRequestedAt, inputsReceivedAt: o.inputsReceivedAt, dueDate: o.dueDate,
     deliveredAt: o.deliveredAt, liveAt: o.liveAt, measureUntil: o.measureUntil, doneAt: o.doneAt, refundedAt: o.refundedAt, cancelledAt: o.cancelledAt,
+    withdrawnAt: o.withdrawnAt,
     lines: lines.map((l) => ({
       id: l.id, workflowId: l.workflowId, kind: l.kind, name: l.name, size: l.size, unitMinor: l.unitMinor, amountMinor: l.amountMinor, taxMinor: l.taxMinor,
       guarantee: { offered: l.guaranteeOffered, minMinor: l.guaranteeMinMinor, basis: l.spendBasis, monthlyMinor: l.spendMonthlyMinor },

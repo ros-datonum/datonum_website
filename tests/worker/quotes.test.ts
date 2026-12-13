@@ -3,7 +3,7 @@
 // normal checkout. Expired (410), already accepted (409) and not yours (404) are refused; two accepts at once make one order.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { call as raw, env, NO_NETWORK } from './env';
-import { call, signIn } from './helpers';
+import { call, ORIGIN, signIn } from './helpers';
 import { account, admin, count, postMultipart, stripe, useFakes, type Body } from './orderSetup';
 import { openBus, subscribe, type LiveEvent } from '../../worker/lib/bus';
 import { runDueJobs } from '../../worker/lib/jobs';
@@ -53,7 +53,7 @@ async function quoteFor(email: string, o: Body = {}): Promise<string> {
   expect(res.status).toBe(201);
   return ((await res.json()) as { quoteId: string }).quoteId;
 }
-const accept = (cookie: string | undefined, id: string) => call('POST', `/api/quotes/${id}/accept`, {}, cookie);
+const accept = (cookie: string | undefined, id: string, body: Body = { acceptTerms: true }) => call('POST', `/api/quotes/${id}/accept`, body, cookie);
 
 /** Streams events of one user (and the admin's) while `fn` runs. */
 async function listen(userId: string, fn: () => Promise<void>) {
@@ -205,6 +205,54 @@ describe('POST /api/quotes/:id/accept', () => {
     expect((await accept(a.cookie, id)).status).toBe(201);
   });
 
+  it('quote accept needs terms: no acceptTerms is 400 terms_required, no order, the quote stays open', async () => {
+    const a = await account();
+    const id = await quoteFor(a.email);
+    for (const body of [{}, { acceptTerms: false }, { acceptTerms: 'true' }]) {
+      const res = await accept(a.cookie, id, body);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: 'terms_required' });
+    }
+    // No body at all, or one that is not JSON.
+    const bare = await call('POST', `/api/quotes/${id}/accept`, undefined, a.cookie);
+    const notJson = await raw(`/api/quotes/${id}/accept`, { method: 'POST', headers: { Origin: ORIGIN, 'content-type': 'application/json', cookie: a.cookie! }, body: 'nope' });
+    for (const res of [bare, notJson]) {
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: 'terms_required' });
+    }
+    expect(await count('orders where quote_id = ?', id)).toBe(0);
+    expect((await one('select accepted_order_id as a from quotes where id = ?', id))!.a).toBeNull();
+    const res = await accept(a.cookie, id);
+    expect(res.status).toBe(201);
+    expect((await one('select accepted_terms_at as t from orders where quote_id = ?', id))!.t).toEqual(expect.any(Number));
+  });
+
+  it('quote accept needs consent: a private person with acceptTerms only is 400 withdrawal_consent_required; with it, 201 and the consent recorded', async () => {
+    const a = await account('ES', { private: 'Ana López' });
+    const id = await quoteFor(a.email, { currency: 'EUR' });
+    for (const body of [{ acceptTerms: true }, { acceptTerms: true, withdrawalConsent: '2026-01-01' }]) {
+      const res = await accept(a.cookie, id, body);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: 'withdrawal_consent_required' });
+    }
+    expect(viesCalls).toBe(0);
+    expect(await count('orders where quote_id = ?', id)).toBe(0);
+    const before = Date.now();
+    expect((await accept(a.cookie, id, { acceptTerms: true, withdrawalConsent: '2026-12-13' })).status).toBe(201);
+    const o = (await one('select * from orders where quote_id = ?', id))!;
+    expect(o.withdrawal_consent_at).toBeGreaterThanOrEqual(before);
+    expect(o.withdrawal_consent_version).toBe('2026-12-13');
+    expect(o.billing_snapshot).toMatchObject({ kind: 'private', fullName: 'Ana López', vatId: null, tax: { kind: 'spanish-vat', ratePct: 21 } });
+    expect(o).toMatchObject({ tax_kind: 'spanish-vat', net_minor: 450000, tax_minor: 94500, total_minor: 544500 });
+  });
+
+  it('a business accepting with a consent field: ignored, nothing recorded', async () => {
+    const a = await account();
+    const id = await quoteFor(a.email);
+    expect((await accept(a.cookie, id, { acceptTerms: true, withdrawalConsent: '2026-12-13' })).status).toBe(201);
+    expect(await one('select withdrawal_consent_at as at, withdrawal_consent_version as v from orders where quote_id = ?', id)).toEqual({ at: null, v: null });
+  });
+
   it('no billing row: 409 billing_required, the quote stays open', async () => {
     const s = await signIn();
     const id = await quoteFor(s.email);
@@ -218,7 +266,7 @@ describe('POST /api/quotes/:id/accept', () => {
     const a = await account('US', { currency: 'USD' });
     const id = await quoteFor(a.email, { amountMinor: 450050, currency: 'EUR' });
     const got = await listen(a.userId, async () => {
-      const res = await call('POST', `/api/quotes/${id}/accept`, { amountMinor: 1, price: 1, currency: 'USD' }, a.cookie); // a price from the browser is ignored
+      const res = await call('POST', `/api/quotes/${id}/accept`, { acceptTerms: true, amountMinor: 1, price: 1, currency: 'USD' }, a.cookie); // a price from the browser is ignored
       expect(res.status).toBe(201);
       const { orderId } = (await res.json()) as { orderId: string };
       expect(orderId).toEqual(expect.any(String));

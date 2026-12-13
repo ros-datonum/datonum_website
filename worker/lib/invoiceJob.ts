@@ -30,6 +30,7 @@ import type { MailMessage } from './mailer';
 import { ORDER_COLUMNS, orderLines, type Order } from './orders';
 import type { Db } from '../platform/pg';
 import { formatMinor } from '../../src/lib/quoteView';
+import { dayText, withdrawalEndDate } from '../../src/lib/orderView';
 
 /** The job stopped because a person must look at the order's invoice in Holded (P8/PF3). */
 export class InvoiceNeedsAttention extends FailJobNow {
@@ -165,10 +166,14 @@ registerEmailTemplate('order-confirmed', async (env, p): Promise<MailMessage[]> 
   const pdf = await holdedFor(env).pdf('invoice', order.holdedInvoiceId);
   const closed = p.closed === 'cancelled' || p.closed === 'refunded' ? p.closed : null;
   const lines = await orderLines(env.DB, order.id);
+  // A private person (plan 3b) sees the total with VAT and the withdrawal period, which ends WITHDRAWAL_DAYS after payment.
+  const person = order.billingSnapshot.kind === 'private';
   const mail = closed ? closedOrderInvoiceEmail({ number: order.number, closed }) : orderConfirmedEmail({
     number: order.number,
     lines: lines.map((l) => ({ name: l.name, size: l.size, kind: l.kind, amount: formatMinor(l.amountMinor, order.currency) })),
-    total: formatMinor(order.netMinor, order.currency),
+    totalLabel: person ? 'Total, incl. VAT' : 'Total, ex. VAT',
+    total: formatMinor(person ? order.totalMinor : order.netMinor, order.currency),
+    private: person ? { until: dayText(withdrawalEndDate(order.paidAt ?? order.createdAt), true) } : null,
     inputsUrl: `${env.SITE_URL}/account/orders#order-${order.id}`,
     termsUrl: `${env.SITE_URL}/terms`,
     invoiceNumber: order.holdedInvoiceNumber,

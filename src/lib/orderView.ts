@@ -18,6 +18,25 @@ export function buyerName(s: { kind?: BuyerKind; companyName: string | null; ful
   return (s.kind === 'private' ? s.fullName : s.companyName) ?? '';
 }
 
+/** The withdrawal period of a private person (plan 3b, terms): this many calendar days from payment. */
+export const WITHDRAWAL_DAYS = 14;
+
+/**
+ * What a private person agrees to when they ask us to start within the withdrawal period. The order stores `version` with the
+ * time it was given (`orders.withdrawal_consent_version`, `withdrawal_consent_at`): a change to `text` needs a new `version`
+ * (tests/unit/orderView.test.ts pins the pair).
+ */
+export const WITHDRAWAL_CONSENT = {
+  version: '2026-12-13',
+  text: 'Please start the work now. I understand I lose my right to withdraw once you deliver the fixed workflow. If I withdraw before then, I pay for the work done up to that point.',
+} as const;
+
+/** The last day (Madrid, YYYY-MM-DD) a private person can withdraw: WITHDRAWAL_DAYS calendar days after the payment's Madrid day. */
+export function withdrawalEndDate(paidAt: number): string {
+  const [y, m, d] = madridIso(paidAt).split('-').map(Number);
+  return new Date(Date.UTC(y!, m! - 1, d! + WITHDRAWAL_DAYS)).toISOString().slice(0, 10);
+}
+
 export type SpendBasis = 'estimate' | 'n8n' | 'stated';
 
 /** One priced line of `serverQuote()` (worker/lib/pricing.ts), in minor units of the order's currency. */
@@ -148,6 +167,7 @@ export function quoteErrorText(code: string): string {
   if (code === 'not_orderable') return 'One of these workflows has no fix we can offer at a fixed price.';
   if (code === 'currency_mismatch') return 'Prices changed since this page loaded. Reload to see them.';
   if (code === 'vies_unavailable') return VIES_UNAVAILABLE;
+  if (code === 'withdrawal_consent_required') return 'Check the box that asks us to start now. We can’t take the order without it.';
   if (code === 'create_failed') return 'We couldn’t create your order just now. Try again in a minute.';
   return 'We couldn’t price this order just now. Try again in a minute.';
 }
@@ -168,9 +188,12 @@ export type OrderDetail = {
   /** The Holded invoice exists (Task 7); Task 8 lists it on Invoices and billing. */
   invoiceIssued: boolean;
   subtotalMinor: number; netMinor: number; taxKind: TaxKind; taxRatePct: number; taxMinor: number; totalMinor: number;
-  companyName: string; billingEmail: string;
+  /** Who bought, as frozen on the order: the buyer kind and buyerName() of the billing snapshot. */
+  buyerKind: BuyerKind; buyerName: string; billingEmail: string;
   createdAt: number; paidAt: number | null; inputsRequestedAt: number | null; inputsReceivedAt: number | null; dueDate: string | null;
   deliveredAt: number | null; liveAt: number | null; measureUntil: number | null; doneAt: number | null; refundedAt: number | null; cancelledAt: number | null;
+  /** When a private person withdrew from the order (plan 3b, Task 6); null otherwise. */
+  withdrawnAt: number | null;
   lines: {
     id: number; workflowId: string | null; kind: 'fix' | 'custom'; name: string; size: Size | 'custom'; unitMinor: number; amountMinor: number; taxMinor: number;
     guarantee: { offered: boolean; minMinor: number | null; basis: SpendBasis | null; monthlyMinor: number | null };

@@ -15,6 +15,7 @@ import { cancelJobs, enqueue } from './jobs';
 import { ACTIVE_STATUSES, type OrderStatus } from './orderStatus';
 import { checkCurrency, loadBilling, orderableRows, quoteWith, QuoteError, type BillingRow, type QuoteInput, type ServerQuote, type ServerQuoteLine } from './pricing';
 import { checkVies, type TaxTreatment } from './tax';
+import { WITHDRAWAL_CONSENT } from '../../src/lib/orderView';
 
 export type { OrderStatus };
 export type Actor = 'client' | 'admin' | 'system' | 'stripe';
@@ -77,6 +78,8 @@ export type Order = {
   dueDate: string | null; deliveredAt: number | null; liveAt: number | null; measureUntil: number | null; doneAt: number | null;
   refundedAt: number | null; cancelledAt: number | null; guaranteeVoid: string | null; spendProofChecked: boolean | null;
   spendProofMonthlyMinor: number | null; spendProvider: string | null; testedOn: number | null; equalOn: number | null; adminNote: string | null;
+  /** Plan 3b: when a private person asked us to start at once, the wording's version they saw, and when they withdrew. */
+  withdrawalConsentAt: number | null; withdrawalConsentVersion: string | null; withdrawnAt: number | null;
 };
 
 /**
@@ -99,7 +102,7 @@ const ORDER_FIELDS = [
   'billing_snapshot', 'quote_id', 'uses_n8n', 'stripe_session_id', 'checkout_attempts', 'stripe_payment_intent', 'holded_contact_id', 'holded_invoice_id',
   'holded_invoice_number', 'holded_invoice_started_at', 'accepted_terms_at', 'created_at', 'paid_at', 'inputs_requested_at', 'inputs_received_at',
   'due_date', 'delivered_at', 'live_at', 'measure_until', 'done_at', 'refunded_at', 'cancelled_at', 'guarantee_void', 'spend_proof_checked',
-  'spend_proof_monthly_minor', 'spend_provider', 'tested_on', 'equal_on', 'admin_note',
+  'spend_proof_monthly_minor', 'spend_provider', 'tested_on', 'equal_on', 'admin_note', 'withdrawal_consent_at', 'withdrawal_consent_version', 'withdrawn_at',
 ];
 export const ORDER_COLUMNS = ORDER_FIELDS.map((c) => (c === camel(c) ? c : `${c} as "${camel(c)}"`)).join(', ');
 const LINE_COLUMNS = [
@@ -319,6 +322,18 @@ export async function ensureVies(env: Env, userId: string, billing: BillingRow):
   return again;
 }
 
+/**
+ * Plan 3b: a private person orders only after asking us to start within the withdrawal period, with the wording of the current
+ * WITHDRAWAL_CONSENT version (`given` must equal it; anything else, an older version included, is QuoteError 400
+ * `withdrawal_consent_required`). Returns the version to store, or null for a business, whose field is ignored. Callers run it
+ * before VIES and before pricing.
+ */
+export function withdrawalConsentFor(billing: Pick<BillingRow, 'kind'>, given: unknown): string | null {
+  if (billing.kind !== 'private') return null;
+  if (given !== WITHDRAWAL_CONSENT.version) throw new QuoteError(400, 'withdrawal_consent_required');
+  return WITHDRAWAL_CONSENT.version;
+}
+
 /** One priced line to freeze: a server quote line, or a custom one (no workflow, no guarantee). */
 export type FrozenLine = Omit<ServerQuoteLine, 'workflowId' | 'size'> & { workflowId: string | null; kind?: 'fix' | 'custom'; size: ServerQuoteLine['size'] | 'custom' };
 export type FrozenQuote = Omit<ServerQuote, 'lines'> & { lines: FrozenLine[] };
@@ -326,9 +341,14 @@ export type FrozenQuote = Omit<ServerQuote, 'lines'> & { lines: FrozenLine[] };
 /**
  * The one place an order is written (createOrder and quote acceptance): the order row with its totals and billing snapshot, its
  * lines, the first order_event and the unpaid-order timer, in the caller's transaction `db`. The caller publishes after commit.
+ * `withdrawalConsentVersion` (from withdrawalConsentFor): when not null, the consent is stored with its version and the time now.
  */
 export async function insertOrder(
-  db: Db, o: { orderId: string; userId: string; currency: 'USD' | 'EUR' | 'GBP'; quote: FrozenQuote; billing: BillingRow; quoteId?: string | null },
+  db: Db,
+  o: {
+    orderId: string; userId: string; currency: 'USD' | 'EUR' | 'GBP'; quote: FrozenQuote; billing: BillingRow; quoteId?: string | null;
+    withdrawalConsentVersion: string | null;
+  },
 ): Promise<void> {
   const { orderId, userId, quote: q } = o;
   const { currency: _currency, ...details } = o.billing;
@@ -336,10 +356,10 @@ export async function insertOrder(
   const now = Date.now();
   await db.prepare(
     `insert into orders (id, user_id, status, currency, subtotal_minor, net_minor, tax_kind, tax_rate_pct, tax_minor, total_minor,
-       billing_snapshot, quote_id, accepted_terms_at, created_at)
-     values (?, ?, 'pending_payment', ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?)`,
+       billing_snapshot, quote_id, accepted_terms_at, created_at, withdrawal_consent_at, withdrawal_consent_version)
+     values (?, ?, 'pending_payment', ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?)`,
   ).bind(orderId, userId, o.currency, q.subtotalMinor, q.netMinor, q.tax.kind, q.tax.ratePct, q.taxMinor, q.totalMinor,
-    JSON.stringify(snapshot), o.quoteId ?? null, now, now).run();
+    JSON.stringify(snapshot), o.quoteId ?? null, now, now, o.withdrawalConsentVersion ? now : null, o.withdrawalConsentVersion).run();
   for (const l of q.lines) {
     await db.prepare(
       `insert into order_lines (order_id, workflow_id, kind, name, size, unit_minor, amount_minor, tax_minor, guarantee_min_minor,
@@ -354,19 +374,23 @@ export async function insertOrder(
 
 /**
  * POST /api/orders: freezes the server quote as a `pending_payment` order with its lines, per-line tax, totals, tax treatment
- * and billing snapshot, and enqueues the unpaid-order timer (insertOrder). The VIES re-check (ensureVies) runs before the quote
- * (P43). Throws QuoteError (400/404/409). Publishes the new order's id and status after commit.
+ * and billing snapshot, and enqueues the unpaid-order timer (insertOrder). A private person's consent to start at once
+ * (`withdrawalConsent`, plan 3b) is checked first, then the VIES re-check (ensureVies) runs before the quote (P43). Throws
+ * QuoteError (400/404/409). Publishes the new order's id and status after commit.
  */
-export async function createOrder(env: Env, userId: string, input: QuoteInput): Promise<{ orderId: string }> {
+export async function createOrder(env: Env, userId: string, input: QuoteInput, withdrawalConsent?: unknown): Promise<{ orderId: string }> {
   let billing = await loadBilling(env.DB, userId);
   if (!billing) throw new QuoteError(409, 'billing_required');
+  withdrawalConsentFor(billing, withdrawalConsent);
   checkCurrency(input, billing);
   // Ownership and orderability first: a request that will be refused never reaches VIES.
   const rows = await orderableRows(env, userId, input.workflowIds);
   billing = await ensureVies(env, userId, billing);
+  // The row frozen on the order is the one ensureVies returns (read again after a VIES check): its kind decides the consent.
+  const withdrawalConsentVersion = withdrawalConsentFor(billing, withdrawalConsent);
   const q = await quoteWith(env, userId, input, billing, rows);
   const orderId = randomId();
-  await env.DB.tx((db) => insertOrder(db, { orderId, userId, currency: input.currency, quote: q, billing: billing! }));
+  await env.DB.tx((db) => insertOrder(db, { orderId, userId, currency: input.currency, quote: q, billing: billing!, withdrawalConsentVersion }));
   publish(userId, { type: 'order', orderId, status: 'pending_payment', change: 'status' });
   return { orderId };
 }

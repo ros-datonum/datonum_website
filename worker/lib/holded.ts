@@ -210,21 +210,26 @@ export function holdedFor(
     }
   };
 
-  const contactBody = (s: BillingSnapshot) => ({
-    name: buyerName(s),
-    code: s.vatId,
-    vat_number: s.tax.kind === 'reverse-charge' ? s.vatId : null,
-    email: s.billingEmail,
-    type: 'client',
-    is_person: false,
-    bill_address: {
-      address: [s.addressLine1, s.addressLine2].filter(Boolean).join(', '),
-      city: s.city ?? '',
-      postal_code: s.postcode ?? '',
-      province: s.region ?? '',
-      country_code: s.country,
-    },
-  });
+  // A private person (plan 3b) is a person contact named by full name, with no tax code or VAT number; a business is a company
+  // with its VAT number as the code (and as the VAT number on a reverse-charge invoice).
+  const contactBody = (s: BillingSnapshot) => {
+    const person = s.kind === 'private';
+    return {
+      name: buyerName(s),
+      code: person ? null : s.vatId,
+      vat_number: !person && s.tax.kind === 'reverse-charge' ? s.vatId : null,
+      email: s.billingEmail,
+      type: 'client',
+      is_person: person,
+      bill_address: {
+        address: [s.addressLine1, s.addressLine2].filter(Boolean).join(', '),
+        city: s.city ?? '',
+        postal_code: s.postcode ?? '',
+        province: s.region ?? '',
+        country_code: s.country,
+      },
+    };
+  };
 
   /** A document as Holded shows it; `pendingMinor` is null when Holded did not give a readable `payments_pending`. */
   const readDoc = async (type: DocType, docId: string) => {
@@ -347,6 +352,8 @@ export function holdedFor(
       const series = env.HOLDED_CREDIT_SERIES_ID?.trim();
       return createDoc('creditnote', {
         contact_id: order.holdedContactId,
+        // The invoice's contact, named as on the invoice (the company, or a private person's full name).
+        contact_name: buyerName(order.billingSnapshot),
         ...(series ? { number_line_id: series } : {}),
         date: madridDay(refund.at),
         currency: order.currency,

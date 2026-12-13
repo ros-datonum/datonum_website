@@ -5,7 +5,7 @@ import type { N8nState } from './n8nView';
 
 export type SessionUser = { id: string; email: string; name: string | null; company: string | null };
 
-export type ApiErrorCode = 'bad_email' | 'too_many' | 'mail_failed' | 'wrong_code' | 'expired' | 'signed_out' | 'too_many_workflows' | 'too_large' | 'not_found' | 'bad_request' | 'email_in_use' | 'same_email' | 'not_linked' | 'company_required' | 'name_required' | 'bad_country' | 'bad_vat_id' | 'billing_required' | 'not_orderable' | 'terms_required' | 'bad_currency' | 'currency_mismatch' | 'not_payable' | 'already_paid' | 'busy' | 'session_mismatch' | 'stripe_unavailable' | 'unavailable' | 'bad_file' | 'confirm_required' | 'not_accepting_inputs' | 'not_accepting_proof' | 'not_needed' | 'too_many_files' | 'not_delivered' | 'claim_open' | 'not_eligible' | 'inputs_received' | 'not_cancellable' | 'active_order' | 'claim_window_open' | 'quote_accepted' | 'quote_expired' | 'bad_n8n_url' | 'n8n_key' | 'n8n_unreachable' | 'not_connected' | 'not_n8n' | 'not_on_order' | 'vies_unavailable' | 'network' | 'server_error';
+export type ApiErrorCode = 'bad_email' | 'too_many' | 'mail_failed' | 'wrong_code' | 'expired' | 'signed_out' | 'too_many_workflows' | 'too_large' | 'not_found' | 'bad_request' | 'email_in_use' | 'same_email' | 'not_linked' | 'company_required' | 'name_required' | 'bad_country' | 'bad_vat_id' | 'billing_required' | 'not_orderable' | 'terms_required' | 'bad_currency' | 'currency_mismatch' | 'not_payable' | 'already_paid' | 'busy' | 'session_mismatch' | 'stripe_unavailable' | 'unavailable' | 'bad_file' | 'confirm_required' | 'not_accepting_inputs' | 'not_accepting_proof' | 'not_needed' | 'too_many_files' | 'not_delivered' | 'claim_open' | 'not_eligible' | 'inputs_received' | 'not_cancellable' | 'active_order' | 'claim_window_open' | 'quote_accepted' | 'quote_expired' | 'bad_n8n_url' | 'n8n_key' | 'n8n_unreachable' | 'not_connected' | 'not_n8n' | 'not_on_order' | 'vies_unavailable' | 'withdrawal_consent_required' | 'network' | 'server_error';
 
 /** A failed API call. `network` covers an unreachable API (offline, or the static nginx-only preview that has no /api). */
 export class ApiError extends Error {
@@ -42,7 +42,7 @@ function post<T>(path: string, data?: unknown) {
   });
 }
 
-const KNOWN: ApiErrorCode[] = ['bad_email', 'too_many', 'mail_failed', 'wrong_code', 'expired', 'signed_out', 'too_many_workflows', 'too_large', 'not_found', 'bad_request', 'email_in_use', 'same_email', 'not_linked', 'company_required', 'name_required', 'bad_country', 'bad_vat_id', 'billing_required', 'not_orderable', 'terms_required', 'bad_currency', 'currency_mismatch', 'not_payable', 'already_paid', 'busy', 'session_mismatch', 'stripe_unavailable', 'unavailable', 'bad_file', 'confirm_required', 'not_accepting_inputs', 'not_accepting_proof', 'not_needed', 'too_many_files', 'not_delivered', 'claim_open', 'not_eligible', 'inputs_received', 'not_cancellable', 'active_order', 'claim_window_open', 'quote_accepted', 'quote_expired', 'bad_n8n_url', 'n8n_key', 'n8n_unreachable', 'not_connected', 'not_n8n', 'not_on_order', 'vies_unavailable'];
+const KNOWN: ApiErrorCode[] = ['bad_email', 'too_many', 'mail_failed', 'wrong_code', 'expired', 'signed_out', 'too_many_workflows', 'too_large', 'not_found', 'bad_request', 'email_in_use', 'same_email', 'not_linked', 'company_required', 'name_required', 'bad_country', 'bad_vat_id', 'billing_required', 'not_orderable', 'terms_required', 'bad_currency', 'currency_mismatch', 'not_payable', 'already_paid', 'busy', 'session_mismatch', 'stripe_unavailable', 'unavailable', 'bad_file', 'confirm_required', 'not_accepting_inputs', 'not_accepting_proof', 'not_needed', 'too_many_files', 'not_delivered', 'claim_open', 'not_eligible', 'inputs_received', 'not_cancellable', 'active_order', 'claim_window_open', 'quote_accepted', 'quote_expired', 'bad_n8n_url', 'n8n_key', 'n8n_unreachable', 'not_connected', 'not_n8n', 'not_on_order', 'vies_unavailable', 'withdrawal_consent_required'];
 
 function fail(status: number, body: { error?: string; retryAfter?: number; reason?: string }): never {
   const code = KNOWN.find((k) => k === body.error) ?? 'server_error';
@@ -319,8 +319,12 @@ export async function quoteOrder(input: { workflowIds: string[]; currency: 'USD'
   return fail(status, body);
 }
 
-/** POST /api/orders: freezes the server's quote as an order awaiting payment. */
-export async function createOrder(input: { workflowIds: string[]; currency: 'USD' | 'EUR' | 'GBP'; statedMonthlySpend?: number }): Promise<{ orderId: string }> {
+/**
+ * POST /api/orders: freezes the server's quote as an order awaiting payment. `withdrawalConsent` (plan 3b): the
+ * WITHDRAWAL_CONSENT version a private person agreed to; the API refuses a private order without it (400
+ * `withdrawal_consent_required`) and ignores it for a business.
+ */
+export async function createOrder(input: { workflowIds: string[]; currency: 'USD' | 'EUR' | 'GBP'; statedMonthlySpend?: number; withdrawalConsent?: string }): Promise<{ orderId: string }> {
   const { status, body } = await post<{ orderId?: string; error?: string }>('/api/orders', { ...input, acceptTerms: true });
   if (status === 201 && body.orderId) return { orderId: body.orderId };
   return fail(status, body);
@@ -372,16 +376,24 @@ export async function fileClaim(id: string, message: string): Promise<void> {
   return fail(status, body);
 }
 
-/** GET /api/orders: every order of the account with its details, newest first, and its open custom quotes (the Orders page, Tasks 8 and 13). */
-export async function listOrders(): Promise<{ orders: OrderDetail[]; quotes: QuoteItem[] }> {
-  const { status, body } = await call<{ orders?: OrderDetail[]; quotes?: QuoteItem[]; error?: string }>('/api/orders', { headers: { accept: 'application/json' } });
-  if (status === 200 && Array.isArray(body.orders)) return { orders: body.orders, quotes: Array.isArray(body.quotes) ? body.quotes : [] };
+/**
+ * GET /api/orders: every order of the account with its details, newest first, its open custom quotes (the Orders page, Tasks 8
+ * and 13) and `buyer`, the billing row's kind now (null without billing details; plan 3b).
+ */
+export async function listOrders(): Promise<{ orders: OrderDetail[]; quotes: QuoteItem[]; buyer: BuyerKind | null }> {
+  const { status, body } = await call<{ orders?: OrderDetail[]; quotes?: QuoteItem[]; buyer?: BuyerKind | null; error?: string }>('/api/orders', { headers: { accept: 'application/json' } });
+  if (status === 200 && Array.isArray(body.orders)) {
+    return { orders: body.orders, quotes: Array.isArray(body.quotes) ? body.quotes : [], buyer: body.buyer === 'business' || body.buyer === 'private' ? body.buyer : null };
+  }
   return fail(status, body);
 }
 
-/** POST /api/quotes/:id/accept: the order for a custom quote, priced by the server at the quote. The caller then starts checkout. */
-export async function acceptQuote(id: string): Promise<{ orderId: string }> {
-  const { status, body } = await post<{ orderId?: string; error?: string }>(`/api/quotes/${encodeURIComponent(id)}/accept`);
+/**
+ * POST /api/quotes/:id/accept: the order for a custom quote, priced by the server at the quote. The caller then starts checkout.
+ * Sends the terms (the API refuses the accept without them) and, for a private person, the WITHDRAWAL_CONSENT version.
+ */
+export async function acceptQuote(id: string, opts: { withdrawalConsent?: string } = {}): Promise<{ orderId: string }> {
+  const { status, body } = await post<{ orderId?: string; error?: string }>(`/api/quotes/${encodeURIComponent(id)}/accept`, { acceptTerms: true, ...opts });
   if (status === 201 && body.orderId) return { orderId: body.orderId };
   if (status === 410) throw new ApiError('quote_expired', 410);
   return fail(status, body);

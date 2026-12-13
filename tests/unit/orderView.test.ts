@@ -1,6 +1,6 @@
 // The order dialog's view (board Portal-Dialogs #2), pure: amounts through formatMinor, "[n]" from DELIVERY_DAYS, the guarantee per line.
 import { describe, expect, test } from 'vitest';
-import { buyerName, CLAIM_COPY, claimEligibility, claimView, dayText, resultFigures, writeToUsHref, orderCardView, pageActions, ORDERS_COPY, savingView, FIX_CODES, MAX_STATED_SPEND, ORDER_COPY, PAYMENT_COPY, orderHref, paymentStateFor, paymentView, readPaymentReturn, type OrderDetail, parseSpend, deliveryDaysText, orderDialogView, orderTitle, quoteErrorText, type ServerQuote } from '../../src/lib/orderView';
+import { buyerName, WITHDRAWAL_CONSENT, WITHDRAWAL_DAYS, withdrawalEndDate, CLAIM_COPY, claimEligibility, claimView, dayText, resultFigures, writeToUsHref, orderCardView, pageActions, ORDERS_COPY, savingView, FIX_CODES, MAX_STATED_SPEND, ORDER_COPY, PAYMENT_COPY, orderHref, paymentStateFor, paymentView, readPaymentReturn, type OrderDetail, parseSpend, deliveryDaysText, orderDialogView, orderTitle, quoteErrorText, type ServerQuote } from '../../src/lib/orderView';
 
 type Line = ServerQuote['lines'][number];
 const line = (o: Partial<Line> & Pick<Line, 'workflowId' | 'size' | 'unitMinor'>): Line => ({
@@ -175,7 +175,7 @@ describe('the return from Stripe (board Portal-Payment)', () => {
   });
   const order = (sizes: ('S' | 'M' | 'L')[], totalMinor: number, currency: 'USD' | 'EUR' | 'GBP' = 'USD'): OrderDetail => ({
     id: 'ord1', number: 1043, status: 'pending_payment', currency, invoiceIssued: false, subtotalMinor: totalMinor, netMinor: totalMinor, taxKind: 'not-subject',
-    taxRatePct: 0, taxMinor: 0, totalMinor, companyName: 'Acme', billingEmail: 'ros@acme.io', createdAt: 1, paidAt: null, inputsRequestedAt: null,
+    taxRatePct: 0, taxMinor: 0, totalMinor, buyerKind: 'business', buyerName: 'Acme', withdrawnAt: null, billingEmail: 'ros@acme.io', createdAt: 1, paidAt: null, inputsRequestedAt: null,
     inputsReceivedAt: null, dueDate: null, deliveredAt: null, liveAt: null, measureUntil: null, doneAt: null, refundedAt: null, cancelledAt: null,
     lines: sizes.map(lineOf), events: [], files: [],
   });
@@ -350,7 +350,7 @@ describe('orderCardView, delivered, measuring and done', () => {
   const file = (id: string, kind: OrderDetail['files'][number]['kind'], name: string): OrderDetail['files'][number] => ({ id, kind, name, size: 10, items: null, createdAt: 1 });
   const base = (o: Partial<OrderDetail> = {}): OrderDetail => ({
     id: 'o1', number: 1042, status: 'delivered', currency: 'USD', invoiceIssued: true, subtotalMinor: 19900, netMinor: 19900, taxKind: 'not-subject',
-    taxRatePct: 0, taxMinor: 0, totalMinor: 19900, companyName: 'Acme', billingEmail: 'ap@acme.io', createdAt: D2('2026-12-01'), paidAt: D2('2026-12-02'),
+    taxRatePct: 0, taxMinor: 0, totalMinor: 19900, buyerKind: 'business', buyerName: 'Acme', withdrawnAt: null, billingEmail: 'ap@acme.io', createdAt: D2('2026-12-01'), paidAt: D2('2026-12-02'),
     inputsRequestedAt: D2('2026-12-02'), inputsReceivedAt: D2('2026-12-03'), dueDate: '2026-12-10', deliveredAt: D2('2026-12-08'), liveAt: null, measureUntil: null,
     doneAt: null, refundedAt: null, cancelledAt: null, lines: [wf('support-inbox.json')], events: [], testedOn: 16,
     files: [file('f1', 'input', 'in.json'), file('f2', 'fixed', 'support-inbox.fixed.json'), file('f3', 'report', 'report.pdf')], result: null, ...o,
@@ -553,7 +553,7 @@ describe('the claim panel (board Portal-Delivery #3) and cancelling before input
   });
   const order = (o: Partial<OrderDetail> = {}): OrderDetail => ({
     id: 'o9', number: 1031, status: 'done', currency: 'USD', invoiceIssued: true, subtotalMinor: 19900, netMinor: 19900, taxKind: 'not-subject',
-    taxRatePct: 0, taxMinor: 0, totalMinor: 19900, companyName: 'Acme', billingEmail: 'ap@acme.io', createdAt: Date.parse('2026-09-01T10:00:00Z'),
+    taxRatePct: 0, taxMinor: 0, totalMinor: 19900, buyerKind: 'business', buyerName: 'Acme', withdrawnAt: null, billingEmail: 'ap@acme.io', createdAt: Date.parse('2026-09-01T10:00:00Z'),
     paidAt: Date.parse('2026-09-02T10:00:00Z'), inputsRequestedAt: null, inputsReceivedAt: Date.parse('2026-09-03T10:00:00Z'), dueDate: null,
     deliveredAt: Date.parse('2026-09-08T10:00:00Z'), liveAt: LIVE, measureUntil: LIVE + 7 * DAY, doneAt: LIVE + 8 * DAY, refundedAt: null, cancelledAt: null,
     lines: [line()], events: [], files: [], testedOn: 16, result: null,
@@ -642,5 +642,27 @@ describe('buyerName (plan 3b)', () => {
     expect(buyerName({ kind: 'business', companyName: 'Acme Ltd', fullName: null })).toBe('Acme Ltd');
     expect(buyerName({ kind: 'private', companyName: null, fullName: 'Ana López' })).toBe('Ana López');
     expect(buyerName({ companyName: 'Acme Ltd', fullName: null })).toBe('Acme Ltd');
+  });
+});
+
+describe('the consent to start at once (plan 3b, Task 4)', () => {
+  test('consent text is pinned to its version: changing the wording needs a new version', () => {
+    expect(WITHDRAWAL_CONSENT).toEqual({
+      version: '2026-12-13',
+      text: 'Please start the work now. I understand I lose my right to withdraw once you deliver the fixed workflow. If I withdraw before then, I pay for the work done up to that point.',
+    });
+    expect(WITHDRAWAL_DAYS).toBe(14);
+  });
+
+  test('the withdrawal period ends 14 Madrid calendar days after payment, across a DST change and near midnight', () => {
+    expect(withdrawalEndDate(Date.parse('2026-12-14T09:00:00Z'))).toBe('2026-12-28');
+    // 23:30 in Madrid on 20 Mar (CET); clocks go forward on 29 Mar: still 3 Apr, never 4 Apr.
+    expect(withdrawalEndDate(Date.parse('2027-03-20T22:30:00Z'))).toBe('2027-04-03');
+    // 00:30 in Madrid on 21 Mar is already the 21st there.
+    expect(withdrawalEndDate(Date.parse('2027-03-20T23:30:00Z'))).toBe('2027-04-04');
+  });
+
+  test('quoteErrorText says to check the box', () => {
+    expect(quoteErrorText('withdrawal_consent_required')).toBe('Check the box that asks us to start now. We can’t take the order without it.');
   });
 });

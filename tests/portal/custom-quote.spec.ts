@@ -78,7 +78,7 @@ test('a new quote appears from the event, then Accept and pay: billing first, th
   expect((await page.request.put('/api/billing', { headers: hdr, data: { companyName: 'Acme Automation Ltd', billingEmail: 'ap@acme.example', country: 'US', addressLine1: '1 High Street', city: 'Town', postcode: '1000' } })).status()).toBe(200);
   await accept.click();
   await expect(page).toHaveURL(STRIPE_PAGE);
-  expect(sent.filter((s) => s.startsWith(`/api/quotes/${quoteId}/accept`))).toEqual([`/api/quotes/${quoteId}/accept {}`, `/api/quotes/${quoteId}/accept {}`]);
+  expect(sent.filter((s) => s.startsWith(`/api/quotes/${quoteId}/accept`))).toEqual([`/api/quotes/${quoteId}/accept {"acceptTerms":true}`, `/api/quotes/${quoteId}/accept {"acceptTerms":true}`]);
 
   // Back on the page: the order is there, priced at the quote, and the quote row is gone.
   await page.goto('/account/orders');

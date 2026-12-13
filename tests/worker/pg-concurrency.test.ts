@@ -908,7 +908,7 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
       const made = await admin('/api/admin/quotes', { email, title: 'Race', workflows: 3, aiNodes: 9, amountMinor: 123456, currency: 'EUR', deliveryDays: 10, validUntil });
       expect(made.status).toBe(201);
       const { quoteId } = (await made.json()) as { quoteId: string };
-      const res = await Promise.all([as(`/api/quotes/${quoteId}/accept`, {}), as(`/api/quotes/${quoteId}/accept`, {})]);
+      const res = await Promise.all([as(`/api/quotes/${quoteId}/accept`, { acceptTerms: true }), as(`/api/quotes/${quoteId}/accept`, { acceptTerms: true })]);
       expect(res.map((r) => r.status).sort(), `round ${round}`).toEqual([201, 409]);
       expect(await count('orders where quote_id = ?', quoteId), `round ${round}`).toBe(1);
       expect(await count("funnel_events where kind = 'custom_quote_accepted' and props->>'quoteId' = ?", quoteId)).toBe(1);

@@ -213,31 +213,37 @@ const workflowName = (name: string) => name.replace(/\.json$/i, '');
 
 /**
  * Email 3, "Order confirmed" (board Emails #3), after payment once the Holded invoice exists; the invoice PDF goes with it
- * as an attachment (the email job adds it). Amounts are already formatted with formatMinor; `total` is the net (ex. VAT).
- * The guarantee sentence shows only when a line carries the payback guarantee.
+ * as an attachment (the email job adds it). Amounts are already formatted with formatMinor; `total` goes under `totalLabel`:
+ * the net ("Total, ex. VAT") for a business, the total with VAT ("Total, incl. VAT") for a private person (plan 3b).
+ * The guarantee sentence shows only when a line carries the payback guarantee. `private` (a private person's order, plan 3b)
+ * adds the withdrawal block after the inputs request, with the last day of the withdrawal period (`until`, already formatted).
  */
 export function orderConfirmedEmail(o: {
   number: number;
   lines: { name: string; size: string; kind: 'fix' | 'custom'; amount: string }[];
+  totalLabel: 'Total, ex. VAT' | 'Total, incl. VAT';
   total: string;
   inputsUrl: string;
   termsUrl: string;
   invoiceNumber: string;
   guarantee: boolean;
+  private: { until: string } | null;
 }): Email {
   const preheader = 'Next: send 10–20 past inputs for each workflow.';
   const label = (l: (typeof o.lines)[number]) => (l.kind === 'custom' ? workflowName(l.name) : `${workflowName(l.name)} · Size ${l.size}`);
   const need = '10–20 past inputs for each workflow, so we can test the fixed copies. Pick them from n8n or upload files in your account.';
   const invoice = `Your invoice ${o.invoiceNumber} is attached.`;
+  const withdraw = o.private ? withdrawalBlock(o.private.until) : null;
   const html = layout(preheader, [
     p('Thanks for the order. Here’s what you bought:'),
     {
       html: `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse;margin:0 0 16px;">${o.lines
         .map((l) => row(label(l), l.amount))
-        .join('')}${row('Total, ex. VAT', o.total)}</table>`,
+        .join('')}${row(o.totalLabel, o.total)}</table>`,
     },
     p(`<b>One thing we need from you:</b> ${esc(need)}`),
     button('Send past inputs', o.inputsUrl),
+    ...(withdraw ? [p(withdraw.html)] : []),
     small(`${esc(invoice)}${o.guarantee ? ` 90-day payback guarantee: see the <a href="${esc(o.termsUrl)}" style="color:${TEAL};">Terms</a>.` : ''}`),
   ]);
   const text = `Datonum
@@ -245,15 +251,28 @@ export function orderConfirmedEmail(o: {
 Thanks for the order. Here’s what you bought:
 
 ${o.lines.map((l) => `${label(l)}  ${l.amount}`).join('\n')}
-Total, ex. VAT  ${o.total}
+${o.totalLabel}  ${o.total}
 
 One thing we need from you: ${need}
 
 Send past inputs: ${o.inputsUrl}
 
-${invoice}${o.guarantee ? ` 90-day payback guarantee: see the Terms (${o.termsUrl}).` : ''}
+${withdraw ? `${withdraw.text}\n\n` : ''}${invoice}${o.guarantee ? ` 90-day payback guarantee: see the Terms (${o.termsUrl}).` : ''}
 `;
   return { subject: `Order #${o.number} confirmed`, preheader, html, text };
+}
+
+/** Where a private person can write to withdraw (email 3's withdrawal block). */
+const LEGAL_EMAIL = 'legal@datonum.com';
+
+/** Email 3's withdrawal block for a private person (plan 3b): the last day to withdraw, the two ways to do it and what it costs. */
+function withdrawalBlock(until: string): { html: string; text: string } {
+  const lead = `You asked us to start the work right away. You can withdraw from this order until ${until}. Use “Withdraw from contract” on the order page, or email `;
+  const tail = '. Once we deliver the fixed workflow, you can’t withdraw anymore. If you withdraw before that, you pay for the work done up to that point.';
+  return {
+    html: `${esc(lead)}<a href="mailto:${LEGAL_EMAIL}" style="color:${TEAL};">${LEGAL_EMAIL}</a>${esc(tail)}`,
+    text: `${lead}${LEGAL_EMAIL}${tail}`,
+  };
 }
 
 /**

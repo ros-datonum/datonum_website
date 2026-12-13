@@ -160,7 +160,7 @@ describe('GET /api/admin/orders and /:id', () => {
     const all = (await (await as('GET', '/api/admin/orders')).json()) as Body;
     expect(all.orders.find((x: Body) => x.id === a.orderId)).toMatchObject({ companyName: 'Ana López' });
     expect(await (await as('GET', `/api/admin/orders/${a.orderId}`)).json()).toMatchObject({ companyName: 'Ana López' });
-    expect(await (await call('GET', `/api/orders/${a.orderId}`, undefined, a.cookie)).json()).toMatchObject({ companyName: 'Ana López' });
+    expect(await (await call('GET', `/api/orders/${a.orderId}`, undefined, a.cookie)).json()).toMatchObject({ buyerKind: 'private', buyerName: 'Ana López' });
   });
 
   it('the detail has the lines, events, every file (deliverables included), testing, measurement, the outcome row and the note', async () => {

@@ -7,7 +7,7 @@ import { publish, publishAdmin } from './bus';
 import { recordEvent } from './facts';
 import { HttpError } from './http';
 import { randomId } from './ids';
-import { ensureVies, insertOrder } from './orders';
+import { ensureVies, insertOrder, withdrawalConsentFor } from './orders';
 import { loadBilling } from './pricing';
 import { taxForLines, taxTreatment } from './tax';
 import { madridDate } from './workdays';
@@ -32,23 +32,27 @@ function check(q: QuoteRow | null, userId: string): QuoteRow {
 }
 
 /**
- * Accepts the owner's quote: VIES first (same rule as createOrder, before the transaction), then one transaction with the quote row
+ * Accepts the owner's quote: a private person's consent to start at once (`withdrawalConsent`, plan 3b, as in createOrder), then
+ * VIES (same rule as createOrder, before the transaction), then one transaction with the quote row
  * locked `for update` that re-checks it, writes the order, sets `accepted_order_id` and records `custom_quote_accepted`. Two accepts
  * at once leave one order and one 409 `quote_accepted`. Throws HttpError 404 | 409 `quote_accepted` | 409 `billing_required` | 410
- * `quote_expired`. Publishes after commit: the order and `quotes accepted` to the owner, `quote_accepted` to the admins.
+ * `quote_expired` | 400 `withdrawal_consent_required`. Publishes after commit: the order and `quotes accepted` to the owner, `quote_accepted` to the admins.
  */
-export async function acceptQuote(env: Env, userId: string, quoteId: string): Promise<{ orderId: string }> {
+export async function acceptQuote(env: Env, userId: string, quoteId: string, withdrawalConsent?: unknown): Promise<{ orderId: string }> {
   check(await env.DB.prepare(`select ${QUOTE_COLUMNS} from quotes where id = ? and user_id = ?`).bind(quoteId, userId).first<QuoteRow>(), userId);
   let billing = await loadBilling(env.DB, userId);
   if (!billing) throw new HttpError(409, 'billing_required');
+  withdrawalConsentFor(billing, withdrawalConsent);
   billing = await ensureVies(env, userId, billing);
+  // The row frozen on the order is the one ensureVies returns (read again after a VIES check): its kind decides the consent.
+  const withdrawalConsentVersion = withdrawalConsentFor(billing, withdrawalConsent);
   const orderId = randomId();
   await env.DB.tx(async (db) => {
     const q = check(await db.prepare(`select ${QUOTE_COLUMNS} from quotes where id = ? and user_id = ? for update`).bind(quoteId, userId).first<QuoteRow>(), userId);
     const tax = taxTreatment({ kind: billing!.kind, country: billing!.country, vatId: billing!.vatId, viesValid: billing!.viesValid });
     const { perLine, total: taxMinor } = taxForLines([q.amountMinor], tax.ratePct);
     await insertOrder(db, {
-      orderId, userId, currency: q.currency, billing: billing!, quoteId: q.id,
+      orderId, userId, currency: q.currency, billing: billing!, quoteId: q.id, withdrawalConsentVersion,
       quote: {
         lines: [{
           workflowId: null, kind: 'custom', name: q.title, size: 'custom', unitMinor: q.amountMinor, amountMinor: q.amountMinor, taxMinor: perLine[0]!,

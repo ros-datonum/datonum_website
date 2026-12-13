@@ -3,7 +3,7 @@
 // Holded and Stripe are the fakes from tests/portal/stubs.mjs; the job runner is the real one.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { env } from './env';
-import { completed, count, deliver, holded, orderRow, paidOrder, useFakes, withOrder, type Body } from './orderSetup';
+import { completed, count, deliver, holded, orderRow, paidOrder, useFakes, withOrder, type AccountOpts, type Body } from './orderSetup';
 import { openBus, subscribe, type LiveEvent } from '../../worker/lib/bus';
 import { runEmailJob } from '../../worker/lib/emailJob';
 import { amountCreditLines, CreditNoteTotalError, creditTotalMinor, holdedFor, HoldedError, lineTax } from '../../worker/lib/holded';
@@ -48,7 +48,7 @@ const invoiceJob = (orderId: string) => env.DB.prepare("select * from jobs where
 const creates = () => holded.requests.filter((r: Body) => r.kind === 'invoice-create');
 
 /** Pays the order through markPaid (as the webhook does) and returns it. */
-async function paid(country = 'US', n = 1, o: { currency?: string; vat?: string } = {}) {
+async function paid(country = 'US', n = 1, o: AccountOpts = {}) {
   const order = await paidOrder(country, n, o);
   expect(await markPaid(env, { orderId: order.orderId, sessionId: order.sid, paymentIntent: 'pi_1', via: 'webhook' })).toBe('paid');
   return order;
@@ -228,6 +228,32 @@ describe('holded-invoice job', () => {
       expect(confirmed(o.email)).toHaveLength(1);
     });
   }
+
+  it('private contact is a person (plan 3b): full name, no code, no VAT number; the invoice and the credit note name the person', async () => {
+    const o = await paid('ES', 1, { private: 'Ana López' });
+    await runDueJobs(env);
+    const [create] = holded.requests.filter((r: Body) => r.kind === 'contact-create');
+    expect(create!.body).toMatchObject({ name: 'Ana López', code: null, vat_number: null, is_person: true, email: 'ap@acme.example', type: 'client' });
+    const inv = holded.list('invoice')[0]!;
+    expect(inv.raw.contact_name).toBe('Ana López');
+    expect(inv.raw.items[0].taxes).toEqual(['s_iva_21']);
+    expect(holded.contacts.get(inv.contactId)).toMatchObject({ name: 'Ana López', is_person: true, code: null, vat_number: null });
+    const order = (await loadOwnOrder(env, o.userId, o.orderId))!;
+    await holdedFor(env).creditNote(order, { at: Date.now(), lines: amountCreditLines('Refund', order.totalMinor, 21) });
+    const [cn] = holded.list('creditnote');
+    expect(cn).toMatchObject({ contactId: inv.contactId });
+    expect(cn!.raw.contact_name).toBe('Ana López');
+  });
+
+  it('a business contact keeps its VAT number as the code and is not a person; the credit note names the company', async () => {
+    const o = await paid('DE', 1, { vat: 'DE123456789' });
+    await runDueJobs(env);
+    const [create] = holded.requests.filter((r: Body) => r.kind === 'contact-create');
+    expect(create!.body).toMatchObject({ name: 'Acme Ltd', code: 'DE123456789', vat_number: 'DE123456789', is_person: false });
+    const order = (await loadOwnOrder(env, o.userId, o.orderId))!;
+    await holdedFor(env).creditNote(order, { at: Date.now(), lines: [{ name: 'Refund', netMinor: order.netMinor, taxed: true }] });
+    expect(holded.list('creditnote')[0]!.raw.contact_name).toBe('Acme Ltd');
+  });
 
   it('Holded 500 before creation → retried at +1 min by the runner\'s timer; email 3 waits and goes once with the PDF attached', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: T0 });
@@ -438,6 +464,19 @@ Your invoice F260001 is attached.
     expect(mail!.html).toContain('>Send past inputs<');
     expect(mail!.html).not.toContain('payback guarantee');
     expect(mail!.tags).toEqual(['order-confirmed']);
+  });
+
+  it('private (plan 3b): the total incl. VAT and the withdrawal block, dated 14 days after payment (Madrid)', async () => {
+    const o = await paid('ES', 1, { private: 'Ana López' });
+    // Paid at 10:00 in Madrid on 14 Dec 2026.
+    await env.DB.prepare('update orders set paid_at = ? where id = ?').bind(T0, o.orderId).run();
+    await runDueJobs(env);
+    const row = (await orderRow(o.orderId))!;
+    const [mail] = confirmed(o.email);
+    expect(mail!.text).toContain(`Total, incl. VAT  ${formatMinor(row.total_minor, 'EUR')}`);
+    expect(mail!.text).not.toContain('ex. VAT');
+    expect(mail!.text).toContain('You can withdraw from this order until 28 Dec 2026.');
+    expect(mail!.html).toContain('until 28 Dec 2026');
   });
 
   it('final fix 4: an order canceled or refunded before email 3 is queued gets the invoice with neutral copy and no call to action', async () => {
