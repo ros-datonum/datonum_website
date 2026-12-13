@@ -79,7 +79,7 @@ child = spawn('node', ['dist-api/server.mjs'], {
     MAIL_FROM: 'Datonum <hello@example.test>',
     FEATURES: 'orders,billing,n8n',
     // The admin address of the delivery specs (tests/portal/delivery.spec.ts signs in with it).
-    ADMIN_EMAILS: 'admin@acme-e2e.io,claims-admin@acme-e2e.io,quotes-admin@acme-e2e.io,private-admin@acme-e2e.io',
+    ADMIN_EMAILS: 'admin@acme-e2e.io,claims-admin@acme-e2e.io,quotes-admin@acme-e2e.io,private-admin@acme-e2e.io,withdraw-admin@acme-e2e.io',
     // Test-only values for the Stripe stub (tests/portal/stubs.mjs knows txr_e2e_es as 21%); no real key exists here.
     STRIPE_SECRET_KEY: 'sk_test_e2e_stub',
     STRIPE_WEBHOOK_SECRET: 'whsec_e2e_stub',

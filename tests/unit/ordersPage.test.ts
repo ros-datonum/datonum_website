@@ -3,7 +3,7 @@
 import { describe, expect, test } from 'vitest';
 import {
   MAX_PROOF_FILES, MAX_UPLOAD_BYTES, cleanFileName, uploadErrorText, countItems, fileExt, inputsDialogView, invoiceRows, orderCardView, personalDataHints, personalDataWarning,
-  pageActions, quoteCardView, WITHDRAWAL_CONSENT, type OrderDetail, type QuoteItem,
+  pageActions, quoteCardView, WITHDRAWAL_CONSENT, WITHDRAW_COPY, WITHDRAW_STATUSES, withdrawUntil, type OrderDetail, type QuoteItem,
 } from '../../src/lib/orderView';
 
 const D = (iso: string) => Date.parse(`${iso}T10:00:00Z`);
@@ -249,5 +249,62 @@ describe('quoteCardView: what the buyer agrees to (plan 3b)', () => {
     expect(quoteCardView(item, 'business').agree).toEqual({ dpa: true, consent: null });
     expect(quoteCardView(item, null).agree).toEqual({ dpa: true, consent: null });
     expect(quoteCardView(item).agree).toEqual({ dpa: true, consent: null });
+  });
+});
+
+describe('withdraw: "Withdraw from contract" for an individual (plan 3b, Task 6)', () => {
+  // Paid 2 Dec 2026, 11:00 in Madrid: the last day is 16 Dec (email 3's date), to its last instant in Madrid.
+  const paidAt = D('2026-12-02');
+  const priv = (o: Partial<OrderDetail> = {}) => order({ buyerKind: 'private', buyerName: 'Ana López', paidAt, ...o });
+  const day = (n: number) => paidAt + n * 86_400_000;
+
+  test('the card shows withdraw for a private data_requested order on day 13 with the until date, not on day 15, not for a business', () => {
+    const v = orderCardView(priv(), { n8n: true, email: 'ana@me.example' }, day(13));
+    expect(v.withdraw).toEqual({
+      label: 'Withdraw from contract',
+      until: 'You can withdraw until 16 Dec 2026.',
+      title: 'Withdraw from order #1042?',
+      body: 'We’ll cancel the order and refund the full amount within 14 days.',
+      sendTo: 'We’ll send the confirmation to ana@me.example. Name on the order: Ana López.',
+      yes: 'Confirm withdrawal',
+      no: 'Keep the order',
+    });
+    expect(orderCardView(priv(), { n8n: true }, day(15)).withdraw).toBeNull();
+    expect(orderCardView(order({ paidAt }), { n8n: true }, day(3)).withdraw).toBeNull();
+    // "Cancel order" (terms §10) stays alongside it for everyone before inputs.
+    expect(orderCardView(priv(), { n8n: true }, day(3)).cancel).not.toBeNull();
+  });
+
+  test('the last day counts to its end in Madrid: 23:59 on 16 Dec yes, 00:00 on 17 Dec no', () => {
+    const until = withdrawUntil(priv())!;
+    expect(until).toBe(Date.parse('2026-12-16T23:00:00Z') - 1);
+    expect(orderCardView(priv(), { n8n: true }, until).withdraw).not.toBeNull();
+    expect(orderCardView(priv(), { n8n: true }, until + 1).withdraw).toBeNull();
+    // Summer time: paid 10 Jun 2027 at 10:00 Madrid → until the end of 24 Jun (22:00 UTC).
+    expect(withdrawUntil(priv({ paidAt: Date.parse('2027-06-10T08:00:00Z') }))).toBe(Date.parse('2027-06-24T22:00:00Z') - 1);
+  });
+
+  test('statuses: paid, data requested and in progress only; withdrawn already or unpaid: none', () => {
+    expect(WITHDRAW_STATUSES).toEqual(['paid', 'data_requested', 'in_progress']);
+    for (const status of ['pending_payment', 'paid', 'data_requested', 'in_progress', 'delivered', 'measuring', 'done', 'refunded', 'cancelled'] as const) {
+      expect(withdrawUntil(priv({ status })) !== null, status).toBe(WITHDRAW_STATUSES.includes(status));
+    }
+    expect(withdrawUntil(priv({ withdrawnAt: day(1) }))).toBeNull();
+    expect(withdrawUntil(priv({ paidAt: null }))).toBeNull();
+    expect(withdrawUntil(order({ paidAt }))).toBeNull();
+  });
+
+  test('inputs sent: the confirm step says we refund the price of the work not done; without the account email the billing email stands in', () => {
+    const v = orderCardView(priv({ status: 'in_progress', inputsReceivedAt: day(1) }), { n8n: true }, day(2));
+    expect(v.withdraw!.body).toBe('We’ll stop the work, cancel the order and refund the price of the work we haven’t done yet within 14 days. We’ll email you the amount.');
+    expect(v.withdraw!.sendTo).toBe('We’ll send the confirmation to ap@acme.io. Name on the order: Ana López.');
+    expect(v.cancel).toBeNull();
+    const file = { id: 'f', kind: 'input' as const, name: 'in.json', size: 1, items: 2, createdAt: day(1) };
+    expect(orderCardView(priv({ files: [file] }), { n8n: true }, day(2)).withdraw!.body).toBe(WITHDRAW_COPY.bodyShare);
+  });
+
+  test('the error copy', () => {
+    expect(WITHDRAW_COPY.tooLate).toBe('You can’t withdraw from this order anymore. Either the 14 days have passed or we’ve delivered the work.');
+    expect(WITHDRAW_COPY.failed).toBe('We couldn’t record that just now. Try again, or email legal@datonum.com.');
   });
 });

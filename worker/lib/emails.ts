@@ -495,15 +495,66 @@ ${scan}
   return { subject, preheader, html, text };
 }
 
+/* ---------- plan 3b, Task 6: withdrawal by a private person ---------- */
+
+/**
+ * The acknowledgement of a withdrawal on a durable medium (art. 11a CRD), to the account email (the billing email copied when
+ * it differs). `at` is the withdrawal time as "13 Dec 2026, 14:05 (Madrid time)"; `refund` says whether the whole total is on
+ * its way (`full`, withdrawn before any input) or we refund the share for work not done (`share`, art. 14(3)).
+ */
+export function withdrawalAckEmail(o: { number: number; at: string; name: string; refund: 'full' | 'share' }): Email {
+  const lead = `You withdrew from order #${o.number} on ${o.at}. Name on the order: ${o.name}.`;
+  const refund = o.refund === 'full'
+    ? 'We’ve canceled the order and are refunding the full amount to the card you paid with.'
+    : 'We’ve canceled the order. Within 14 days, we’ll refund the part of the price for work we hadn’t done yet and email you the amount.';
+  const keep = 'Keep this email as your confirmation.';
+  const preheader = `You withdrew from order #${o.number}.`;
+  return {
+    subject: `We received your withdrawal from order #${o.number}`,
+    preheader,
+    html: layout(preheader, [p(esc(lead)), p(esc(refund)), p(esc(keep))]),
+    text: `Datonum\n\n${lead}\n\n${refund}\n\n${keep}\n`,
+  };
+}
+
+/** How the admin refunds a withdrawal (both admin notices). */
+const WITHDRAWAL_REFUND_HOWTO = 'Refund with reason "withdrawal" and the amount in amountMinor (POST /api/admin/orders/:id/refund); the site refunds nothing by itself for a withdrawal after inputs. The law gives 14 days from the withdrawal to refund (TRLGDCU art. 107); the client pays only for the work done up to the withdrawal (art. 108.3).';
+
+/** Admin notice (plan 3b, Task 6): a private person withdrew after sending inputs. Ros decides the share and refunds it. Internal copy. */
+export function withdrawalAdminEmail(o: { orderId: string; number: number; at: string }): Email {
+  const lines = [
+    `A private client withdrew from order #${o.number} on ${o.at}, after sending inputs. The order is cancelled and the work stops.`,
+    `Order: ${o.orderId}`,
+    `Work out the price of the work not done yet. ${WITHDRAWAL_REFUND_HOWTO} We remind you on day 10 if no withdrawal refund is recorded.`,
+  ];
+  const preheader = 'Decide the refund and send it within 14 days.';
+  const html = layout(preheader, [p(esc(lines[0]!)), p(`Order: <span style="${MONO}">${esc(o.orderId)}</span>`), p(esc(lines[2]!))]);
+  return { subject: `Withdrawal after inputs: order #${o.number}`, preheader, html, text: `Datonum\n\n${lines.join('\n\n')}\n` };
+}
+
+/** Admin notice (plan 3b, Task 6): 10 days after a withdrawal after inputs, no withdrawal refund is recorded. Internal copy. */
+export function withdrawalRefundDueEmail(o: { orderId: string; number: number; at: string }): Email {
+  const lines = [
+    `Order #${o.number}: the client withdrew on ${o.at} and no withdrawal refund is recorded yet. It is due within 14 days of the withdrawal.`,
+    `Order: ${o.orderId}`,
+    WITHDRAWAL_REFUND_HOWTO,
+  ];
+  const preheader = 'The refund is due within 14 days of the withdrawal.';
+  const html = layout(preheader, [p(esc(lines[0]!)), p(`Order: <span style="${MONO}">${esc(o.orderId)}</span>`), p(esc(lines[2]!))]);
+  return { subject: `Refund due for withdrawal: order #${o.number}`, preheader, html, text: `Datonum\n\n${lines.join('\n\n')}\n` };
+}
+
 /* ---------- plan 3, Task 11: email 8 and the refund notices to the admin ---------- */
 
-export type RefundReason = 'guarantee' | 'partial' | 'cancelled' | 'no_inputs' | 'other';
+export type RefundReason = 'guarantee' | 'partial' | 'cancelled' | 'no_inputs' | 'withdrawal' | 'other';
 
 /** Why the refund happened, after "We’ve refunded …" (board Emails #8 for the guarantee; the others are not on the board). */
 const REFUND_WHY: Record<RefundReason, string> = {
   guarantee: 'The fix saved less than its price within 90 days, so the guarantee applied. You keep the fixed workflow. The corrective invoice is attached.',
   cancelled: 'You cancelled the order before sending inputs, so we refunded it in full. The corrective invoice is attached.',
   no_inputs: 'We didn’t get your past inputs within 60 days of payment, so we closed the order and refunded it. The corrective invoice is attached.',
+  /** Plan 3b, Task 6: a private person withdrew (the whole total before inputs, the admin's share after). */
+  withdrawal: 'You withdrew from the order, so we refunded the amount above. The corrective invoice is attached.',
   partial: 'The corrective invoice is attached.',
   other: 'The corrective invoice is attached.',
 };

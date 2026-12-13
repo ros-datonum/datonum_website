@@ -40,7 +40,7 @@ const stripeRefundCalls = (refundId?: string) => stripe.requests.filter((r) => r
 const runJobs = async (minutes = 0) => runDueJobs(env, () => Date.now() + minutes * MIN);
 
 /** A paid order (data_requested) with its Holded invoice and email 3 done, as the webhook and the invoice job leave it. */
-async function requested(country = 'US', n = 1, o: { vat?: string } = {}) {
+async function requested(country = 'US', n = 1, o: { vat?: string; private?: string } = {}) {
   const p = await paidOrder(country, n, o);
   const pi = stripe.sessions.get(p.sid).payment_intent as string;
   expect(await markPaid(env, { orderId: p.orderId, sessionId: p.sid, paymentIntent: pi, via: 'webhook' })).toBe('paid');
@@ -690,6 +690,48 @@ describe('QA35: the credit note\'s lines', () => {
     await runJobs();
     expect(holded.list('creditnote')[1]!.total).toBe(o.total - 10_000);
     expect((await one('select status from orders where id = ?', o.orderId))!.status).toBe('refunded');
+  });
+});
+
+describe('plan 3b, Task 6: the withdrawal refund (reason `withdrawal`)', () => {
+  /** A private person withdrew after sending inputs: the order is cancelled and nothing was refunded yet. */
+  async function withdrawnAfterInputs() {
+    const o = await requested('ES', 1, { private: 'Ana López' });
+    const up = await postMultipart(`/api/orders/${o.orderId}/inputs`, o.cookie, [
+      { name: 'confirmNoPersonalData', data: 'true' }, { name: 'file', filename: 'in.json', data: '[{"a":1},{"a":2}]' },
+    ]);
+    expect(up.status).toBe(200);
+    expect((await asAdmin('POST', `/api/admin/orders/${o.orderId}/status`, { to: 'in_progress' })).status).toBe(200);
+    expect((await call('POST', `/api/orders/${o.orderId}/withdraw`, undefined, o.cookie)).status).toBe(200);
+    await runJobs();
+    testMailer.reset();
+    return o;
+  }
+
+  it('the admin must give the amount: no amount is 400 amount_required, nothing queued', async () => {
+    const o = await withdrawnAfterInputs();
+    const res = await asAdmin('POST', `/api/admin/orders/${o.orderId}/refund`, { reason: 'withdrawal' });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'amount_required' });
+    expect(await refundsOf(o.orderId)).toEqual([]);
+  });
+
+  it('with an amount: a partial credit note of that amount, the order stays cancelled, email 8 gives the withdrawal reason', async () => {
+    const o = await withdrawnAfterInputs();
+    const res = await asAdmin('POST', `/api/admin/orders/${o.orderId}/refund`, { reason: 'withdrawal', amountMinor: 30_000 });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ amountMinor: 30_000 });
+    await runJobs();
+    const [cn] = holded.list('creditnote');
+    expect(cn!.total).toBe(30_000);
+    expect(cn!.raw.items[0]).toMatchObject({ name: `Refund · order #${o.number}` });
+    expect((await one('select status from orders where id = ?', o.orderId))!.status).toBe('cancelled');
+    expect(await count("order_events where order_id = ? and note = 'Partial refund of €300'", o.orderId)).toBe(1);
+    const mail = testMailer.sent.find((m) => m.to === o.email)!;
+    expect(mail.text).toContain('We’ve refunded €300 to the card you paid with.');
+    expect(mail.text).toContain('You withdrew from the order, so we refunded the amount above. The corrective invoice is attached.');
+    const fe = (await one<{ props: Body }>("select props from funnel_events where kind = 'refunded' and order_id = ?", o.orderId))!;
+    expect(fe.props).toMatchObject({ amountMinor: 30_000, reason: 'withdrawal' });
   });
 });
 

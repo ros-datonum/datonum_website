@@ -534,14 +534,14 @@ describe('private orders (plan 3b, Task 4): the consent to start at once', () =>
     expect(detail).not.toHaveProperty('companyName');
   });
 
-  it('GET /api/orders returns buyer: the billing row\'s kind now, null without one', async () => {
+  it('GET /api/orders returns buyer: the billing row\'s kind now, null without one; and the account email (Task 6)', async () => {
     const s = await signIn();
     expect(((await (await call('GET', '/api/orders', undefined, s.cookie)).json()) as Body).buyer).toBeNull();
     const p = await person();
     expect(((await (await call('GET', '/api/orders', undefined, p.cookie)).json()) as Body).buyer).toBe('private');
     const b = await account();
     const list = (await (await call('GET', '/api/orders', undefined, b.cookie)).json()) as Body;
-    expect(list).toEqual({ orders: [], quotes: [], buyer: 'business' });
+    expect(list).toEqual({ orders: [], quotes: [], buyer: 'business', email: b.email });
   });
 });
 
@@ -648,7 +648,7 @@ describe('statuses: ALLOWED, transition, loadOwnOrder', () => {
     ['pending_payment', ['paid']],
     ['paid', ['data_requested', 'cancelled', 'refunded']],
     ['data_requested', ['in_progress', 'cancelled', 'refunded']],
-    ['in_progress', ['delivered', 'refunded']],
+    ['in_progress', ['delivered', 'refunded', 'cancelled']],
     ['delivered', ['measuring', 'done', 'refunded']],
     ['measuring', ['done', 'refunded']],
     ['done', ['refunded']],

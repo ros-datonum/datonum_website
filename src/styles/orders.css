@@ -84,6 +84,11 @@ orders-list:focus{outline:none}
 .ord-ask p{margin:0;font-size:14.5px;line-height:1.5}
 .ord-ask .acts{display:flex;gap:10px;flex-wrap:wrap}
 .ord-ask .btn{min-height:44px}
+/* Withdrawal by an individual (plan 3b, Task 6): the labelled control with its last day, then the confirm step. */
+.ord-wd{gap:6px}
+.ord-ask.ord-wd{gap:10px}
+.ord-ask .ord-wt{font-size:15px;font-weight:600;color:var(--tx)}
+.ord-wb{display:flex;flex-direction:column;gap:6px}
 /* The guarantee claim (board Portal-Delivery #3): its opener on the card, then the panel. */
 .ord-claim{display:flex}
 .ord-claim .btn{min-height:44px;gap:8px}

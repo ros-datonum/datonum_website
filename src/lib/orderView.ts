@@ -37,6 +37,37 @@ export function withdrawalEndDate(paidAt: number): string {
   return new Date(Date.UTC(y!, m! - 1, d! + WITHDRAWAL_DAYS)).toISOString().slice(0, 10);
 }
 
+/** The Madrid UTC offset at the instant `ms`, in ms (+1 h in winter, +2 h in summer). */
+function madridOffsetMs(ms: number): number {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Europe/Madrid', hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric',
+  }).formatToParts(new Date(ms));
+  const n = (t: string) => Number(parts.find((p) => p.type === t)!.value);
+  return Date.UTC(n('year'), n('month') - 1, n('day'), n('hour'), n('minute'), n('second')) - Math.floor(ms / 1000) * 1000;
+}
+
+/** The first instant (epoch ms) of the Madrid day `iso` (YYYY-MM-DD). Madrid changes its clock at 02:00/03:00, never at midnight. */
+function madridDayStart(iso: string): number {
+  const [y, m, d] = iso.split('-').map(Number);
+  const wall = Date.UTC(y!, m! - 1, d!);
+  return wall - madridOffsetMs(wall - madridOffsetMs(wall));
+}
+
+/** Statuses a private person can withdraw from (plan 3b, Task 6): paid and not yet delivered. Delivery ends the right. */
+export const WITHDRAW_STATUSES: readonly OrderStatusName[] = ['paid', 'data_requested', 'in_progress'];
+
+/**
+ * The last instant (epoch ms) a private person can withdraw from the order: the end of the Madrid day withdrawalEndDate() gives,
+ * the day email 3 and the order-received email name. Null when the order is a business's, is not in WITHDRAW_STATUSES, has no
+ * payment or was withdrawn already. The server (worker/lib/withdrawal.ts) and the card both judge `now > until` against it.
+ */
+export function withdrawUntil(o: Pick<OrderDetail, 'buyerKind' | 'status' | 'paidAt' | 'withdrawnAt'>): number | null {
+  if (o.buyerKind !== 'private' || !WITHDRAW_STATUSES.includes(o.status) || o.paidAt === null || o.withdrawnAt !== null) return null;
+  const [y, m, d] = withdrawalEndDate(o.paidAt).split('-').map(Number);
+  const next = new Date(Date.UTC(y!, m! - 1, d! + 1)).toISOString().slice(0, 10);
+  return madridDayStart(next) - 1;
+}
+
 export type SpendBasis = 'estimate' | 'n8n' | 'stated';
 
 /** One priced line of `serverQuote()` (worker/lib/pricing.ts), in minor units of the order's currency. */
@@ -555,6 +586,11 @@ export interface OrderCard {
   pay: { label: string } | null;
   /** Cancelling before inputs (terms §10): paid or data requested and no input yet. `confirm` is the question asked first. */
   cancel: { label: string; confirm: string; yes: string; no: string } | null;
+  /**
+   * Plan 3b, Task 6 (art. 11a CRD): "Withdraw from contract" for a private person while withdrawUntil() has not passed, with the
+   * last day and the confirm step's words (title, what happens, where the confirmation goes and the name on the order).
+   */
+  withdraw: { label: string; until: string; title: string; body: string; sendTo: string; yes: string; no: string } | null;
   /** "Ask for your money back" (board Portal-Delivery #3): the claim panel's opener, only while the claim is possible. */
   claim: { label: string } | null;
   /** A claim is open: the line that says we have it. */
@@ -578,7 +614,11 @@ function enteredAt(o: OrderDetail, status: OrderStatusName): number | null {
   return at[status] ?? null;
 }
 
-export function orderCardView(o: OrderDetail, opts: { n8n: boolean }, now = Date.now()): OrderCard {
+/**
+ * One order card. `opts.email`: the account's email, where the withdrawal confirmation goes (GET /api/orders' `email`); the
+ * billing email stands in without it. `now`: the time the card is drawn (the page load or a stream event, never a timer).
+ */
+export function orderCardView(o: OrderDetail, opts: { n8n: boolean; email?: string | null }, now = Date.now()): OrderCard {
   const one = o.lines.length === 1 ? o.lines[0]! : null;
   const net = formatMinor(o.netMinor, o.currency);
   const reached = new Set(TIMELINE.filter((s) => enteredAt(o, s.status) !== null).map((s) => s.status));
@@ -641,6 +681,7 @@ export function orderCardView(o: OrderDetail, opts: { n8n: boolean }, now = Date
           no: CANCEL_COPY.no,
         }
       : null,
+    withdraw: withdrawView(o, opts.email ?? o.billingEmail, now),
     claim: claimView(o, now) ? { label: CLAIM_COPY.open } : null,
     claimSent: o.claim?.status === 'open'
       ? `We got your refund request on ${dayOf(o.claim.at)}. We’ll email you when the refund is on its way.`
@@ -925,6 +966,39 @@ export const CANCEL_STATUSES: readonly OrderStatusName[] = ['paid', 'data_reques
 /** The client may cancel: paid or data requested, and no input sent yet (terms §10). The server checks again under the lock. */
 export const cancellable = (o: Pick<OrderDetail, 'status' | 'inputsReceivedAt' | 'files'>): boolean =>
   CANCEL_STATUSES.includes(o.status) && o.inputsReceivedAt === null && !o.files.some((f) => f.kind === 'input');
+
+/* ---------- withdrawal by a private person (plan 3b, Task 6; art. 11a CRD) ---------- */
+
+/** "Withdraw from contract" and its confirm step (copy-task-6.md). The label is the statutory wording. */
+export const WITHDRAW_COPY = {
+  label: 'Withdraw from contract',
+  until: (date: string) => `You can withdraw until ${date}.`,
+  title: (n: number) => `Withdraw from order #${n}?`,
+  bodyFull: 'We’ll cancel the order and refund the full amount within 14 days.',
+  bodyShare: 'We’ll stop the work, cancel the order and refund the price of the work we haven’t done yet within 14 days. We’ll email you the amount.',
+  sendTo: (email: string, name: string) => `We’ll send the confirmation to ${email}. Name on the order: ${name}.`,
+  yes: 'Confirm withdrawal',
+  no: 'Keep the order',
+  /** 409 not_withdrawable. */
+  tooLate: 'You can’t withdraw from this order anymore. Either the 14 days have passed or we’ve delivered the work.',
+  failed: 'We couldn’t record that just now. Try again, or email legal@datonum.com.',
+} as const;
+
+/** The withdraw control while withdrawUntil() has not passed at `now`; the refund wording follows whether any input arrived. */
+function withdrawView(o: OrderDetail, email: string, now: number): OrderCard['withdraw'] {
+  const until = withdrawUntil(o);
+  if (until === null || now > until) return null;
+  const noInputs = o.inputsReceivedAt === null && !o.files.some((f) => f.kind === 'input');
+  return {
+    label: WITHDRAW_COPY.label,
+    until: WITHDRAW_COPY.until(dayText(withdrawalEndDate(o.paidAt!), true)),
+    title: WITHDRAW_COPY.title(o.number),
+    body: noInputs ? WITHDRAW_COPY.bodyFull : WITHDRAW_COPY.bodyShare,
+    sendTo: WITHDRAW_COPY.sendTo(email, o.buyerName),
+    yes: WITHDRAW_COPY.yes,
+    no: WITHDRAW_COPY.no,
+  };
+}
 
 /** What is left to refund, VAT included: the total less the refunds already made or under way. */
 export const refundable = (o: Pick<OrderDetail, 'totalMinor' | 'refundedMinor'>): number => Math.max(0, o.totalMinor - (o.refundedMinor ?? 0));

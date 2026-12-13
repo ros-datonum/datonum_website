@@ -5,9 +5,10 @@
 //   GET   /orders/:id                    the whole order: lines, events, every file, testing, measurement, outcome rows, refunds, claims
 //   GET   /orders/:id/files/:fileId      any stored file of the order, streamed
 //   POST  /orders/:id/status             { to: 'in_progress' | 'delivered' | 'done', note? } (refunds and cancels: below and Task 11)
-//   POST  /orders/:id/refund             { amountMinor?, reason: 'guarantee' | 'partial' | 'cancelled' | 'no_inputs' | 'other', note? }
+//   POST  /orders/:id/refund             { amountMinor?, reason: 'guarantee' | 'partial' | 'cancelled' | 'no_inputs' | 'withdrawal' | 'other', note? }
 //                                        -> { refundId, amountMinor } (Task 11, P30: default = what is left of the total, VAT included;
-//                                        for `guarantee`, the covered fixes' net plus tax, QA36; 400 amount_required when none is covered)
+//                                        for `guarantee`, the covered fixes' net plus tax, QA36; 400 amount_required when none is covered,
+//                                        and always for `withdrawal`: the admin sets the share, plan 3b Task 6)
 //   POST  /orders/:id/claim/close        { note } -> { status: 'rejected' } (QA34: the open guarantee claim closed without a refund)
 //   POST  /orders/:id/deliverables       multipart: kind=fixed (.json) | report (.pdf) + one file, 8 MiB at most
 //   POST  /orders/:id/testing            { testedOn, equalOn }

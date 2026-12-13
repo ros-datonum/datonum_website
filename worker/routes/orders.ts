@@ -12,8 +12,8 @@
 //   POST /api/orders/:id/checkout                       -> { url } (Stripe Checkout; one open session per order, P4)
 //   POST /api/orders/:id/confirm-payment { sessionId }  -> { status: 'paid' | 'pending' | 'not_paid' | 'cancelled' | 'refunded' } (the return page, R25;
 //        10 per order per hour; 400 session_mismatch when the session is not this order's current, matching payment)
-//   GET  /api/orders                                    -> { orders: OrderDetail[], quotes: QuoteItem[], buyer: BuyerKind | null } (orders newest first,
-//        Task 8; the open custom quotes, Task 13; the billing row's kind now, null without one, plan 3b)
+//   GET  /api/orders                                    -> { orders: OrderDetail[], quotes: QuoteItem[], buyer: BuyerKind | null, email } (orders newest
+//        first, Task 8; the open custom quotes, Task 13; the billing row's kind now, null without one, and the account email, plan 3b)
 //   GET  /api/orders/:id                                -> OrderDetail (lines, events, visible files, due date)
 // Payment errors: 404 not_found, 409 not_payable | already_paid | busy, 429 too_many, 502 stripe_unavailable, 503 unavailable.
 // Delivery (Task 10):
@@ -24,6 +24,9 @@
 //        here, 409 { error: 'not_eligible', reasons }; one open claim per order, 409 claim_open; message ≤ 2,000 characters)
 //   POST /api/orders/:id/cancel                         -> { status: 'cancelled', refundId } (terms §10: only paid or data_requested
 //        with no input, else 409 inputs_received | not_cancellable; the order, its refund row and the refund job in one transaction)
+// Withdrawal by a private person (plan 3b, Task 6; worker/lib/withdrawal.ts):
+//   POST /api/orders/:id/withdraw                       -> { status: 'cancelled', refundId: string | null } (no body; a private order
+//        paid, data_requested or in_progress until the end of its last withdrawal day, else 409 not_withdrawable; 404 not_found)
 import { Hono, type Context } from 'hono';
 import type { AppEnv, Env } from '../env';
 import { publish, publishAdmin } from '../lib/bus';
@@ -40,6 +43,7 @@ import { HoldedError, holdedFor } from '../lib/holded';
 import { madridDate } from '../lib/workdays';
 import { paymentIntentOf, retrieveSession, sessionMatches, startCheckout, stripeFor, type ConfirmStatus } from '../lib/stripe';
 import { claimFacts, claimWindow, queueRefund, refundedSoFar } from '../lib/refund';
+import { withdrawOrder } from '../lib/withdrawal';
 import { upsertOutcome } from '../lib/outcomes';
 import { randomId } from '../lib/ids';
 import { QUOTE_COLUMNS, quoteExpired, type QuoteRow } from '../lib/quotes';
@@ -239,6 +243,11 @@ orders.post('/:id/cancel', requireUser(), async (c) => {
   return json(c, { status: 'cancelled', refundId: r.refundId });
 });
 
+// "Withdraw from contract" (art. 11a CRD): the confirm step on the card shows the name and the email this uses; no body.
+orders.post('/:id/withdraw', requireUser(), async (c) => {
+  return json(c, await withdrawOrder(c.env, c.get('user')!.id, c.req.param('id')));
+});
+
 // Every order of the account with its details, newest first: the Orders page renders from this one read (Task 8).
 orders.get('/', requireUser(), async (c) => {
   const userId = c.get('user')!.id;
@@ -256,7 +265,8 @@ orders.get('/', requireUser(), async (c) => {
   }));
   // The buyer kind of the billing row now (plan 3b): the quote row asks a private person for the consent to start at once.
   const buyer = (await loadBilling(c.env.DB, userId))?.kind ?? null;
-  return json(c, { orders: list, quotes, buyer });
+  // The account's email (plan 3b, Task 6): the withdraw confirm step says where the acknowledgement goes.
+  return json(c, { orders: list, quotes, buyer, email: c.get('user')!.email });
 });
 
 orders.get('/:id', requireUser(), async (c) => {

@@ -13,15 +13,18 @@
 //   n8n-key-cleanup     { userId }: the n8n connection, once a disconnect was asked for and no active order uses n8n
 //   remove-unpaid       created_at + 30 days: the order, if still pending_payment and its Checkout Session is not open (P4);
 //                       a completed session leaves it in place and emails the admin once (payment taken, not recorded)
+//   withdrawal-refund-due  withdrawn_at + 10 days, queued by a private person's withdrawal after inputs (plan 3b, Task 6,
+//                       worker/lib/withdrawal.ts): one admin email unless a `withdrawal` refund (not failed) is recorded
 import type { Env } from '../env';
 import { publish, publishAdmin } from './bus';
 import { adminAddresses, registerEmailTemplate } from './emailJob';
-import { inputs60DayEmail, paymentNotRecordedEmail } from './emails';
+import { inputs60DayEmail, paymentNotRecordedEmail, withdrawalRefundDueEmail } from './emails';
 import { enqueue, registerJob } from './jobs';
 import type { MailMessage } from './mailer';
 import { ACTIVE_STATUSES, type OrderStatus } from './orderStatus';
 import { AFTER_END_MS, SPEND_PROOF_KEEP_MS, SPEND_PROOF_UNLIVE_MS } from './orders';
 import { retrieveSession } from './stripe';
+import { withdrawalRefundRecorded, withdrawalTimeText } from './withdrawal';
 
 const DAY = 86_400_000;
 /** PF2: an order that goes live within this long after delivery keeps its proof until live_at + 150 days. */
@@ -184,6 +187,13 @@ async function removeUnpaid(env: Env, orderId: string): Promise<void> {
   if (keys.length) await env.FILES.delete(keys);
 }
 
+/** Ten days after a withdrawal after inputs: the admin is reminded once, unless a withdrawal refund is under way or made. */
+async function withdrawalRefundDue(env: Env, orderId: string): Promise<void> {
+  const o = await env.DB.prepare('select withdrawn_at as "withdrawnAt" from orders where id = ?').bind(orderId).first<{ withdrawnAt: number | null }>();
+  if (!o || o.withdrawnAt === null || (await withdrawalRefundRecorded(env.DB, orderId))) return;
+  await queueOnce(env, { template: 'withdrawal-refund-due', orderId }, `email:withdrawal-refund-due:${orderId}`);
+}
+
 /** The `order-timer` job. */
 export async function runOrderTimer(env: Env, payload: Record<string, unknown>): Promise<void> {
   const orderId = String(payload.orderId ?? '');
@@ -200,6 +210,8 @@ export async function runOrderTimer(env: Env, payload: Record<string, unknown>):
       return n8nKeyCleanup(env, String(payload.userId ?? ''));
     case 'remove-unpaid':
       return removeUnpaid(env, orderId);
+    case 'withdrawal-refund-due':
+      return withdrawalRefundDue(env, orderId);
     default:
       throw new UnknownTimerError(String(payload.action).slice(0, 40));
   }
@@ -224,4 +236,13 @@ registerEmailTemplate('payment-not-recorded', async (env, p): Promise<MailMessag
   if (!o || o.status !== 'pending_payment') return [];
   const mail = paymentNotRecordedEmail({ orderId, number: Number(o.number), sessionId: o.stripeSessionId ?? '' });
   return adminAddresses(env).map((to) => ({ to, subject: mail.subject, html: mail.html, text: mail.text, tags: ['admin', 'payment-not-recorded'] }));
+});
+
+// To the admins (plan 3b, Task 6): 10 days after a withdrawal after inputs, no withdrawal refund is recorded. Nothing once one is.
+registerEmailTemplate('withdrawal-refund-due', async (env, p): Promise<MailMessage[]> => {
+  const orderId = String(p.orderId ?? '');
+  const o = await env.DB.prepare('select number, withdrawn_at as "withdrawnAt" from orders where id = ?').bind(orderId).first<{ number: number; withdrawnAt: number | null }>();
+  if (!o || o.withdrawnAt === null || (await withdrawalRefundRecorded(env.DB, orderId))) return [];
+  const mail = withdrawalRefundDueEmail({ orderId, number: Number(o.number), at: withdrawalTimeText(Number(o.withdrawnAt)) });
+  return adminAddresses(env).map((to) => ({ to, subject: mail.subject, html: mail.html, text: mail.text, tags: ['admin', 'withdrawal-refund-due'] }));
 });

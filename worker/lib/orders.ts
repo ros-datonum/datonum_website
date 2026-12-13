@@ -22,13 +22,14 @@ export type Actor = 'client' | 'admin' | 'system' | 'stripe';
 
 /**
  * Allowed status changes (P42). `delivered → done` is the admin's, 14+ days after delivery (Task 9, PF2); the other actor
- * rules live with the callers. `refunded` and `cancelled` are final.
+ * rules live with the callers. `in_progress → cancelled` is a private person's withdrawal only (withdrawOrder, plan 3b, Task 6):
+ * the client's cancel route keeps CANCEL_STATUSES and the admin's status route its own targets. `refunded` and `cancelled` are final.
  */
 export const ALLOWED: Readonly<Record<OrderStatus, readonly OrderStatus[]>> = {
   pending_payment: ['paid'],
   paid: ['data_requested', 'cancelled', 'refunded'],
   data_requested: ['in_progress', 'cancelled', 'refunded'],
-  in_progress: ['delivered', 'refunded'],
+  in_progress: ['delivered', 'refunded', 'cancelled'],
   delivered: ['measuring', 'done', 'refunded'],
   measuring: ['done', 'refunded'],
   done: ['refunded'],

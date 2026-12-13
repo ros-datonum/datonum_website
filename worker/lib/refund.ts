@@ -39,7 +39,7 @@ import { stripeFor, stripeLineName, StripeUnavailableError } from './stripe';
 import { formatMinor } from '../../src/lib/quoteView';
 import { CLAIM_FULL_WEEKS, claimEligibility, coveredGross, coveredLines, savingView, type MeasurementInput } from '../../src/lib/orderView';
 
-export const REFUND_REASONS: readonly RefundReason[] = ['guarantee', 'partial', 'cancelled', 'no_inputs', 'other'];
+export const REFUND_REASONS: readonly RefundReason[] = ['guarantee', 'partial', 'cancelled', 'no_inputs', 'withdrawal', 'other'];
 
 /** The job stopped because a person must look at the refund (a credit note that may exist, Stripe refusing it). */
 export class RefundNeedsAttention extends FailJobNow {
@@ -104,9 +104,11 @@ export async function claimFacts(db: Db, order: Pick<Order, 'id' | 'netMinor'>):
 /**
  * The default amount of an admin refund (P30, QA36): for reason `guarantee`, what was paid for the covered fixes, VAT
  * included (an S+L order: the S line only); anything else, the rest of the total. Never more than `left`. Null: a
- * guarantee refund with no covered line, so the admin must give the amount.
+ * guarantee refund with no covered line, or a `withdrawal` refund (plan 3b, Task 6: the admin decides the share for the work
+ * not done, TRLGDCU art. 108.3; a withdrawal before inputs is refunded by withdrawOrder itself), so the admin must give the amount.
  */
 export function defaultRefund(order: Order, lines: readonly OrderLine[], reason: RefundReason, left: number): number | null {
+  if (reason === 'withdrawal') return null;
   if (reason !== 'guarantee') return left;
   const covered = coveredLines(order, lines);
   return covered.length ? Math.min(coveredGross(covered), left) : null;

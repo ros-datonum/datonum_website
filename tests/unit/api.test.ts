@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { ApiError, acceptQuote, createOrder, deleteAccount, getBilling, listOrders, saveBilling, saveWorkflows, sendAnonymousScan } from '../../src/lib/api';
+import { ApiError, acceptQuote, createOrder, deleteAccount, getBilling, listOrders, saveBilling, saveWorkflows, sendAnonymousScan, withdrawOrder } from '../../src/lib/api';
 import { extractFeatures } from '../../src/lib/scanner/features';
 import { PRICES_V } from '../../src/lib/scanner/prices';
 import { SCANNER_V, scanWorkflow } from '../../src/lib/scanner/scan';
@@ -193,9 +193,19 @@ describe('orders and quotes (plan 3b: the consent to start at once)', () => {
   });
 
   it('listOrders returns the buyer kind (null without billing details)', async () => {
-    record(200, { orders: [], quotes: [], buyer: 'private' });
-    expect(await listOrders()).toEqual({ orders: [], quotes: [], buyer: 'private' });
+    record(200, { orders: [], quotes: [], buyer: 'private', email: 'ana@me.example' });
+    expect(await listOrders()).toEqual({ orders: [], quotes: [], buyer: 'private', email: 'ana@me.example' });
     record(200, { orders: [], quotes: [], buyer: null });
-    expect((await listOrders()).buyer).toBeNull();
+    expect(await listOrders()).toMatchObject({ buyer: null, email: null });
+  });
+
+  it('withdrawOrder posts no fields; 409 not_withdrawable comes through as its own code (plan 3b, Task 6)', async () => {
+    const sent = record(200, { status: 'cancelled', refundId: null });
+    await withdrawOrder('o 1');
+    expect(sent).toEqual([{ url: '/api/orders/o%201/withdraw', body: {} }]);
+    record(409, { error: 'not_withdrawable' });
+    const err = await withdrawOrder('o1').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toMatchObject({ code: 'not_withdrawable', status: 409 });
   });
 });

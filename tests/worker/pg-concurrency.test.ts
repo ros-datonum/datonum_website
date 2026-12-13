@@ -24,6 +24,7 @@ import { callWith, createEnv, NO_NETWORK, ORIGIN, tempDir } from './env';
 import { markPaid } from '../../worker/lib/orders';
 import { deleteAccount } from '../../worker/lib/accounts';
 import { createStripeFake } from '../portal/stubs.mjs';
+import { WITHDRAWAL_CONSENT } from '../../src/lib/orderView';
 
 const execFileP = promisify(execFile);
 
@@ -882,6 +883,62 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
       expect([cancel.status, refund.status]).toContain(200);
       expect(await sum(c.orderId)).toBeLessThanOrEqual(c.total);
       expect(await target.DB.prepare('select count(*) as n from refunds where order_id = ?').bind(c.orderId).first<number>('n')).toBe(1);
+    }
+  });
+
+  it('withdrawals (plan 3b, Task 6): two at once, and a withdrawal racing a cancel, leave one cancel, one refund row and one acknowledgement', async () => {
+    const fake = createStripeFake();
+    Object.assign(target, {
+      STRIPE_SECRET_KEY: 'sk_test_withdraw', STRIPE_TAX_RATE_ES: 'txr_test_es', FEATURES: { orders: true, billing: true, n8n: true },
+      OUTBOUND: { ...NO_NETWORK, fetch: (input: RequestInfo | URL, init?: RequestInit) => fake.fetch(input, init) },
+    });
+    const wf = JSON.parse(readFileSync(join(process.cwd(), 'tests/fixtures/demo-1-before.json'), 'utf8'));
+    let k = 0;
+    const one = (q: string, ...v: unknown[]) => target.DB.prepare(q).bind(...v).first<number>('n').then(Number);
+
+    /** A private person's paid order (data_requested) on its own account; returns the client's request function. */
+    async function paid() {
+      const n = ++k;
+      const email = `withdraw-race-${n}-${Date.now()}@acme.io`;
+      const ip = `192.0.2.${100 + n}`;
+      await post('/api/auth/code', { email, purpose: 'sign-in' }, ip);
+      const m = /(\d{3}) (\d{3})/.exec(testMailer.sent.at(-1)!.text)!;
+      const cookie = (await post('/api/auth/verify', { email, code: m[1]! + m[2]! }, ip)).headers.get('set-cookie')!.split(';')[0]!;
+      const as = (path: string, body: unknown) =>
+        call(path, { method: 'POST', headers: { Origin: ORIGIN, 'content-type': 'application/json', 'CF-Connecting-IP': ip, cookie }, body: JSON.stringify(body) });
+      const userId = (await target.DB.prepare('select id from users where email = ?').bind(email).first<string>('id'))!;
+      await target.DB.prepare(`insert into billing (user_id, kind, full_name, billing_email, country, address_line1, city, postcode, currency, updated_at)
+        values (?, 'private', 'Ana López', 'ana@example.com', 'ES', '1 Calle', 'Alicante', '03001', 'EUR', 1)`).bind(userId).run();
+      const saved = await as('/api/workflows', { items: [{ fileName: 'a.json', workflow: { ...wf, id: `withdraw-race-${n}` } }], source: 'upload' });
+      const wfId = ((await saved.json()) as { saved: { id: string }[] }).saved[0]!.id;
+      const made = await as('/api/orders', { workflowIds: [wfId], currency: 'EUR', acceptTerms: true, withdrawalConsent: WITHDRAWAL_CONSENT.version });
+      expect(made.status).toBe(201);
+      const { orderId } = (await made.json()) as { orderId: string };
+      const { url } = (await (await as(`/api/orders/${orderId}/checkout`, {})).json()) as { url: string };
+      const sessionId = url.split('/').at(-1)!;
+      fake.pay(sessionId);
+      expect(await markPaid(target, { orderId, sessionId, paymentIntent: `pi_${sessionId.slice(3)}`, via: 'webhook' })).toBe('paid');
+      return { orderId, as };
+    }
+    const acks = (orderId: string) => one('select count(*) as n from jobs where dedupe_key = ?', `email:withdrawal-ack:${orderId}`);
+    const refunds = (orderId: string) => one('select count(*) as n from refunds where order_id = ?', orderId);
+
+    for (let round = 0; round < ROUNDS; round++) {
+      const a = await paid();
+      const both = await Promise.all([1, 2].map(() => a.as(`/api/orders/${a.orderId}/withdraw`, {})));
+      expect(both.map((r) => r.status).sort(), `round ${round}`).toEqual([200, 409]);
+      expect(await refunds(a.orderId)).toBe(1);
+      expect(await acks(a.orderId)).toBe(1);
+      expect(await one("select count(*) as n from order_events where order_id = ? and to_status = 'cancelled'", a.orderId)).toBe(1);
+
+      // A withdrawal and a cancel at once: one wins, one refund; the ack only if the withdrawal won.
+      const b = await paid();
+      const [w, c] = await Promise.all([b.as(`/api/orders/${b.orderId}/withdraw`, {}), b.as(`/api/orders/${b.orderId}/cancel`, {})]);
+      expect([w.status, c.status].sort()).toEqual([200, 409]);
+      expect(await refunds(b.orderId)).toBe(1);
+      expect(await acks(b.orderId)).toBe(w.status === 200 ? 1 : 0);
+      const withdrawn = await target.DB.prepare('select withdrawn_at as w from orders where id = ?').bind(b.orderId).first<{ w: number | null }>();
+      expect(withdrawn!.w !== null).toBe(w.status === 200);
     }
   });
 
