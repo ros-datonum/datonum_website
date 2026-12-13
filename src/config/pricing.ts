@@ -8,11 +8,6 @@ export const PRICES: Record<'S' | 'M' | 'L', { USD: number; EUR: number | null; 
   L: { USD: 1690, EUR: 1549, GBP: 1299 },
 };
 
-// Volume discount by number of priced workflows: 3–4 workflows −10%, 5+ −15%.
-export const DISCOUNTS = [{ from: 3, pct: 10 }, { from: 5, pct: 15 }];
-// Confirmed by the owner on 9 Dec 2026. Set to false to show "to confirm" in the scan again.
-export const DISCOUNTS_CONFIRMED = true;
-
 // Delivery in working days, counted from the day we have the client's past inputs (owner, 9 Dec 2026).
 export const DELIVERY_DAYS: Record<'S' | 'M' | 'L', string> = { S: '5', M: '10', L: '14–21' };
 

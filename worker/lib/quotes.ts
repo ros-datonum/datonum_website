@@ -51,10 +51,10 @@ export async function acceptQuote(env: Env, userId: string, quoteId: string): Pr
       orderId, userId, currency: q.currency, billing: billing!, quoteId: q.id,
       quote: {
         lines: [{
-          workflowId: null, kind: 'custom', name: q.title, size: 'custom', unitMinor: q.amountMinor, discountPct: 0, amountMinor: q.amountMinor, taxMinor: perLine[0]!,
+          workflowId: null, kind: 'custom', name: q.title, size: 'custom', unitMinor: q.amountMinor, amountMinor: q.amountMinor, taxMinor: perLine[0]!,
           guarantee: { minMinor: null, offered: false, basis: null, monthlyMinor: null },
         }],
-        subtotalMinor: q.amountMinor, discountPct: 0, netMinor: q.amountMinor, tax, taxMinor, totalMinor: q.amountMinor + taxMinor,
+        subtotalMinor: q.amountMinor, netMinor: q.amountMinor, tax, taxMinor, totalMinor: q.amountMinor + taxMinor,
       },
     });
     await db.prepare('update quotes set accepted_order_id = ? where id = ?').bind(orderId, q.id).run();

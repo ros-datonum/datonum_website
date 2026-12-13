@@ -4,7 +4,6 @@ import type { WorkflowRow } from './api';
 import { hotspotLabel } from './scanView';
 import { quote, type Currency, type Quote } from './scanner/summary';
 import type { ScanResult } from './scanner/scan';
-import { DISCOUNTS, DISCOUNTS_CONFIRMED } from '../config/pricing';
 import { FEATURES } from '../config/features';
 import { GUARANTEE, formatPrice } from './quoteView';
 
@@ -63,7 +62,7 @@ export function rowsFor(rows: readonly WorkflowRow[], currency: Currency): { sho
   return { shown, noAi };
 }
 
-/** The quote of the selected rows (volume discount from `DISCOUNTS`). */
+/** The quote of the selected rows (list prices). */
 export function quoteFor(selected: readonly WorkflowRow[], currency: Currency): Quote {
   return quote(
     selected.map((r) => ({ name: label(r), result: { size: r.size, hotspots: Array(r.hotspots).fill(null) } as unknown as ScanResult })),
@@ -71,17 +70,13 @@ export function quoteFor(selected: readonly WorkflowRow[], currency: Currency): 
   );
 }
 
-const PENDING = DISCOUNTS_CONFIRMED ? '' : ' [to confirm]';
-
-/** "2 selected · $1,380 · volume discount starts at 3 workflows"; with a discount: "3 selected · $1,421 · 10% volume discount applied". */
+/** "2 selected · $1,380". */
 export function selectionLine(selected: number, q: Quote, currency: Currency): string {
   const priced = q.lines.filter((l) => l.price !== null).length;
   const parts = [`${selected} selected`];
   if (priced > 0) parts.push(formatPrice(q.total, currency) + (q.custom ? ' + custom quote' : ''));
   else if (q.custom) parts.push('custom quote');
   if (q.custom && priced === 0) return parts.join(' · ');
-  if (q.discountPct > 0) parts.push(`${q.discountPct}% volume discount applied${PENDING}`);
-  else if (priced > 0) parts.push(`volume discount starts at ${DISCOUNTS[0]!.from} workflows${PENDING}`);
   return parts.join(' · ');
 }
 

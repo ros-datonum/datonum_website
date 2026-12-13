@@ -303,7 +303,7 @@ export function holdedFor(
         body: tax.note,
         items: lines.map((l) => ({
           name: stripeLineName(l),
-          description: l.discountPct > 0 ? `volume discount −${l.discountPct}%` : null,
+          description: null,
           units: 1,
           price: decimal(l.amountMinor),
           taxes: TAX_KEYS[tax.kind],

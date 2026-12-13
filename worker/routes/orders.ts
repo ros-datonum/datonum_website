@@ -161,7 +161,7 @@ orders.post('/:id/live', requireUser(), async (c) => {
     await recordEvent(c.env, {
       kind: 'live', userId: user.id, orderId,
       props: {
-        orderId, lines: lines.length, ...sizeCounts(lines), netMinor: after.netMinor, currency: after.currency, discountPct: after.discountPct,
+        orderId, lines: lines.length, ...sizeCounts(lines), netMinor: after.netMinor, currency: after.currency,
         guaranteeOffered: lines.some((l) => l.guaranteeOffered),
       },
     }, db);
@@ -204,7 +204,7 @@ orders.post('/:id/claim', requireUser(), async (c) => {
     await recordEvent(c.env, {
       kind: 'claim_filed', userId: user.id, orderId,
       props: {
-        orderId, lines: lines.length, ...sizeCounts(lines), netMinor: o.netMinor, currency: o.currency, discountPct: o.discountPct,
+        orderId, lines: lines.length, ...sizeCounts(lines), netMinor: o.netMinor, currency: o.currency,
         guaranteeOffered: lines.some((l) => l.guaranteeOffered),
       },
     }, db);
@@ -299,12 +299,12 @@ async function orderDetail(env: Env, userId: string, orderId: string): Promise<O
   const claim = await env.DB.prepare('select status, at from claims where order_id = ? order by at desc, id limit 1').bind(o.id).first<NonNullable<OrderDetail['claim']>>();
   return {
     id: o.id, number: o.number, status: o.status, currency: o.currency, invoiceIssued: o.holdedInvoiceNumber !== null,
-    subtotalMinor: o.subtotalMinor, discountPct: o.discountPct, netMinor: o.netMinor, taxKind: o.taxKind, taxRatePct: o.taxRatePct, taxMinor: o.taxMinor, totalMinor: o.totalMinor,
+    subtotalMinor: o.subtotalMinor, netMinor: o.netMinor, taxKind: o.taxKind, taxRatePct: o.taxRatePct, taxMinor: o.taxMinor, totalMinor: o.totalMinor,
     companyName: o.billingSnapshot.companyName, billingEmail: o.billingSnapshot.billingEmail,
     createdAt: o.createdAt, paidAt: o.paidAt, inputsRequestedAt: o.inputsRequestedAt, inputsReceivedAt: o.inputsReceivedAt, dueDate: o.dueDate,
     deliveredAt: o.deliveredAt, liveAt: o.liveAt, measureUntil: o.measureUntil, doneAt: o.doneAt, refundedAt: o.refundedAt, cancelledAt: o.cancelledAt,
     lines: lines.map((l) => ({
-      id: l.id, workflowId: l.workflowId, kind: l.kind, name: l.name, size: l.size, unitMinor: l.unitMinor, discountPct: l.discountPct, amountMinor: l.amountMinor, taxMinor: l.taxMinor,
+      id: l.id, workflowId: l.workflowId, kind: l.kind, name: l.name, size: l.size, unitMinor: l.unitMinor, amountMinor: l.amountMinor, taxMinor: l.taxMinor,
       guarantee: { offered: l.guaranteeOffered, minMinor: l.guaranteeMinMinor, basis: l.spendBasis, monthlyMinor: l.spendMonthlyMinor },
       n8n: l.workflowId !== null && synced.has(l.workflowId),
     })),

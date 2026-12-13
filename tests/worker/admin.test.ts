@@ -332,7 +332,7 @@ describe('POST /api/admin/orders/:id/status', () => {
 describe('funnel events and the admin signal', () => {
   const events = (id: string, kind: string) => sql('select user_id, order_id, props from funnel_events where order_id = ? and kind = ?', id, kind);
   const PROPS = (o: Body) => ({
-    orderId: o.orderId, lines: 1, s: 0, m: 1, l: 0, netMinor: expect.any(Number), currency: 'USD', discountPct: 0, guaranteeOffered: false,
+    orderId: o.orderId, lines: 1, s: 0, m: 1, l: 0, netMinor: expect.any(Number), currency: 'USD', guaranteeOffered: false,
   });
 
   it('delivered and done record their funnel event with the catalogue props, in the status transaction', async () => {
@@ -934,7 +934,7 @@ describe('POST /api/orders/:id/live', () => {
     await live(o.cookie, o.orderId);
     const [e] = await funnel(o.orderId);
     expect(e).toMatchObject({ user_id: o.userId });
-    expect(e!.props).toEqual({ orderId: o.orderId, lines: 1, s: 0, m: 1, l: 0, netMinor: expect.any(Number), currency: 'USD', discountPct: 0, guaranteeOffered: false });
+    expect(e!.props).toEqual({ orderId: o.orderId, lines: 1, s: 0, m: 1, l: 0, netMinor: expect.any(Number), currency: 'USD', guaranteeOffered: false });
 
     const x = await ready(true);
     await status(x.orderId, 'delivered');

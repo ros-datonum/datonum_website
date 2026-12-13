@@ -11,8 +11,7 @@ until it is replaced.
 
 Decided on 9 Dec 2026 and no longer open: sizes count AI nodes (each AI step, its model, its
 memory, and one for its tool set; the calm result, the `/custom` file line and HubSpot
-`scan_ai_nodes` use the same count); the volume discount is 10% from 3 workflows and 15% from 5
-(`DISCOUNTS_CONFIRMED = true`); the legal notice shows the NIE; on `/custom` the files stay in
+`scan_ai_nodes` use the same count); the legal notice shows the NIE; on `/custom` the files stay in
 the browser and only the counts are sent (`/custom`). Also decided that day:
 - **Prices in EUR and GBP** (`src/config/pricing.ts`, near the ECB rate of 9 Dec 2026): S €179 /
   £149, M €639 / £529, L €1,549 / £1,299. The currency switch on the price card (USD/EUR/GBP;

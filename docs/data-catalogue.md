@@ -65,7 +65,7 @@ Per AI node with a prompt or system message:
 
 ## E. Funnel and commercial (class B; plan 2 records the first steps, plan 3 the rest)
 
-Event rows with time: scan done, code requested, code confirmed / provider sign-in, report opened, dollar view used, order dialog opened, checkout started, paid, inputs sent, delivered, live, done, refunded, claim filed, custom quote requested/accepted. Each event carries only ids, size, price, currency, discount and counts, and may also carry these enum or boolean props: sign-in `provider`, `created` (new account), code `purpose`, workflow `origin`, `replaced`. Marketing source (UTM) stays in HubSpot and is joined there.
+Event rows with time: scan done, code requested, code confirmed / provider sign-in, report opened, dollar view used, order dialog opened, checkout started, paid, inputs sent, delivered, live, done, refunded, claim filed, custom quote requested/accepted. Each event carries only ids, size, price, currency and counts, and may also carry these enum or boolean props: sign-in `provider`, `created` (new account), code `purpose`, workflow `origin`, `replaced`. Marketing source (UTM) stays in HubSpot and is joined there.
 
 Plan 3 event kinds (`funnel_events.kind`; `funnel_events.order_id` links the order, set null when the order goes; on account deletion and on objection the column goes to null and the `orderId` and `quoteId` props are removed, since the order row and its billing snapshot stay 6 years): `order_dialog_opened`, `checkout_started`, `paid`, `inputs_sent`, `delivered`, `live`, `done`, `refunded`, `claim_filed`, `custom_quote_requested`, `custom_quote_accepted`. Their props, and nothing else:
 
@@ -78,7 +78,6 @@ Plan 3 event kinds (`funnel_events.kind`; `funnel_events.order_id` links the ord
 | `netMinor` | integer | Net amount in minor units, ex. VAT |
 | `amountMinor` | integer | On `refunded` only: the amount refunded, in minor units, VAT included |
 | `currency` | enum | `USD`, `EUR`, `GBP` |
-| `discountPct` | integer | Discount applied, percent |
 | `files` | count | Files sent |
 | `items` | count | Inputs in those files |
 | `source` | enum | Where the inputs came from: `upload`, `n8n` |

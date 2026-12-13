@@ -86,8 +86,8 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
     expect(await migrate(db)).toEqual(['0002_orders.sql']);
     expect(await migrate(db)).toEqual([]);
     // Money and order numbers as numbers; the outcome and funnel links set null with the order; one outcome per order.
-    await db.exec(`insert into orders (id, user_id, status, currency, subtotal_minor, discount_pct, net_minor, tax_kind, tax_rate_pct, tax_minor, total_minor, billing_snapshot, created_at)
-      values ('o', 'u', 'paid', 'USD', 429900000, 0, 429900000, 'not-subject', 0, 0, 429900000, '{}', 1)`);
+    await db.exec(`insert into orders (id, user_id, status, currency, subtotal_minor, net_minor, tax_kind, tax_rate_pct, tax_minor, total_minor, billing_snapshot, created_at)
+      values ('o', 'u', 'paid', 'USD', 429900000, 429900000, 'not-subject', 0, 0, 429900000, '{}', 1)`);
     expect(await db.prepare("select number, total_minor from orders where id = 'o'").first()).toEqual({ number: 1001, total_minor: 429_900_000 });
     await db.exec("insert into order_outcomes (order_id, at) values ('o', 1); insert into funnel_events (at, order_id, kind) values (1, 'o', 'paid')");
     await expect(db.exec("insert into order_outcomes (order_id, at) values ('o', 2)")).rejects.toMatchObject({ code: '23505' });

@@ -6,7 +6,6 @@ import { scanWorkflow, type N8nWorkflow, type Note, type ScanResult, type Size }
 import type { ClassAFacts } from './scanner/features';
 import { leadSummary, type Currency, type Quote } from './scanner/summary';
 import { GUARANTEE, formatPrice, guaranteeFromLabel, hasGuarantee } from './quoteView';
-import { DISCOUNTS_CONFIRMED } from '../config/pricing';
 import { patternFor } from '../data/patterns';
 import type { IconName } from './icons';
 
@@ -155,8 +154,6 @@ export const coverLine = (n: number) => `The results below cover the ${n} ${plur
 export const totalLabel = (n: number) => (n === 1 ? 'Total to fix it' : n === 2 ? 'Total to fix both' : `Total to fix all ${word(n)}`);
 export const reportNote = (n: number) =>
   `The full report covers ${n === 1 ? 'this workflow' : n === 2 ? 'both workflows' : `all ${word(n)} workflows`} and comes to your email.`;
-/** The discount label next to the saving: bracketed and "to confirm" until DISCOUNTS_CONFIRMED. */
-export const discountNote = (pct: number) => (DISCOUNTS_CONFIRMED ? `−${pct}%` : `[−${pct}%, to confirm]`);
 export const ACCURACY_NOTE =
   "The scan reads your workflow's settings, not your bills, so it can miss something or flag a node that is fine. We check every hotspot against your real runs before the fix.";
 

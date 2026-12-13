@@ -95,19 +95,19 @@ describe('server prices only', () => {
     const a = await account();
     const id = await seed(a.cookie, 'demo-1-before');
     const clean = (await (await quote(a.cookie, { workflowIds: [id], currency: 'USD' })).json()) as Body;
-    const junk = { price: 1, amount: 1, amountMinor: 1, totalMinor: 1, unitMinor: 1, discountPct: 99, guarantee: { offered: true }, lines: [{ workflowId: id, unitMinor: 1 }] };
+    const junk = { price: 1, amount: 1, amountMinor: 1, totalMinor: 1, unitMinor: 1, guarantee: { offered: true }, lines: [{ workflowId: id, unitMinor: 1 }] };
     const res = await quote(a.cookie, { workflowIds: [id], currency: 'USD', ...junk });
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual(clean);
-    expect(clean).toMatchObject({ subtotalMinor: 69000, discountPct: 0, netMinor: 69000, taxMinor: 0, totalMinor: 69000 });
-    expect(clean.lines[0]).toMatchObject({ workflowId: id, size: 'M', unitMinor: 69000, discountPct: 0, amountMinor: 69000, taxMinor: 0 });
+    expect(clean).toMatchObject({ subtotalMinor: 69000, netMinor: 69000, taxMinor: 0, totalMinor: 69000 });
+    expect(clean.lines[0]).toMatchObject({ workflowId: id, size: 'M', unitMinor: 69000, amountMinor: 69000, taxMinor: 0 });
     expect(clean.lines[0].guarantee.offered).toBe(false);
 
     const made = await create(a.cookie, { workflowIds: [id], currency: 'USD', acceptTerms: true, ...junk });
     expect(made.status).toBe(201);
     const { orderId } = (await made.json()) as { orderId: string };
-    const o = await env.DB.prepare('select subtotal_minor as s, net_minor as n, total_minor as t, discount_pct as d from orders where id = ?').bind(orderId).first<Body>();
-    expect(o).toEqual({ s: 69000, n: 69000, t: 69000, d: 0 });
+    const o = await env.DB.prepare('select subtotal_minor as s, net_minor as n, total_minor as t from orders where id = ?').bind(orderId).first<Body>();
+    expect(o).toEqual({ s: 69000, n: 69000, t: 69000 });
     const l = await env.DB.prepare('select unit_minor as u, amount_minor as a, guarantee_offered as g from order_lines where order_id = ?').bind(orderId).first<Body>();
     expect(l).toEqual({ u: 69000, a: 69000, g: false });
   });
@@ -140,20 +140,19 @@ describe('server prices only', () => {
     }
   });
 
-  it('3 workflows: each line −10% in minor units; total = sum of lines + per-line tax', async () => {
+  it('3 workflows: every line at list price in minor units; total = sum of lines + per-line tax', async () => {
     const a = await account('ES');
     const ids = [await seed(a.cookie, 'demo-3-before'), await seed(a.cookie, 'demo-1-before'), await seed(a.cookie, 'gemini-classifier')];
     const q = (await (await quote(a.cookie, { workflowIds: ids, currency: 'EUR' })).json()) as Body;
-    expect(q.discountPct).toBe(10);
-    expect(q.lines.map((l: Body) => [l.size, l.unitMinor, l.discountPct, l.amountMinor])).toEqual([
-      ['S', 17900, 10, 16110],
-      ['M', 63900, 10, 57510],
-      ['S', 17900, 10, 16110],
+    expect(q.lines.map((l: Body) => [l.size, l.unitMinor, l.amountMinor])).toEqual([
+      ['S', 17900, 17900],
+      ['M', 63900, 63900],
+      ['S', 17900, 17900],
     ]);
-    expect(q.lines.map((l: Body) => l.taxMinor)).toEqual([3383, 12077, 3383]);
+    expect(q.lines.map((l: Body) => l.taxMinor)).toEqual([3759, 13419, 3759]);
     expect(q.subtotalMinor).toBe(99700);
-    expect(q.netMinor).toBe(16110 + 57510 + 16110);
-    expect(q.taxMinor).toBe(3383 + 12077 + 3383);
+    expect(q.netMinor).toBe(99700);
+    expect(q.taxMinor).toBe(3759 + 13419 + 3759);
     expect(q.totalMinor).toBe(q.netMinor + q.taxMinor);
     expect(q.tax).toEqual({ kind: 'spanish-vat', ratePct: 21, note: null });
   });
@@ -193,33 +192,22 @@ describe('tax per line (P7)', () => {
     expect(taxForLines([], 21)).toEqual({ perLine: [], total: 0 });
   });
 
-  it('five GBP M lines at −15% (44,965 each) with spanish-vat give taxMinor 47,215, not 47,213', async () => {
-    // The brief's numbers: a GBP billing row with Spanish VAT, written directly (PUT /api/billing sets EUR for Spain).
+  it('five GBP M lines with spanish-vat: per-line tax 11,109, taxMinor 55,545, on the quote and on the frozen order', async () => {
+    // A GBP billing row with Spanish VAT, written directly (PUT /api/billing sets EUR for Spain).
     const a = await account('ES', { currency: 'GBP' });
     const ids: string[] = [];
     for (let i = 0; i < 5; i++) ids.push(await seed(a.cookie, 'demo-1-before', `wf-gbp-${i}`));
     const q = (await (await quote(a.cookie, { workflowIds: ids, currency: 'GBP' })).json()) as Body;
-    expect(q.discountPct).toBe(15);
-    expect(q.lines.map((l: Body) => l.amountMinor)).toEqual([44965, 44965, 44965, 44965, 44965]);
-    expect(q.lines.map((l: Body) => l.taxMinor)).toEqual([9443, 9443, 9443, 9443, 9443]);
-    expect(q.taxMinor).toBe(47215);
-    expect(q.totalMinor).toBe(224825 + 47215);
+    expect(q.lines.map((l: Body) => l.amountMinor)).toEqual([52900, 52900, 52900, 52900, 52900]);
+    expect(q.lines.map((l: Body) => l.taxMinor)).toEqual([11109, 11109, 11109, 11109, 11109]);
+    expect(q.taxMinor).toBe(55545);
+    expect(q.totalMinor).toBe(264500 + 55545);
 
     const { orderId } = (await (await create(a.cookie, { workflowIds: ids, currency: 'GBP', acceptTerms: true })).json()) as { orderId: string };
     const o = await env.DB.prepare('select tax_minor as t, total_minor as total, tax_kind as k, tax_rate_pct as r from orders where id = ?').bind(orderId).first<Body>();
-    expect(o).toEqual({ t: 47215, total: 272040, k: 'spanish-vat', r: 21 });
+    expect(o).toEqual({ t: 55545, total: 320045, k: 'spanish-vat', r: 21 });
     const lines = await env.DB.prepare('select tax_minor as t from order_lines where order_id = ? order by id').bind(orderId).all<{ t: number }>();
-    expect(lines.results.map((r) => r.t)).toEqual([9443, 9443, 9443, 9443, 9443]);
-  });
-
-  it('the reachable case: five EUR M lines at −15% (54,315 each) in Spain give 57,030, not 57,031', async () => {
-    const a = await account('ES');
-    const ids: string[] = [];
-    for (let i = 0; i < 5; i++) ids.push(await seed(a.cookie, 'demo-1-before', `wf-eur-${i}`));
-    const q = (await (await quote(a.cookie, { workflowIds: ids, currency: 'EUR' })).json()) as Body;
-    expect(q.lines.map((l: Body) => [l.amountMinor, l.taxMinor])).toEqual(Array(5).fill([54315, 11406]));
-    expect(q.taxMinor).toBe(57030);
-    expect(Math.round(q.netMinor * 0.21)).toBe(57031);
+    expect(lines.results.map((r) => r.t)).toEqual([11109, 11109, 11109, 11109, 11109]);
   });
 });
 
@@ -330,7 +318,7 @@ describe('POST /api/orders', () => {
     }
     const o = await env.DB.prepare('select * from orders where id = ?').bind(orderId).first<Body>();
     expect(o).toMatchObject({
-      user_id: a.userId, status: 'pending_payment', currency: 'GBP', subtotal_minor: 52900 + 14900, discount_pct: 0, net_minor: 67800,
+      user_id: a.userId, status: 'pending_payment', currency: 'GBP', subtotal_minor: 52900 + 14900, net_minor: 67800,
       tax_kind: 'not-subject', tax_rate_pct: 0, tax_minor: 0, total_minor: 67800, uses_n8n: false,
     });
     expect(o!.number).toBeGreaterThanOrEqual(1001);

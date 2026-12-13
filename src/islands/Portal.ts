@@ -307,7 +307,7 @@ class PortalApp extends HTMLElement {
   }
 }
 
-/** "2 selected · $1,380 · volume discount…": the first two parts in the text colour, the rest muted. */
+/** "2 selected · $1,380": the first two parts in the text colour, the rest muted. */
 function selectionLineHtml(line: string): string {
   const parts = line.split(' · ');
   const head = parts.shift()!;

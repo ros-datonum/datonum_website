@@ -4,18 +4,18 @@ import { CLAIM_COPY, claimEligibility, claimView, dayText, resultFigures, writeT
 
 type Line = ServerQuote['lines'][number];
 const line = (o: Partial<Line> & Pick<Line, 'workflowId' | 'size' | 'unitMinor'>): Line => ({
-  name: o.workflowId, discountPct: 0, amountMinor: o.unitMinor, taxMinor: 0,
+  name: o.workflowId, amountMinor: o.unitMinor, taxMinor: 0,
   guarantee: { minMinor: o.size === 'L' ? null : o.size === 'S' ? 30000 : 100000, offered: false, basis: null, monthlyMinor: null },
   ...o,
 });
 const NOT_SUBJECT_NOTE_TEXT = 'Operación no sujeta al IVA — Art. 69.Uno.1.° Ley 37/1992';
 const NOT_SUBJECT = { kind: 'not-subject' as const, ratePct: 0 as const, note: NOT_SUBJECT_NOTE_TEXT };
 const VAT = { kind: 'spanish-vat' as const, ratePct: 21 as const, note: null };
-const quote = (lines: Line[], tax: ServerQuote['tax'] = NOT_SUBJECT, discountPct = 0): ServerQuote => {
+const quote = (lines: Line[], tax: ServerQuote['tax'] = NOT_SUBJECT): ServerQuote => {
   const subtotalMinor = lines.reduce((a, l) => a + l.unitMinor, 0);
   const netMinor = lines.reduce((a, l) => a + l.amountMinor, 0);
   const taxMinor = lines.reduce((a, l) => a + l.taxMinor, 0);
-  return { lines, subtotalMinor, discountPct, netMinor, tax, taxMinor, totalMinor: netMinor + taxMinor };
+  return { lines, subtotalMinor, netMinor, tax, taxMinor, totalMinor: netMinor + taxMinor };
 };
 const rows = [
   { id: 'a', name: 'lead-qualifier', nodes: 12, hotspots: 4 },
@@ -38,7 +38,7 @@ describe('deliveryDaysText fills "[n]" from DELIVERY_DAYS', () => {
 });
 
 describe('orderDialogView', () => {
-  test('two M lines in USD: board copy, amounts through formatMinor, no discount yet', () => {
+  test('two M lines in USD: board copy, amounts through formatMinor', () => {
     const v = orderDialogView(quote([line({ workflowId: 'a', size: 'M', unitMinor: 69000 }), line({ workflowId: 'b', size: 'M', unitMinor: 69000 })]), rows, GB, 'USD');
     expect(v.title).toBe('Order 2 fixes');
     expect(v.sub).toBe('We fix a copy of each workflow, test it on your past inputs, and check the saving on your invoice.');
@@ -46,7 +46,7 @@ describe('orderDialogView', () => {
       ['lead-qualifier', 'M', '12 nodes · 4 cost hotspots', '$690'],
       ['support-inbox', 'M', '6 nodes · 1 cost hotspot', '$690'],
     ]);
-    expect(v.discount).toEqual({ label: 'Volume discount starts at 3 workflows', value: '—' });
+    expect(Object.keys(v).sort()).toEqual(['invoiceTo', 'lines', 'next', 'refund', 'spendField', 'sub', 'taxNote', 'title', 'total', 'vat']);
     expect(v.vat).toBeNull();
     expect(v.total).toEqual({ label: 'Total, one-time', sub: 'ex. VAT · USD', value: '$1,380' });
     expect(v.next.title).toBe('What happens next');
@@ -87,12 +87,13 @@ describe('orderDialogView', () => {
     expect(l.refund).toBeNull();
   });
 
-  test('a discount shows the list price per line, the discount as the difference, and the net total', () => {
-    const ls = (['a', 'b', 'c'] as const).map((id) => line({ workflowId: id, size: 'S', unitMinor: 19900, discountPct: 10, amountMinor: 17910 }));
-    const v = orderDialogView(quote(ls, NOT_SUBJECT, 10), rows, GB, 'USD');
-    expect(v.lines.map((l) => l.amount)).toEqual(['$199', '$199', '$199']);
-    expect(v.discount).toEqual({ label: '10% volume discount applied', value: '−$59.70' });
-    expect(v.total.value).toBe('$537.30');
+  test('five lines: every line at list price and the net total equals the subtotal', () => {
+    const ls = (['a', 'b', 'c', 'd', 'e'] as const).map((id) => line({ workflowId: id, size: 'S', unitMinor: 19900, amountMinor: 19900 }));
+    const q = quote(ls, NOT_SUBJECT);
+    expect(q.netMinor).toBe(q.subtotalMinor);
+    const v = orderDialogView(q, rows, GB, 'USD');
+    expect(v.lines.map((l) => l.amount)).toEqual(['$199', '$199', '$199', '$199', '$199']);
+    expect(v.total.value).toBe('$995');
   });
 
   test('spanish-vat: a "VAT 21%" row, the total includes it, no treatment note', () => {
@@ -169,11 +170,11 @@ describe('parseSpend (the stated-spend field)', () => {
 
 describe('the return from Stripe (board Portal-Payment)', () => {
   const lineOf = (size: 'S' | 'M' | 'L'): OrderDetail['lines'][number] => ({
-    id: 1, workflowId: 'w', kind: 'fix', name: 'x', size, unitMinor: 69000, discountPct: 0, amountMinor: 69000, taxMinor: 0,
+    id: 1, workflowId: 'w', kind: 'fix', name: 'x', size, unitMinor: 69000, amountMinor: 69000, taxMinor: 0,
     guarantee: { offered: false, minMinor: null, basis: null, monthlyMinor: null },
   });
   const order = (sizes: ('S' | 'M' | 'L')[], totalMinor: number, currency: 'USD' | 'EUR' | 'GBP' = 'USD'): OrderDetail => ({
-    id: 'ord1', number: 1043, status: 'pending_payment', currency, invoiceIssued: false, subtotalMinor: totalMinor, discountPct: 0, netMinor: totalMinor, taxKind: 'not-subject',
+    id: 'ord1', number: 1043, status: 'pending_payment', currency, invoiceIssued: false, subtotalMinor: totalMinor, netMinor: totalMinor, taxKind: 'not-subject',
     taxRatePct: 0, taxMinor: 0, totalMinor, companyName: 'Acme', billingEmail: 'ros@acme.io', createdAt: 1, paidAt: null, inputsRequestedAt: null,
     inputsReceivedAt: null, dueDate: null, deliveredAt: null, liveAt: null, measureUntil: null, doneAt: null, refundedAt: null, cancelledAt: null,
     lines: sizes.map(lineOf), events: [], files: [],
@@ -343,12 +344,12 @@ describe('writeToUsHref', () => {
 describe('orderCardView, delivered, measuring and done', () => {
   const D2 = (iso: string) => Date.parse(`${iso}T10:00:00Z`);
   const wf = (name: string, guaranteed = false): OrderDetail['lines'][number] => ({
-    id: 1, workflowId: 'w', kind: 'fix', name, size: 'S', unitMinor: 19900, discountPct: 0, amountMinor: 19900, taxMinor: 0,
+    id: 1, workflowId: 'w', kind: 'fix', name, size: 'S', unitMinor: 19900, amountMinor: 19900, taxMinor: 0,
     guarantee: { offered: guaranteed, minMinor: 30000, basis: guaranteed ? 'stated' : null, monthlyMinor: guaranteed ? 40000 : null },
   });
   const file = (id: string, kind: OrderDetail['files'][number]['kind'], name: string): OrderDetail['files'][number] => ({ id, kind, name, size: 10, items: null, createdAt: 1 });
   const base = (o: Partial<OrderDetail> = {}): OrderDetail => ({
-    id: 'o1', number: 1042, status: 'delivered', currency: 'USD', invoiceIssued: true, subtotalMinor: 19900, discountPct: 0, netMinor: 19900, taxKind: 'not-subject',
+    id: 'o1', number: 1042, status: 'delivered', currency: 'USD', invoiceIssued: true, subtotalMinor: 19900, netMinor: 19900, taxKind: 'not-subject',
     taxRatePct: 0, taxMinor: 0, totalMinor: 19900, companyName: 'Acme', billingEmail: 'ap@acme.io', createdAt: D2('2026-12-01'), paidAt: D2('2026-12-02'),
     inputsRequestedAt: D2('2026-12-02'), inputsReceivedAt: D2('2026-12-03'), dueDate: '2026-12-10', deliveredAt: D2('2026-12-08'), liveAt: null, measureUntil: null,
     doneAt: null, refundedAt: null, cancelledAt: null, lines: [wf('support-inbox.json')], events: [], testedOn: 16,
@@ -547,11 +548,11 @@ describe('the claim panel (board Portal-Delivery #3) and cancelling before input
   const DAY = 86_400_000;
   const LIVE = Date.parse('2026-09-09T10:00:00Z');
   const line = (o: Partial<OrderDetail['lines'][number]> = {}): OrderDetail['lines'][number] => ({
-    id: 1, workflowId: 'w', kind: 'fix', name: 'lead-router.json', size: 'S', unitMinor: 19900, discountPct: 0, amountMinor: 19900, taxMinor: 0,
+    id: 1, workflowId: 'w', kind: 'fix', name: 'lead-router.json', size: 'S', unitMinor: 19900, amountMinor: 19900, taxMinor: 0,
     guarantee: { offered: true, minMinor: 30000, basis: 'stated', monthlyMinor: 30000 }, ...o,
   });
   const order = (o: Partial<OrderDetail> = {}): OrderDetail => ({
-    id: 'o9', number: 1031, status: 'done', currency: 'USD', invoiceIssued: true, subtotalMinor: 19900, discountPct: 0, netMinor: 19900, taxKind: 'not-subject',
+    id: 'o9', number: 1031, status: 'done', currency: 'USD', invoiceIssued: true, subtotalMinor: 19900, netMinor: 19900, taxKind: 'not-subject',
     taxRatePct: 0, taxMinor: 0, totalMinor: 19900, companyName: 'Acme', billingEmail: 'ap@acme.io', createdAt: Date.parse('2026-09-01T10:00:00Z'),
     paidAt: Date.parse('2026-09-02T10:00:00Z'), inputsRequestedAt: null, inputsReceivedAt: Date.parse('2026-09-03T10:00:00Z'), dueDate: null,
     deliveredAt: Date.parse('2026-09-08T10:00:00Z'), liveAt: LIVE, measureUntil: LIVE + 7 * DAY, doneAt: LIVE + 8 * DAY, refundedAt: null, cancelledAt: null,

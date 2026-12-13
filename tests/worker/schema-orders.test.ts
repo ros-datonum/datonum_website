@@ -18,7 +18,7 @@ const fails = (p: Promise<unknown>) => p.then(() => null, (e: unknown) => e as {
 /** A minimal valid order row; `over` replaces columns. */
 async function insertOrder(db: Db, id: string, userId: string | null, over: Record<string, unknown> = {}) {
   const row: Record<string, unknown> = {
-    id, user_id: userId, status: 'pending_payment', currency: 'USD', subtotal_minor: 69_000, discount_pct: 0, net_minor: 69_000,
+    id, user_id: userId, status: 'pending_payment', currency: 'USD', subtotal_minor: 69_000, net_minor: 69_000,
     tax_kind: 'not-subject', tax_rate_pct: 0, tax_minor: 0, total_minor: 69_000, billing_snapshot: { companyName: 'Acme', country: 'US' }, created_at: 1,
     ...over,
   };
@@ -66,6 +66,15 @@ describe('0002 on top of 0001', () => {
       'runs_before', 'weeks_after', 'saved_minor', 'guarantee_offered', 'claimed', 'refunded', 'spend_band', 'spend_provider', 'country',
     ]);
     expect(await cols('fix_outcomes')).toEqual(['id', 'order_id', 'at', 'rule_id', 'fix_code', 'applied']);
+  });
+
+  it('orders and order_lines keep list price and net amounts and have no percent column', async () => {
+    const db = openPg(new PGlite());
+    await migrate(db);
+    const cols = async (t: string) => (await db.prepare('select column_name as c from information_schema.columns where table_name = ?').bind(t).all<{ c: string }>()).results.map((r) => r.c);
+    for (const t of ['orders', 'order_lines']) expect((await cols(t)).filter((c) => c.endsWith('_pct'))).toEqual(t === 'orders' ? ['tax_rate_pct'] : []);
+    expect(await cols('orders')).toEqual(expect.arrayContaining(['subtotal_minor', 'net_minor']));
+    expect(await cols('order_lines')).toEqual(expect.arrayContaining(['unit_minor', 'amount_minor']));
   });
 });
 
@@ -140,7 +149,7 @@ describe('0002 constraints', () => {
   it('money in bigint columns comes back as a JS number', async () => {
     await insertOrder(db, 'o5', null, { subtotal_minor: 429_900_000, net_minor: 429_900_000, total_minor: 429_900_000 });
     await db.prepare(
-      "insert into order_lines (order_id, kind, name, size, unit_minor, discount_pct, amount_minor, tax_minor, guarantee_offered) values ('o5', 'custom', 'Big', 'custom', ?, 0, ?, 0, false)",
+      "insert into order_lines (order_id, kind, name, size, unit_minor, amount_minor, tax_minor, guarantee_offered) values ('o5', 'custom', 'Big', 'custom', ?, ?, 0, false)",
     ).bind(429_900_000, 429_900_000).run();
     expect(await db.prepare("select amount_minor, unit_minor from order_lines where order_id = 'o5'").first()).toEqual({ amount_minor: 429_900_000, unit_minor: 429_900_000 });
     expect(await db.prepare("select total_minor from orders where id = 'o5'").first('total_minor')).toBe(429_900_000);
@@ -230,7 +239,7 @@ describe('0002 constraints', () => {
     await insertUser(db, 'u9');
     await db.prepare("insert into workflows (id, user_id, key, name, created_at) values ('w9', 'u9', 'k9', 'n', 1)").run();
     await insertOrder(db, 'o9', 'u9', { status: 'paid' });
-    await db.prepare("insert into order_lines (order_id, workflow_id, kind, name, size, unit_minor, discount_pct, amount_minor, tax_minor, guarantee_offered, spend_basis) values ('o9', 'w9', 'fix', 'n', 'M', 69000, 0, 69000, 0, true, 'estimate')").run();
+    await db.prepare("insert into order_lines (order_id, workflow_id, kind, name, size, unit_minor, amount_minor, tax_minor, guarantee_offered, spend_basis) values ('o9', 'w9', 'fix', 'n', 'M', 69000, 69000, 0, true, 'estimate')").run();
     await db.prepare("insert into order_events (order_id, at, actor, from_status, to_status) values ('o9', 1, 'stripe', 'pending_payment', 'paid')").run();
     await db.prepare("insert into order_files (id, order_id, kind, name, file_key, size, items, created_at) values ('f9', 'o9', 'input', 'in.json', 'u/u9/orders/o9/in.json', 10, 3, 1)").run();
     await db.prepare("insert into measurements (order_id, week_before_minor, runs_before, weeks, entered_at) values ('o9', 1000, 50, '[]', 1)").run();

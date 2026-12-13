@@ -71,7 +71,7 @@ test('the guarantee condition lines follow the currency and are empty for L', ()
 });
 
 /* ---------- order amounts in minor units (plan 3, Task 5, P23) ---------- */
-import { formatMinor, lineAmount, toMinor } from '../../src/lib/quoteView';
+import { formatMinor, toMinor } from '../../src/lib/quoteView';
 
 test('formatMinor: whole amounts as formatPrice, otherwise two decimals', () => {
   expect(formatMinor(17910, 'USD')).toBe('$179.10');
@@ -84,15 +84,10 @@ test('formatMinor: whole amounts as formatPrice, otherwise two decimals', () => 
   expect(formatMinor(5, 'USD')).toBe('$0.05');
 });
 
-test('toMinor and lineAmount stay integers', () => {
+test('toMinor stays an integer', () => {
   expect(toMinor(639)).toBe(63900);
   expect(toMinor(0.1 + 0.2)).toBe(30);
   expect(toMinor(320.456)).toBe(32046);
-  expect(lineAmount(69000, 10)).toBe(62100);
-  expect(lineAmount(19900, 10)).toBe(17910);
-  expect(lineAmount(63900, 10)).toBe(57510);
-  expect(lineAmount(52900, 15)).toBe(44965);
-  expect(lineAmount(52900, 0)).toBe(52900);
 });
 
 test('the guarantee label and refund sentence are the same words as the body', () => {

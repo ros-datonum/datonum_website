@@ -86,7 +86,7 @@ export function sessionMatches(order: Pick<Order, 'id' | 'stripeSessionId' | 'to
   );
 }
 
-/** The line as Stripe shows it (and Holded will, R2): no workflow names leave for Stripe; the discount is in the description. */
+/** The line as Stripe shows it (and Holded will, R2): no workflow names leave for Stripe. */
 export function stripeLineName(l: Pick<OrderLine, 'kind' | 'size'>): string {
   return l.kind === 'custom' ? 'Custom fix' : `Workflow fix · Size ${l.size}`;
 }
@@ -109,7 +109,7 @@ export function checkoutParams(env: Pick<Env, 'SITE_URL' | 'STRIPE_TAX_RATE_ES'>
       price_data: {
         currency: order.currency.toLowerCase(),
         unit_amount: l.amountMinor,
-        product_data: { name: stripeLineName(l), ...(l.discountPct > 0 ? { description: `volume discount −${l.discountPct}%` } : {}) },
+        product_data: { name: stripeLineName(l) },
       },
       ...(vat ? { tax_rates: [env.STRIPE_TAX_RATE_ES] } : {}),
     })),
@@ -227,7 +227,7 @@ async function checkoutLocked(env: Env, db: Db, stripe: Stripe, userId: string, 
   await store();
   await recordEvent(env, {
     kind: 'checkout_started', userId, orderId: order.id,
-    props: { orderId: order.id, lines: lines.length, ...sizeCounts(lines), netMinor: order.netMinor, currency: order.currency, discountPct: order.discountPct },
+    props: { orderId: order.id, lines: lines.length, ...sizeCounts(lines), netMinor: order.netMinor, currency: order.currency },
   }, db);
   return { url: session.url };
 }

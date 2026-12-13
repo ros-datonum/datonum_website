@@ -199,7 +199,7 @@ admin.post('/orders/:id/status', async (c) => {
       await recordEvent(c.env, {
         kind: target, userId: o.userId, orderId,
         props: {
-          orderId, lines: lines.length, ...sizeCounts(lines), netMinor: after.netMinor, currency: after.currency, discountPct: after.discountPct,
+          orderId, lines: lines.length, ...sizeCounts(lines), netMinor: after.netMinor, currency: after.currency,
           guaranteeOffered: lines.some((l) => l.guaranteeOffered),
         },
       }, db);

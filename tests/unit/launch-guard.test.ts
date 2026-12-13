@@ -3,7 +3,7 @@
 // The failure message is Ros's launch checklist: one "file: [placeholder]" line per open item.
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { DISCOUNTS_CONFIRMED, PRICES } from '../../src/config/pricing';
+import { PRICES } from '../../src/config/pricing';
 import { LEGAL_PUBLISHED, formatLegalDate } from '../../src/config/legal';
 
 const PLACEHOLDER =
@@ -25,8 +25,8 @@ function files(dir: string, ext: RegExp = EXT): string[] {
 const ANY_BRACKET = /\[(?!date\])[^\]\n]+\](?!\()/g;
 
 // In code (.ts files) only text inside string literals is copy; `words[n]` or `a[1]` is indexing,
-// and so is code inside a template literal's ${...}. A placeholder built from code, such as the
-// discount's "[−10%, to confirm]", is guarded by its own flag below (DISCOUNTS_CONFIRMED).
+// and so is code inside a template literal's ${...}. A placeholder built from code is guarded
+// by its own flag.
 const INTERPOLATION = /\$\{[^}]*\}/g;
 const STRING_LITERAL = /'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`/g;
 
@@ -125,14 +125,6 @@ test('insights articles make no case-study, v1 package or "we build" claims', ()
     found,
     `Insights articles with v1 claims (case studies, Inbox Desk / Team Answers / Doc Intake, "we build"):\n  ${found.join('\n  ')}\n`,
   ).toEqual([]);
-});
-
-test('the volume discount is confirmed', () => {
-  expect(
-    DISCOUNTS_CONFIRMED,
-    'DISCOUNTS in src/config/pricing.ts (10% from 3 workflows, 15% from 5) is not confirmed; the scan shows ' +
-      '"[−10%, to confirm]". Confirm or change it, then set DISCOUNTS_CONFIRMED = true.\n',
-  ).toBe(true);
 });
 
 // Live copy that promises what the site does not have (a currency switch at the top of the page, connected workflows

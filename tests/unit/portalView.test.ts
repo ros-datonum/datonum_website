@@ -59,26 +59,25 @@ describe('rowsFor', () => {
 
 describe('selectionLine', () => {
   test('2 workflows: the board line', () => {
-    const sel = [m('a'), m('b')];
-    expect(selectionLine(2, quote(entries(sel), 'USD'), 'USD')).toBe('2 selected · $1,380 · volume discount starts at 3 workflows');
+    expect(selectionLine(2, quote(entries([m('a'), m('b')]), 'USD'), 'USD')).toBe('2 selected · $1,380');
   });
-  test('3 workflows: 10% off', () => {
-    const q = quote(entries([m('a'), m('b'), s('c')]), 'USD');
-    expect(q.total).toBe(Math.round(((690 + 690 + 199) * 90) / 100));
-    expect(selectionLine(3, q, 'USD')).toBe('3 selected · $1,421 · 10% volume discount applied');
+  test('3 workflows: list prices, nothing taken off', () => {
+    const q = quote(entries([m('a'), m('b'), m('c')]), 'USD');
+    expect(q.total).toBe(2070);
+    expect(selectionLine(3, q, 'USD')).toBe('3 selected · $2,070');
   });
-  test('5 workflows: 15% off', () => {
+  test('5 workflows: still list prices', () => {
     const q = quote(entries([m('a'), m('b'), m('c'), s('d'), s('e')]), 'USD');
-    expect(selectionLine(5, q, 'USD')).toBe('5 selected · $2,098 · 15% volume discount applied');
+    expect(selectionLine(5, q, 'USD')).toBe('5 selected · $2,468');
   });
   test('1 workflow and a custom-size workflow', () => {
-    expect(selectionLine(1, quote(entries([s('a')]), 'USD'), 'USD')).toBe('1 selected · $199 · volume discount starts at 3 workflows');
+    expect(selectionLine(1, quote(entries([s('a')]), 'USD'), 'USD')).toBe('1 selected · $199');
     const custom = row({ id: 'c', size: 'custom', price: { USD: null, EUR: null, GBP: null } });
-    expect(selectionLine(2, quote(entries([m('a'), custom]), 'USD'), 'USD')).toBe('2 selected · $690 + custom quote · volume discount starts at 3 workflows');
+    expect(selectionLine(2, quote(entries([m('a'), custom]), 'USD'), 'USD')).toBe('2 selected · $690 + custom quote');
     expect(selectionLine(1, quote(entries([custom]), 'USD'), 'USD')).toBe('1 selected · custom quote');
   });
   test('in euros', () => {
-    expect(selectionLine(2, quote(entries([m('a'), m('b')]), 'EUR'), 'EUR')).toBe('2 selected · €1,278 · volume discount starts at 3 workflows');
+    expect(selectionLine(2, quote(entries([m('a'), m('b')]), 'EUR'), 'EUR')).toBe('2 selected · €1,278');
   });
 });
 

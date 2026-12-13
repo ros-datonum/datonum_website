@@ -8,12 +8,12 @@ import {
 
 const D = (iso: string) => Date.parse(`${iso}T10:00:00Z`);
 const lineOf = (size: 'S' | 'M' | 'L', name = 'support-inbox.json'): OrderDetail['lines'][number] => ({
-  id: 1, workflowId: 'w', kind: 'fix', name, size, unitMinor: 69000, discountPct: 0, amountMinor: 69000, taxMinor: 0,
+  id: 1, workflowId: 'w', kind: 'fix', name, size, unitMinor: 69000, amountMinor: 69000, taxMinor: 0,
   guarantee: { offered: false, minMinor: null, basis: null, monthlyMinor: null },
 });
 function order(o: Partial<OrderDetail> = {}): OrderDetail {
   return {
-    id: 'ord1', number: 1042, status: 'data_requested', currency: 'USD', invoiceIssued: true, subtotalMinor: 69000, discountPct: 0, netMinor: 69000,
+    id: 'ord1', number: 1042, status: 'data_requested', currency: 'USD', invoiceIssued: true, subtotalMinor: 69000, netMinor: 69000,
     taxKind: 'not-subject', taxRatePct: 0, taxMinor: 0, totalMinor: 69000, companyName: 'Acme', billingEmail: 'ap@acme.io', createdAt: D('2026-12-01'),
     paidAt: D('2026-12-02'), inputsRequestedAt: D('2026-12-02'), inputsReceivedAt: null, dueDate: null, deliveredAt: null, liveAt: null, measureUntil: null,
     doneAt: null, refundedAt: null, cancelledAt: null, lines: [lineOf('M')],

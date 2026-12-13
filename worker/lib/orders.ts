@@ -69,7 +69,7 @@ export class TransitionError extends HttpError {
 /** One order row (service data). Amounts in minor units of `currency`; times epoch ms; `dueDate` a Madrid date. */
 export type Order = {
   id: string; number: number; userId: string | null; status: OrderStatus; currency: 'USD' | 'EUR' | 'GBP';
-  subtotalMinor: number; discountPct: number; netMinor: number; taxKind: TaxTreatment['kind']; taxRatePct: number; taxMinor: number; totalMinor: number;
+  subtotalMinor: number; netMinor: number; taxKind: TaxTreatment['kind']; taxRatePct: number; taxMinor: number; totalMinor: number;
   billingSnapshot: BillingSnapshot; quoteId: string | null; usesN8n: boolean;
   stripeSessionId: string | null; checkoutAttempts: number; stripePaymentIntent: string | null;
   holdedContactId: string | null; holdedInvoiceId: string | null; holdedInvoiceNumber: string | null; holdedInvoiceStartedAt: number | null;
@@ -89,14 +89,14 @@ export type BillingSnapshot = {
 /** One frozen order line. */
 export type OrderLine = {
   id: number; orderId: string; workflowId: string | null; kind: 'fix' | 'custom'; name: string; size: 'S' | 'M' | 'L' | 'custom';
-  unitMinor: number; discountPct: number; amountMinor: number; taxMinor: number;
+  unitMinor: number; amountMinor: number; taxMinor: number;
   guaranteeMinMinor: number | null; guaranteeOffered: boolean; spendBasis: 'estimate' | 'n8n' | 'stated' | null; spendMonthlyMinor: number | null;
 };
 
 // Postgres folds unquoted names to lower case: camelCase aliases are quoted.
 const camel = (c: string) => c.replace(/_([a-z0-9])/g, (_, x: string) => x.toUpperCase());
 const ORDER_FIELDS = [
-  'id', 'number', 'user_id', 'status', 'currency', 'subtotal_minor', 'discount_pct', 'net_minor', 'tax_kind', 'tax_rate_pct', 'tax_minor', 'total_minor',
+  'id', 'number', 'user_id', 'status', 'currency', 'subtotal_minor', 'net_minor', 'tax_kind', 'tax_rate_pct', 'tax_minor', 'total_minor',
   'billing_snapshot', 'quote_id', 'uses_n8n', 'stripe_session_id', 'checkout_attempts', 'stripe_payment_intent', 'holded_contact_id', 'holded_invoice_id',
   'holded_invoice_number', 'holded_invoice_started_at', 'accepted_terms_at', 'created_at', 'paid_at', 'inputs_requested_at', 'inputs_received_at',
   'due_date', 'delivered_at', 'live_at', 'measure_until', 'done_at', 'refunded_at', 'cancelled_at', 'guarantee_void', 'spend_proof_checked',
@@ -104,7 +104,7 @@ const ORDER_FIELDS = [
 ];
 export const ORDER_COLUMNS = ORDER_FIELDS.map((c) => (c === camel(c) ? c : `${c} as "${camel(c)}"`)).join(', ');
 const LINE_COLUMNS = [
-  'id', 'order_id', 'workflow_id', 'kind', 'name', 'size', 'unit_minor', 'discount_pct', 'amount_minor', 'tax_minor', 'guarantee_min_minor',
+  'id', 'order_id', 'workflow_id', 'kind', 'name', 'size', 'unit_minor', 'amount_minor', 'tax_minor', 'guarantee_min_minor',
   'guarantee_offered', 'spend_basis', 'spend_monthly_minor',
 ].map((c) => (c === camel(c) ? c : `${c} as "${camel(c)}"`)).join(', ');
 
@@ -274,7 +274,7 @@ export async function markPaid(env: Env, p: MarkPaidInput): Promise<MarkPaidResu
     await recordEvent(env, {
       kind: 'paid', userId: order.userId, orderId: order.id,
       props: {
-        orderId: order.id, lines: lines.length, ...sizeCounts(lines), netMinor: order.netMinor, currency: order.currency, discountPct: order.discountPct,
+        orderId: order.id, lines: lines.length, ...sizeCounts(lines), netMinor: order.netMinor, currency: order.currency,
         guaranteeOffered: lines.some((l) => l.guaranteeOffered), via: p.via,
       },
     }, db);
@@ -329,17 +329,17 @@ export async function insertOrder(
   const snapshot: BillingSnapshot = { ...details, tax: q.tax };
   const now = Date.now();
   await db.prepare(
-    `insert into orders (id, user_id, status, currency, subtotal_minor, discount_pct, net_minor, tax_kind, tax_rate_pct, tax_minor, total_minor,
+    `insert into orders (id, user_id, status, currency, subtotal_minor, net_minor, tax_kind, tax_rate_pct, tax_minor, total_minor,
        billing_snapshot, quote_id, accepted_terms_at, created_at)
-     values (?, ?, 'pending_payment', ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?)`,
-  ).bind(orderId, userId, o.currency, q.subtotalMinor, q.discountPct, q.netMinor, q.tax.kind, q.tax.ratePct, q.taxMinor, q.totalMinor,
+     values (?, ?, 'pending_payment', ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?)`,
+  ).bind(orderId, userId, o.currency, q.subtotalMinor, q.netMinor, q.tax.kind, q.tax.ratePct, q.taxMinor, q.totalMinor,
     JSON.stringify(snapshot), o.quoteId ?? null, now, now).run();
   for (const l of q.lines) {
     await db.prepare(
-      `insert into order_lines (order_id, workflow_id, kind, name, size, unit_minor, discount_pct, amount_minor, tax_minor, guarantee_min_minor,
+      `insert into order_lines (order_id, workflow_id, kind, name, size, unit_minor, amount_minor, tax_minor, guarantee_min_minor,
          guarantee_offered, spend_basis, spend_monthly_minor)
-       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).bind(orderId, l.workflowId, l.kind ?? 'fix', l.name, l.size, l.unitMinor, l.discountPct, l.amountMinor, l.taxMinor, l.guarantee.minMinor, l.guarantee.offered,
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(orderId, l.workflowId, l.kind ?? 'fix', l.name, l.size, l.unitMinor, l.amountMinor, l.taxMinor, l.guarantee.minMinor, l.guarantee.offered,
       l.guarantee.basis, l.guarantee.monthlyMinor).run();
   }
   await db.prepare("insert into order_events (order_id, at, actor, from_status, to_status) values (?, ?, 'client', null, 'pending_payment')").bind(orderId, now).run();

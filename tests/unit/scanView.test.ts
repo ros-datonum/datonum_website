@@ -3,9 +3,8 @@ import { describe, expect, test } from 'vitest';
 import { parseWorkflowFiles } from '../../src/lib/scanner/parse';
 import { quote } from '../../src/lib/scanner/summary';
 import { scanWorkflow } from '../../src/lib/scanner/scan';
-import { DISCOUNTS_CONFIRMED } from '../../src/config/pricing';
 import {
-  applyCollected, CALM_CHECK, guaranteeNote, checkLine, checkNotes, collect, countLine, discountNote, errorCopy, fileLine, hotspotCards, hotspotLabel, iconFor, initialState, kindOf, layoutMap, nextState,
+  applyCollected, CALM_CHECK, guaranteeNote, checkLine, checkNotes, collect, countLine, errorCopy, fileLine, hotspotCards, hotspotLabel, iconFor, initialState, kindOf, layoutMap, nextState,
   nodeList, reportNote, rowViews, showsCustom, skippedLine, totalLabel, workflowsScanned,
 } from '../../src/lib/scanView';
 
@@ -181,8 +180,6 @@ describe('copy', () => {
     expect(totalLabel(12)).toBe('Total to fix all 12');
     expect(reportNote(3)).toBe('The full report covers all three workflows and comes to your email.');
     expect(reportNote(1)).toBe('The full report covers this workflow and comes to your email.');
-    expect(DISCOUNTS_CONFIRMED).toBe(true);
-    expect(discountNote(10)).toBe('−10%');
   });
   test('errors, with the 5 MB limit filled in', () => {
     expect(errorCopy('not-workflow').title).toBe('This isn’t an n8n workflow file');
@@ -223,7 +220,7 @@ describe('results', () => {
   });
   test('the guarantee note shows only for priced S and M rows', () => {
     const line = (size: 'S' | 'M' | 'L' | 'custom' | null, price: number | null) => ({ name: 'x', size, hotspots: price ? 1 : 0, price });
-    const q = (...lines: ReturnType<typeof line>[]) => ({ lines, subtotal: 0, discountPct: 0, total: 0, custom: false });
+    const q = (...lines: ReturnType<typeof line>[]) => ({ lines, total: 0, custom: false });
     const cond = 'It applies when you spend $300+ a month on models for S, or $1,000+ for M (or the same in EUR or GBP).';
     expect(guaranteeNote(q(line('M', 690)))).toBe(`The 90-day payback guarantee covers this fix. ${cond}`);
     expect(guaranteeNote(q(line('S', 199), line('M', 690)))).toBe(`The 90-day payback guarantee covers these fixes. ${cond}`);
@@ -232,12 +229,12 @@ describe('results', () => {
     expect(guaranteeNote(q(line('S', null)))).toBeNull();
   });
   test('custom path when a workflow is custom size or more than 10 workflows', () => {
-    expect(showsCustom({ lines: [], subtotal: 0, discountPct: 0, total: 0, custom: true })).toBe(true);
+    expect(showsCustom({ lines: [], total: 0, custom: true })).toBe(true);
     const line = { name: 'x', size: 'S' as const, hotspots: 0, price: 199 };
-    expect(showsCustom({ lines: Array(11).fill(line), subtotal: 0, discountPct: 0, total: 0, custom: false })).toBe(true);
-    expect(showsCustom({ lines: Array(10).fill(line), subtotal: 0, discountPct: 0, total: 0, custom: false })).toBe(false);
+    expect(showsCustom({ lines: Array(11).fill(line), total: 0, custom: false })).toBe(true);
+    expect(showsCustom({ lines: Array(10).fill(line), total: 0, custom: false })).toBe(false);
     const unpriced = { ...line, hotspots: 0, price: null };
-    expect(showsCustom({ lines: [...Array(10).fill(line), unpriced, unpriced], subtotal: 0, discountPct: 0, total: 0, custom: false })).toBe(false);
+    expect(showsCustom({ lines: [...Array(10).fill(line), unpriced, unpriced], total: 0, custom: false })).toBe(false);
   });
   test('node list marks hotspot nodes with their pattern, not the fix', () => {
     const [e] = collect(parse('demo-1-before.json'), new Set()).entries;

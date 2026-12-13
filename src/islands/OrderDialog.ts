@@ -414,7 +414,6 @@ class OrderDialog {
         <span class="mono ol-amt">${esc(l.amount)}</span></div>`).join('');
     const vat = v.vat ? `<div class="ol-row ol-sum" data-testid="order-vat"><span>${esc(v.vat.label)}</span><span class="mono">${esc(v.vat.value)}</span></div>` : '';
     return `${lines}
-      <div class="ol-row ol-sum"><span>${esc(v.discount.label)}</span><span class="mono">${esc(v.discount.value)}</span></div>
       ${vat}
       <div class="ol-total"><div class="ol-tl"><span class="ol-tk">${esc(v.total.label)}</span><span class="ol-ts">${esc(v.total.sub)}</span></div><span class="mono ol-tv" data-testid="order-total">${esc(v.total.value)}</span></div>
       ${v.taxNote ? `<p class="ol-note" data-testid="order-tax-note">${esc(v.taxNote)}</p>` : ''}`;

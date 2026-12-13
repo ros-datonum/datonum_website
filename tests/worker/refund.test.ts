@@ -114,7 +114,7 @@ describe('POST /api/orders/:id/claim (terms §9, P29)', () => {
     idsOnly([...ev.own, ...ev.admins]);
     expect(await count("funnel_events where kind = 'claim_filed' and order_id = ?", o.orderId)).toBe(1);
     const fe = (await one<{ props: Body }>("select props from funnel_events where kind = 'claim_filed' and order_id = ?", o.orderId))!;
-    expect(Object.keys(fe.props).sort()).toEqual(['currency', 'discountPct', 'guaranteeOffered', 'l', 'lines', 'm', 'netMinor', 'orderId', 's']);
+    expect(Object.keys(fe.props).sort()).toEqual(['currency', 'guaranteeOffered', 'l', 'lines', 'm', 'netMinor', 'orderId', 's']);
     expect((await one('select claimed from order_outcomes where order_id = ?', o.orderId))!.claimed).toBe(true);
     await runJobs();
     const mail = testMailer.sent.find((m) => m.to === 'hello@datonum.com' && /claim/i.test(m.subject))!;

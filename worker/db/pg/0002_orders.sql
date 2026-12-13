@@ -33,7 +33,6 @@ create table orders (
   -- Totals frozen at creation from serverQuote(), in the order's currency.
   currency text not null check (currency in ('USD', 'EUR', 'GBP')),
   subtotal_minor bigint not null,
-  discount_pct integer not null,
   net_minor bigint not null,
   tax_kind text not null check (tax_kind in ('not-subject', 'reverse-charge', 'spanish-vat')),
   tax_rate_pct integer not null,
@@ -84,7 +83,6 @@ create table order_lines (
   name text not null,
   size text not null check (size in ('S', 'M', 'L', 'custom')),
   unit_minor bigint not null,
-  discount_pct integer not null,
   amount_minor bigint not null,
   -- Tax on this line (P7).
   tax_minor bigint not null,

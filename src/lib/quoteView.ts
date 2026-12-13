@@ -33,9 +33,6 @@ export function formatMinor(minor: number, currency: Currency): string {
 /** A major-unit amount (a list price, a monthly spend) in minor units, as an integer. */
 export const toMinor = (major: number): number => Math.round(major * 100);
 
-/** One order line after the volume discount, in minor units. */
-export const lineAmount = (unitMinor: number, discountPct: number): number => Math.round((unitMinor * (100 - discountPct)) / 100);
-
 /** Copy from board Concept-6-Combined (renderVals: fits, scope), plus the delivery time. */
 export const SIZE_COPY: Record<Size, { range: string; fits: string; scope: string; delivery: string }> = {
   S: { range: '0–2 AI nodes', fits: 'S fits one AI step that costs more than it should.', scope: '0–2 AI nodes · 1 workflow', delivery: `${DELIVERY_DAYS.S} working days` },

@@ -2,7 +2,7 @@
 // join it in Tasks 8 and 10. No DOM, no import.meta, never config/features or portalView (P10): the API may import it.
 // Every order amount goes through formatMinor (P23); "[n]" comes from DELIVERY_DAYS and "[Exact terms to confirm]" from the
 // guarantee copy in quoteView.ts.
-import { DELIVERY_DAYS, DISCOUNTS, REFUND_DAYS } from '../config/pricing';
+import { DELIVERY_DAYS, REFUND_DAYS } from '../config/pricing';
 import { hotspotLabel } from './scanView';
 import { GUARANTEE, formatMinor, formatPrice, guaranteeCovered, guaranteeIfLine, guaranteeMinSpend, type Size } from './quoteView';
 import type { Currency } from './scanner/summary';
@@ -12,19 +12,18 @@ export type SpendBasis = 'estimate' | 'n8n' | 'stated';
 
 /** One priced line of `serverQuote()` (worker/lib/pricing.ts), in minor units of the order's currency. */
 export type ServerQuoteLine = {
-  workflowId: string; name: string; size: Size; unitMinor: number; discountPct: number; amountMinor: number; taxMinor: number;
+  workflowId: string; name: string; size: Size; unitMinor: number; amountMinor: number; taxMinor: number;
   guarantee: { minMinor: number | null; offered: boolean; basis: SpendBasis | null; monthlyMinor: number | null };
 };
 /** What POST /api/orders/quote returns; the order frozen by POST /api/orders carries the same numbers. */
 export type ServerQuote = {
-  lines: ServerQuoteLine[]; subtotalMinor: number; discountPct: number; netMinor: number;
+  lines: ServerQuoteLine[]; subtotalMinor: number; netMinor: number;
   tax: { kind: TaxKind; ratePct: 0 | 21; note: string | null }; taxMinor: number; totalMinor: number;
 };
 
 /** Board Portal-Dialogs #2, verbatim where the board has the words. */
 export const ORDER_COPY = {
   sub: 'We fix a copy of each workflow, test it on your past inputs, and check the saving on your invoice.',
-  noDiscount: `Volume discount starts at ${DISCOUNTS[0]!.from} workflows`,
   total: 'Total, one-time',
   nextTitle: 'What happens next',
   terms: { before: 'I agree to the ', terms: 'Terms', mid: ' and the ', dpa: 'Data Processing Agreement', after: '.' },
@@ -73,7 +72,6 @@ export interface OrderDialogView {
   title: string;
   sub: string;
   lines: { workflowId: string; name: string; size: Size; meta: string; amount: string; guarantee: { offered: boolean; text: string } | null }[];
-  discount: { label: string; value: string };
   vat: { label: string; value: string } | null;
   total: { label: string; sub: string; value: string };
   /** Small print under the total: the invoice's VAT note, or why VAT applies when VIES could not answer. */
@@ -113,9 +111,6 @@ export function orderDialogView(q: ServerQuote, rows: readonly DialogRow[], bill
     title: orderTitle(q.lines.length),
     sub: ORDER_COPY.sub,
     lines,
-    discount: q.discountPct > 0
-      ? { label: `${q.discountPct}% volume discount applied`, value: `−${formatMinor(q.subtotalMinor - q.netMinor, currency)}` }
-      : { label: ORDER_COPY.noDiscount, value: '—' },
     vat: vatApplies ? { label: `VAT ${q.tax.ratePct}%`, value: formatMinor(q.taxMinor, currency) } : null,
     total: { label: ORDER_COPY.total, sub: `${vatApplies ? 'incl.' : 'ex.'} VAT · ${currency}`, value: formatMinor(q.totalMinor, currency) },
     taxNote: vatApplies ? (viesPending ? VIES_PENDING : null) : q.tax.note,
@@ -159,12 +154,12 @@ export type OrderDetail = {
   id: string; number: number; status: OrderStatusName; currency: Currency;
   /** The Holded invoice exists (Task 7); Task 8 lists it on Invoices and billing. */
   invoiceIssued: boolean;
-  subtotalMinor: number; discountPct: number; netMinor: number; taxKind: TaxKind; taxRatePct: number; taxMinor: number; totalMinor: number;
+  subtotalMinor: number; netMinor: number; taxKind: TaxKind; taxRatePct: number; taxMinor: number; totalMinor: number;
   companyName: string; billingEmail: string;
   createdAt: number; paidAt: number | null; inputsRequestedAt: number | null; inputsReceivedAt: number | null; dueDate: string | null;
   deliveredAt: number | null; liveAt: number | null; measureUntil: number | null; doneAt: number | null; refundedAt: number | null; cancelledAt: number | null;
   lines: {
-    id: number; workflowId: string | null; kind: 'fix' | 'custom'; name: string; size: Size | 'custom'; unitMinor: number; discountPct: number; amountMinor: number; taxMinor: number;
+    id: number; workflowId: string | null; kind: 'fix' | 'custom'; name: string; size: Size | 'custom'; unitMinor: number; amountMinor: number; taxMinor: number;
     guarantee: { offered: boolean; minMinor: number | null; basis: SpendBasis | null; monthlyMinor: number | null };
     /** The line's workflow was synced from n8n (Task 15): its executions can be picked as inputs. */
     n8n?: boolean;
@@ -899,7 +894,7 @@ export type ClaimOrder = {
   status: OrderStatusName; liveAt: number | null; guaranteeVoid: string | null; spendProofChecked: boolean | null; spendProofMonthlyMinor: number | null;
   savedMinor: number | null; measuredWeeks: number; guaranteeRefunded: boolean;
 };
-/** What claimEligibility reads of a line. `amountMinor` is the line's price after discount, ex. VAT. */
+/** What claimEligibility reads of a line. `amountMinor` is the line's price, ex. VAT. */
 export type ClaimLine = { size: string; amountMinor: number; taxMinor: number; guaranteeOffered: boolean };
 
 const DAY_MS = 86_400_000;

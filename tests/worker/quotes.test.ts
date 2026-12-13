@@ -214,7 +214,7 @@ describe('POST /api/quotes/:id/accept', () => {
     expect(await count('orders where quote_id = ?', id)).toBe(0);
   });
 
-  it('creates one pending order priced exactly at the quote, in the quote currency, with one custom line, no discount and no guarantee', async () => {
+  it('creates one pending order priced exactly at the quote, in the quote currency, with one custom line and no guarantee', async () => {
     const a = await account('US', { currency: 'USD' });
     const id = await quoteFor(a.email, { amountMinor: 450050, currency: 'EUR' });
     const got = await listen(a.userId, async () => {
@@ -225,14 +225,14 @@ describe('POST /api/quotes/:id/accept', () => {
     });
     const o = (await one('select * from orders where quote_id = ?', id))!;
     expect(o).toMatchObject({
-      user_id: a.userId, status: 'pending_payment', currency: 'EUR', subtotal_minor: 450050, discount_pct: 0, net_minor: 450050, tax_kind: 'not-subject',
+      user_id: a.userId, status: 'pending_payment', currency: 'EUR', subtotal_minor: 450050, net_minor: 450050, tax_kind: 'not-subject',
       tax_rate_pct: 0, tax_minor: 0, total_minor: 450050, quote_id: id,
     });
     expect(o.billing_snapshot).toMatchObject({ companyName: 'Acme Ltd', country: 'US', billingEmail: 'ap@acme.example', tax: { kind: 'not-subject', ratePct: 0 } });
     const lines = await sql('select * from order_lines where order_id = ?', o.id);
     expect(lines).toHaveLength(1);
     expect(lines[0]).toMatchObject({
-      kind: 'custom', size: 'custom', name: QUOTE.title, workflow_id: null, unit_minor: 450050, discount_pct: 0, amount_minor: 450050, tax_minor: 0,
+      kind: 'custom', size: 'custom', name: QUOTE.title, workflow_id: null, unit_minor: 450050, amount_minor: 450050, tax_minor: 0,
       guarantee_offered: false, guarantee_min_minor: null, spend_basis: null, spend_monthly_minor: null,
     });
     expect((await one('select accepted_order_id as a from quotes where id = ?', id))!.a).toBe(o.id);

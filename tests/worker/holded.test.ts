@@ -191,7 +191,7 @@ describe('holded-invoice job', () => {
   const cases = [
     { label: 'not-subject (US)', country: 'US', n: 1, vat: undefined, note: NOT_SUBJECT_NOTE, taxes: [] as string[] },
     { label: 'reverse-charge (DE, VIES-valid)', country: 'DE', n: 2, vat: 'DE123456789', note: REVERSE_CHARGE_NOTE, taxes: [] as string[] },
-    { label: 'spanish-vat (ES, 3 lines, volume discount)', country: 'ES', n: 3, vat: undefined, note: null, taxes: ['s_iva_21'] },
+    { label: 'spanish-vat (ES, 3 lines)', country: 'ES', n: 3, vat: undefined, note: null, taxes: ['s_iva_21'] },
   ];
   for (const c of cases) {
     it(`${c.label}: invoice lines and per-line tax match the order, the note matches the treatment, the invoice is marked paid`, async () => {
@@ -210,7 +210,7 @@ describe('holded-invoice job', () => {
       expect(inv.description).toBe(`Order #${row.number}`);
       expect(inv.raw.items).toEqual(lines.map((l) => ({
         name: 'Workflow fix · Size M',
-        description: l.discountPct > 0 ? `volume discount −${l.discountPct}%` : null,
+        description: null,
         units: 1,
         price: (l.amountMinor / 100).toFixed(2),
         taxes: c.taxes,
@@ -412,7 +412,7 @@ describe('email 3 (board Emails #3)', () => {
     const [mail] = confirmed(o.email);
     expect(mail!.subject).toBe(`Order #${row.number} confirmed`);
     const amounts = lines.map((l) => formatMinor(l.amountMinor, 'EUR'));
-    expect(amounts[0]).toBe('€575.10');
+    expect(amounts[0]).toBe('€639');
     const net = formatMinor(row.net_minor, 'EUR');
     expect(mail!.text).toBe(`Datonum
 

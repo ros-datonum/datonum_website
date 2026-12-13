@@ -661,7 +661,7 @@ describe('recordEvent inside a transaction (P5)', () => {
     }
     expect(await env.DB.prepare("select name from users where id = 'rev-u'").first('name')).toBe('still here');
     expect(await env.DB.prepare("select count(*) as n from funnel_events where user_id = 'rev-u'").first('n')).toBe(0);
-    await env.DB.prepare("insert into orders (id, user_id, status, currency, subtotal_minor, discount_pct, net_minor, tax_kind, tax_rate_pct, tax_minor, total_minor, billing_snapshot, created_at) values ('ord-rev', 'rev-u', 'pending_payment', 'USD', 1, 0, 1, 'not-subject', 0, 0, 1, '{}', 1)").run();
+    await env.DB.prepare("insert into orders (id, user_id, status, currency, subtotal_minor, net_minor, tax_kind, tax_rate_pct, tax_minor, total_minor, billing_snapshot, created_at) values ('ord-rev', 'rev-u', 'pending_payment', 'USD', 1, 1, 'not-subject', 0, 0, 1, '{}', 1)").run();
     await recordEvent(env, { kind: 'order_paid', userId: 'rev-u', orderId: 'ord-rev' });
     expect(await env.DB.prepare("select order_id from funnel_events where user_id = 'rev-u'").first('order_id')).toBe('ord-rev');
   });

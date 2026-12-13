@@ -114,7 +114,7 @@ export function defaultRefund(order: Order, lines: readonly OrderLine[], reason:
 
 /** The invoice's own lines, as a credit note mirrors them: the same names, nets and (per line, P7) tax. */
 const mirror = (lines: readonly OrderLine[]): CreditLine[] =>
-  lines.map((l) => ({ name: stripeLineName(l), description: l.discountPct > 0 ? `volume discount −${l.discountPct}%` : null, netMinor: l.amountMinor, taxed: true }));
+  lines.map((l) => ({ name: stripeLineName(l), netMinor: l.amountMinor, taxed: true }));
 
 /**
  * The credit note's lines for a refund (QA35). The whole total refunded at once (cancel, the default refund of an order not
