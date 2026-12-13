@@ -81,13 +81,13 @@ Copy and UI pass before launch (through the humanizer):
 - C8. 429 copy for the per-account limits names the real window (up to an hour); email 8 "You cancelled" → "You canceled".
 - C9. Never-live close (Ros, 13 Dec 2026): the order closes automatically 14 days after delivery if it is not live, with a client reminder a few days before and a client email on close. Implemented by plan 3b (docs/plans/2026-12-13-site-v2-plan-3b-private-clients-and-fixes.md, Task 8).
 
-Launch blockers already listed in docs/launch.md: SSE through Cloudflare and Caddy checked on the VPS; Holded tax keys and the test-mode checklist; the factura rectificativa shape checked with the gestor; the off-site backup (ai_stack_infra PR #49) merged, its env file created, and one test restore; Stripe webhook subscribed to `refund.updated`; `LEGAL_PUBLISHED` set on launch day (the legal changes are approved).
+Launch blockers already listed in docs/launch.md: SSE through Cloudflare and Caddy checked on the VPS; Holded tax keys and the test-mode checklist; the factura rectificativa shape checked with the gestor; the off-site backup (ai_stack_infra PR #49) merged, its env file created, and one test restore; Stripe webhook subscribed to `refund.updated`; `LEGAL_PUBLISHED` set on launch day. Ros approved the plan 3 legal changes on 13 Dec 2026; the plan 3b legal text (individuals, withdrawal, automatic close) still needs his approval — see docs/launch.md.
 
 ## Decided by Ros (13 Dec 2026)
 
-- Never-live close: automatic at day 14 after delivery, with a reminder a few days before and an email on close. Carry C9 above.
+- Never-live close: automatic at the end of the 14th day after delivery (Madrid time), with a reminder on day 11 and an email on close. Carry C9 above.
 - Custom quotes (a custom calculation) carry no payback guarantee. Matches QA39; nothing to change.
-- The legal changes from the Task 16 report are approved for now. `LEGAL_PUBLISHED` is still set on launch day.
+- The legal changes from the Task 16 report are approved for now. `LEGAL_PUBLISHED` is still set on launch day. Plan 3b changed the legal text again; that version needs a fresh approval (docs/launch.md).
 - VIES unreachable at order time: keep QA44 (the order is refused). VIES is checked when a number is entered or changed, not on every order; a stored `false` is re-checked on save (plan 3b, Task 3).
 - Private persons can order, not only businesses (B2B-only was dropped on 18 Nov 2026); the volume discount is removed (11 Dec 2026). Both are plan 3b.
 
