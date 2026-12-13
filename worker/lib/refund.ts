@@ -20,13 +20,17 @@
 //                   status and writes an order_events note (P30). A guarantee refund closes the open claim. The `refunded`
 //                   funnel event joins it (P5).
 //   4. email        Email 8 queued (`refund-sent`, the credit-note PDF attached when it is sent, P31) and the row finished.
+// A refund Stripe reports failed later (the webhook marks the row `failed`, worker/routes/stripe.ts) stops a run under way (C3,
+// plan 3b Task 9): step 2 reads `failed` again right after setting its marker (set: the marker is cleared, nothing is posted),
+// and steps 3 and 4 do nothing on a failed row. A failed refund whose credit note exists is refunded again with queueRetry
+// (POST /api/admin/refunds/:refundId/retry, C1): a new row that reuses the credit note, so step 2 posts none.
 // After a run that did something: the owner's `{ type: 'order', change: 'refund' }`, the admin's `order`, and the outcome's
 // `refunded` (and `claimed` when there is a claim).
 import Stripe from 'stripe';
 import type { Db, Env } from '../env';
 import { publish, publishAdmin } from './bus';
 import { adminAddresses, registerEmailTemplate } from './emailJob';
-import { claimFiledEmail, outsideRefundEmail, refundAttentionEmail, refundEmail, type RefundReason } from './emails';
+import { claimFiledEmail, outsideRefundEmail, refundAttentionEmail, refundEmail, refundUnmatchedEmail, type RefundReason } from './emails';
 import { recordEvent } from './facts';
 import { amountCreditLines, CreditNoteTotalError, creditTotalMinor, HoldedError, holdedFor, InvoiceCreatedError, type CreditLine } from './holded';
 import { randomId } from './ids';
@@ -58,6 +62,10 @@ export type RefundSteps = {
   status?: { at: number; full: boolean };
   email?: { at: number };
   failed?: { at: number; why: 'stripe-refused' | 'no-payment' | 'stripe-failed' };
+  /** On a failed row: the refund row that refunds it again (queueRetry). */
+  retriedBy?: string;
+  /** On a retry: the failed row whose credit note (or credit-note marker) it took over. */
+  creditReusedFrom?: string;
 };
 
 export type RefundRow = {
@@ -143,11 +151,46 @@ async function refundedThroughStripe(db: Db, orderId: string): Promise<number> {
  * has checked 0 < amountMinor ≤ total − refundedSoFar, so two refunds never pass the total together.
  */
 export async function queueRefund(db: Db, orderId: string, amountMinor: number, reason: RefundReason, note: string | null): Promise<string> {
+  return insertRefund(db, { orderId, amountMinor, reason, note, steps: {}, creditNoteId: null });
+}
+
+async function insertRefund(
+  db: Db, r: { orderId: string; amountMinor: number; reason: RefundReason; note: string | null; steps: RefundSteps; creditNoteId: string | null },
+): Promise<string> {
   const id = randomId();
-  await db.prepare('insert into refunds (id, order_id, amount_minor, reason, note, steps, created_at) values (?, ?, ?, ?, ?, ?::jsonb, ?)')
-    .bind(id, orderId, amountMinor, reason, note, '{}', Date.now()).run();
+  await db.prepare('insert into refunds (id, order_id, amount_minor, reason, note, steps, holded_credit_note_id, created_at) values (?, ?, ?, ?, ?, ?::jsonb, ?, ?)')
+    .bind(id, r.orderId, r.amountMinor, r.reason, r.note, JSON.stringify(r.steps), r.creditNoteId, Date.now()).run();
   await enqueue(db, 'refund', { refundId: id }, { dedupeKey: `refund:${id}` });
   return id;
+}
+
+/**
+ * C1 (plan 3b, Task 9): refunds a failed refund again without a second credit note. In the caller's transaction, with the
+ * order and then `failed` locked, `failed.steps.failed` set and no `retriedBy`, and its amount checked against what is left:
+ * a new row of the same amount and reason (note `Retry of {id}`) with its `refund` job. It takes over the failed row's credit
+ * note: the Holded id, and `steps.creditNote` when it was approved (step 2 is skipped; a draft id alone is approved by step 2).
+ * A credit-note marker without an id (the credit note may exist) is taken over too, so the run stops for a person (attention
+ * `credit-note`) rather than post a second one. `creditReusedFrom` names the failed row when anything was taken over. The
+ * failed row gets `retriedBy`. Stripe gets a new refund (key `refund:{newId}`); steps 3 and 4 run as usual.
+ */
+export async function queueRetry(db: Db, failed: RefundRow): Promise<string> {
+  const steps: RefundSteps = {};
+  if (failed.steps.creditNote) steps.creditNote = failed.steps.creditNote;
+  if (!failed.holdedCreditNoteId && failed.steps.creditStartedAt !== undefined) steps.creditStartedAt = failed.steps.creditStartedAt;
+  if (failed.holdedCreditNoteId || steps.creditStartedAt !== undefined) steps.creditReusedFrom = failed.id;
+  const id = await insertRefund(db, {
+    orderId: failed.orderId, amountMinor: failed.amountMinor, reason: failed.reason, note: `Retry of ${failed.id}`, steps, creditNoteId: failed.holdedCreditNoteId,
+  });
+  await patchSteps(db, failed.id, { retriedBy: id });
+  return id;
+}
+
+/** C1: the earliest failed refund of the order that holds a Holded credit note and was not refunded again. */
+export async function failedWithCreditNote(db: Db, orderId: string): Promise<string | null> {
+  const r = await db.prepare(
+    "select id from refunds where order_id = ? and steps->'failed' is not null and holded_credit_note_id is not null and steps->'retriedBy' is null order by created_at, id limit 1",
+  ).bind(orderId).first<{ id: string }>();
+  return r?.id ?? null;
 }
 
 /** Queues `payload` as an `email` job unless any job (whatever its status) already carries `key`: once per occurrence. */
@@ -258,6 +301,12 @@ export async function runRefund(env: Env, refundId: string): Promise<void> {
         await reload();
         return attention(env, refundId, 'credit-note', r.steps.creditStartedAt ?? 0);
       }
+      // C3: Stripe reported the refund failed while this run was under way: no credit note for it (the admins were told).
+      if ((await loadRefund(env.DB, refundId))?.steps.failed) {
+        await env.DB.prepare("update refunds set steps = steps - 'creditStartedAt' where id = ? and holded_credit_note_id is null").bind(refundId).run();
+        console.error(`refund ${refundId} failed in Stripe before its credit note; none posted`);
+        return;
+      }
       let made: { docId: string; number: string };
       try {
         made = await holded.creditNote(o, { at: Date.now(), lines: credit });
@@ -283,7 +332,8 @@ export async function runRefund(env: Env, refundId: string): Promise<void> {
     const done = await env.DB.tx(async (db) => {
       const o = await db.prepare(`select ${ORDER_COLUMNS} from orders where id = ? for update`).bind(r!.orderId).first<Order>();
       const row = await loadRefund(db, refundId, true);
-      if (!o || !row || row.steps.status) return false;
+      // C3: a refund Stripe failed meanwhile does not count, refunds nothing and closes no claim.
+      if (!o || !row || row.steps.status || row.steps.failed) return false;
       const through = await refundedThroughStripe(db, o.id);
       const full = through >= o.totalMinor;
       if (full) {
@@ -308,7 +358,8 @@ export async function runRefund(env: Env, refundId: string): Promise<void> {
   if (!r.steps.email) {
     const done = await env.DB.tx(async (db) => {
       const row = await loadRefund(db, refundId, true);
-      if (!row || row.steps.email) return false;
+      // C3: no email 8 for a refund Stripe failed meanwhile.
+      if (!row || row.steps.email || row.steps.failed) return false;
       await enqueue(db, 'email', { template: 'refund-sent', refundId }, { dedupeKey: `email:refund:${refundId}` });
       const now = Date.now();
       await db.prepare('update refunds set steps = steps || ?::jsonb, finished_at = coalesce(finished_at, ?) where id = ?').bind(JSON.stringify({ email: { at: now } }), now, refundId).run();
@@ -393,8 +444,20 @@ registerEmailTemplate('refund-attention', async (env, p): Promise<MailMessage[]>
   const mail = refundAttentionEmail({
     orderId: order.id, refundId: r.id, number: order.number, amount: formatMinor(r.amountMinor, order.currency), reason,
     expected: money(p.expectedMinor), holdedTotal: money(p.holdedTotalMinor),
+    // C1: read now, so a credit note posted after Stripe's failure was reported is named too.
+    creditNote: r.holdedCreditNoteId ? { number: r.steps.creditNote?.number ?? null } : null,
   });
   return adminAddresses(env).map((to) => ({ to, subject: mail.subject, html: mail.html, text: mail.text, tags: ['admin', 'refund-attention'] }));
+});
+
+// To the admins (C2): Stripe reports a refund failed that matches no refund row of ours.
+registerEmailTemplate('stripe-refund-unmatched', async (env, p): Promise<MailMessage[]> => {
+  const currency = String(p.currency ?? 'USD').toUpperCase() as Order['currency'];
+  const minor = typeof p.amountMinor === 'number' && Number.isInteger(p.amountMinor) && p.amountMinor >= 0 ? p.amountMinor : 0;
+  const mail = refundUnmatchedEmail({
+    stripeRefundId: String(p.stripeRefundId ?? ''), paymentIntent: typeof p.paymentIntent === 'string' ? p.paymentIntent : null, amount: formatMinor(minor, currency),
+  });
+  return adminAddresses(env).map((to) => ({ to, subject: mail.subject, html: mail.html, text: mail.text, tags: ['admin', 'stripe-refund-unmatched'] }));
 });
 
 // To the admins: Stripe reports more refunded on a charge than the site started (a refund made in the dashboard).

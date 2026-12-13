@@ -10,7 +10,11 @@
 //   POST  /orders/:id/refund             { amountMinor?, reason: 'guarantee' | 'partial' | 'cancelled' | 'no_inputs' | 'withdrawal' | 'other', note? }
 //                                        -> { refundId, amountMinor } (Task 11, P30: default = what is left of the total, VAT included;
 //                                        for `guarantee`, the covered fixes' net plus tax, QA36; 400 amount_required when none is covered,
-//                                        and always for `withdrawal`: the admin sets the share, plan 3b Task 6)
+//                                        and always for `withdrawal`: the admin sets the share, plan 3b Task 6; `newCreditNote: true`
+//                                        is needed while a failed refund holds a credit note, else 409 failed_refund_has_credit_note
+//                                        with its refundId, plan 3b Task 9: C1)
+//   POST  /refunds/:refundId/retry       {} -> { refundId, amountMinor } (plan 3b Task 9, C1: a failed refund again, reusing its credit
+//                                        note; 409 not_failed | already_retried | exceeds_remaining)
 //   POST  /orders/:id/claim/close        { note } -> { status: 'rejected' } (QA34: the open guarantee claim closed without a refund)
 //   POST  /orders/:id/deliverables       multipart: kind=fixed (.json) | report (.pdf) + one file, 8 MiB at most
 //   POST  /orders/:id/testing            { testedOn, equalOn }
@@ -27,7 +31,7 @@
 // request's own writes (worker/lib/outcomes.ts), never failing the request and never for an account that objected.
 // Errors: 400 bad_request | note_required, 404 not_found, 409 invalid_transition | invalid_status | missing_deliverables |
 // missing_testing | results_differ | no_measurement | too_early | not_accepting_files | not_waiting | no_account | not_paid |
-// nothing_to_refund | exceeds_remaining | no_open_claim, 413 too_large.
+// nothing_to_refund | exceeds_remaining | no_open_claim | failed_refund_has_credit_note | not_failed | already_retried, 413 too_large.
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import type { AppEnv, Env } from '../env';
 import { isAdminEmail } from '../lib/admin';
@@ -46,7 +50,7 @@ import { closeNeverLive } from '../lib/neverLive';
 import { ALLOWED, ORDER_COLUMNS, OrderNotFoundError, orderLines, sizeCounts, transition, TransitionError, type Order } from '../lib/orders';
 import { ORDER_STATUSES, type OrderStatus } from '../lib/orderStatus';
 import { replaceFixes, spendBand, upsertOutcome, type FixEntry } from '../lib/outcomes';
-import { defaultRefund, queueRefund, refundedSoFar, REFUND_REASONS } from '../lib/refund';
+import { defaultRefund, failedWithCreditNote, loadRefund, queueRefund, queueRetry, refundedSoFar, REFUND_REASONS } from '../lib/refund';
 import type { RefundReason } from '../lib/emails';
 import { downloadFile, readUpload, sniffJson, sniffProof } from '../lib/uploads';
 import { RULES } from '../../src/lib/scanner/features';
@@ -393,6 +397,7 @@ admin.post('/orders/:id/refund', async (c) => {
   if (typeof b.reason !== 'string' || !(REFUND_REASONS as readonly string[]).includes(b.reason)) return fail(c, 400, 'bad_request');
   if (b.amountMinor !== undefined && !wholeNumber(b.amountMinor, 1, 1e12)) return fail(c, 400, 'bad_request');
   if (b.note !== undefined && (typeof b.note !== 'string' || b.note.length > MAX_NOTE)) return fail(c, 400, 'bad_request');
+  if (b.newCreditNote !== undefined && b.newCreditNote !== true) return fail(c, 400, 'bad_request');
   const reason = b.reason as RefundReason;
   const note = typeof b.note === 'string' && b.note.trim() ? b.note.trim() : null;
   const orderId = c.req.param('id')!;
@@ -401,6 +406,12 @@ admin.post('/orders/:id/refund', async (c) => {
     const o = await db.prepare(`select ${ORDER_COLUMNS} from orders where id = ? for update`).bind(orderId).first<Order>();
     if (!o) return 'gone' as const;
     if (o.paidAt === null || o.status === 'pending_payment') return 'not_paid' as const;
+    // C1: a failed refund whose credit note exists is refunded again with its retry, which reuses that credit note. A new
+    // refund here would issue a second one, so the admin must ask for it.
+    if (b.newCreditNote !== true) {
+      const held = await failedWithCreditNote(db, orderId);
+      if (held) return { held };
+    }
     const left = o.totalMinor - (await refundedSoFar(db, orderId));
     if (left <= 0) return 'nothing_to_refund' as const;
     // Without an amount: the rest of the total; for a guarantee refund, the covered fixes only (QA36).
@@ -412,8 +423,32 @@ admin.post('/orders/:id/refund', async (c) => {
   if (r === 'gone') return notFound(c);
   if (r === 'amount_required') return fail(c, 400, r);
   if (typeof r === 'string') return fail(c, 409, r);
+  if ('held' in r) return json(c, { error: 'failed_refund_has_credit_note', refundId: r.held }, 409);
   touched(orderId);
   return json(c, r);
+});
+
+// C1 (plan 3b, Task 9): a refund Stripe failed is refunded again with its own credit note (queueRetry). One transaction: the
+// order locked, then the failed row, so the retry, a second retry and any other refund of the order are serialised. 404 for an
+// unknown refund; 409 not_failed (not marked failed), already_retried (retried before), exceeds_remaining (its amount is more
+// than what is left of the total now).
+admin.post('/refunds/:refundId/retry', async (c) => {
+  const refundId = c.req.param('refundId')!;
+  const r = await c.env.DB.tx(async (db) => {
+    const found = await db.prepare('select order_id as "orderId" from refunds where id = ?').bind(refundId).first<{ orderId: string }>();
+    if (!found) return 'not_found' as const;
+    const o = await db.prepare(`select ${ORDER_COLUMNS} from orders where id = ? for update`).bind(found.orderId).first<Order>();
+    const failed = o ? await loadRefund(db, refundId, true) : null;
+    if (!o || !failed) return 'not_found' as const;
+    if (!failed.steps.failed) return 'not_failed' as const;
+    if (failed.steps.retriedBy) return 'already_retried' as const;
+    if (failed.amountMinor > o.totalMinor - (await refundedSoFar(db, o.id))) return 'exceeds_remaining' as const;
+    return { refundId: await queueRetry(db, failed), amountMinor: failed.amountMinor, orderId: o.id };
+  });
+  if (r === 'not_found') return notFound(c);
+  if (typeof r === 'string') return fail(c, 409, r);
+  touched(r.orderId);
+  return json(c, { refundId: r.refundId, amountMinor: r.amountMinor });
 });
 
 /** Longest reason for closing a claim. */

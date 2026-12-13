@@ -107,6 +107,7 @@ describe('access: admins only, everyone else gets 404', () => {
     ['POST', '/api/admin/orders/x/fixes', { fixes: [] }],
     ['POST', '/api/admin/orders/x/reminder', {}],
     ['PATCH', '/api/admin/orders/x', { note: 'a' }],
+    ['POST', '/api/admin/refunds/x/retry', {}],
   ];
 
   it('a signed-in client, a signed-out visitor and a lookalike address all get 404 (never 403, never 401) and nothing changes', async () => {
@@ -828,6 +829,39 @@ describe('POST /api/admin/orders/:id/reminder and PATCH /api/admin/orders/:id', 
     }
     expect((await as('PATCH', '/api/admin/orders/nope', { note: 'a' })).status).toBe(404);
     expect((await one('select due_date from orders where id = ?', o.orderId))!.due_date).toBe('2027-01-15');
+  });
+});
+
+describe('POST /api/admin/refunds/:refundId/retry (plan 3b, Task 9)', () => {
+  const retry = (id: string) => post(`/api/admin/refunds/${id}/retry`, {});
+  const insertRefund = async (orderId: string, steps: Body) => {
+    const id = `ref_${Math.random().toString(36).slice(2)}`;
+    await env.DB.prepare('insert into refunds (id, order_id, amount_minor, reason, note, steps, created_at) values (?, ?, 1000, \'other\', null, ?::jsonb, ?)')
+      .bind(id, orderId, JSON.stringify(steps), Date.now()).run();
+    return id;
+  };
+
+  it('an unknown refund is 404; one that did not fail is 409 not_failed; a client gets 404; nothing is written', async () => {
+    const o = await requested();
+    expect(await (await retry('missing')).json()).toEqual({ error: 'not_found' });
+    const live = await insertRefund(o.orderId, {});
+    const res = await retry(live);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'not_failed' });
+    const failed = await insertRefund(o.orderId, { failed: { at: 1, why: 'stripe-failed' } });
+    expect((await call('POST', `/api/admin/refunds/${failed}/retry`, {}, o.cookie)).status).toBe(404);
+    expect(await count('refunds where order_id = ?', o.orderId)).toBe(2);
+    expect(await count("jobs where kind = 'refund' and payload->>'refundId' not in (?, ?)", live, failed)).toBe(0);
+  });
+
+  it('newCreditNote on POST /orders/:id/refund accepts only true', async () => {
+    const o = await requested();
+    for (const newCreditNote of ['true', 1, false, null]) {
+      expect((await post(`/api/admin/orders/${o.orderId}/refund`, { reason: 'other', newCreditNote })).status, String(newCreditNote)).toBe(400);
+    }
+    expect((await post(`/api/admin/orders/${o.orderId}/refund`, { reason: 'other', newCreditNote: true })).status).toBe(200);
+    // Its job must not run against a later test's fakes.
+    await env.DB.prepare("update jobs set status = 'cancelled' where kind = 'refund' and status = 'queued'").run();
   });
 });
 

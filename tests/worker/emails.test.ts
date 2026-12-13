@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { env } from './env';
-import { fullReportEmail, fullReportsEmail, orderConfirmedEmail, orderReceivedEmail, signInCodeEmail } from '../../worker/lib/emails';
+import { fullReportEmail, fullReportsEmail, orderConfirmedEmail, orderReceivedEmail, refundAttentionEmail, refundUnmatchedEmail, signInCodeEmail } from '../../worker/lib/emails';
 import { BrevoMailer, MailError, MemoryMailer, mailerFor } from '../../worker/lib/mailer';
 
 const FOOTER = 'You got this because you scanned a workflow on datonum.com and asked for the report.';
@@ -250,5 +250,47 @@ describe('mailerFor', () => {
   });
   it('returns a BrevoMailer otherwise', () => {
     expect(mailerFor({ BREVO_API_KEY: 'k', MAIL_FROM: 'Datonum <hello@datonum.com>' } as never)).toBeInstanceOf(BrevoMailer);
+  });
+});
+
+describe('refundAttentionEmail, stripe-failed (plan 3b, Task 9: C1)', () => {
+  const base = { orderId: 'ord_1', refundId: 'ref_1', number: 1042, amount: '$690', reason: 'stripe-failed' as const };
+
+  it('with a credit note already issued: never points to the order refund route, names the retry route', () => {
+    const e = refundAttentionEmail({ ...base, creditNote: { number: 'R260007' } });
+    for (const body of [e.text, e.html]) {
+      expect(body).toContain('failed after it was accepted');
+      expect(body).toContain(
+        'A credit note R260007 was already issued for this refund. Don’t refund from POST /api/admin/orders/:id/refund: that issues a second credit note. Refund it again with POST /api/admin/refunds/ref_1/retry: a new Stripe refund that reuses this credit note and sends the client the refund email.',
+      );
+      expect(body).not.toContain('refund again from the admin API');
+    }
+  });
+
+  it('a credit note whose number is not known yet (a draft): the same advice without a number', () => {
+    const e = refundAttentionEmail({ ...base, creditNote: { number: null } });
+    expect(e.text).toContain('A credit note was already issued for this refund. Don’t refund from POST /api/admin/orders/:id/refund');
+    expect(e.text).toContain('POST /api/admin/refunds/ref_1/retry');
+  });
+
+  it('without a credit note: today’s advice', () => {
+    for (const creditNote of [null, undefined]) {
+      const e = refundAttentionEmail({ ...base, creditNote });
+      expect(e.text).toContain('Check the refund in the Stripe dashboard (the card may be closed), then refund again from the admin API, or by another route, if it is still due. The order’s status was not changed.');
+      expect(e.text).not.toContain('/retry');
+    }
+  });
+});
+
+describe('refundUnmatchedEmail (plan 3b, Task 9: C2)', () => {
+  it('names the Stripe refund, the payment intent and the amount; internal copy', () => {
+    const e = refundUnmatchedEmail({ stripeRefundId: 're_123', paymentIntent: 'pi_456', amount: '€300' });
+    expect(e.subject).toBe('Failed refund matches no refund of ours: re_123');
+    for (const body of [e.text, e.html]) {
+      expect(body).toContain('re_123');
+      expect(body).toContain('pi_456');
+      expect(body).toContain('€300');
+    }
+    expect(refundUnmatchedEmail({ stripeRefundId: 're_9', paymentIntent: null, amount: '$1' }).text).toContain('Payment intent: unknown');
   });
 });

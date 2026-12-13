@@ -20,7 +20,9 @@
 //     are left to a person.
 //   - refund.updated, refund.failed, charge.refund.updated with status `failed` (a refund Stripe accepted, then could not
 //     make): our refund row is marked failed (it stops counting against the total), the admins get the refund-attention
-//     email (`stripe-failed`) in the same transaction as the event row, and the order's status stays as it is.
+//     email (`stripe-failed`) in the same transaction as the event row, and the order's status stays as it is. A failure that
+//     comes before the runner stored the Stripe refund id is matched by `metadata.refundId` (plan 3b Task 9, C2); a failed
+//     refund that matches no row sends the admins `stripe-refund-unmatched`, with the event row.
 //   Other types: 200, nothing written.
 // 503 `unavailable` while STRIPE_SECRET_KEY or STRIPE_WEBHOOK_SECRET is missing (Stripe retries).
 import { Hono } from 'hono';
@@ -144,29 +146,55 @@ async function chargeRefunded(env: Env, ev: Stripe.Event): Promise<WebhookAnswer
   return { status: 200, body: { received: true } };
 }
 
+/** The refund row a Stripe Refund is ours by (C2: by its id, else a row with no Stripe id yet named by `metadata.refundId`). */
+type OurRefund = { id: string; orderId: string; userId: string | null; status: Order['status'] };
+
+async function ourRefund(db: Db, refund: Stripe.Refund): Promise<OurRefund | null> {
+  if (!refund.id) return null;
+  const cols = 'select r.id, r.order_id as "orderId", o.user_id as "userId", o.status from refunds r join orders o on o.id = r.order_id';
+  const byId = await db.prepare(`${cols} where r.stripe_refund_id = ?`).bind(refund.id).first<OurRefund>();
+  if (byId) return byId;
+  // The runner stores the id right after Stripe answers; a failure reported before that names the row in its metadata.
+  const named = refund.metadata?.refundId;
+  if (!named || named.length > 64) return null;
+  const orderId = refund.metadata?.orderId || null;
+  return db.prepare(`${cols} where r.id = ? and r.stripe_refund_id is null and (?::text is null or r.order_id = ?)`)
+    .bind(named, orderId, orderId).first<OurRefund>();
+}
+
 /**
  * A refund Stripe accepted, then reports `failed` (refund.updated, refund.failed, charge.refund.updated: the same Refund
- * object). Ours (the row with that Stripe refund id, not failed yet): in one transaction with the event row, the row is marked
- * failed (it no longer counts against the order's total, and a run still under way stops) and the refund-attention email
- * (reason `stripe-failed`) is queued; the order's status is left as it is. After commit: the admin `order` event and the
- * owner's `{ type: 'order', change: 'refund' }`. Any other status, a refund not ours, or one already failed: the event row only.
+ * object). Ours (ourRefund), not failed yet: in one transaction with the event row and the order locked, the row is marked
+ * failed (it no longer counts against the order's total, and a run still under way stops) with the Stripe refund id stored,
+ * and the refund-attention email (reason `stripe-failed`) is queued; the order's status is left as it is. After commit: the
+ * admin `order` event and the owner's `{ type: 'order', change: 'refund' }`. A failed refund that is not ours (made in the
+ * dashboard, or one we cannot find): the event row and the admins' `stripe-refund-unmatched` email, once per event. Any other
+ * status, or a row already failed: the event row only.
  */
 async function refundUpdated(env: Env, ev: Stripe.Event): Promise<WebhookAnswer> {
   const refund = ev.data.object as Stripe.Refund;
-  const row = refund.id
-    ? await env.DB.prepare('select r.id, r.order_id as "orderId", o.user_id as "userId", o.status from refunds r join orders o on o.id = r.order_id where r.stripe_refund_id = ?')
-        .bind(refund.id).first<{ id: string; orderId: string; userId: string | null; status: Order['status'] }>()
-    : null;
+  const row = await ourRefund(env.DB, refund);
   const r = await env.DB.tx(async (db) => {
     if (!(await recordEvent(db, ev, row?.orderId ?? null))) return 'duplicate' as const;
-    if (!row || refund.status !== 'failed') return 'recorded' as const;
-    const marked = await db.prepare("update refunds set steps = steps || ?::jsonb where id = ? and steps->'failed' is null")
-      .bind(JSON.stringify({ failed: { at: Date.now(), why: 'stripe-failed' } }), row.id).run();
+    if (refund.status !== 'failed') return 'recorded' as const;
+    if (!row) {
+      const pi = typeof refund.payment_intent === 'string' ? refund.payment_intent : (refund.payment_intent?.id ?? null);
+      await enqueue(db, 'email', {
+        template: 'stripe-refund-unmatched', stripeRefundId: refund.id, paymentIntent: pi, amountMinor: refund.amount, currency: refund.currency,
+      }, { dedupeKey: `email:stripe-refund-unmatched:${ev.id}` });
+      return 'unmatched' as const;
+    }
+    await db.prepare('select id from orders where id = ? for update').bind(row.orderId).first();
+    // Not when the row holds another Stripe refund (stored meanwhile): that one did not fail.
+    const marked = await db.prepare(
+      "update refunds set stripe_refund_id = ?, steps = steps || ?::jsonb where id = ? and (stripe_refund_id is null or stripe_refund_id = ?) and steps->'failed' is null",
+    ).bind(refund.id, JSON.stringify({ failed: { at: Date.now(), why: 'stripe-failed' } }), row.id, refund.id).run();
     if (marked.meta.changes !== 1) return 'recorded' as const;
     await enqueue(db, 'email', { template: 'refund-attention', refundId: row.id, reason: 'stripe-failed' }, { dedupeKey: `email:refund-attention:${row.id}:stripe-failed:once` });
     return 'failed' as const;
   });
   if (r === 'duplicate') return { status: 200, body: { duplicate: true } };
+  if (r === 'unmatched') console.error(`stripe refund ${refund.id} failed and matches no refund of ours`);
   if (r === 'failed') {
     console.error(`stripe refund ${refund.id} failed (refund ${row!.id} of order ${row!.orderId})`);
     publishAdmin({ type: 'admin', change: 'order', orderId: row!.orderId });

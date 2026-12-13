@@ -884,6 +884,29 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
       expect([cancel.status, refund.status]).toContain(200);
       expect(await sum(c.orderId)).toBeLessThanOrEqual(c.total);
       expect(await target.DB.prepare('select count(*) as n from refunds where order_id = ?').bind(c.orderId).first<number>('n')).toBe(1);
+
+      // Plan 3b, Task 9 (C1): a failed refund that holds a credit note. Four retries at once: one new row.
+      const failedRefund = async (orderId: string, amountMinor: number) => {
+        const id = `failed-${orderId}`;
+        await target.DB.prepare("insert into refunds (id, order_id, amount_minor, reason, note, steps, holded_credit_note_id, created_at) values (?, ?, ?, 'other', null, ?::jsonb, 'cn_race', ?)")
+          .bind(id, orderId, amountMinor, JSON.stringify({ failed: { at: 1, why: 'stripe-failed' }, creditNote: { id: 'cn_race', number: 'R1', at: 1 } }), Date.now()).run();
+        return id;
+      };
+      const d = await paid();
+      const dFailed = await failedRefund(d.orderId, d.total);
+      const retries = await Promise.all(Array.from({ length: 4 }, () => admin(`/api/admin/refunds/${dFailed}/retry`, {})));
+      expect(retries.map((r) => r.status).sort(), `round ${round}`).toEqual([200, 409, 409, 409]);
+      expect(await sum(d.orderId)).toBe(d.total);
+      expect(await target.DB.prepare('select count(*) as n from refunds where order_id = ?').bind(d.orderId).first<number>('n')).toBe(2);
+
+      // A retry and a new refund of the whole total (newCreditNote) at once: one is accepted, the total is never passed.
+      const e = await paid();
+      const eFailed = await failedRefund(e.orderId, e.total);
+      const both = await Promise.all([
+        admin(`/api/admin/refunds/${eFailed}/retry`, {}), admin(`/api/admin/orders/${e.orderId}/refund`, { reason: 'other', newCreditNote: true }),
+      ]);
+      expect(both.map((r) => r.status).sort()).toEqual([200, 409]);
+      expect(await sum(e.orderId)).toBe(e.total);
     }
   });
 

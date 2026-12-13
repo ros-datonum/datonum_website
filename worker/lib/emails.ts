@@ -661,11 +661,14 @@ export function claimFiledEmail(o: {
  * approved (its id is saved); `stripe-refused`: Stripe refused the refund for good (nothing refunded, the row no longer
  * counts); `stripe-failed`: Stripe accepted the refund, then reported it failed (the money did not go back, the row no
  * longer counts); `no-payment`: the order has no Stripe payment to refund. Internal copy.
+ * `creditNote` (`stripe-failed` only, read from the refund row when the email is sent, plan 3b Task 9: C1): the refund already
+ * has a Holded credit note (approved, or a draft whose number is not known), so the advice is the retry route, which reuses it,
+ * never the order refund route, which would issue a second one.
  */
 export function refundAttentionEmail(o: {
   orderId: string; refundId: string; number: number; amount: string;
   reason: 'credit-note' | 'credit-total' | 'stripe-refused' | 'stripe-failed' | 'no-payment' | 'invoice-wait';
-  expected?: string | null; holdedTotal?: string | null;
+  expected?: string | null; holdedTotal?: string | null; creditNote?: { number: string | null } | null;
 }): Email {
   const first =
     o.reason === 'invoice-wait'
@@ -687,6 +690,8 @@ export function refundAttentionEmail(o: {
       ? `Search Holded for the order number. If the credit note is there, set holded_credit_note_id on the refund and queue the job again. If it isn’t, remove creditStartedAt from the refund’s steps and queue the job again. The client gets the refund email when it finishes. ${REQUEUE_HOWTO}`
       : o.reason === 'credit-total'
       ? `Check the lines and tax keys on the draft in Holded and correct them, then queue the job again: it checks the total again, numbers that same draft and sends the client the refund email. It never posts a second one. ${REQUEUE_HOWTO}`
+      : o.reason === 'stripe-failed' && o.creditNote
+      ? `A credit note${o.creditNote.number ? ` ${o.creditNote.number}` : ''} was already issued for this refund. Don’t refund from POST /api/admin/orders/:id/refund: that issues a second credit note. Refund it again with POST /api/admin/refunds/${o.refundId}/retry: a new Stripe refund that reuses this credit note and sends the client the refund email.`
       : o.reason === 'stripe-failed'
       ? 'Check the refund in the Stripe dashboard (the card may be closed), then refund again from the admin API, or by another route, if it is still due. The order’s status was not changed.'
       : 'Check the payment in the Stripe dashboard, then refund again from the admin API if it is still due.';
@@ -705,6 +710,21 @@ export function outsideRefundEmail(o: { orderId: string | null; number: number |
   const lines = [first, ...(o.orderId ? [`Order: ${o.orderId}`] : []), next];
   const html = layout('A refund made in Stripe.', [p(esc(first)), ...(o.orderId ? [p(`Order: <span style="${MONO}">${esc(o.orderId)}</span>`)] : []), p(esc(next))]);
   return { subject: `Refund made in Stripe: ${what}`, preheader: 'A refund made in Stripe.', html, text: `Datonum\n\n${lines.join('\n\n')}\n` };
+}
+
+/**
+ * Admin notice (plan 3b, Task 9: C2): Stripe reports a refund failed that matches no refund row of ours (not by its Stripe id,
+ * not by its metadata.refundId among the rows with no Stripe id yet). Nothing on the site changed. Internal copy.
+ */
+export function refundUnmatchedEmail(o: { stripeRefundId: string; paymentIntent: string | null; amount: string }): Email {
+  const first = `Stripe reports that refund ${o.stripeRefundId} of ${o.amount} failed, and it matches no refund the site started.`;
+  const pi = `Payment intent: ${o.paymentIntent ?? 'unknown'}`;
+  const next = 'Nothing on the site changed. Find the payment in the Stripe dashboard and check who made this refund. If it was made in the dashboard, settle it there and in Holded by hand.';
+  const lines = [first, `Stripe refund: ${o.stripeRefundId}`, pi, next];
+  const html = layout('A failed refund we can’t match.', [
+    p(esc(first)), p(`Stripe refund: <span style="${MONO}">${esc(o.stripeRefundId)}</span>`), p(esc(pi)), p(esc(next)),
+  ]);
+  return { subject: `Failed refund matches no refund of ours: ${o.stripeRefundId}`, preheader: 'A failed refund we can’t match.', html, text: `Datonum\n\n${lines.join('\n\n')}\n` };
 }
 
 /* ---------- plan 3, Task 12: the day-60 notice ---------- */
