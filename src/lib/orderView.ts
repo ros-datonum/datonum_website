@@ -207,7 +207,15 @@ export function orderDialogView(q: ServerQuote, rows: readonly DialogRow[], bill
 }
 
 /** The dialog's message for a failed quote or order request (error codes from worker/routes/orders.ts). */
-export function quoteErrorText(code: string): string {
+/** Rate-limit words with the wait the server named (`retryAfter`, seconds); no answer means within the hour (plan 3b, C8). */
+export function tooManyText(retryAfter?: number): string {
+  if (typeof retryAfter !== 'number' || !Number.isFinite(retryAfter)) return 'Too many tries. Try again within the hour.';
+  if (retryAfter <= 90) return 'Too many tries. Try again in a minute.';
+  return `Too many tries. Try again in ${Math.ceil(retryAfter / 60)} minutes.`;
+}
+
+export function quoteErrorText(code: string, retryAfter?: number): string {
+  if (code === 'too_many') return tooManyText(retryAfter);
   if (code === 'billing_required') return 'Add your billing details first. We need them for the invoice.';
   if (code === 'not_found') return 'We couldn’t find one of these workflows. It may have been removed.';
   if (code === 'not_orderable') return 'One of these workflows has no fix we can offer at a fixed price.';
@@ -303,7 +311,7 @@ export const PAYMENT_COPY = {
   tryAgain: 'Try again',
   back: 'Back to workflows',
   saved: 'Your scans and the quote are saved.',
-  cancelled: 'Payment cancelled',
+  cancelled: 'Payment canceled',
   cont: 'Continue to payment',
   /** Not on the board (the board's "waits a few seconds and checks again" is replaced by the stream: no polling). */
   pending: 'We’re confirming your payment',
@@ -316,7 +324,7 @@ export const PAYMENT_COPY = {
   /** Not on the board: shown once the Holded invoice exists (the `invoice` stream event). */
   seeInvoice: 'See the invoice',
   /** Not on the board (Task 11): a paid order that was cancelled or refunded since. */
-  orderCancelled: 'This order was cancelled',
+  orderCancelled: 'This order was canceled',
   orderCancelledText: 'We’re refunding your payment.',
   orderRefunded: 'This order was refunded',
 } as const;
@@ -550,7 +558,7 @@ export const ORDERS_COPY = {
   proofAction: 'Upload invoice',
   /** Not on the board: an order awaiting payment, cancelled or refunded. */
   waiting: 'Waiting for payment',
-  cancelled: 'Cancelled',
+  cancelled: 'Canceled',
   refunded: 'Refunded',
   /** Board Portal-Delivery #1, the button. */
   live: 'It’s live',
@@ -1006,7 +1014,7 @@ export const CANCEL_COPY = {
   no: 'Keep the order',
   failed: 'We couldn’t cancel the order just now. Try again in a minute.',
   /** 409 inputs_received: the inputs arrived meanwhile (terms §10: no cancel after that). */
-  tooLate: 'Your inputs have arrived, so this order can no longer be cancelled.',
+  tooLate: 'We’ve received your inputs, so you can’t cancel this order anymore.',
 } as const;
 
 /** Statuses an order can be cancelled from, before any input arrives (P14). */

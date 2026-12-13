@@ -255,6 +255,18 @@ describe('jobs', () => {
     warn.mockRestore();
     log.mockRestore();
   });
+  it('says once per skipped N8N_DENY_IPS entry at startup (plan 3b, C4)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await boot({ env: { ...ENV, N8N_DENY_IPS: '51.15.20.0/24, nope, 2a01::/64' } });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith('N8N_DENY_IPS: skipped "nope" (not an IP address or CIDR subnet)');
+    warn.mockClear();
+    await boot({ env: { ...ENV, N8N_DENY_IPS: '51.15.20.0/24' } });
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+    log.mockRestore();
+  });
   it('the startup line says whether the jobs are on', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     await boot();

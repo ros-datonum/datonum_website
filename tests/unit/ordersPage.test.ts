@@ -118,7 +118,7 @@ describe('orderCardView: the order card (board Portal, Orders)', () => {
     expect(p.pay).toEqual({ label: 'Continue to payment' });
     expect(p.inputs).toBeNull();
     expect(p.timeline.every((s) => s.state === 'todo')).toBe(true);
-    expect(orderCardView(order({ status: 'cancelled' }), { n8n: true }).status).toEqual({ label: 'Cancelled', tone: 'muted' });
+    expect(orderCardView(order({ status: 'cancelled' }), { n8n: true }).status).toEqual({ label: 'Canceled', tone: 'muted' });
     expect(orderCardView(order({ status: 'refunded' }), { n8n: true }).status).toEqual({ label: 'Refunded', tone: 'muted' });
     expect(orderCardView(order({ status: 'cancelled' }), { n8n: true }).inputs).toBeNull();
     expect(steps(order({ status: 'cancelled' }))).toEqual(['Paid:done:2 Dec', 'Data requested:done:2 Dec', 'In progress:todo:', 'Delivered:todo:', 'Measuring:todo:', 'Done:todo:']);
@@ -228,7 +228,7 @@ describe('invoiceRows (board Portal, Invoices and billing)', () => {
       { anchor: 'invoice-o1', number: 'INV-2026-0012', date: '2 Dec 2026', order: '#1042 · support-inbox.json', amount: '$690', status: 'Paid', tone: 'ac', pdf: '/api/invoices/o1/pdf', pdfLabel: 'PDF' },
       { anchor: 'invoice-o2', number: 'INV-2026-0009', date: '24 Nov 2026', order: '#1038 · 2 fixes', amount: '€199', status: 'Refunded', tone: 'muted', pdf: '/api/invoices/o2/pdf', pdfLabel: 'PDF' },
       // A cancelled order's invoice is not shown as paid (QA30).
-      { anchor: 'invoice-o3', number: 'INV-2026-0010', date: '25 Nov 2026', order: '#1039 · c.json', amount: '€199', status: 'Cancelled', tone: 'muted', pdf: '/api/invoices/o3/pdf', pdfLabel: 'PDF' },
+      { anchor: 'invoice-o3', number: 'INV-2026-0010', date: '25 Nov 2026', order: '#1039 · c.json', amount: '€199', status: 'Canceled', tone: 'muted', pdf: '/api/invoices/o3/pdf', pdfLabel: 'PDF' },
     ]);
   });
 });

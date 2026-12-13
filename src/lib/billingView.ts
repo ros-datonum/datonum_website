@@ -3,7 +3,7 @@
 import { currencyFor } from './currency';
 import { COUNTRY_CODES, countryName } from './countries';
 import type { Billing, BillingInput } from './api';
-import type { BuyerKind } from './orderView';
+import { tooManyText, type BuyerKind } from './orderView';
 import { PRIVATE_NON_EU_RULE } from '../config/tax';
 
 export const COPY = {
@@ -54,8 +54,10 @@ export function taxLine(b: Pick<Billing, 'tax' | 'country' | 'vatId' | 'viesVali
 export const privateHint = (rule: 'spanish-vat' | 'not-subject' = PRIVATE_NON_EU_RULE): string => (rule === 'spanish-vat' ? COPY.privateHint : COPY.privateHintNotSubject);
 
 export type FieldKey = keyof BillingInput;
-/** The message and the field to focus for a failed save; `kind` is the buyer the form was saving (plan 3b). */
-export function saveError(code: string, kind: BuyerKind = 'business'): { text: string; field: FieldKey | null } {
+/** The message and the field to focus for a failed save; `kind` is the buyer the form was saving (plan 3b); `retryAfter` the wait a 429 named. */
+export function saveError(code: string, o: { kind?: BuyerKind; retryAfter?: number } = {}): { text: string; field: FieldKey | null } {
+  const kind = o.kind ?? 'business';
+  if (code === 'too_many') return { text: tooManyText(o.retryAfter), field: null };
   if (code === 'company_required') return { text: 'Add your company name.', field: 'companyName' };
   if (code === 'name_required') return { text: 'Add your full name.', field: 'fullName' };
   if (code === 'bad_email') return { text: 'Enter a billing email like name@company.com.', field: 'billingEmail' };

@@ -9,6 +9,7 @@ import { app, jobs } from './index';
 import { closeAll, openBus } from './lib/bus';
 import { apiFeatures } from './lib/features';
 import { startJobRunner } from './lib/jobs';
+import { skippedDenyEntries } from './lib/n8nGuard';
 import { outboundConfig } from './lib/outbound';
 import { requesterFields } from './lib/tax';
 import { runBackup, type DumpFn } from './platform/backup';
@@ -121,6 +122,10 @@ export async function startServer(opts: ServerOptions): Promise<ServerHandle> {
   // startup, without the value.
   if (env.DATONUM_VAT_ID && !requesterFields(env.DATONUM_VAT_ID)) {
     console.warn('DATONUM_VAT_ID is not a VAT number like ES12345678Z: VIES checks run without a consultation number');
+  }
+  // C4: an N8N_DENY_IPS entry that is neither an address nor a CIDR subnet blocks nothing; say so once per entry.
+  for (const entry of skippedDenyEntries(env.N8N_DENY_IPS)) {
+    console.warn(`N8N_DENY_IPS: skipped "${entry}" (not an IP address or CIDR subnet)`);
   }
   // A previous server in this process (tests) may have closed the bus on shutdown.
   openBus();

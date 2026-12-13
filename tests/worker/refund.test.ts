@@ -275,7 +275,7 @@ describe('POST /api/orders/:id/cancel (terms §10, P14)', () => {
     const mail = testMailer.sent.find((m) => m.to === o.email)!;
     expect(mail.subject).toBe(`Refund for order #${o.number} sent`);
     expect(mail.text).toContain('We’ve refunded $690 to the card you paid with. Banks usually show it within 5–10 working days.');
-    expect(mail.text).toContain('You cancelled the order before sending inputs, so we refunded it in full.');
+    expect(mail.text).toContain('You canceled the order before sending inputs, so we refunded it in full.');
     expect(mail.text).not.toContain('guarantee applied');
     expect(mail.cc).toEqual(['ap@acme.example']);
     expect(mail.attachments).toHaveLength(1);

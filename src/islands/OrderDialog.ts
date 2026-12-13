@@ -163,7 +163,7 @@ class OrderDialog {
       this.setStatus('');
       const code = err instanceof ApiError ? err.code : 'server_error';
       this.phase = code === 'billing_required' ? 'billing' : 'error';
-      this.error = quoteErrorText(code);
+      this.error = quoteErrorText(code, err instanceof ApiError ? err.retryAfter : undefined);
       this.render();
     }
   }
@@ -192,7 +192,7 @@ class OrderDialog {
       }
     } catch (err) {
       const code = err instanceof ApiError ? err.code : 'server_error';
-      this.error = quoteErrorText(code);
+      this.error = quoteErrorText(code, err instanceof ApiError ? err.retryAfter : undefined);
       if (code === 'billing_required' || code === 'not_found' || code === 'not_orderable' || code === 'currency_mismatch') {
         this.phase = code === 'billing_required' ? 'billing' : 'error';
         this.setStatus('');

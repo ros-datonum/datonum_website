@@ -1,6 +1,6 @@
 // The order dialog's view (board Portal-Dialogs #2), pure: amounts through formatMinor, "[n]" from DELIVERY_DAYS, the guarantee per line.
 import { describe, expect, test } from 'vitest';
-import { buyerName, WITHDRAWAL_CONSENT, WITHDRAWAL_DAYS, withdrawalEndDate, CLAIM_COPY, claimEligibility, claimView, dayText, resultFigures, writeToUsHref, orderCardView, pageActions, ORDERS_COPY, savingView, FIX_CODES, MAX_STATED_SPEND, ORDER_COPY, PAYMENT_COPY, orderHref, paymentStateFor, paymentView, readPaymentReturn, type OrderDetail, parseSpend, deliveryDaysText, orderDialogView, orderTitle, quoteErrorText, type ServerQuote } from '../../src/lib/orderView';
+import { buyerName, WITHDRAWAL_CONSENT, WITHDRAWAL_DAYS, withdrawalEndDate, CLAIM_COPY, claimEligibility, claimView, dayText, resultFigures, writeToUsHref, orderCardView, pageActions, ORDERS_COPY, savingView, FIX_CODES, MAX_STATED_SPEND, ORDER_COPY, PAYMENT_COPY, orderHref, paymentStateFor, paymentView, readPaymentReturn, type OrderDetail, parseSpend, deliveryDaysText, orderDialogView, orderTitle, quoteErrorText, tooManyText, CANCEL_COPY, type ServerQuote } from '../../src/lib/orderView';
 
 type Line = ServerQuote['lines'][number];
 const line = (o: Partial<Line> & Pick<Line, 'workflowId' | 'size' | 'unitMinor'>): Line => ({
@@ -225,7 +225,7 @@ describe('the return from Stripe (board Portal-Payment)', () => {
     expect([d.title, d.text, d.foot]).toEqual(['The payment didn’t go through', 'Your bank declined it, and nothing was charged. Try another card, or ask your bank to allow the payment.', 'Your scans and the quote are saved.']);
     expect(d.actions).toEqual([{ label: 'Try again', pay: true }, { label: 'Back to workflows', href: '/account' }]);
     const c = paymentView('cancelled', order(['M', 'M'], 138000));
-    expect([c.title, c.text]).toEqual(['Payment cancelled', 'Nothing was charged. Your quote for 2 fixes, $1,380, stays in your account.']);
+    expect([c.title, c.text]).toEqual(['Payment canceled', 'Nothing was charged. Your quote for 2 fixes, $1,380, stays in your account.']);
     expect(c.actions).toEqual([{ label: 'Continue to payment', pay: true }, { label: 'Back to workflows', href: '/account' }]);
     expect(paymentView('pending', null)).toMatchObject({ title: 'We’re confirming your payment', text: 'Stripe hasn’t confirmed it yet. This page updates as soon as it does.', actions: [] });
     expect(paymentView('error', null)).toMatchObject({ title: PAYMENT_COPY.error, actions: [] });
@@ -233,7 +233,7 @@ describe('the return from Stripe (board Portal-Payment)', () => {
 
   test('a paid order that was cancelled or refunded: plain states with a link to the order, never "Try again"', () => {
     const c = paymentView('order_cancelled', order(['M'], 69000));
-    expect([c.title, c.text]).toEqual(['This order was cancelled', 'We’re refunding your payment.']);
+    expect([c.title, c.text]).toEqual(['This order was canceled', 'We’re refunding your payment.']);
     expect(c.link).toEqual({ label: 'See the order', href: '#order-ord1' });
     expect(c.actions).toEqual([]);
     expect(c.need).toBeNull();
@@ -681,6 +681,19 @@ describe('the consent to start at once (plan 3b, Task 4)', () => {
     expect(withdrawalEndDate(Date.parse('2027-03-20T23:30:00Z'))).toBe('2027-04-04');
   });
 
+  test('tooManyText says how long to wait (plan 3b, C8)', () => {
+    expect(tooManyText(30)).toBe('Too many tries. Try again in a minute.');
+    expect(tooManyText(90)).toBe('Too many tries. Try again in a minute.');
+    expect(tooManyText(91)).toBe('Too many tries. Try again in 2 minutes.');
+    expect(tooManyText(3000)).toBe('Too many tries. Try again in 50 minutes.');
+    expect(tooManyText()).toBe('Too many tries. Try again within the hour.');
+    expect(quoteErrorText('too_many', 3000)).toBe('Too many tries. Try again in 50 minutes.');
+    expect(quoteErrorText('too_many')).toBe('Too many tries. Try again within the hour.');
+    expect(quoteErrorText('too_many', 3000)).not.toMatch(/a minute/);
+  });
+  test('the cancel notice says canceled (US)', () => {
+    expect(CANCEL_COPY.tooLate).toBe('We’ve received your inputs, so you can’t cancel this order anymore.');
+  });
   test('quoteErrorText says to check the box', () => {
     expect(quoteErrorText('withdrawal_consent_required')).toBe('Check the box that asks us to start now. We can’t take the order without it.');
   });

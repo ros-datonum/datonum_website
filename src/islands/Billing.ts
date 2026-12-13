@@ -160,7 +160,7 @@ class BillingForm extends HTMLElement {
       this.status(COPY.saved);
     } catch (err) {
       this.saving = false;
-      const e = saveError(err instanceof ApiError ? err.code : 'network', this.kind);
+      const e = saveError(err instanceof ApiError ? err.code : 'network', { kind: this.kind, retryAfter: err instanceof ApiError ? err.retryAfter : undefined });
       this.sync();
       this.status(e.text, true);
       if (e.field) {

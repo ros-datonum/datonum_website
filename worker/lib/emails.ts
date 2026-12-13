@@ -569,7 +569,7 @@ const WITHDRAWAL_REFUND_HOWTO = 'Refund with reason "withdrawal" and the amount 
 /** Admin notice (plan 3b, Task 6): a private person withdrew after sending inputs. Ros decides the share and refunds it. Internal copy. */
 export function withdrawalAdminEmail(o: { orderId: string; number: number; at: string }): Email {
   const lines = [
-    `A private client withdrew from order #${o.number} on ${o.at}, after sending inputs. The order is cancelled and the work stops.`,
+    `A private client withdrew from order #${o.number} on ${o.at}, after sending inputs. The order is canceled and the work stops.`,
     `Order: ${o.orderId}`,
     `Work out the price of the work not done yet. ${WITHDRAWAL_REFUND_HOWTO} We remind you on day 10 if no withdrawal refund is recorded.`,
   ];
@@ -597,7 +597,7 @@ export type RefundReason = 'guarantee' | 'partial' | 'cancelled' | 'no_inputs' |
 /** Why the refund happened, after "We’ve refunded …" (board Emails #8 for the guarantee; the others are not on the board). */
 const REFUND_WHY: Record<RefundReason, string> = {
   guarantee: 'The fix saved less than its price within 90 days, so the guarantee applied. You keep the fixed workflow. The corrective invoice is attached.',
-  cancelled: 'You cancelled the order before sending inputs, so we refunded it in full. The corrective invoice is attached.',
+  cancelled: 'You canceled the order before sending inputs, so we refunded it in full. The corrective invoice is attached.',
   no_inputs: 'We didn’t get your past inputs within 60 days of payment, so we closed the order and refunded it. The corrective invoice is attached.',
   /** Plan 3b, Task 6: a private person withdrew (the whole total before inputs, the admin's share after). */
   withdrawal: 'You withdrew from the order, so we refunded the amount above. The corrective invoice is attached.',

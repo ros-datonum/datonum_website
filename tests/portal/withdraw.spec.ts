@@ -105,13 +105,13 @@ test('withdraw by keyboard: the control and its last day, the confirm step, focu
   await expect(step.getByRole('button', { name: 'Confirm withdrawal' })).toBeFocused();
   await page.keyboard.press('Enter');
 
-  await expect(card.getByTestId('order-status')).toHaveText('Cancelled');
+  await expect(card.getByTestId('order-status')).toHaveText('Canceled');
   await expect(card.getByTestId('withdraw')).toHaveCount(0);
   await expect(card.getByTestId('cancel')).toHaveCount(0);
   await expect(card).toBeFocused();
   await expect.poll(async () => (await lastMail(page, o.email)())?.subject).toMatch(new RegExp(`^(We received your withdrawal from order #${o.number}|Refund for order #${o.number} sent)$`));
   await page.reload();
-  await expect(card.getByTestId('order-status')).toHaveText('Cancelled');
+  await expect(card.getByTestId('order-status')).toHaveText('Canceled');
   await expect(card.getByTestId('withdraw')).toHaveCount(0);
 });
 

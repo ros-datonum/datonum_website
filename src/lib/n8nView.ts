@@ -159,11 +159,12 @@ export const PICK_COPY = {
 export const ALL_SENT = 'We already have these executions for this order. To add more, pick other ones.';
 
 /**
- * What a send's answer means for the dialog: null when it stored something (done), else the words to show (QA41's skipped
- * executions: an answer with no new file must not look like a success).
+ * What a whole send means for the dialog (plan 3b, C6): the all-sent words only when nothing at all was stored: no file
+ * uploaded, no pick stored a file, and at least one pick skipped an execution (QA41). Otherwise null (done).
  */
-export function sendOutcome(r: { files: readonly unknown[]; skipped: readonly string[] }): string | null {
-  return r.files.length === 0 && r.skipped.length > 0 ? ALL_SENT : null;
+export function sendOutcomeAll(r: { uploaded: number; picks: { files: readonly unknown[]; skipped: readonly string[] }[] }): string | null {
+  if (r.uploaded > 0 || r.picks.some((p) => p.files.length > 0)) return null;
+  return r.picks.some((p) => p.skipped.length > 0) ? ALL_SENT : null;
 }
 
 /** The hint under a picked execution (the upload hint's logic, worded for an execution). Not on the board. */
