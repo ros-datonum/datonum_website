@@ -1142,6 +1142,90 @@ describe('plan 3b, Task 9: a refund Stripe fails after its credit note', () => {
   });
 });
 
+/* ---------- plan 3b final fix wave, QB15: cancel and withdrawal after a failed refund that holds a credit note ---------- */
+
+describe('QB15: the client\'s cancel or withdrawal after a failed refund with a credit note', () => {
+  const refund = (orderId: string, body: Body) => asAdmin('POST', `/api/admin/orders/${orderId}/refund`, body);
+  const creditPosts = () => holded.requests.filter((r) => r.kind === 'creditnote-create');
+
+  async function stripeFails(refundId: string) {
+    const id = (await one<{ stripe_refund_id: string }>('select stripe_refund_id from refunds where id = ?', refundId))!.stripe_refund_id;
+    const re = stripe.refunds.get(id)!;
+    re.status = 'failed';
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    expect((await deliver(stripeEvent('refund.updated', { ...re, failure_reason: 'expired_or_canceled_card' }))).status).toBe(200);
+  }
+
+  /** Sum of the order's refunds that went through Stripe and did not fail, and of its credit notes in Holded. */
+  async function money(orderId: string) {
+    const r = await one<{ n: string | number }>("select coalesce(sum(amount_minor), 0) as n from refunds where order_id = ? and stripe_refund_id is not null and steps->'failed' is null", orderId);
+    const credited = holded.list('creditnote').reduce((t: number, c: Body) => t + Number(c.total), 0);
+    return { refunded: Number(r!.n), credited };
+  }
+
+  for (const via of ['cancel', 'withdraw'] as const) {
+    it(`${via}: the failed partial refund is retried with its credit note, the rest gets one new credit note; refunded and credited = total`, async () => {
+      const o = await requested('ES', 1, { private: 'Ana López' });
+      const { refundId } = (await (await refund(o.orderId, { reason: 'partial', amountMinor: 10_000 })).json()) as { refundId: string };
+      await runJobs();
+      await runJobs();
+      const first = (await one('select * from refunds where id = ?', refundId))!;
+      expect(first.steps.creditNote).toBeTruthy();
+      await stripeFails(refundId);
+      await runJobs();
+      expect(creditPosts()).toHaveLength(1);
+
+      const res = await call('POST', `/api/orders/${o.orderId}/${via}`, via === 'cancel' ? {} : undefined, o.cookie);
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { status: string; refundId: string };
+      expect(body.status).toBe('cancelled');
+      const all = await refundsOf(o.orderId);
+      expect(all).toHaveLength(3);
+      expect(all[0]!.steps.retriedBy).toBe(all[1]!.id);
+      expect(all[1]).toMatchObject({ amount_minor: 10_000, reason: 'partial', note: `Retry of ${refundId}`, holded_credit_note_id: first.holded_credit_note_id });
+      expect(all[2]).toMatchObject({ id: body.refundId, amount_minor: o.total - 10_000, reason: via === 'cancel' ? 'cancelled' : 'withdrawal' });
+
+      await runJobs();
+      await runJobs();
+      // Exactly one credit note posted after the failure: the rest's, with amount lines.
+      expect(creditPosts()).toHaveLength(2);
+      expect(holded.list('creditnote')).toHaveLength(2);
+      expect(holded.list('creditnote')[1]!.total).toBe(o.total - 10_000);
+      expect(await money(o.orderId)).toEqual({ refunded: o.total, credited: o.total });
+      expect(await refundedSoFar(env.DB, o.orderId)).toBe(o.total);
+      for (const r of all.slice(1)) expect((await one('select finished_at from refunds where id = ?', r.id))!.finished_at).not.toBeNull();
+      expect((await one('select status from orders where id = ?', o.orderId))!.status).toBe('cancelled');
+      if (via === 'withdraw') {
+        // The failed refund gave nothing back: the acknowledgement says the full amount.
+        const ack = testMailer.sent.find((m) => m.subject === `We received your withdrawal from order #${o.number}`)!;
+        expect(ack.text).toContain('are refunding the full amount');
+      }
+    });
+  }
+
+  it('cancel after a failure whose credit note may exist (marker, no id): the retry keeps the marker and stops for a person; the rest is credited once', async () => {
+    const o = await requested();
+    const { refundId } = (await (await refund(o.orderId, { reason: 'partial', amountMinor: 10_000 })).json()) as { refundId: string };
+    holded.failNext('creditnote-create', { status: 500, after: true });
+    await runJobs();
+    const row = (await one('select * from refunds where id = ?', refundId))!;
+    expect(row.holded_credit_note_id).toBeNull();
+    expect(row.steps.creditStartedAt).toEqual(expect.any(Number));
+    await stripeFails(refundId);
+    await runJobs();
+    const posted = creditPosts().length;
+    expect((await call('POST', `/api/orders/${o.orderId}/cancel`, {}, o.cookie)).status).toBe(200);
+    const all = await refundsOf(o.orderId);
+    expect(all).toHaveLength(3);
+    expect(all[1]!.steps).toEqual({ creditStartedAt: row.steps.creditStartedAt, creditReusedFrom: refundId });
+    expect(all[2]).toMatchObject({ amount_minor: o.total - 10_000, reason: 'cancelled' });
+    await runJobs();
+    await runJobs();
+    expect(creditPosts()).toHaveLength(posted + 1);
+    expect(await count("jobs where kind = 'email' and payload->>'template' = 'refund-attention' and payload->>'reason' = 'credit-note' and payload->>'refundId' = ?", all[1]!.id)).toBe(1);
+  });
+});
+
 /* ---------- the return page on a cancelled or refunded order (Task 6 carry-over) ---------- */
 
 describe('confirm-payment on an order that was cancelled or refunded', () => {

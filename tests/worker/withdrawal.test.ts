@@ -221,6 +221,46 @@ Keep this email as your confirmation.
     expect(await count("jobs where dedupe_key like 'email:withdrawal-ack:%' and status = 'queued'")).toBe(0);
   });
 
+  it('withdraw at 23:59 Madrid on the last day (28 Dec 2026) is in time: 200, cancelled', async () => {
+    const o = await requested();
+    at(Date.UTC(2026, 11, 28, 22, 59, 0)); // 28 Dec 2026, 23:59 in Madrid
+    const res = await withdraw(o.orderId, o.cookie);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ status: 'cancelled', refundId: expect.any(String) });
+    expect((await one('select status from orders where id = ?', o.orderId))!.status).toBe('cancelled');
+  });
+
+  it('withdraw before inputs after an earlier partial refund: the rest is refunded and the acknowledgement says "the rest"', async () => {
+    const o = await requested();
+    at(T0 + DAY);
+    expect((await call('POST', `/api/admin/orders/${o.orderId}/refund`, { reason: 'partial', amountMinor: 10_000 }, (await admin()).cookie)).status).toBe(200);
+    await runJobs();
+    testMailer.reset();
+    at(T0 + 2 * DAY);
+    const res = await withdraw(o.orderId, o.cookie);
+    expect(res.status).toBe(200);
+    expect(await rows('select amount_minor, reason from refunds where order_id = ? order by created_at', o.orderId))
+      .toEqual([{ amount_minor: 10_000, reason: 'partial' }, { amount_minor: o.total - 10_000, reason: 'withdrawal' }]);
+    await runJobs();
+    const ack = mailsTo(o.email).find((m) => m.subject === `We received your withdrawal from order #${o.number}`)!;
+    expect(ack.text).toContain('We’ve canceled the order and are refunding the rest of what you paid to the card you paid with.');
+    expect(ack.text).not.toContain('full amount');
+  });
+
+  it('withdraw before inputs with nothing left to refund (the admin\'s full refund under way): no refund row, the acknowledgement says so', async () => {
+    const o = await requested();
+    at(T0 + DAY);
+    expect((await call('POST', `/api/admin/orders/${o.orderId}/refund`, { reason: 'other' }, (await admin()).cookie)).status).toBe(200);
+    const res = await withdraw(o.orderId, o.cookie);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ status: 'cancelled', refundId: null });
+    expect(await count('refunds where order_id = ?', o.orderId)).toBe(1);
+    await runJobs();
+    const ack = mailsTo(o.email).find((m) => m.subject === `We received your withdrawal from order #${o.number}`)!;
+    expect(ack.text).toContain('We’ve canceled the order. There’s nothing left to refund.');
+    expect(ack.text).not.toContain('refunding');
+  });
+
   it('withdraw twice: two calls at once give one 200 and one 409, one refund row, one acknowledgement', async () => {
     const o = await requested();
     at(T0 + DAY);

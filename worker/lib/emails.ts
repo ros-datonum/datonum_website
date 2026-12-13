@@ -548,11 +548,22 @@ ${scan}
  * it differs). `at` is the withdrawal time as "13 Dec 2026, 14:05 (Madrid time)"; `refund` says whether the whole total is on
  * its way (`full`, withdrawn before any input) or we refund the share for work not done (`share`, art. 14(3)).
  */
-export function withdrawalAckEmail(o: { number: number; at: string; name: string; refund: 'full' | 'share' }): Email {
+/**
+ * The withdrawal acknowledgement's refund sentence: `full` the whole total refunded now; `rest` what is left after an earlier
+ * refund; `none` nothing left to refund; `share` (after inputs) the part for work not done, decided by a person.
+ */
+export type WithdrawalAckRefund = 'full' | 'rest' | 'none' | 'share';
+
+const WITHDRAWAL_ACK_REFUND: Record<WithdrawalAckRefund, string> = {
+  full: 'We’ve canceled the order and are refunding the full amount to the card you paid with.',
+  rest: 'We’ve canceled the order and are refunding the rest of what you paid to the card you paid with.',
+  none: 'We’ve canceled the order. There’s nothing left to refund.',
+  share: 'We’ve canceled the order. Within 14 days, we’ll refund the part of the price for work we hadn’t done yet and email you the amount.',
+};
+
+export function withdrawalAckEmail(o: { number: number; at: string; name: string; refund: WithdrawalAckRefund }): Email {
   const lead = `You withdrew from order #${o.number} on ${o.at}. Name on the order: ${o.name}.`;
-  const refund = o.refund === 'full'
-    ? 'We’ve canceled the order and are refunding the full amount to the card you paid with.'
-    : 'We’ve canceled the order. Within 14 days, we’ll refund the part of the price for work we hadn’t done yet and email you the amount.';
+  const refund = WITHDRAWAL_ACK_REFUND[o.refund];
   const keep = 'Keep this email as your confirmation.';
   const preheader = `You withdrew from order #${o.number}.`;
   return {

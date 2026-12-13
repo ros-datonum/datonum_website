@@ -205,6 +205,31 @@ export async function failedWithCreditNote(db: Db, orderId: string): Promise<str
   return r?.id ?? null;
 }
 
+/**
+ * QB15 (plan 3b final fix wave): refunds the rest of the order's total in the caller's transaction, with the order locked
+ * (`for update`), without a second credit note for money a credit note already covers: the client's cancel before inputs and a
+ * withdrawal before inputs. Each failed refund that holds a credit note, or may (failedWithCreditNote), is refunded again
+ * with queueRetry (its credit note reused; a marker without an id stops that retry for a person, as the retry route does),
+ * while its amount fits in what is left; then one refund row of `reason` for the remainder, when more than 0 is left. That
+ * row's credit note gets amount lines (creditLines: earlier refunds are counted), so the credit notes never pass the invoice.
+ * `earlierMinor`: refunded or under way before this call (refundedSoFar); `leftMinor`: what this call refunds.
+ */
+export async function refundRest(db: Db, order: Pick<Order, 'id' | 'totalMinor'>, reason: RefundReason): Promise<{ refundId: string | null; earlierMinor: number; leftMinor: number }> {
+  const earlierMinor = await refundedSoFar(db, order.id);
+  const leftMinor = Math.max(0, order.totalMinor - earlierMinor);
+  let rest = leftMinor;
+  let refundId: string | null = null;
+  for (;;) {
+    const held = rest > 0 ? await failedWithCreditNote(db, order.id) : null;
+    const failed = held ? await loadRefund(db, held, true) : null;
+    if (!failed || failed.amountMinor > rest) break;
+    refundId = await queueRetry(db, failed);
+    rest -= failed.amountMinor;
+  }
+  if (rest > 0) refundId = await queueRefund(db, order.id, rest, reason, null);
+  return { refundId, earlierMinor, leftMinor };
+}
+
 /** Queues `payload` as an `email` job unless any job (whatever its status) already carries `key`: once per occurrence. */
 export async function enqueueEmailOnce(db: Db, key: string, payload: Record<string, unknown>): Promise<void> {
   const seen = await db.prepare('select 1 as x from jobs where dedupe_key = ? limit 1').bind(key).first<{ x: number }>();

@@ -2,7 +2,8 @@
 // function for the whole period, a confirmation step, an acknowledgement on a durable medium). The right runs WITHDRAWAL_DAYS
 // from the day after payment (art. 9), to the end of the Madrid day withdrawUntil() gives (the date email 3 names), and ends at
 // delivery (statuses WITHDRAW_STATUSES). Withdrawing cancels the order:
-//   - no input yet: the rest of the total is refunded at once (queueRefund, reason `withdrawal`);
+//   - no input yet: the rest of the total is refunded at once (refundRest, reason `withdrawal`; a failed refund holding a
+//     credit note is refunded again with it, QB15);
 //   - inputs sent: nothing is refunded here. Ros decides the share for the work not done (TRLGDCU art. 108.3, art. 14(3) CRD)
 //     and refunds it with reason `withdrawal` within 14 days (art. 107); the admin is told now (`withdrawal-admin`) and reminded
 //     at +10 days by the `withdrawal-refund-due` order timer (worker/lib/orderTimers.ts) unless such a refund is under way.
@@ -11,12 +12,12 @@
 import type { Db, Env } from '../env';
 import { publish, publishAdmin } from './bus';
 import { adminAddresses, registerEmailTemplate } from './emailJob';
-import { withdrawalAckEmail, withdrawalAdminEmail } from './emails';
+import { withdrawalAckEmail, withdrawalAdminEmail, type WithdrawalAckRefund } from './emails';
 import { HttpError } from './http';
 import { enqueue } from './jobs';
 import type { MailMessage } from './mailer';
 import { ORDER_COLUMNS, transition, type Order } from './orders';
-import { queueRefund, refundedSoFar } from './refund';
+import { refundRest } from './refund';
 import { madridDate } from './workdays';
 import { buyerName, dayText, withdrawUntil } from '../../src/lib/orderView';
 
@@ -72,14 +73,18 @@ async function withdraw(env: Env, userId: string | null, orderId: string, by: Wi
     const input = await db.prepare("select 1 as x from order_files where order_id = ? and kind = 'input' limit 1").bind(orderId).first();
     const full = o.inputsReceivedAt === null && !input;
     let refundId: string | null = null;
+    // The acknowledgement's refund sentence: the whole total, the rest after an earlier refund, nothing left, or the share.
+    let ack: WithdrawalAckRefund = 'share';
     if (full) {
-      const left = o.totalMinor - (await refundedSoFar(db, orderId));
-      if (left > 0) refundId = await queueRefund(db, orderId, left, 'withdrawal', null);
+      // QB15: a failed refund holding a credit note is refunded again with that credit note; the rest gets its own.
+      const rest = await refundRest(db, o, 'withdrawal');
+      refundId = rest.refundId;
+      ack = rest.leftMinor <= 0 ? 'none' : rest.earlierMinor > 0 ? 'rest' : 'full';
     } else {
       await enqueue(db, 'email', { template: 'withdrawal-admin', orderId }, { dedupeKey: `email:withdrawal-admin:${orderId}` });
       await enqueue(db, 'order-timer', { action: 'withdrawal-refund-due', orderId }, { runAt: at + WITHDRAWAL_REMINDER_MS, dedupeKey: `withdrawal:${orderId}:due` });
     }
-    await enqueue(db, 'email', { template: 'withdrawal-ack', orderId, refund: full ? 'full' : 'share' }, { dedupeKey: `email:withdrawal-ack:${orderId}` });
+    await enqueue(db, 'email', { template: 'withdrawal-ack', orderId, refund: ack }, { dedupeKey: `email:withdrawal-ack:${orderId}` });
     return { refundId, owner: o.userId };
   });
   if (r.owner) publish(r.owner, { type: 'order', orderId, status: 'cancelled', change: 'status' });
@@ -105,7 +110,8 @@ registerEmailTemplate('withdrawal-ack', async (env, p): Promise<MailMessage[]> =
   if (!o?.userId || o.withdrawnAt === null) return [];
   const user = await env.DB.prepare('select email from users where id = ?').bind(o.userId).first<{ email: string }>();
   if (!user) return [];
-  const mail = withdrawalAckEmail({ number: o.number, at: withdrawalTimeText(o.withdrawnAt), name: buyerName(o.billingSnapshot), refund: p.refund === 'full' ? 'full' : 'share' });
+  const refund: WithdrawalAckRefund = p.refund === 'full' || p.refund === 'rest' || p.refund === 'none' ? p.refund : 'share';
+  const mail = withdrawalAckEmail({ number: o.number, at: withdrawalTimeText(o.withdrawnAt), name: buyerName(o.billingSnapshot), refund });
   const billing = o.billingSnapshot.billingEmail?.trim();
   const cc = billing && billing.toLowerCase() !== user.email.toLowerCase() ? [billing] : undefined;
   return [{ to: user.email, ...(cc ? { cc } : {}), subject: mail.subject, html: mail.html, text: mail.text, tags: ['withdrawal-ack'] }];

@@ -43,7 +43,7 @@ import { requireUser } from '../lib/session';
 import { HoldedError, holdedFor } from '../lib/holded';
 import { madridDate } from '../lib/workdays';
 import { paymentIntentOf, retrieveSession, sessionMatches, startCheckout, stripeFor, type ConfirmStatus } from '../lib/stripe';
-import { claimFacts, claimWindow, queueRefund, refundedSoFar } from '../lib/refund';
+import { claimFacts, claimWindow, refundedSoFar, refundRest } from '../lib/refund';
 import { withdrawOrder } from '../lib/withdrawal';
 import { upsertOutcome } from '../lib/outcomes';
 import { randomId } from '../lib/ids';
@@ -231,8 +231,8 @@ orders.post('/:id/cancel', requireUser(), async (c) => {
     const input = await db.prepare("select 1 as x from order_files where order_id = ? and kind = 'input' limit 1").bind(orderId).first<{ x: number }>();
     if (o.inputsReceivedAt !== null || input) return 'inputs_received' as const;
     await transition(db, orderId, 'cancelled', 'client');
-    const left = o.totalMinor - (await refundedSoFar(db, orderId));
-    const refundId = left > 0 ? await queueRefund(db, orderId, left, 'cancelled', null) : null;
+    // QB15: a failed refund holding a credit note is refunded again with that credit note; the rest gets its own.
+    const { refundId } = await refundRest(db, o, 'cancelled');
     return { refundId };
   });
   if (r === 'gone') return fail(c, 404, 'not_found');
