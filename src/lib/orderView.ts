@@ -33,8 +33,13 @@ export const WITHDRAWAL_CONSENT = {
 
 /** The last day (Madrid, YYYY-MM-DD) a private person can withdraw: WITHDRAWAL_DAYS calendar days after the payment's Madrid day. */
 export function withdrawalEndDate(paidAt: number): string {
-  const [y, m, d] = madridIso(paidAt).split('-').map(Number);
-  return new Date(Date.UTC(y!, m! - 1, d! + WITHDRAWAL_DAYS)).toISOString().slice(0, 10);
+  return addDays(madridIso(paidAt), WITHDRAWAL_DAYS);
+}
+
+/** The calendar date `n` days after `iso` (YYYY-MM-DD). */
+function addDays(iso: string, n: number): string {
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(Date.UTC(y!, m! - 1, d! + n)).toISOString().slice(0, 10);
 }
 
 /** The Madrid UTC offset at the instant `ms`, in ms (+1 h in winter, +2 h in summer). */
@@ -53,6 +58,11 @@ function madridDayStart(iso: string): number {
   return wall - madridOffsetMs(wall - madridOffsetMs(wall));
 }
 
+/** The last instant (epoch ms) of the Madrid day `iso` (YYYY-MM-DD): one ms before the next Madrid day starts. */
+function madridDayEnd(iso: string): number {
+  return madridDayStart(addDays(iso, 1)) - 1;
+}
+
 /** Statuses a private person can withdraw from (plan 3b, Task 6): paid and not yet delivered. Delivery ends the right. */
 export const WITHDRAW_STATUSES: readonly OrderStatusName[] = ['paid', 'data_requested', 'in_progress'];
 
@@ -63,9 +73,7 @@ export const WITHDRAW_STATUSES: readonly OrderStatusName[] = ['paid', 'data_requ
  */
 export function withdrawUntil(o: Pick<OrderDetail, 'buyerKind' | 'status' | 'paidAt' | 'withdrawnAt'>): number | null {
   if (o.buyerKind !== 'private' || !WITHDRAW_STATUSES.includes(o.status) || o.paidAt === null || o.withdrawnAt !== null) return null;
-  const [y, m, d] = withdrawalEndDate(o.paidAt).split('-').map(Number);
-  const next = new Date(Date.UTC(y!, m! - 1, d! + 1)).toISOString().slice(0, 10);
-  return madridDayStart(next) - 1;
+  return madridDayEnd(withdrawalEndDate(o.paidAt));
 }
 
 export type SpendBasis = 'estimate' | 'n8n' | 'stated';
@@ -707,15 +715,29 @@ export const SUPPORT_EMAIL = 'hello@datonum.com';
 export const writeToUsHref = (orderNumber: number): string => `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(`Order #${orderNumber}: something doesn’t work`)}`;
 
 /**
- * Plan 3b, Task 8 (Ros, 13 Dec 2026): an order not marked live this many days after delivery is closed automatically
- * (worker/lib/neverLive.ts; GO_LIVE_WINDOW_MS in worker/lib/orders.ts is this many days).
+ * Plan 3b, Task 8 (Ros, 13 Dec 2026): an order not marked live by the end of the Madrid day GO_LIVE_DAYS calendar days after
+ * delivery is closed automatically (worker/lib/neverLive.ts).
  */
 export const GO_LIVE_DAYS = 14;
 
-/** "Click “It’s live” by 22 Dec. …": the Madrid day the never-live close is due (delivered + GO_LIVE_DAYS). */
+/** The last day (Madrid, YYYY-MM-DD) to click "It’s live": GO_LIVE_DAYS calendar days after the delivery's Madrid day. */
+export function goLiveLastDay(deliveredAt: number): string {
+  return addDays(madridIso(deliveredAt), GO_LIVE_DAYS);
+}
+
+/**
+ * QB8: the last instant (epoch ms) "It’s live" keeps the payback guarantee and the order open: the end of goLiveLastDay(), the
+ * day the card and the reminder name. One rule for the close timer (due one ms later), the live route's guarantee cutoff, the
+ * admin's close and the spend-proof timer's "live in time".
+ */
+export function goLiveDeadline(deliveredAt: number): number {
+  return madridDayEnd(goLiveLastDay(deliveredAt));
+}
+
+/** "Click “It’s live” by 30 Dec. …": the card's last day (goLiveLastDay). */
 function liveDeadline(o: OrderDetail): string {
   const delivered = o.deliveredAt ?? enteredAt(o, 'delivered') ?? Date.now();
-  return `Click “It’s live” by ${dayOf(delivered + GO_LIVE_DAYS * 86_400_000)}. If you don’t, we’ll close the order.`;
+  return `Click “It’s live” by ${dayText(goLiveLastDay(delivered))}. If you don’t, we’ll close the order.`;
 }
 
 /**

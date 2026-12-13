@@ -1,10 +1,13 @@
 // Plan 3b, Task 8 (Ros, 13 Dec 2026): a delivered order not marked live 14 days after delivery closes by itself, with a client
-// reminder on day 11 and a client email on the close. The two timers are queued in onTransition on `delivered` and stopped by
-// any later status; the close goes through closeNeverLive (worker/lib/neverLive.ts), which the admin's manual close shares.
-// The clock is faked (Date only) so the days are exact.
+// reminder on day 11 and a client email on the close. QB8: the last day is the Madrid calendar day 14 days after delivery and
+// it ends at midnight Madrid (goLiveDeadline, src/lib/orderView.ts); the card, the reminder, the live route's guarantee cutoff,
+// the close timer and the admin's close all use it. The two timers are queued in onTransition on `delivered`; `measuring`,
+// `refunded` and `cancelled` stop both, `done` the reminder. The close goes through closeNeverLive (worker/lib/neverLive.ts),
+// which the admin's manual close shares. The clock is faked (Date only) so the days are exact.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { env } from './env';
 import { call } from './helpers';
+import { goLiveDeadline } from '../../src/lib/orderView';
 import { admin, count, paidOrder, useFakes, type Body } from './orderSetup';
 import { openBus, subscribe, type LiveEvent } from '../../worker/lib/bus';
 import { goLiveReminderEmail, neverLiveClosedEmail } from '../../worker/lib/emails';
@@ -14,9 +17,13 @@ import { markPaid, transition, type OrderStatus } from '../../worker/lib/orders'
 import { runOrderTimer } from '../../worker/lib/orderTimers';
 
 const DAY = 86_400_000;
-/** 14 Dec 2026, 10:00 in Madrid. Delivery is two days later (16 Dec), so the reminder is due on 27 Dec and the close on 30 Dec. */
+/**
+ * 14 Dec 2026, 10:00 in Madrid. Delivery is two days later (16 Dec, 10:00), so the reminder is due on 27 Dec at 10:00 and the
+ * last day to click "It’s live" is 30 Dec, which ends at 23:59:59.999 Madrid (22:59:59.999 UTC, winter time).
+ */
 const T0 = Date.UTC(2026, 11, 14, 9, 0, 0);
 const DELIVERED = T0 + 2 * DAY;
+const DEADLINE = Date.UTC(2026, 11, 30, 22, 59, 59, 999);
 const NOTE = 'Closed automatically: not live 14 days after delivery.';
 
 beforeEach(async () => {
@@ -65,10 +72,11 @@ async function delivered(o: { guarantee?: boolean } = {}) {
 }
 
 describe('the go-live timers', () => {
-  it('delivery queues both timers (delivered + 11 days and + 14 days); nothing runs before', async () => {
+  it('delivery queues both timers (delivered + 11 days, and just after the end of the Madrid day 14 days on); nothing runs before', async () => {
     const o = await delivered();
+    expect(goLiveDeadline(DELIVERED)).toBe(DEADLINE);
     expect(await timer(`golive:${o.orderId}:reminder`)).toMatchObject({ payload: { action: 'go-live-reminder', orderId: o.orderId }, run_at: DELIVERED + 11 * DAY, status: 'queued' });
-    expect(await timer(`golive:${o.orderId}:close`)).toMatchObject({ payload: { action: 'never-live-close', orderId: o.orderId }, run_at: DELIVERED + 14 * DAY, status: 'queued' });
+    expect(await timer(`golive:${o.orderId}:close`)).toMatchObject({ payload: { action: 'never-live-close', orderId: o.orderId }, run_at: DEADLINE + 1, status: 'queued' });
 
     await runAt(DELIVERED + 10 * DAY);
     await runAt(DELIVERED + 11 * DAY - 1);
@@ -115,7 +123,7 @@ describe('the go-live timers', () => {
     expect(mail!.text).toContain('If it isn’t marked live by then, we’ll close the order. After that, the guarantee no longer applies.');
   });
 
-  it('at day 14 the order closes: done, guarantee void, the system event with its note, one done event, one email, the stream event; the deletion timers stay', async () => {
+  it('after the last day ends the order closes: done, guarantee void, the system event with its note, one done event, one email, the stream event; the deletion timers stay', async () => {
     const o = await delivered({ guarantee: true });
     await runAt(DELIVERED + 11 * DAY);
     testMailer.reset();
@@ -126,13 +134,15 @@ describe('the go-live timers', () => {
       subscribe({ userId: 'admin', sessionHash: 'a', isAdmin: true }, (e) => admins.push(e)),
     ];
     try {
-      await runAt(DELIVERED + 14 * DAY - 1);
-      expect((await one('select status from orders where id = ?', o.orderId))!.status).toBe('delivered');
+      // Day 14 at the delivery's time of day, and the last ms of that Madrid day: still open (QB8).
       await runAt(DELIVERED + 14 * DAY);
+      await runAt(DEADLINE);
+      expect((await one('select status from orders where id = ?', o.orderId))!.status).toBe('delivered');
+      await runAt(DEADLINE + 1);
     } finally {
       offs.forEach((off) => off());
     }
-    expect(await one('select status, guarantee_void, done_at from orders where id = ?', o.orderId)).toEqual({ status: 'done', guarantee_void: 'never_live', done_at: DELIVERED + 14 * DAY });
+    expect(await one('select status, guarantee_void, done_at from orders where id = ?', o.orderId)).toEqual({ status: 'done', guarantee_void: 'never_live', done_at: DEADLINE + 1 });
     expect(await one("select actor, from_status, note from order_events where order_id = ? and to_status = 'done'", o.orderId)).toEqual({ actor: 'system', from_status: 'delivered', note: NOTE });
     expect(await count("funnel_events where order_id = ? and kind = 'done'", o.orderId)).toBe(1);
     expect(own).toEqual([{ type: 'order', orderId: o.orderId, status: 'done', change: 'status' }]);
@@ -146,11 +156,13 @@ describe('the go-live timers', () => {
 
     // The spend proof still goes at delivery + 44 days, the inputs 30 days after the close.
     expect(await timer(`proof:${o.orderId}:delivered`)).toMatchObject({ run_at: DELIVERED + 44 * DAY, status: 'queued' });
-    expect(await timer(`inputs-del:${o.orderId}`)).toMatchObject({ run_at: DELIVERED + 44 * DAY, status: 'queued' });
+    expect(await timer(`inputs-del:${o.orderId}`)).toMatchObject({ run_at: DEADLINE + 1 + 30 * DAY, status: 'queued' });
+    // The close job that ran ends done: `done` stops only the reminder.
+    expect(await timer(`golive:${o.orderId}:close`)).toMatchObject({ status: 'done' });
 
     // A second run of the close timer: nothing more.
     await runOrderTimer(env, { action: 'never-live-close', orderId: o.orderId });
-    await runAt(DELIVERED + 14 * DAY + 1000);
+    await runAt(DEADLINE + 1000);
     expect(closes(o.email, o.number)).toHaveLength(1);
     expect(await count("order_events where order_id = ? and to_status = 'done'", o.orderId)).toBe(1);
     expect(await count("funnel_events where order_id = ? and kind = 'done'", o.orderId)).toBe(1);
@@ -166,14 +178,66 @@ describe('the go-live timers', () => {
     expect((await one('select status, guarantee_void from orders where id = ?', r.orderId))).toEqual({ status: 'refunded', guarantee_void: null });
 
     const early = await delivered();
-    at(DELIVERED + 14 * DAY - 1);
+    at(DEADLINE);
     await runOrderTimer(env, { action: 'never-live-close', orderId: early.orderId });
     expect((await one('select status from orders where id = ?', early.orderId))!.status).toBe('delivered');
 
     await expect(runOrderTimer(env, { action: 'never-live-close', orderId: 'nope' })).resolves.toBeUndefined();
-    await runAt(DELIVERED + 14 * DAY - 1);
+    await runAt(DEADLINE);
     expect(closes(r.email, r.number)).toHaveLength(0);
     expect(reminders(r.email)).toHaveLength(0);
+  });
+});
+
+describe('the last day ends at midnight Madrid (QB8)', () => {
+  const live = (o: { orderId: string; cookie: string }) => call('POST', `/api/orders/${o.orderId}/live`, undefined, o.cookie);
+  const row = (id: string) => one('select status, guarantee_void from orders where id = ?', id);
+
+  it('"It’s live" at 23:59 Madrid on the last day: measuring with the guarantee, and the close timer is cancelled', async () => {
+    const o = await delivered({ guarantee: true });
+    at(Date.UTC(2026, 11, 30, 22, 59, 0));
+    expect((await live(o)).status).toBe(200);
+    expect(await row(o.orderId)).toEqual({ status: 'measuring', guarantee_void: null });
+    expect(await timer(`golive:${o.orderId}:close`)).toMatchObject({ status: 'cancelled' });
+    await runAt(DEADLINE + 1);
+    expect(await row(o.orderId)).toEqual({ status: 'measuring', guarantee_void: null });
+    expect(closes(o.email, o.number)).toHaveLength(0);
+  });
+
+  it('00:00 Madrid the next day: a click before the close job ran goes live without the guarantee; after it, the order is closed and the click is a 409', async () => {
+    const first = await delivered({ guarantee: true });
+    at(DEADLINE + 1);
+    expect((await live(first)).status).toBe(200);
+    expect(await row(first.orderId)).toEqual({ status: 'measuring', guarantee_void: 'late_go_live' });
+
+    const closed = await delivered({ guarantee: true });
+    await runAt(DEADLINE + 1);
+    expect(await row(closed.orderId)).toEqual({ status: 'done', guarantee_void: 'never_live' });
+    const res = await live(closed);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'not_delivered' });
+    expect(closes(closed.email, closed.number)).toHaveLength(1);
+  });
+
+  it('across a clock change the last day still ends at midnight Madrid: summer time (CEST) and winter time (CET)', async () => {
+    // Delivered 20 Mar 2027, 12:00 CET; Madrid moves to summer time on 28 Mar: the last day, 3 Apr, ends at 21:59:59.999 UTC.
+    const spring = goLiveDeadline(Date.UTC(2027, 2, 20, 11, 0, 0));
+    expect(spring).toBe(Date.UTC(2027, 3, 3, 21, 59, 59, 999));
+    // Delivered 20 Oct 2026, 23:30 CEST (21:30 UTC); winter time from 25 Oct: the last day, 3 Nov, ends at 22:59:59.999 UTC.
+    expect(goLiveDeadline(Date.UTC(2026, 9, 20, 21, 30, 0))).toBe(Date.UTC(2026, 10, 3, 22, 59, 59, 999));
+
+    // The timer follows it: an order delivered on 20 Mar 2027 closes only after that instant.
+    at(Date.UTC(2027, 2, 18, 11, 0, 0));
+    const p = await paidOrder();
+    expect(await markPaid(env, { orderId: p.orderId, sessionId: p.sid, paymentIntent: 'pi_1', via: 'webhook' })).toBe('paid');
+    await runDueJobs(env, () => Date.now());
+    await move(p.orderId, 'in_progress', Date.UTC(2027, 2, 19, 11, 0, 0));
+    await move(p.orderId, 'delivered', Date.UTC(2027, 2, 20, 11, 0, 0));
+    expect(await timer(`golive:${p.orderId}:close`)).toMatchObject({ run_at: spring + 1 });
+    await runAt(spring);
+    expect(await row(p.orderId)).toMatchObject({ status: 'delivered' });
+    await runAt(spring + 1);
+    expect(await row(p.orderId)).toMatchObject({ status: 'done', guarantee_void: 'never_live' });
   });
 });
 
@@ -182,7 +246,6 @@ describe('the admin close (fallback) shares the helper', () => {
     call('POST', `/api/admin/orders/${id}/status`, { to, ...(note !== undefined ? { note } : {}) }, (await admin()).cookie);
 
   it('day 13: 409 too_early; day 15 with a note: the same close, actor admin, the same email', async () => {
-    vi.useRealTimers();
     const o = await delivered();
     vi.useRealTimers();
     await env.DB.prepare('update orders set delivered_at = ? where id = ?').bind(Date.now() - 13 * DAY, o.orderId).run();
@@ -203,8 +266,9 @@ describe('the admin close (fallback) shares the helper', () => {
     expect(await one('select status, guarantee_void from orders where id = ?', o.orderId)).toEqual({ status: 'done', guarantee_void: 'never_live' });
     expect(await one("select actor, note from order_events where order_id = ? and to_status = 'done'", o.orderId)).toEqual({ actor: 'admin', note: 'Never put it live.' });
     expect(await count("funnel_events where order_id = ? and kind = 'done'", o.orderId)).toBe(1);
-    // The close cancelled the timers that were still queued.
-    expect(await timer(`golive:${o.orderId}:close`)).toMatchObject({ status: 'cancelled' });
+    // `done` stops the reminder; the close timer stays and finds the order done when it runs (a no-op).
+    expect(await timer(`golive:${o.orderId}:reminder`)).toMatchObject({ status: 'cancelled' });
+    expect(await timer(`golive:${o.orderId}:close`)).toMatchObject({ status: 'queued' });
     await runDueJobs(env);
     const [mail, ...more] = closes(o.email, o.number);
     expect(more).toHaveLength(0);
@@ -232,6 +296,8 @@ describe('the emails', () => {
     const many = goLiveReminderEmail({ names: ['a', 'b'], delivered: '16 Dec', closeOn: '30 Dec', guarantee: false, orderUrl: url });
     expect(many.subject).toBe('Are your fixed workflows live?');
     expect(many.text).toContain('We delivered the fixed copies of a and b on 16 Dec. Once they’re running, click “It’s live”');
+    expect(many.text).toContain('If they aren’t marked live by then, we’ll close the order.');
+    expect(many.text).not.toContain('If it isn’t');
     expect(goLiveReminderEmail({ names: ['<x>'], delivered: '16 Dec', closeOn: '30 Dec', guarantee: false, orderUrl: url }).html).toContain('<b>&lt;x&gt;</b>');
   });
 
@@ -245,6 +311,6 @@ describe('the emails', () => {
     const lost = neverLiveClosedEmail({ number: 1042, names: ['support-inbox'], delivered: '16 Dec', guarantee: true, orderUrl: url });
     expect(lost.text).toContain('so we closed the order. The 90-day payback guarantee no longer applies.');
     expect(neverLiveClosedEmail({ number: 7, names: ['a', 'b'], delivered: '16 Dec', guarantee: false, orderUrl: url }).text)
-      .toContain('We delivered a and b on 16 Dec. It wasn’t marked live within 14 days, so we closed the order.\n\nThe fixed workflows and their report stay in your account.');
+      .toContain('We delivered a and b on 16 Dec. They weren’t marked live within 14 days, so we closed the order.\n\nThe fixed workflows and their report stay in your account.');
   });
 });

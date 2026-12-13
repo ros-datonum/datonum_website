@@ -313,7 +313,8 @@ describe('POST /api/admin/orders/:id/status', () => {
     expect(await (await status(o.orderId, 'done', 'Never put it live.')).json()).toEqual({ error: 'too_early' });
     await env.DB.prepare('update orders set delivered_at = ? where id = ?').bind(Date.now() - 14 * DAY + 60_000, o.orderId).run();
     expect((await status(o.orderId, 'done', 'Never put it live.')).status).toBe(409);
-    await env.DB.prepare('update orders set delivered_at = ? where id = ?').bind(Date.now() - 14 * DAY - 1000, o.orderId).run();
+    // QB8: the close waits for the end of the Madrid day 14 days after delivery; 15 days ago is always past it.
+    await env.DB.prepare('update orders set delivered_at = ? where id = ?').bind(Date.now() - 15 * DAY, o.orderId).run();
     const none = await status(o.orderId, 'done');
     expect(none.status).toBe(400);
     expect(await none.json()).toEqual({ error: 'note_required' });
@@ -919,14 +920,15 @@ describe('POST /api/orders/:id/live', () => {
     expect(r.admins).toEqual([]);
   });
 
-  it('within 14 days of delivery the guarantee stays; after more than 14 days it still goes live with guarantee_void late_go_live', async () => {
+  it('within 14 days of delivery the guarantee stays; after the last day it still goes live with guarantee_void late_go_live', async () => {
     const on = await delivered();
     await env.DB.prepare('update orders set delivered_at = ? where id = ?').bind(Date.now() - 14 * DAY + 60_000, on.orderId).run();
     expect((await live(on.cookie, on.orderId)).status).toBe(200);
     expect((await row(on.orderId))!.guarantee_void).toBeNull();
 
     const late = await delivered();
-    await env.DB.prepare('update orders set delivered_at = ? where id = ?').bind(Date.now() - 14 * DAY - 60_000, late.orderId).run();
+    // QB8: the last day ends at midnight Madrid; delivered 15 days ago is always past it.
+    await env.DB.prepare('update orders set delivered_at = ? where id = ?').bind(Date.now() - 15 * DAY, late.orderId).run();
     expect((await live(late.cookie, late.orderId)).status).toBe(200);
     const l = (await row(late.orderId))!;
     expect(l).toMatchObject({ status: 'measuring', guarantee_void: 'late_go_live' });

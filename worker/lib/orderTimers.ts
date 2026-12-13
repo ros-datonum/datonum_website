@@ -17,7 +17,7 @@
 //                       worker/lib/withdrawal.ts): one admin email unless a `withdrawal` refund (not failed) is recorded
 //   go-live-reminder    delivered_at + 11 days (plan 3b, Task 8): the client's reminder to click "It’s live", once, if the
 //                       order is still delivered and not live
-//   never-live-close    delivered_at + 14 days (plan 3b, Task 8): the order closed as `system` (closeNeverLive,
+//   never-live-close    just after the end of the Madrid day 14 days after delivery (goLiveDeadline; plan 3b, Task 8): the order closed as `system` (closeNeverLive,
 //                       worker/lib/neverLive.ts) if it is still delivered and not live, under the order lock
 import type { Env } from '../env';
 import { publish, publishAdmin } from './bus';
@@ -27,7 +27,8 @@ import { enqueue, registerJob } from './jobs';
 import type { MailMessage } from './mailer';
 import { ACTIVE_STATUSES, type OrderStatus } from './orderStatus';
 import { AUTO_CLOSE_NOTE, closeNeverLive } from './neverLive';
-import { AFTER_END_MS, GO_LIVE_WINDOW_MS, ORDER_COLUMNS, SPEND_PROOF_KEEP_MS, SPEND_PROOF_UNLIVE_MS, type Order } from './orders';
+import { goLiveDeadline } from '../../src/lib/orderView';
+import { AFTER_END_MS, ORDER_COLUMNS, SPEND_PROOF_KEEP_MS, SPEND_PROOF_UNLIVE_MS, type Order } from './orders';
 import { retrieveSession } from './stripe';
 import { withdrawalRefundRecorded, withdrawalTimeText } from './withdrawal';
 
@@ -120,7 +121,7 @@ async function deleteSpendProof(env: Env, orderId: string, basis: string, at: nu
   } else if (basis === 'delivered') {
     if (o.deliveredAt === null) return;
     // Live in time: the live timer (live_at + 150 days) covers it.
-    if (o.liveAt !== null && o.liveAt <= o.deliveredAt + GO_LIVE_WINDOW_MS) return;
+    if (o.liveAt !== null && o.liveAt <= goLiveDeadline(o.deliveredAt)) return;
   } else if (basis === 'ended') {
     if (o.status !== 'refunded' && o.status !== 'cancelled') return;
   } else {
@@ -205,7 +206,7 @@ async function goLiveReminder(env: Env, orderId: string): Promise<void> {
 }
 
 /**
- * GO_LIVE_WINDOW_MS after delivery: an order still delivered and not live is closed (closeNeverLive) in one transaction under
+ * Just after goLiveDeadline(delivered_at) (the end of the Madrid day 14 days after delivery, QB8): an order still delivered and not live is closed (closeNeverLive) in one transaction under
  * the order lock, so "It’s live" at the same moment either wins (the order is measuring here and nothing happens) or waits and
  * finds it done (409). An order early (a moved delivered_at), live, or in any other status is left alone. After commit: the
  * owner's `order` event and the admin's `order` change.
@@ -214,7 +215,7 @@ async function neverLiveClose(env: Env, orderId: string): Promise<void> {
   const r = await env.DB.tx(async (db) => {
     const o = await db.prepare(`select ${ORDER_COLUMNS} from orders where id = ? for update`).bind(orderId).first<Order>();
     if (!o || o.status !== 'delivered' || o.liveAt !== null || o.deliveredAt === null) return null;
-    if (Date.now() < o.deliveredAt + GO_LIVE_WINDOW_MS) return null;
+    if (Date.now() <= goLiveDeadline(o.deliveredAt)) return null;
     return closeNeverLive(env, db, orderId, 'system', AUTO_CLOSE_NOTE);
   });
   if (!r) return;

@@ -3,7 +3,7 @@
 import { describe, expect, test } from 'vitest';
 import {
   MAX_PROOF_FILES, MAX_UPLOAD_BYTES, cleanFileName, uploadErrorText, countItems, fileExt, inputsDialogView, invoiceRows, orderCardView, personalDataHints, personalDataWarning,
-  pageActions, quoteCardView, liveRefusedText, ORDERS_COPY, WITHDRAWAL_CONSENT, WITHDRAW_COPY, WITHDRAW_STATUSES, withdrawUntil, type OrderDetail, type QuoteItem,
+  pageActions, quoteCardView, liveRefusedText, goLiveDeadline, goLiveLastDay, ORDERS_COPY, WITHDRAWAL_CONSENT, WITHDRAW_COPY, WITHDRAW_STATUSES, withdrawUntil, type OrderDetail, type QuoteItem,
 } from '../../src/lib/orderView';
 
 const D = (iso: string) => Date.parse(`${iso}T10:00:00Z`);
@@ -159,6 +159,20 @@ describe('orderCardView: the order card (board Portal, Orders)', () => {
     // 23:30 UTC on 16 Dec is already 17 Dec in Madrid: the last day follows Madrid.
     const late = order({ status: 'delivered', deliveredAt: Date.parse('2026-12-16T23:30:00Z') });
     expect(orderCardView(late, { n8n: true }).live?.deadline).toBe('Click “It’s live” by 31 Dec. If you don’t, we’ll close the order.');
+  });
+
+  test('goLiveLastDay and goLiveDeadline (QB8): 14 calendar days after the delivery’s Madrid day, ending at midnight Madrid, across clock changes', () => {
+    expect(goLiveLastDay(D('2026-12-16'))).toBe('2026-12-30');
+    expect(goLiveDeadline(D('2026-12-16'))).toBe(Date.UTC(2026, 11, 30, 22, 59, 59, 999));
+    // Summer time starts on 28 Mar 2027: the last day (3 Apr) ends at 22:00 UTC.
+    expect(goLiveLastDay(Date.UTC(2027, 2, 20, 11, 0))).toBe('2027-04-03');
+    expect(goLiveDeadline(Date.UTC(2027, 2, 20, 11, 0))).toBe(Date.UTC(2027, 3, 3, 21, 59, 59, 999));
+    // Winter time from 25 Oct 2026; delivered 23:30 CEST on 20 Oct (21:30 UTC): the last day is 3 Nov, ending at 23:00 UTC.
+    expect(goLiveLastDay(Date.UTC(2026, 9, 20, 21, 30))).toBe('2026-11-03');
+    expect(goLiveDeadline(Date.UTC(2026, 9, 20, 21, 30))).toBe(Date.UTC(2026, 10, 3, 22, 59, 59, 999));
+    // The card names the same day.
+    const o = order({ status: 'delivered', deliveredAt: Date.UTC(2027, 2, 20, 11, 0) });
+    expect(orderCardView(o, { n8n: true }).live?.deadline).toBe('Click “It’s live” by 3 Apr. If you don’t, we’ll close the order.');
   });
 
   test('"It’s live" refused (409) on an order closed without going live: the close copy; none when it went live meanwhile', () => {

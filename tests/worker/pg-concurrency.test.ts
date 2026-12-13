@@ -943,7 +943,7 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
     }
   });
 
-  it('the never-live close (plan 3b, Task 8) racing "It’s live" at day 14: one outcome per order, never both emails, 20 rounds', async () => {
+  it('the never-live close handler (plan 3b, Task 8) racing "It’s live" after the last day: one outcome per order, never both emails, 20 rounds', async () => {
     const fake = createStripeFake();
     Object.assign(target, {
       STRIPE_SECRET_KEY: 'sk_test_golive', STRIPE_TAX_RATE_ES: 'txr_test_es', FEATURES: { orders: true, billing: true, n8n: true },
@@ -965,7 +965,8 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
     let live = 0;
     let closed = 0;
     for (let round = 0; round < 20; round++) {
-      // A paid order delivered 14 days and a minute ago (the close is due), as onTransition leaves it.
+      // A paid order delivered 15 days ago, so its last day (QB8: the Madrid day 14 days after delivery) has ended and the
+      // close is due, as onTransition leaves it.
       const saved = await as('/api/workflows', { items: [{ fileName: 'a.json', workflow: { ...wf, id: `golive-race-${round}-${Date.now()}` } }], source: 'upload' });
       const wfId = ((await saved.json()) as { saved: { id: string }[] }).saved[0]!.id;
       const { orderId } = (await (await as('/api/orders', { workflowIds: [wfId], currency: 'USD', acceptTerms: true })).json()) as { orderId: string };
@@ -975,10 +976,11 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
       expect(await markPaid(target, { orderId, sessionId, paymentIntent: `pi_${sessionId.slice(3)}`, via: 'webhook' })).toBe('paid');
       await target.DB.tx((db) => transition(db, orderId, 'in_progress', 'system'));
       await target.DB.tx((db) => transition(db, orderId, 'delivered', 'system'));
-      await target.DB.prepare('update orders set delivered_at = ? where id = ?').bind(Date.now() - 14 * 86_400_000 - 60_000, orderId).run();
+      await target.DB.prepare('update orders set delivered_at = ? where id = ?').bind(Date.now() - 15 * 86_400_000, orderId).run();
 
-      // The close starts 0 to 9 ms after the request (the request's session and ownership reads come before its lock), so both
-      // orders of arrival at the order lock happen across the rounds.
+      // The test calls the `never-live-close` handler (runOrderTimer) directly, not through the job runner. It starts 0 to 9 ms
+      // after the request (the request's session and ownership reads come before its lock), so both orders of arrival at the
+      // order lock happen across the rounds.
       const delay = round % 10;
       const [res] = await Promise.all([
         as(`/api/orders/${orderId}/live`, {}),

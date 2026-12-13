@@ -43,14 +43,14 @@ import { normalizeEmail } from '../lib/codes';
 import { findOrCreateUser } from '../lib/users';
 import { availableCurrencies } from '../../src/lib/quoteView';
 import { closeNeverLive } from '../lib/neverLive';
-import { ALLOWED, GO_LIVE_WINDOW_MS, ORDER_COLUMNS, OrderNotFoundError, orderLines, sizeCounts, transition, TransitionError, type Order } from '../lib/orders';
+import { ALLOWED, ORDER_COLUMNS, OrderNotFoundError, orderLines, sizeCounts, transition, TransitionError, type Order } from '../lib/orders';
 import { ORDER_STATUSES, type OrderStatus } from '../lib/orderStatus';
 import { replaceFixes, spendBand, upsertOutcome, type FixEntry } from '../lib/outcomes';
 import { defaultRefund, queueRefund, refundedSoFar, REFUND_REASONS } from '../lib/refund';
 import type { RefundReason } from '../lib/emails';
 import { downloadFile, readUpload, sniffJson, sniffProof } from '../lib/uploads';
 import { RULES } from '../../src/lib/scanner/features';
-import { FIX_CODES, SPEND_PROVIDERS, buyerName, savingView, type MeasurementInput, type FixCode, type SpendProvider } from '../../src/lib/orderView';
+import { FIX_CODES, SPEND_PROVIDERS, buyerName, goLiveDeadline, savingView, type MeasurementInput, type FixCode, type SpendProvider } from '../../src/lib/orderView';
 
 export const admin = new Hono<AppEnv>();
 
@@ -189,9 +189,9 @@ admin.post('/orders/:id/status', async (c) => {
       if (!weeks?.length) throw new HttpError(409, 'no_measurement');
       measured = true;
     } else if (target === 'done') {
-      // PF2: delivered, never put live: done only 14+ days after delivery, with a reason. This is the fallback for a
+      // PF2: delivered, never put live: done only after goLiveDeadline (the end of the Madrid day 14 days on, QB8), with a reason. This is the fallback for a
       // never-live-close timer that failed for good (plan 3b, Task 8): the same helper, the same client email.
-      if (o.deliveredAt === null || Date.now() < o.deliveredAt + GO_LIVE_WINDOW_MS) throw new HttpError(409, 'too_early');
+      if (o.deliveredAt === null || Date.now() <= goLiveDeadline(o.deliveredAt)) throw new HttpError(409, 'too_early');
       if (!note) throw new HttpError(400, 'note_required');
       await closeNeverLive(c.env, db, orderId, 'admin', note);
       return { userId: o.userId, netMinor: o.netMinor, measured };

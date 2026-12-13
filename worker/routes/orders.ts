@@ -18,7 +18,8 @@
 // Payment errors: 404 not_found, 409 not_payable | already_paid | busy, 429 too_many, 502 stripe_unavailable, 503 unavailable.
 // Delivery (Task 10):
 //   POST /api/orders/:id/live                           -> { status: 'measuring', liveAt, measureUntil } ("It's live"; only from delivered, else
-//        409 not_delivered; after 14 days from delivery it still goes live, with guarantee_void 'late_go_live' unless one is set)
+//        409 not_delivered; after goLiveDeadline (the end of the Madrid day 14 days after delivery, QB8) and before the never-live
+//        close has run it still goes live, with guarantee_void 'late_go_live' unless one is set)
 // Claims and cancelling (Task 11):
 //   POST /api/orders/:id/claim { message? }             -> { claimId } (the payback guarantee, terms §9: claimEligibility re-run
 //        here, 409 { error: 'not_eligible', reasons }; one open claim per order, 409 claim_open; message ≤ 2,000 characters)
@@ -47,7 +48,7 @@ import { withdrawOrder } from '../lib/withdrawal';
 import { upsertOutcome } from '../lib/outcomes';
 import { randomId } from '../lib/ids';
 import { QUOTE_COLUMNS, quoteExpired, type QuoteRow } from '../lib/quotes';
-import { CANCEL_STATUSES, MAX_CLAIM_MESSAGE, buyerName, claimEligibility, savingView, type InvoiceItem, type OrderDetail, type QuoteItem } from '../../src/lib/orderView';
+import { CANCEL_STATUSES, MAX_CLAIM_MESSAGE, buyerName, claimEligibility, goLiveDeadline, savingView, type InvoiceItem, type OrderDetail, type QuoteItem } from '../../src/lib/orderView';
 
 export const orders = new Hono<AppEnv>();
 
@@ -136,8 +137,6 @@ orders.post('/:id/confirm-payment', requireUser(), async (c) => {
 const DAY_MS = 86_400_000;
 /** The measurement week: seven days from "It's live" (email 6: "the 7 days from today"). */
 const MEASURE_MS = 7 * DAY_MS;
-/** Past this long after delivery the guarantee no longer applies to an order put live (PF2). */
-const GUARANTEE_GO_LIVE_MS = 14 * DAY_MS;
 
 // "It's live" (board Portal-Delivery #1). One transaction: the order is locked, so a second click or a refund in between wins
 // or loses cleanly; transition() writes the status, the order_event and (in onTransition) the spend-proof timer; the `live`
@@ -152,9 +151,9 @@ orders.post('/:id/live', requireUser(), async (c) => {
     if (o.status !== 'delivered') return 'not_delivered' as const;
     const after = await transition(db, orderId, 'measuring', 'client');
     const liveAt = after.liveAt!;
-    // More than 14 days since delivery (the locked row's delivered_at): still live, but the guarantee is void. A reason already
-    // on the order stays.
-    const late = o.deliveredAt !== null && liveAt - o.deliveredAt > GUARANTEE_GO_LIVE_MS;
+    // Past goLiveDeadline (the end of the Madrid day 14 days after the locked row's delivered_at, QB8; the day the card and the
+    // reminder name): still live, but the guarantee is void. A reason already on the order stays.
+    const late = o.deliveredAt !== null && liveAt > goLiveDeadline(o.deliveredAt);
     await db.prepare('update orders set measure_until = ?, guarantee_void = coalesce(guarantee_void, ?) where id = ?').bind(liveAt + MEASURE_MS, late ? 'late_go_live' : null, orderId).run();
     const lines = await orderLines(db, orderId);
     await recordEvent(c.env, {

@@ -5,12 +5,12 @@
 import { registerEmailTemplate } from './emailJob';
 import { customQuoteEmail, deliveredEmail, goLiveReminderEmail, inputsReminderEmail, liveEmail, neverLiveClosedEmail, orderReceivedEmail, resultEmail } from './emails';
 import type { MailMessage } from './mailer';
-import { GO_LIVE_WINDOW_MS, ORDER_COLUMNS, orderLines, type Order } from './orders';
+import { ORDER_COLUMNS, orderLines, type Order } from './orders';
 import type { Env } from '../env';
 import { quoteDelivery, quoteScope } from '../../src/lib/orderView';
 import { formatMinor } from '../../src/lib/quoteView';
 import { QUOTE_COLUMNS, type QuoteRow } from './quotes';
-import { dayText, deliveryDaysText, resultFigures, withdrawalEndDate, type MeasurementInput } from '../../src/lib/orderView';
+import { dayText, deliveryDaysText, goLiveLastDay, resultFigures, withdrawalEndDate, type MeasurementInput } from '../../src/lib/orderView';
 import { madridDate } from './workdays';
 
 
@@ -110,12 +110,12 @@ registerEmailTemplate('custom-quote', async (env, p): Promise<MailMessage[]> => 
 });
 
 // Plan 3b, Task 8: the go-live reminder, queued by its timer at delivered_at + 11 days. Nothing once the order went live or moved
-// on. `closeOn` is the day the never-live close is due; the guarantee sentences only for an order with a guaranteed line.
+// on. `closeOn` is the last day to click "It’s live" (goLiveLastDay); the guarantee sentences only for an order with a guaranteed line.
 registerEmailTemplate('go-live-reminder', async (env, p): Promise<MailMessage[]> => {
   const o = await load(env, p);
   if (!o || o.order.status !== 'delivered' || o.order.liveAt !== null || o.order.deliveredAt === null) return [];
   const mail = goLiveReminderEmail({
-    names: o.names, delivered: dayText(madridDate(o.order.deliveredAt)), closeOn: dayText(madridDate(o.order.deliveredAt + GO_LIVE_WINDOW_MS)),
+    names: o.names, delivered: dayText(madridDate(o.order.deliveredAt)), closeOn: dayText(goLiveLastDay(o.order.deliveredAt)),
     guarantee: o.lines.some((l) => l.guaranteeOffered), orderUrl: orderUrl(env, o.order.id),
   });
   return [{ to: o.email, subject: mail.subject, html: mail.html, text: mail.text, tags: ['go-live-reminder'] }];

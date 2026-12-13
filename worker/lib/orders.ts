@@ -15,7 +15,7 @@ import { cancelJobs, enqueue } from './jobs';
 import { ACTIVE_STATUSES, type OrderStatus } from './orderStatus';
 import { checkCurrency, loadBilling, orderableRows, quoteWith, QuoteError, type BillingRow, type QuoteInput, type ServerQuote, type ServerQuoteLine } from './pricing';
 import { checkVies, type TaxTreatment } from './tax';
-import { GO_LIVE_DAYS, WITHDRAWAL_CONSENT } from '../../src/lib/orderView';
+import { goLiveDeadline, WITHDRAWAL_CONSENT } from '../../src/lib/orderView';
 
 export type { OrderStatus };
 export type Actor = 'client' | 'admin' | 'system' | 'stripe';
@@ -154,12 +154,9 @@ export const SPEND_PROOF_UNLIVE_MS = 44 * 24 * 60 * 60 * 1000;
 /** Past inputs, and the spend proof of a refunded or cancelled order, are deleted this long after the order ends. */
 export const AFTER_END_MS = 30 * 24 * 60 * 60 * 1000;
 /**
- * PF2 and Ros, 13 Dec 2026: a delivered order not marked live this long after delivery is closed (`never-live-close`), and its
- * spend proof is kept only until live_at + 150 days when it went live within it. The day count is GO_LIVE_DAYS, which the
- * order card's deadline line shows too.
+ * The client's reminder to click "It’s live" (`go-live-reminder`), about three days before the close. The close itself is due
+ * just after goLiveDeadline() (src/lib/orderView.ts: the end of the Madrid day 14 calendar days after delivery, QB8).
  */
-export const GO_LIVE_WINDOW_MS = GO_LIVE_DAYS * 24 * 60 * 60 * 1000;
-/** The client's reminder to click "It’s live" (`go-live-reminder`), three days before the close. */
 export const GO_LIVE_REMINDER_MS = 11 * 24 * 60 * 60 * 1000;
 
 const ENDED: readonly OrderStatus[] = ['done', 'refunded', 'cancelled'];
@@ -171,8 +168,10 @@ const ENDED: readonly OrderStatus[] = ['done', 'refunded', 'cancelled'];
  *   paid_at + 60 days (Task 6).
  * - Entering `cancelled` or `refunded` stops those two (Task 11).
  * - Entering `delivered` starts the spend-proof deletion at delivered_at + 44 days; its handler skips an order that went live
- *   within 14 days of delivery (PF2). It also starts the go-live reminder at delivered_at + 11 days and the never-live close at
- *   delivered_at + 14 days (plan 3b, Task 8); any later status (`measuring`, `done`, `refunded`, `cancelled`) stops both.
+ *   within 14 days of delivery (PF2). It also starts the go-live reminder at delivered_at + 11 days and the never-live close one ms after
+ *   goLiveDeadline(delivered_at), the end of the Madrid day 14 days on (plan 3b, Task 8, QB8). `measuring`, `refunded` and
+ *   `cancelled` stop both; `done` stops the reminder only, so a close job that ran ends `done` (one left after the admin's
+ *   close runs and does nothing).
  * - Entering `measuring` ("It’s live") starts the spend-proof deletion at live_at + 150 days (the claim window closes at
  *   120 days; R18: 30 days after that) (Task 10).
  * - Ending the order (`done`, `refunded`, `cancelled`) starts the input deletion at + 30 days; only the first end does, so a
@@ -196,9 +195,10 @@ export async function onTransition(db: Db, order: Order, from: OrderStatus, to: 
     const deliveredAt = order.deliveredAt ?? Date.now();
     await enqueue(db, 'order-timer', { action: 'delete-spend-proof', orderId: id, basis: 'delivered' }, { runAt: deliveredAt + SPEND_PROOF_UNLIVE_MS, dedupeKey: `proof:${id}:delivered` });
     await enqueue(db, 'order-timer', { action: 'go-live-reminder', orderId: id }, { runAt: deliveredAt + GO_LIVE_REMINDER_MS, dedupeKey: `golive:${id}:reminder` });
-    await enqueue(db, 'order-timer', { action: 'never-live-close', orderId: id }, { runAt: deliveredAt + GO_LIVE_WINDOW_MS, dedupeKey: `golive:${id}:close` });
+    await enqueue(db, 'order-timer', { action: 'never-live-close', orderId: id }, { runAt: goLiveDeadline(deliveredAt) + 1, dedupeKey: `golive:${id}:close` });
   }
-  if (to === 'measuring' || to === 'done' || to === 'refunded' || to === 'cancelled') await cancelJobs(db, `golive:${id}:`);
+  if (to === 'measuring' || to === 'refunded' || to === 'cancelled') await cancelJobs(db, `golive:${id}:`);
+  if (to === 'done') await cancelJobs(db, `golive:${id}:reminder`);
   if (to === 'measuring') {
     const liveAt = order.liveAt ?? Date.now();
     await enqueue(db, 'order-timer', { action: 'delete-spend-proof', orderId: id, basis: 'live' }, { runAt: liveAt + SPEND_PROOF_KEEP_MS, dedupeKey: `proof:${id}:live` });
