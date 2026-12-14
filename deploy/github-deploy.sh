@@ -15,6 +15,8 @@ api_tag=datonum-api:latest
 db_service=datonum-db
 # The same check the API's own Compose healthcheck makes, but it must report {"ok":true,"db":true}.
 api_health_js="fetch('http://127.0.0.1:8787/api/health').then(r=>r.json()).then(j=>process.exit(j&&j.ok===true&&j.db===true?0:1),()=>process.exit(1))"
+# Prints the settings version GET /api/settings answers (a whole number >= 0); any other answer exits 1.
+api_settings_js="fetch('http://127.0.0.1:8787/api/settings',{signal:AbortSignal.timeout(10000)}).then(r=>r.ok?r.json():Promise.reject(r.status)).then(j=>{const v=j&&j.version;if(!Number.isSafeInteger(v)||v<0)process.exit(1);console.log(v)},()=>process.exit(1))"
 mkdir -p "$state_root"
 exec 9>"$state_root/lock"
 flock -w 60 9 || { echo 'Another deployment holds the lock' >&2; exit 1; }
@@ -23,15 +25,36 @@ cd "$root"
 
 container_image() { docker inspect --format '{{.Image}}' "$service"; }
 container_revision() { docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$service" 2>/dev/null || true; }
+site_marker() { docker exec "$service" wget -qO- http://127.0.0.1/deployment.json 2>/dev/null || true; }
+# marker_matches <commit> [settings]: the website serves deployment.json for that commit (and that settings version, when given), now.
+marker_matches() {
+  local expected=$1 settings=${2:-} current
+  current=$(site_marker)
+  [[ "$current" == *"\"commit\":\"$expected\""* ]] && { [[ -z "$settings" ]] || [[ "$current" =~ \"settings\":$settings[,}] ]]; }
+}
+# probe <commit> [settings]: marker_matches, retried for about 40 s.
 probe() {
-  local expected=$1 current
+  local expected=$1 settings=${2:-}
   for _ in {1..20}; do
-    current=$(docker exec "$service" wget -qO- http://127.0.0.1/deployment.json 2>/dev/null || true)
-    if [[ "$current" == "{\"commit\":\"$expected\"}" ]]; then return 0; fi
+    if marker_matches "$expected" "$settings"; then return 0; fi
     sleep 2
   done
-  echo "Origin did not serve expected commit $expected" >&2
+  echo "Origin did not serve expected commit $expected${settings:+ with settings $settings}" >&2
   return 1
+}
+# The settings version in the website's marker: 0 for a marker from before settings existed, empty when it cannot be read.
+site_settings_version() {
+  local marker
+  marker=$(site_marker)
+  if [[ "$marker" =~ \"settings\":([0-9]+)[,}] ]]; then echo "${BASH_REMATCH[1]}"
+  elif [[ "$marker" == *'"commit":"'* ]]; then echo 0
+  fi
+}
+# The settings version the API serves now, empty when it cannot be read (API down, bad JSON).
+api_settings_version() {
+  local version
+  version=$(docker exec "$api_service" node -e "$api_settings_js" 2>/dev/null) || return 0
+  if [[ "$version" =~ ^[0-9]+$ ]]; then echo "$version"; fi
 }
 api_container_image() { docker inspect --format '{{.Image}}' "$api_service" 2>/dev/null || true; }
 api_revision() { docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$api_service" 2>/dev/null || true; }
@@ -65,7 +88,9 @@ restore_api_previous() {
 rollback() {
   local have_web=false have_api=false web_action=none api_action=none current previous previous_api restored=false
   [[ -s "$state/previous-image" && -s "$state/compose.yaml" ]] && have_web=true
-  [[ -s "$state/compose.api.yaml" && ( -s "$state/previous-api-image" || -e "$state/api-first-deploy" ) ]] && have_api=true
+  # After a settings-only rebuild previous-image is this commit's pre-settings site, which belongs with the API that runs
+  # now: the rollback then restores the website only.
+  [[ ! -e "$state/settings-rebuild" && -s "$state/compose.api.yaml" && ( -s "$state/previous-api-image" || -e "$state/api-first-deploy" ) ]] && have_api=true
   if [[ "$have_web" = false && "$have_api" = false ]]; then
     echo 'No activation backup for this commit; nothing to roll back.'
     return 0
@@ -174,11 +199,70 @@ if [[ "$adopt_bing" = true ]]; then
   expected_bing=$(git rev-parse "$target:public/BingSiteAuth.xml")
   [[ $(git hash-object public/BingSiteAuth.xml) == "$expected_bing" ]] || { echo 'Server Bing verification differs from the tested commit; refusing to overwrite' >&2; exit 1; }
 fi
+# The commit is live but the settings saved in the back office are newer than the site's: rebuild the website only
+# (--no-cache, so the build fetches the settings again). The API, the database and the dumps are not touched. W10: the
+# image running just before the rebuild becomes this commit's previous-image, so a rollback restores the pre-settings site.
+settings_rebuild() {
+  local version=$1 snapshot newer
+  # First, before anything can refuse: point this commit's rollback at the website that runs now and make it website-only.
+  # The workflow runs `rollback <sha>` after any failed deploy step, and without this a refused rebuild would find the
+  # first deploy's backups and put the previous commit's website and API back. The existing compose.yaml snapshot can
+  # restore it.
+  mkdir -p "$state"
+  previous=$(container_image)
+  printf '%s\n' "$previous" > "$state/previous-image"
+  : > "$state/settings-rebuild"
+  echo "Settings changed (site ${2:-unknown}, API $version); rebuilding the website only."
+  [[ $(git rev-parse HEAD) == "$target" ]] || { echo 'The checkout is not at the deployed commit; refusing a settings rebuild' >&2; exit 1; }
+  project=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$service")
+  [[ "$project" =~ ^[a-zA-Z0-9_-]+$ ]] || { echo 'Existing Compose project could not be identified' >&2; exit 1; }
+  snapshot="$state/compose.yaml.next"
+  docker compose --project-name "$project" config --no-env-resolution > "$snapshot"
+  validate_snapshot "$snapshot"
+  mv "$snapshot" "$state/compose.yaml"
+  printf '%s\n' "$project" > "$state/project"
+  docker tag "$previous" "datonum-website:rollback-$target"
+  printf 'building\n' > "$state/status"
+  if ! docker compose --project-name "$project" build --no-cache --build-arg "DEPLOY_SHA=$target" "$service"; then
+    echo 'The settings rebuild failed; the running website was not changed.' >&2
+    exit 1
+  fi
+  printf 'activating\n' > "$state/status"
+  if ! docker compose --project-name "$project" up -d --no-deps --no-build "$service"; then
+    echo 'The rebuilt website did not start; restoring the previous image.' >&2
+    rollback || echo 'Automatic rollback failed; inspect the running container before retrying.' >&2
+    exit 1
+  fi
+  if ! probe "$target" "$version"; then
+    # A Save during the build: the build fetched a newer version than the one this run started for. Accept it once.
+    newer=$(api_settings_version)
+    if [[ -n "$newer" ]] && (( newer > version )) && marker_matches "$target" "$newer"; then
+      echo "Settings were saved again during the rebuild; the website serves the newer settings $newer."
+    else
+      echo "The rebuilt website does not serve settings $version (is SETTINGS_URL set in the VPS .env?); restoring the previous image." >&2
+      rollback || echo 'Automatic rollback failed; inspect the running container before retrying.' >&2
+      exit 1
+    fi
+  fi
+  printf 'origin_verified\n' > "$state/status"
+  echo 'DEPLOY_RESULT=deployed'
+  exit 0
+}
+
 web_current=$(container_revision)
 api_current=$(api_revision)
-# Already deployed only when the website and the API are both at the target and the API is healthy.
+# Already deployed only when the website and the API are both at the target and the API is healthy, and the website was
+# built from the settings version the API serves. A settings version that cannot be read counts as no change.
 if [[ "$web_current" == "$target" && "$api_current" == "$target" ]] && api_healthy; then
-  probe "$target"
+  live_settings=$(api_settings_version)
+  if [[ -z "$live_settings" ]]; then
+    echo 'Could not read the settings version from the API; treating it as no settings change.' >&2
+    probe "$target"
+  else
+    site_settings=$(site_settings_version)
+    if [[ "$site_settings" != "$live_settings" ]]; then settings_rebuild "$live_settings" "$site_settings"; fi
+    probe "$target" "$live_settings"
+  fi
   echo 'DEPLOY_RESULT=deployed'
   exit 0
 fi
@@ -339,6 +423,20 @@ activation_started=true
 printf 'activating\n' > "$state/status"
 docker compose --project-name "$project" up -d --no-deps --no-build "$service"
 probe "$target"
+# F-r3: the new website must show the settings the API charges. A build without SETTINGS_URL bakes in the committed
+# defaults (version 0) while the API serves the saved ones, so the site would print other prices and Terms than the orders
+# get. When the API's version can be read and the site's marker differs, the deploy fails and the usual rollback runs (website
+# and API). An unreadable API version changes nothing here (as before).
+api_now=$(api_settings_version)
+if [[ -n "$api_now" ]]; then
+  site_now=$(site_settings_version)
+  if [[ "$site_now" != "$api_now" ]]; then
+    echo "The new website has settings ${site_now:-unknown} but the API serves $api_now: is SETTINGS_URL set in the VPS .env? Rolling back." >&2
+    trap - ERR
+    rollback || echo 'Automatic rollback failed; inspect the running container before retrying.' >&2
+    exit 1
+  fi
+fi
 printf 'origin_verified\n' > "$state/status"
 trap - ERR
 prune_state || echo 'Pruning old deploy state failed (ignored).' >&2

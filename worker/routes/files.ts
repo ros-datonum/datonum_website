@@ -8,7 +8,8 @@
 //                                      M line that carries the guarantee, from pending_payment until delivery (P15, QA28)
 //   GET  /api/orders/:id/files/:fileId the file as an attachment. Deliverables (`fixed`, `report`) only once the order is
 //                                      delivered; the client's own inputs and proofs always; removed files never (P24)
-// Uploads: one file per request, at most MAX_UPLOAD_BYTES. The body is read as it streams in and cut off past the cap,
+// Uploads: one file per request, at most the settings' `inputs.maxFileMb` (maxUploadBytes, read on each request). The body is
+// read as it streams in and cut off past the cap,
 // whatever Content-Length says (nginx and the server's bodyLimit stay at 9 MiB above this). The extension is checked and
 // the content sniffed (JSON parses; CSV and TXT are UTF-8 text; PDF, PNG and JPG by their magic bytes). File keys are made
 // of ids only (`u/{userId}/orders/{orderId}/inputs/{fileId}.{ext}`, `.../spend-proof/{fileId}.{ext}`; deliverables, written
@@ -28,7 +29,9 @@ import { loadOwnOrder, orderLines, type OrderStatus } from '../lib/orders';
 import { downloadFile, readUpload, sniffInput, sniffProof, attachment } from '../lib/uploads';
 import { requireUser } from '../lib/session';
 import { addWorkdays, dueDays, madridDate } from '../lib/workdays';
-import { INPUT_STATUSES, MAX_PROOF_FILES, PROOF_EXTS, PROOF_STATUSES } from '../../src/lib/orderView';
+import { currentSettings } from '../lib/settings';
+import { INPUT_STATUSES, MAX_PROOF_FILES, PROOF_EXTS, PROOF_STATUSES, maxUploadBytes } from '../../src/lib/orderView';
+import type { Settings } from '../../src/lib/settings';
 
 export const files = new Hono<AppEnv>();
 
@@ -45,12 +48,16 @@ const proofCount = async (db: Db, orderId: string) =>
 
 /**
  * The first inputs of an order (an upload or a pick from n8n), inside the transaction that holds the order row lock: the
- * clock for delivery starts (R5, P25) and the reminder and day-60 timers stop. True when these were the first.
+ * clock for delivery starts (R5, P25) and the reminder and day-60 timers stop. The due date uses the delivery days frozen on
+ * each line when the order was created (T2-r2); a line from before takes those of the live settings (`delivery`, read by the
+ * caller before the transaction). True when these were the first.
  */
-export async function firstInputs(db: Db, orderId: string, o: { receivedAt: number | null; quoteId: string | null }, now: number): Promise<boolean> {
+export async function firstInputs(
+  db: Db, orderId: string, o: { receivedAt: number | null; quoteId: string | null }, now: number, delivery: Settings['delivery'],
+): Promise<boolean> {
   if (o.receivedAt !== null) return false;
   const quote = o.quoteId ? await db.prepare('select delivery_days as d from quotes where id = ?').bind(o.quoteId).first<{ d: number | null }>() : null;
-  const due = addWorkdays(madridDate(now), dueDays({ lines: await orderLines(db, orderId), quoteDeliveryDays: quote?.d ?? null }));
+  const due = addWorkdays(madridDate(now), dueDays({ lines: await orderLines(db, orderId), quoteDeliveryDays: quote?.d ?? null }, delivery));
   await db.prepare('update orders set inputs_received_at = ?, due_date = coalesce(due_date, ?) where id = ?').bind(now, due, orderId).run();
   await cancelJobs(db, `inputs:${orderId}:`);
   return true;
@@ -93,7 +100,8 @@ async function upload(c: Context<AppEnv>, kind: Kind): Promise<Response> {
     c.header('Retry-After', String(slot.retryAfter));
     return json(c, { error: 'too_many', retryAfter: slot.retryAfter }, 429);
   }
-  const up = await readUpload(c.req.raw);
+  const settings = await currentSettings(c.env);
+  const up = await readUpload(c.req.raw, maxUploadBytes(settings));
   if ('code' in up) return fail(c, up.status, up.code);
   let items: number | null = null;
   if (kind === 'input') {
@@ -119,7 +127,7 @@ async function upload(c: Context<AppEnv>, kind: Kind): Promise<Response> {
       await db.prepare('insert into order_files (id, order_id, kind, name, file_key, size, items, created_at) values (?, ?, ?, ?, ?, ?, ?, ?)')
         .bind(fileId, orderId, kind, up.name, key, up.bytes.byteLength, items, now).run();
       if (kind !== 'input') return { status: o.status, first: false };
-      return { status: o.status, first: await firstInputs(db, orderId, o, now) };
+      return { status: o.status, first: await firstInputs(db, orderId, o, now, settings.delivery) };
     });
   } catch (err) {
     await c.env.FILES.delete(key).catch(() => undefined);

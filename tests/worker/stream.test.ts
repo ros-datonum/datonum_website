@@ -436,6 +436,16 @@ describe('isAdminEmail', () => {
   });
 });
 
+describe('admin event changes', () => {
+  it('admin events carry scan and client changes with an optional user id (compile-time)', () => {
+    publishAdmin({ type: 'admin', change: 'scan', userId: 'u1' });
+    publishAdmin({ type: 'admin', change: 'client' });
+    // @ts-expect-error an unknown change is not an admin event
+    publishAdmin({ type: 'admin', change: 'nonsense' });
+    expect(true).toBe(true);
+  });
+});
+
 describe('event types', () => {
   it('publish takes no admin event and publishAdmin only admin events (compile-time)', () => {
     // @ts-expect-error an admin event never goes to a user's own streams

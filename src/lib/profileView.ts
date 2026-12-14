@@ -18,7 +18,8 @@ export const COPY = {
   emails: 'Emails we send you',
   order: { title: 'Order updates', text: 'When an order changes status or needs something from you. Always on.' },
   measurement: { title: 'Measurement results', text: 'When the before and after comparison for a fix is ready.' },
-  product: { title: 'Product updates', text: 'Occasional news about Datonum.' },
+  // W12 (plan 4, humanized): the marketing email setting. On = may get tips and offers; off = opted out.
+  product: { title: 'Tips and offers', text: 'Now and then, an email on cutting the AI cost of your workflows, or an offer from us. Unsubscribe any time.' },
   methods: 'Sign-in methods',
   methodsSub: 'A code sent to your email always works. Add Google or Microsoft for one-click sign-in.',
   connect: 'Connect',

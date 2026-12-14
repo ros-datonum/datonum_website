@@ -43,7 +43,7 @@ test('shows the board copy, noindex, and Order updates as always on', async ({ p
   await expect(order).toBeChecked();
   await expect(order).toBeDisabled();
   await expect(page.getByLabel(/Measurement results/)).toBeChecked();
-  await expect(page.getByLabel(/Product updates/)).not.toBeChecked();
+  await expect(page.getByLabel(/Tips and offers/)).not.toBeChecked();
   await expect(page.getByText('A code sent to your email always works. Add Google or Microsoft for one-click sign-in.')).toBeVisible();
   await expect(page.getByText('Not connected')).toHaveCount(2);
   await expect(page.getByRole('link', { name: 'Connect Google' })).toHaveAttribute('href', '/api/auth/google/start?link=1&return=%2Faccount%2Fprofile');
@@ -71,13 +71,13 @@ test('details save, discard, persist and update the shell chip; the switches sav
   await expect(page.getByRole('status')).toHaveText('Saved.');
   await expect(page.locator('[data-company]')).toHaveText('Acme Automation');
   await expect(save).toBeDisabled();
-  await page.getByLabel(/Product updates/).check();
+  await page.getByLabel(/Tips and offers/).check();
   await page.getByLabel(/Measurement results/).uncheck();
   await expect(page.getByRole('status')).toHaveText('Saved.');
   await page.reload();
   await expect(page.getByLabel('Name')).toHaveValue('Ros Example');
   await expect(page.getByLabel('Company')).toHaveValue('Acme Automation');
-  await expect(page.getByLabel(/Product updates/)).toBeChecked();
+  await expect(page.getByLabel(/Tips and offers/)).toBeChecked();
   await expect(page.getByLabel(/Measurement results/)).not.toBeChecked();
 });
 

@@ -14,7 +14,7 @@
 //          hints, before anything is stored (QA40); stores and records nothing
 //   POST   /api/orders/:id/inputs/from-n8n { executionIds, confirmNoPersonalData: true }
 //          -> { files: [{ id, execution, name, items }], items, skipped }: reads the executions again and saves each one's
-//          input data as an input file (8 MiB at most, with its n8n execution id), the same status rule and first-upload
+//          input data as an input file (the settings' maxFileMb at most, with its n8n execution id), the same status rule and first-upload
 //          path as uploads, `orders.uses_n8n`, `inputs_sent` (source n8n). Executions already stored on the order are
 //          skipped (`skipped`), so a retry stores and counts nothing twice. Reading is bounded at 45 s (504, nothing stored).
 // Connect and sync share 10 per hour per account; the executions list and the check 60 per hour together; the send takes
@@ -33,11 +33,13 @@ import { randomId } from '../lib/ids';
 import { cancelJobs, enqueue } from '../lib/jobs';
 import { KeyOpenError, executionInput, failureReason, loadConnection, openKey, recentExecutions, sealKey, testConnection, usable } from '../lib/n8n';
 import { parseN8nUrl } from '../lib/n8nGuard';
-import { loadOwnOrder, type OrderStatus } from '../lib/orders';
+import { loadOwnOrder, orderInputs, type OrderStatus } from '../lib/orders';
 import { ACTIVE_STATUSES } from '../lib/orderStatus';
 import { requireUser } from '../lib/session';
 import { countInputs, firstInputs, UPLOAD_LIMIT } from './files';
-import { INPUT_STATUSES, MAX_UPLOAD_BYTES, countItems, personalDataHints } from '../../src/lib/orderView';
+import { INPUT_STATUSES, countItems, maxUploadBytes, personalDataHints } from '../../src/lib/orderView';
+import { currentSettings } from '../lib/settings';
+import type { Settings } from '../../src/lib/settings';
 
 export const n8n = new Hono<AppEnv>();
 export const n8nInputs = new Hono<AppEnv>();
@@ -221,16 +223,15 @@ n8n.get('/executions', requireUser(), async (c) => {
  */
 export const PICK_DEADLINE_MS = 45_000;
 
-/** Execution ids one request takes (board: "10–20 needed"). */
-export const PICK_MIN = 10;
-export const PICK_MAX = 20;
 const EXECUTION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
-type Pick = { orderId: string; ids: string[]; consent: boolean; baseUrl: string; apiKey: string; allowed: Set<string> };
+type Pick = { orderId: string; ids: string[]; consent: boolean; baseUrl: string; apiKey: string; allowed: Set<string>; maxBytes: number; delivery: Settings['delivery'] };
 
 /**
- * The validation the check and the send share: owner, the upload status rule, 10–20 distinct execution ids, a usable
- * connection whose key opens, and an order with n8n workflows (their n8n ids are what each execution is checked against).
+ * The validation the check and the send share: owner, the upload status rule, as many distinct execution ids as the order's
+ * past inputs as sold (10–20 by default; orderInputs()), a usable connection whose key opens, and an order with
+ * n8n workflows (their n8n ids are what each execution is checked against). The settings are read once per request; the
+ * file cap and the delivery days (for lines from before the freeze) travel with the pick.
  */
 async function readPick(c: Context<AppEnv>): Promise<Pick | Response> {
   const user = c.get('user')!;
@@ -247,7 +248,10 @@ async function readPick(c: Context<AppEnv>): Promise<Pick | Response> {
     return fail(c, 400, 'bad_request');
   }
   const ids = b?.executionIds;
-  if (!Array.isArray(ids) || ids.length < PICK_MIN || ids.length > PICK_MAX || !ids.every((x) => typeof x === 'string' && EXECUTION_ID.test(x))) return fail(c, 400, 'bad_request');
+  const settings = await currentSettings(c.env);
+  // The order's own past-inputs range, as sold (T2-r2; the live settings' for an order from before).
+  const need = orderInputs(order, settings);
+  if (!Array.isArray(ids) || ids.length < need.min || ids.length > need.max || !ids.every((x) => typeof x === 'string' && EXECUTION_ID.test(x))) return fail(c, 400, 'bad_request');
   if (new Set(ids).size !== ids.length) return fail(c, 400, 'bad_request');
   const conn = await loadConnection(c.env.DB, user.id);
   if (!usable(conn)) return fail(c, 409, 'not_connected');
@@ -260,7 +264,10 @@ async function readPick(c: Context<AppEnv>): Promise<Pick | Response> {
      where l.order_id = ? and w.user_id = ? and w.n8n_id is not null and w.n8n_origin = ?`,
   ).bind(orderId, user.id, conn.baseUrl).all<{ n8nId: string }>()).results.map((r) => r.n8nId));
   if (!allowed.size) return fail(c, 409, 'not_n8n');
-  return { orderId, ids: ids as string[], consent: b.confirmNoPersonalData === true, baseUrl: conn.baseUrl, apiKey, allowed };
+  return {
+    orderId, ids: ids as string[], consent: b.confirmNoPersonalData === true, baseUrl: conn.baseUrl, apiKey, allowed,
+    maxBytes: maxUploadBytes(settings), delivery: settings.delivery,
+  };
 }
 
 type Read = { execution: string; text: string; size: number; items: number; hints: ('email' | 'phone')[] };
@@ -304,14 +311,14 @@ async function readAll(c: Context<AppEnv>, p: Pick, ids: string[], expired: () =
     const text = JSON.stringify({ execution, startedAt: input.startedAt, items: input.items }, null, 2);
     // The same hint as an upload (a warning, never a block); none for a file too large to send.
     const size = enc.encode(text).byteLength;
-    out.push({ execution, text, size, items: countItems('json', text) ?? 0, hints: size > MAX_UPLOAD_BYTES ? [] : personalDataHints(text) });
+    out.push({ execution, text, size, items: countItems('json', text) ?? 0, hints: size > p.maxBytes ? [] : personalDataHints(text) });
   }
   return out;
 }
 
 /**
  * POST /api/orders/:id/inputs/from-n8n/check { executionIds } (QA40): what the send would store, before anything is stored.
- * Per execution its size, item count and personal-data hints (and whether it is over MAX_UPLOAD_BYTES). Stores nothing,
+ * Per execution its size, item count and personal-data hints (and whether it is over the upload cap). Stores nothing,
  * records nothing, takes no upload slot; counts against the execution lists' limit.
  */
 n8nInputs.post('/:id/inputs/from-n8n/check', needSecret, requireUser(), async (c) => {
@@ -322,7 +329,7 @@ n8nInputs.post('/:id/inputs/from-n8n/check', needSecret, requireUser(), async (c
   if (!slot.ok) return tooMany(c, slot.retryAfter);
   const read = await readExecutions(c, p);
   if (read instanceof Response) return read;
-  return json(c, { executions: read.map((r) => ({ id: r.execution, size: r.size, items: r.items, hints: r.hints, tooLarge: r.size > MAX_UPLOAD_BYTES })) });
+  return json(c, { executions: read.map((r) => ({ id: r.execution, size: r.size, items: r.items, hints: r.hints, tooLarge: r.size > p.maxBytes })) });
 });
 
 // Its own middleware only: this app is mounted under /api/orders, where a `*` middleware would reach every order route.
@@ -344,7 +351,7 @@ n8nInputs.post('/:id/inputs/from-n8n', needSecret, requireUser(), async (c) => {
   // Read again (the check stored nothing), every one checked before anything is written.
   const read = await readExecutions(c, p, todo);
   if (read instanceof Response) return read;
-  if (read.some((r) => r.size > MAX_UPLOAD_BYTES)) return fail(c, 413, 'too_large');
+  if (read.some((r) => r.size > p.maxBytes)) return fail(c, 413, 'too_large');
   type Made = { id: string; execution: string; name: string; text: string; items: number };
   const made: Made[] = read.map((r) => ({ id: randomId(), execution: r.execution, name: `execution-${r.execution}.json`, text: r.text, items: r.items }));
 
@@ -374,7 +381,7 @@ n8nInputs.post('/:id/inputs/from-n8n', needSecret, requireUser(), async (c) => {
       }
       if (!inserted.size) return { status: o.status, first: false, items: 0, inserted };
       await db.prepare('update orders set uses_n8n = true where id = ?').bind(orderId).run();
-      const first = await firstInputs(db, orderId, o, now);
+      const first = await firstInputs(db, orderId, o, now, p.delivery);
       const counted = await countInputs(c.env, db, user.id, orderId, [...inserted], 'n8n');
       return { status: o.status, first, items: counted.items, inserted };
     });

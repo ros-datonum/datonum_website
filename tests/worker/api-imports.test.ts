@@ -14,7 +14,7 @@ const API_BUILD = {
 } as const;
 
 describe('api import graph', () => {
-  it('worker/server.ts never imports src/lib/portalView.ts or src/config/features.ts', async () => {
+  it('worker/server.ts never imports src/lib/portalView.ts, src/config/features.ts or src/config/siteSettings.ts', async () => {
     const r = await build({ ...API_BUILD, entryPoints: ['worker/server.ts'], write: false, metafile: true, outfile: 'dist-api/server.mjs' });
     const inputs = Object.keys(r.metafile.inputs);
     expect(inputs).toContain('worker/lib/jobs.ts');
@@ -26,6 +26,7 @@ describe('api import graph', () => {
     expect(inputs.some((f) => /^node_modules\/stripe\/esm\/stripe\.esm\.node\.js$/.test(f))).toBe(true);
     expect(inputs).not.toContain('src/lib/portalView.ts');
     expect(inputs).not.toContain('src/config/features.ts');
+    expect(inputs).not.toContain('src/config/siteSettings.ts');
     // Nothing the bundle reads looks at import.meta.env.
     const out = r.outputFiles!.find((f) => f.path.endsWith('server.mjs'))!.text;
     expect(out).not.toMatch(/import\.meta\.env/);

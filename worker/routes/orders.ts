@@ -1,11 +1,12 @@
 // Orders API (plan 3, Task 5), mounted behind requireFeature('orders'). Owner only; the browser never sends a price.
 //   POST /api/orders/quote { workflowIds, currency, statedMonthlySpend? }               -> ServerQuote (never calls VIES)
-//   POST /api/orders { workflowIds, currency, statedMonthlySpend?, acceptTerms: true, withdrawalConsent? } -> 201 { orderId } in pending_payment
+//   POST /api/orders { workflowIds, currency, statedMonthlySpend?, acceptTerms: true, withdrawalConsent?, marketingOptOut?, termsVersion? } -> 201 { orderId } in pending_payment
 //        (plan 3b: a private person's billing row needs withdrawalConsent = WITHDRAWAL_CONSENT.version, checked before VIES and
-//        the quote, and stored on the order; a business's is ignored)
+//        the quote, and stored on the order; a business's is ignored. Plan 4, F-r2: termsVersion is the site build's
+//        SITE_SETTINGS.termsVersion; 409 terms_changed when it is not the live one, worker/lib/settings.ts checkTermsVersion)
 // `currency` must be the billing row's (QA19). Any other body field (price, amount, guarantee…) is ignored.
 // Errors: 400 bad_request | bad_currency | currency_mismatch | not_orderable |
-// terms_required | withdrawal_consent_required, 404 not_found (a workflow that is not the caller's), 409 billing_required, 413 too_large (over 16 KiB),
+// terms_required | withdrawal_consent_required, 404 not_found (a workflow that is not the caller's), 409 billing_required | terms_changed, 413 too_large (over 16 KiB),
 // 429 too_many (per account: QUOTES_PER_HOUR quotes, ORDERS_PER_HOUR orders), 503 vies_unavailable (QA44: an EU business
 // outside Spain with a VAT number VIES has not answered for, and VIES still does not answer: no order is made).
 // Payment (Task 6):
@@ -38,8 +39,9 @@ import { recordEvent } from '../lib/facts';
 import { readJsonBody, TOO_LARGE } from '../lib/jsonBody';
 import { enqueue } from '../lib/jobs';
 import { loadMeasurement } from '../lib/orderEmails';
-import { createOrder, loadOwnOrder, markPaid, orderLines, ORDER_COLUMNS, sizeCounts, transition, type Order, type OrderStatus } from '../lib/orders';
+import { createOrder, lineDelivery, loadOwnOrder, markPaid, orderInputs, orderLines, ORDER_COLUMNS, sizeCounts, transition, type Order, type OrderStatus } from '../lib/orders';
 import { loadBilling, parseQuoteInput, serverQuote } from '../lib/pricing';
+import { currentSettings } from '../lib/settings';
 import { requireUser } from '../lib/session';
 import { HoldedError, holdedFor } from '../lib/holded';
 import { madridDate } from '../lib/workdays';
@@ -78,7 +80,7 @@ async function limited(c: Context<AppEnv>, scope: string, limit: number): Promis
 orders.post('/quote', requireUser(), async (c) => {
   const b = await body(c.req.raw);
   if (b === TOO_LARGE) return fail(c, 413, 'too_large');
-  const input = parseQuoteInput(b);
+  const input = parseQuoteInput(b, (await currentSettings(c.env)).prices);
   const refused = await limited(c, 'quote', QUOTES_PER_HOUR);
   if (refused) return refused;
   return json(c, await serverQuote(c.env, c.get('user')!.id, input));
@@ -88,10 +90,13 @@ orders.post('/', requireUser(), async (c) => {
   const b = await body(c.req.raw);
   if (b === TOO_LARGE) return fail(c, 413, 'too_large');
   if (!b || typeof b !== 'object' || (b as Record<string, unknown>).acceptTerms !== true) return fail(c, 400, 'terms_required');
-  const input = parseQuoteInput(b);
+  const input = parseQuoteInput(b, (await currentSettings(c.env)).prices);
   const refused = await limited(c, 'order', ORDERS_PER_HOUR);
   if (refused) return refused;
-  return json(c, await createOrder(c.env, c.get('user')!.id, input, (b as Record<string, unknown>).withdrawalConsent), 201);
+  // `marketingOptOut`: the order dialog's "Don't email me tips and offers" (plan 4, Task 11); a client may otherwise get
+  // marketing email (LSSI 21.2). Recorded in the order's transaction.
+  const r = b as Record<string, unknown>;
+  return json(c, await createOrder(c.env, c.get('user')!.id, input, r.withdrawalConsent, r.marketingOptOut === true, r.termsVersion), 201);
 });
 
 orders.post('/:id/checkout', requireUser(), async (c) => {
@@ -308,6 +313,8 @@ async function orderDetail(env: Env, userId: string, orderId: string): Promise<O
   // §9 sum so far is there while measuring or done, for the claim panel (Task 11).
   const m = o.status === 'done' || o.status === 'measuring' ? await loadMeasurement(env, o.id) : null;
   const facts = await claimFacts(env.DB, o);
+  // Lines and orders from before the terms were frozen (T2-r2) read the live settings for their delivery days and inputs.
+  const settings = await currentSettings(env);
   const claim = await env.DB.prepare('select status, at from claims where order_id = ? order by at desc, id limit 1').bind(o.id).first<NonNullable<OrderDetail['claim']>>();
   return {
     id: o.id, number: o.number, status: o.status, currency: o.currency, invoiceIssued: o.holdedInvoiceNumber !== null,
@@ -319,6 +326,7 @@ async function orderDetail(env: Env, userId: string, orderId: string): Promise<O
     lines: lines.map((l) => ({
       id: l.id, workflowId: l.workflowId, kind: l.kind, name: l.name, size: l.size, unitMinor: l.unitMinor, amountMinor: l.amountMinor, taxMinor: l.taxMinor,
       guarantee: { offered: l.guaranteeOffered, minMinor: l.guaranteeMinMinor, basis: l.spendBasis, monthlyMinor: l.spendMonthlyMinor },
+      delivery: lineDelivery(l, settings),
       n8n: l.workflowId !== null && synced.has(l.workflowId),
     })),
     events,
@@ -326,12 +334,15 @@ async function orderDetail(env: Env, userId: string, orderId: string): Promise<O
     testedOn: o.deliveredAt !== null ? o.testedOn : null,
     result: o.status === 'done' && m && m.weeks.length ? m : null,
     guaranteeVoid: o.guaranteeVoid, spendProofChecked: o.spendProofChecked, spendProofMonthlyMinor: o.spendProofMonthlyMinor,
-    // The §9 sum over the first 13 weeks (the 90 days), as the server's claim check counts it.
-    savedMinor: m && m.weeks.length ? savingView(claimWindow(m)!, o.netMinor).savedMinor : null,
+    // The §9 sum over the weeks that cover the guarantee period (13 for 90 days), as the server's claim check counts it.
+    savedMinor: m && m.weeks.length ? savingView(claimWindow(m, o)!, o.netMinor).savedMinor : null,
     measuredWeeks: m ? m.weeks.length : 0,
     guaranteeRefunded: facts.guaranteeRefunded,
     refundedMinor: await refundedSoFar(env.DB, o.id),
     claim: claim ?? null,
+    guaranteeDays: o.guaranteeDays,
+    termsVersion: o.termsVersion,
+    inputs: orderInputs(o, settings),
   };
 }
 

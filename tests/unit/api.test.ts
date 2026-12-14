@@ -1,3 +1,4 @@
+import { DEFAULT_SETTINGS } from '../../src/lib/settings';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { ApiError, acceptQuote, createOrder, deleteAccount, getBilling, listOrders, saveBilling, saveWorkflows, sendAnonymousScan, withdrawOrder } from '../../src/lib/api';
@@ -84,7 +85,7 @@ describe('saveWorkflows chunks the request', () => {
 describe('sendAnonymousScan (BA2)', () => {
   const good = () => {
     const wf = JSON.parse(readFileSync('tests/fixtures/demo-1-before.json', 'utf8'));
-    return extractFeatures(wf, scanWorkflow(wf), { pricesV: PRICES_V, scannerV: SCANNER_V, source: 'anonymous', page: 'home', currency: 'USD' });
+    return extractFeatures(wf, scanWorkflow(wf), { pricesV: PRICES_V, scannerV: SCANNER_V, sitePrices: DEFAULT_SETTINGS.prices, source: 'anonymous', page: 'home', currency: 'USD' });
   };
   it('drops an item that fails the schema and sends the rest in one request', async () => {
     const sent: { facts: unknown[] }[] = [];
@@ -168,28 +169,35 @@ describe('orders and quotes (plan 3b: the consent to start at once)', () => {
     return sent;
   };
 
-  it('createOrder sends the terms and, when given, the consent version; never a price', async () => {
+  it('createOrder sends the terms, the Terms version and, when given, the consent version; never a price', async () => {
     const sent = record(201, { orderId: 'o1' });
-    await createOrder({ workflowIds: ['w'], currency: 'EUR', withdrawalConsent: '2026-12-13' });
-    await createOrder({ workflowIds: ['w'], currency: 'EUR' });
+    await createOrder({ workflowIds: ['w'], currency: 'EUR', withdrawalConsent: '2026-12-13', termsVersion: 3 });
+    await createOrder({ workflowIds: ['w'], currency: 'EUR', termsVersion: 0 });
     expect(sent.map((s) => s.body)).toEqual([
-      { workflowIds: ['w'], currency: 'EUR', withdrawalConsent: '2026-12-13', acceptTerms: true },
-      { workflowIds: ['w'], currency: 'EUR', acceptTerms: true },
+      { workflowIds: ['w'], currency: 'EUR', withdrawalConsent: '2026-12-13', termsVersion: 3, acceptTerms: true },
+      { workflowIds: ['w'], currency: 'EUR', termsVersion: 0, acceptTerms: true },
     ]);
   });
 
-  it('acceptQuote sends what the caller passes: acceptTerms and the consent version when given', async () => {
+  it('acceptQuote sends what the caller passes: acceptTerms, the Terms version and the consent version when given', async () => {
     const sent = record(201, { orderId: 'o1' });
-    expect(await acceptQuote('q1', { acceptTerms: true, withdrawalConsent: '2026-12-13' })).toEqual({ orderId: 'o1' });
-    await acceptQuote('q1', { acceptTerms: true });
-    expect(sent.map((s) => s.body)).toEqual([{ acceptTerms: true, withdrawalConsent: '2026-12-13' }, { acceptTerms: true }]);
+    expect(await acceptQuote('q1', { acceptTerms: true, withdrawalConsent: '2026-12-13', termsVersion: 2 })).toEqual({ orderId: 'o1' });
+    await acceptQuote('q1', { acceptTerms: true, termsVersion: 0 });
+    expect(sent.map((s) => s.body)).toEqual([{ acceptTerms: true, withdrawalConsent: '2026-12-13', termsVersion: 2 }, { acceptTerms: true, termsVersion: 0 }]);
   });
 
   it('withdrawal_consent_required comes through as its own code', async () => {
     record(400, { error: 'withdrawal_consent_required' });
-    const err = await acceptQuote('q1', { acceptTerms: true }).catch((e: unknown) => e);
+    const err = await acceptQuote('q1', { acceptTerms: true, termsVersion: 0 }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect(err).toMatchObject({ code: 'withdrawal_consent_required', status: 400 });
+  });
+
+  it('terms_changed (F-r2) comes through as its own code from both order paths', async () => {
+    record(409, { error: 'terms_changed' });
+    expect(await createOrder({ workflowIds: ['w'], currency: 'USD', termsVersion: 0 }).catch((e: unknown) => e)).toMatchObject({ code: 'terms_changed', status: 409 });
+    record(409, { error: 'terms_changed' });
+    expect(await acceptQuote('q1', { acceptTerms: true, termsVersion: 0 }).catch((e: unknown) => e)).toMatchObject({ code: 'terms_changed', status: 409 });
   });
 
   it('listOrders returns the buyer kind (null without billing details)', async () => {

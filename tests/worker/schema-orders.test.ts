@@ -41,16 +41,16 @@ describe('0002 on top of 0001', () => {
     await db.prepare("insert into workflows (id, user_id, key, name, created_at) values ('w-old', 'old', 'k', 'n', 1)").run();
     await db.prepare("insert into funnel_events (at, user_id, workflow_id, kind) values (1, 'old', 'w-old', 'scan_done')").run();
 
-    expect(await migrate(db)).toEqual(['0002_orders.sql']);
+    expect(await migrate(db)).toEqual(['0002_orders.sql', '0003_backoffice.sql']);
     expect(await migrate(db)).toEqual([]);
-    expect((await db.prepare('select name from schema_migrations order by name').all<{ name: string }>()).results.map((r) => r.name)).toEqual(['0001_init.sql', '0002_orders.sql']);
+    expect((await db.prepare('select name from schema_migrations order by name').all<{ name: string }>()).results.map((r) => r.name)).toEqual(['0001_init.sql', '0002_orders.sql', '0003_backoffice.sql']);
     expect(await db.prepare("select name, n8n_id, n8n_changed_at, n8n_runs_per_month from workflows where id = 'w-old'").first()).toEqual({ name: 'n', n8n_id: null, n8n_changed_at: null, n8n_runs_per_month: null });
     expect(await count(db, "funnel_events where kind = 'scan_done' and order_id is null")).toBe(1);
   });
 
   it('creates every plan-3 table', async () => {
     const db = openPg(new PGlite());
-    expect(await migrate(db)).toEqual(['0001_init.sql', '0002_orders.sql']);
+    expect(await migrate(db)).toEqual(['0001_init.sql', '0002_orders.sql', '0003_backoffice.sql']);
     const tables = (await db.prepare("select table_name as t from information_schema.tables where table_schema = 'public' order by 1").all<{ t: string }>()).results.map((r) => r.t);
     for (const t of ['billing', 'orders', 'order_lines', 'order_events', 'order_files', 'measurements', 'claims', 'refunds', 'quotes', 'jobs', 'stripe_events', 'paid_sessions', 'n8n_connections', 'order_outcomes', 'fix_outcomes', 'housekeeping_cursors']) {
       expect(tables, t).toContain(t);

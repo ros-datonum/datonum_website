@@ -1,7 +1,7 @@
 import { ApiError, me, requestCode, verifyCode } from '../lib/api';
 import { codeValue, wireCodeInput } from '../lib/codeInput';
 import {
-  authStep, codeSentLine, COPY, initialAuth, noticeCopy, resendLine, safeReturnPath,
+  authStep, codeSentLine, COPY, initialAuth, noticeCopy, providerStartHref, resendLine, safeReturnPath,
   type AuthEvent, type AuthState,
 } from '../lib/authView';
 
@@ -26,6 +26,7 @@ class SignInFlow extends HTMLElement {
       email: must<HTMLInputElement>(this, '#si-email'),
       emailErr: must<HTMLElement>(this, '[data-email-err]'),
       emailCta: must<HTMLButtonElement>(this, '[data-email-cta]'),
+      marketing: must<HTMLInputElement>(this, '[data-marketing]'),
       back: must<HTMLButtonElement>(this, '[data-back]'),
       sent: must<HTMLElement>(this, '[data-sent]'),
       codeForm: must<HTMLFormElement>(this, '[data-code-form]'),
@@ -46,11 +47,11 @@ class SignInFlow extends HTMLElement {
     this.$ = this.collect();
     const q = new URLSearchParams(location.search);
     this.returnPath = safeReturnPath(q.get('return'));
-    for (const a of this.querySelectorAll<HTMLAnchorElement>('[data-provider]')) {
-      a.href = `/api/auth/${a.dataset.provider}/start?return=${encodeURIComponent(this.returnPath)}`;
-    }
+    this.providerLinks();
 
     const $ = this.$;
+    // The tips-and-offers box covers the Google and Microsoft buttons in the same card: their links carry mc=1 while it is ticked.
+    $.marketing.addEventListener('change', () => this.providerLinks());
     $.emailForm.addEventListener('submit', (e) => {
       e.preventDefault();
       this.submitEmail($.email.value);
@@ -73,6 +74,12 @@ class SignInFlow extends HTMLElement {
     this.render();
     // Already signed in: nothing to do here.
     void me().then((u) => { if (u && this.state.step === 'email') location.replace(this.returnPath); }, () => {});
+  }
+
+  private providerLinks(): void {
+    for (const a of this.querySelectorAll<HTMLAnchorElement>('[data-provider]')) {
+      a.href = providerStartHref(a.dataset.provider === 'microsoft' ? 'microsoft' : 'google', this.returnPath, this.$.marketing.checked);
+    }
   }
 
   disconnectedCallback(): void {
@@ -120,7 +127,8 @@ class SignInFlow extends HTMLElement {
 
   private async confirm(code: string): Promise<void> {
     try {
-      await verifyCode(this.state.email, code);
+      // The tips-and-offers box: the API records it only when this confirmation creates the account.
+      await verifyCode(this.state.email, code, this.$.marketing.checked);
       this.send({ type: 'verified' });
       location.assign(this.returnPath);
     } catch (err) {

@@ -1,5 +1,6 @@
 // Task 4 (data capture): class-A facts from anonymous scans and saved workflows, and funnel events,
 // deletion and objection. docs/data-catalogue.md is the binding list of what may be stored.
+import { DEFAULT_SETTINGS } from '../../src/lib/settings';
 import { env, call as fetchApi } from './env';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { testMailer } from '../../worker/lib/mailer';
@@ -17,7 +18,7 @@ import aiSecrets from '../fixtures/ai-with-secrets.json';
 
 const PEPPER = 'test-pepper';
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v));
-const CTX = { pricesV: PRICES_V, scannerV: SCANNER_V, currency: 'USD' as const, page: 'home' as const };
+const CTX = { pricesV: PRICES_V, scannerV: SCANNER_V, sitePrices: DEFAULT_SETTINGS.prices, currency: 'USD' as const, page: 'home' as const };
 /** What the browser sends for an anonymous scan: features of the raw export, source anonymous. */
 const anonFacts = (wf: unknown, over: Record<string, unknown> = {}): ClassAFacts =>
   extractFeatures(wf as never, scanWorkflow(sanitizeWorkflow(wf as never)), { ...CTX, source: 'anonymous', ...over });
@@ -199,7 +200,7 @@ describe('saved workflows write scan_facts (recomputed in the API)', () => {
     const row = rows[0]!;
     expect(row).toMatchObject({ source: 'upload', user_id: await uid(email), workflow_id: id });
     const stored = JSON.parse(await (await env.FILES.get((await env.DB.prepare('select r2_key as k from workflows where id = ?').bind(id).first<{ k: string }>())!.k))!.text());
-    const want = extractFeatures(stored, scanWorkflow(stored), { pricesV: PRICES_V, scannerV: SCANNER_V, currency: 'USD', page: 'portal', source: 'upload', country: null });
+    const want = extractFeatures(stored, scanWorkflow(stored), { pricesV: PRICES_V, scannerV: SCANNER_V, sitePrices: DEFAULT_SETTINGS.prices, currency: 'USD', page: 'portal', source: 'upload', country: null });
     const { hashes, ...rest } = want;
     expect(row.facts).toEqual(JSON.parse(JSON.stringify(rest)));
     expect(row.content_hash).toBe(pepperHash(PEPPER, hashes.content));

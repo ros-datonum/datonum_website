@@ -1,6 +1,6 @@
 import type { Env } from './env';
 import type { Stmt } from './platform/pg';
-import { ACTIVE_SQL, CLAIM_WINDOW_MS, deleteAccount } from './lib/accounts';
+import { ACTIVE_SQL, claimWindowOpenSql, deleteAccount } from './lib/accounts';
 
 const DAY = 86_400_000;
 /** Dormant accounts handled per run, so one run stays short; the daily schedule works through a backlog. */
@@ -44,11 +44,12 @@ export function pruneRateEvents(env: Env, now: number): Promise<number> {
 
 // P33: accounts that cannot be deleted (an active order, a done or measuring order inside its claim window, or an open
 // claim, R17/QA38) are left
-// out here, in the query, so they never fill the batch. ?4 is the claim-window cutoff (now - 120 days).
+// out here, in the query, so they never fill the batch. The claim window is each order's own (its guarantee period + 30 days
+// after going live, plan 4), checked against ?2 (now).
 const DORMANT_WHERE = `coalesce(last_seen_at, created_at) < ?1
   and not exists (select 1 from sessions s where s.user_id = users.id and s.expires_at > ?2)
   and not exists (select 1 from orders o where o.user_id = users.id
-    and (o.status in (${ACTIVE_SQL}) or (o.status in ('done', 'measuring') and o.live_at >= ?4)
+    and (o.status in (${ACTIVE_SQL}) or (o.status in ('done', 'measuring') and ${claimWindowOpenSql('?2')})
       or exists (select 1 from claims c where c.order_id = o.id and c.status = 'open')))`;
 
 /**
@@ -59,14 +60,13 @@ const DORMANT_WHERE = `coalesce(last_seen_at, created_at) < ?1
  */
 export async function deleteDormantAccounts(env: Env, now: number): Promise<number> {
   const cutoff = monthsBefore(now, 12);
-  const liveCutoff = now - CLAIM_WINDOW_MS;
   const { results } = await env.DB.prepare(`select id from users where ${DORMANT_WHERE} order by coalesce(last_seen_at, created_at) limit ?3`)
-    .bind(cutoff, now, DORMANT_BATCH, liveCutoff).all<{ id: string }>();
+    .bind(cutoff, now, DORMANT_BATCH).all<{ id: string }>();
   let deletedCount = 0;
   let failed = 0;
   for (const { id } of results) {
     try {
-      const still = await env.DB.prepare(`select 1 as ok from users where id = ?3 and ${DORMANT_WHERE}`).bind(cutoff, now, id, liveCutoff).first();
+      const still = await env.DB.prepare(`select 1 as ok from users where id = ?3 and ${DORMANT_WHERE}`).bind(cutoff, now, id).first();
       if (still && (await deleteAccount(env, id))) deletedCount++;
     } catch {
       failed++;

@@ -1,15 +1,22 @@
 // Plan 3, Task 8: the pure views of the Orders page (board Portal, Orders), the inputs dialog (board Portal-Dialogs #1) and the
 // invoices table (board Portal, Invoices and billing), plus the shared file checks the browser and the API both use.
 import { describe, expect, test } from 'vitest';
+import { DEFAULT_SETTINGS, type PublicSettings } from '../../src/lib/settings';
 import {
-  MAX_PROOF_FILES, MAX_UPLOAD_BYTES, cleanFileName, uploadErrorText, countItems, fileExt, inputsDialogView, invoiceRows, orderCardView, personalDataHints, personalDataWarning,
+  MAX_PROOF_FILES, maxUploadBytes, inputsNeeded, cleanFileName, uploadErrorText, countItems, fileExt, inputsDialogView, invoiceRows, orderCardView, personalDataHints, personalDataWarning,
   pageActions, quoteCardView, liveRefusedText, goLiveDeadline, goLiveLastDay, ORDERS_COPY, WITHDRAWAL_CONSENT, WITHDRAW_COPY, WITHDRAW_STATUSES, withdrawUntil, type OrderDetail, type QuoteItem,
 } from '../../src/lib/orderView';
 
+const DS = DEFAULT_SETTINGS;
+const custom = (over: (s: PublicSettings) => void): PublicSettings => {
+  const s = structuredClone(DEFAULT_SETTINGS) as PublicSettings;
+  over(s);
+  return s;
+};
 const D = (iso: string) => Date.parse(`${iso}T10:00:00Z`);
 const lineOf = (size: 'S' | 'M' | 'L', name = 'support-inbox.json'): OrderDetail['lines'][number] => ({
   id: 1, workflowId: 'w', kind: 'fix', name, size, unitMinor: 69000, amountMinor: 69000, taxMinor: 0,
-  guarantee: { offered: false, minMinor: null, basis: null, monthlyMinor: null },
+  guarantee: { offered: false, minMinor: null, basis: null, monthlyMinor: null }, delivery: { ...DEFAULT_SETTINGS.delivery[size] },
 });
 function order(o: Partial<OrderDetail> = {}): OrderDetail {
   return {
@@ -22,7 +29,7 @@ function order(o: Partial<OrderDetail> = {}): OrderDetail {
       { at: D('2026-12-02'), from: 'pending_payment', to: 'paid' },
       { at: D('2026-12-02'), from: 'paid', to: 'data_requested' },
     ],
-    files: [], testedOn: null, result: null,
+    files: [], testedOn: null, result: null, guaranteeDays: 90, termsVersion: 0, inputs: { min: 10, max: 20 },
     ...o,
   };
 }
@@ -217,6 +224,27 @@ describe('the inputs dialog (board Portal-Dialogs #1)', () => {
   });
 });
 
+describe('input limits from the settings (plan 4, Task 2)', () => {
+  const s = custom((x) => (x.inputs = { min: 5, max: 15, maxFileMb: 2 }));
+  test('inputsNeeded is the settings range', () => {
+    expect(inputsNeeded(s)).toEqual({ min: 5, max: 15 });
+  });
+  test('plan 4 (T2-r2): the card and the dialog print the range the order was sold with, never a later Save', () => {
+    const sold = { inputs: { min: 5, max: 15 } };
+    expect(inputsDialogView(order(sold), [{ items: 4 }]).ready).toBe('4 inputs ready · 5–15 needed');
+    expect(inputsDialogView(order(sold), [{ items: 6 }]).ready).toBe('6 inputs ready');
+    expect(orderCardView(order(sold), { n8n: true }).inputs?.title).toBe('We need 5–15 past inputs for this workflow');
+    expect(orderCardView(order({ ...sold, lines: [lineOf('M', 'a.json'), lineOf('S', 'b.json')] }), { n8n: true }).inputs?.title).toBe('We need 5–15 past inputs for each workflow');
+    // An order sold at 10–20 keeps 10–20.
+    expect(orderCardView(order(), { n8n: true }).inputs?.title).toBe('We need 10–20 past inputs for this workflow');
+    expect(inputsDialogView(order(), [{ items: 6 }]).ready).toBe('6 inputs ready · 10–20 needed');
+  });
+  test('the upload cap and its words follow maxFileMb', () => {
+    expect(maxUploadBytes(s)).toBe(2 * 1024 * 1024);
+    expect(uploadErrorText('too_large', s)).toBe('This file is over 2 MB. Split it into smaller files.');
+  });
+});
+
 describe('invoiceRows (board Portal, Invoices and billing)', () => {
   test('number, date, order, amount without VAT through formatMinor, status, the PDF link and the entry anchor', () => {
     const rows = invoiceRows([
@@ -234,11 +262,12 @@ describe('invoiceRows (board Portal, Invoices and billing)', () => {
 });
 
 describe('file checks shared by the dialog and the API', () => {
-  test('MAX_UPLOAD_BYTES is 8 MiB; fileExt lower-cases and maps jpeg to jpg', () => {
-    expect(MAX_UPLOAD_BYTES).toBe(8 * 1024 * 1024);
+  test('maxUploadBytes is 8 MiB by default; fileExt lower-cases and maps jpeg to jpg', () => {
+    expect(maxUploadBytes(DS)).toBe(8 * 1024 * 1024);
+    expect(uploadErrorText('too_large', DS)).toBe('This file is over 8 MB. Split it into smaller files.');
     expect(MAX_PROOF_FILES).toBe(5);
-    expect(uploadErrorText('too_many_files', 'proof')).toBe('You’ve added the maximum of 5 files to this order.');
-    expect(uploadErrorText('not_accepting_inputs')).toBe('This order no longer takes new files.');
+    expect(uploadErrorText('too_many_files', DS, 'proof')).toBe('You’ve added the maximum of 5 files to this order.');
+    expect(uploadErrorText('not_accepting_inputs', DS)).toBe('This order no longer takes new files.');
     expect(fileExt('a.JSON')).toBe('json');
     expect(fileExt('shot.jpeg')).toBe('jpg');
     expect(fileExt('noext')).toBeNull();

@@ -7,7 +7,7 @@
 // string is either a member of a closed list below (enums, known versions, the generated node-type list)
 // or matches a fixed pattern (country code, hash). `classAFactsSchema`
 // enforces that, so a bug here fails closed.
-import { PRICES as SITE_PRICES } from '../../config/pricing';
+import type { PublicSettings } from '../settings';
 import { estimateCosts } from './estimate';
 import { canonical, sanitizeWorkflow } from './parse';
 import { N8N_NODE_TYPES } from './n8n-node-types';
@@ -144,6 +144,8 @@ export interface ClassAFacts {
 }
 export interface FeatureContext {
   pricesV: string; scannerV: string;
+  /** The site's list prices (the settings' `prices`), for `paybackWeeks`. */
+  sitePrices: PublicSettings['prices'];
   /** Runs per month the visitor entered (portal dollar view); absent for a plain scan. */
   runsPerMonth?: number;
   currency?: Enum<typeof CURRENCIES>; page?: Enum<typeof PAGES>; source?: Enum<typeof SOURCES>;
@@ -582,7 +584,7 @@ export function extractFeatures(wf: N8nWorkflow, scan: ScanResult, ctx: FeatureC
   } catch { /* an estimate that cannot be computed is simply absent */ }
   const size: Size = scan.size ?? 'none';
   const saved = nowPerMonth !== null && afterPerMonth !== null ? nowPerMonth - afterPerMonth : 0;
-  const price = size === 'S' || size === 'M' || size === 'L' ? SITE_PRICES[size].USD : null;
+  const price = size === 'S' || size === 'M' || size === 'L' ? ctx.sitePrices[size].USD : null;
   // Same cut-off as the report (Ruling Z): no payback figure beyond 24 months.
   const weeksRaw = price && saved > 0 ? ((price / saved) * 52) / 12 : null;
   const weeks = weeksRaw !== null && weeksRaw <= 104 ? round(weeksRaw, 1) : null;

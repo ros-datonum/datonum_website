@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import type { AppEnv } from '../env';
 import { CLIENT_EVENT_KINDS, readLimited, recordEvent } from '../lib/facts';
+import { publishAdmin } from '../lib/bus';
 import { fail } from '../lib/http';
 import { requireUser } from '../lib/session';
 
@@ -25,5 +26,6 @@ events.post('/', requireUser(), async (c) => {
     workflowId = mine.id;
   }
   await recordEvent(c.env, { kind: o.kind, userId: user.id, workflowId });
+  if (o.kind === 'report_opened') publishAdmin({ type: 'admin', change: 'scan', userId: user.id });
   return c.body(null, 204);
 });

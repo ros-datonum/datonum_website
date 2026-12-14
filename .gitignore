@@ -39,3 +39,6 @@ pnpm-debug.log*
 test-results/
 playwright-report/
 dist-api/
+
+# built from settings (scripts/fetch-settings.mjs)
+src/generated/

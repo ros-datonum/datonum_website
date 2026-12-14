@@ -8,6 +8,8 @@ import { call as raw, env, NO_NETWORK } from './env';
 import { call, signIn } from './helpers';
 import { currencyFor } from '../../src/lib/currency';
 import { WITHDRAWAL_CONSENT } from '../../src/lib/orderView';
+import { DEFAULT_SETTINGS, type Settings, type SettingsInput } from '../../src/lib/settings';
+import { resetSettingsCache } from '../../worker/lib/settings';
 import { createHoldedFake, createStripeFake, signStripePayload } from '../portal/stubs.mjs';
 
 export type Body = Record<string, any>;
@@ -44,7 +46,7 @@ export const userIdOf = async (email: string) => (await env.DB.prepare('select i
 
 /** A signed-in account with billing details. `vat` makes an EU business with a VIES-valid number (reverse charge). */
 /** `company`: the company name (default Acme Ltd). `private`: a private person's full name (plan 3b): billing kind 'private', and orders carry the consent to start at once. */
-export type AccountOpts = { currency?: string; vat?: string; private?: string; company?: string };
+export type AccountOpts = { currency?: string; vat?: string; private?: string; company?: string; /** The workflow fixture ordered (withOrder); demo-1-before (M) by default. */ fixture?: string };
 
 export async function account(country = 'US', o: AccountOpts = {}) {
   const s = await signIn();
@@ -64,21 +66,30 @@ export async function account(country = 'US', o: AccountOpts = {}) {
   return { ...s, userId, currency };
 }
 
-/** An account with a pending_payment order of `n` workflows (demo-1: size M) named flow-0.json, flow-1.json… */
+/** An account with a pending_payment order of `n` workflows (demo-1: size M, or `o.fixture`) named flow-0.json, flow-1.json… */
 export async function withOrder(country = 'US', n = 1, o: AccountOpts = {}) {
   const a = await account(country, o);
   const ids: string[] = [];
   for (let i = 0; i < n; i++) {
-    const workflow = fixture('demo-1-before');
+    const workflow = fixture(o.fixture ?? 'demo-1-before');
     workflow.id = `wf-${Math.random().toString(36).slice(2)}`;
     const res = await call('POST', '/api/workflows', { items: [{ fileName: `flow-${i}.json`, workflow }], source: 'upload' }, a.cookie);
     expect(res.status).toBe(200);
     ids.push(((await res.json()) as { saved: { id: string }[] }).saved[0]!.id);
   }
-  const res = await call('POST', '/api/orders', { workflowIds: ids, currency: a.currency, acceptTerms: true, ...(o.private ? { withdrawalConsent: WITHDRAWAL_CONSENT.version } : {}) }, a.cookie);
+  // The Terms version a page built from the live settings sends (F-r2).
+  const res = await call('POST', '/api/orders', {
+    workflowIds: ids, currency: a.currency, acceptTerms: true, termsVersion: await liveTermsVersion(),
+    ...(o.private ? { withdrawalConsent: WITHDRAWAL_CONSENT.version } : {}),
+  }, a.cookie);
   expect(res.status).toBe(201);
   const { orderId } = (await res.json()) as { orderId: string };
   return { ...a, orderId };
+}
+
+/** The live Terms version, as GET /api/settings (and so a site build from it) gives it. */
+export async function liveTermsVersion(): Promise<number> {
+  return ((await (await call('GET', '/api/settings')).json()) as { termsVersion: number }).termsVersion;
 }
 
 /** Starts Stripe Checkout for the order through the API and returns the new session's id. */
@@ -151,3 +162,33 @@ export function postMultipart(path: string, cookie: string | undefined, parts: P
 let adminSession: Promise<{ email: string; cookie: string }> | null = null;
 /** A session for the ADMIN_EMAILS address of the test env (one per test file: the database is per file). */
 export const admin = () => (adminSession ??= signIn('hello@datonum.com'));
+
+/* ---------- settings (plan 4) ---------- */
+
+/** The defaults as an admin PUT body. */
+export function settingsInput(): SettingsInput {
+  const { version: _v, savedAt: _s, termsVersion: _t, termsUpdatedAt: _u, ...rest } = structuredClone(DEFAULT_SETTINGS);
+  return rest;
+}
+
+/** Saves the defaults with `over` applied through PUT /api/admin/settings, as Ros's Save does; returns the saved settings. */
+export async function putSettings(over: (s: SettingsInput) => void): Promise<Settings> {
+  const a = await admin();
+  const input = settingsInput();
+  over(input);
+  // T14: the version the form was loaded from.
+  const res = await call('PUT', '/api/admin/settings', { ...input, baseVersion: await liveVersion() }, a.cookie);
+  expect(res.status).toBe(200);
+  return ((await res.json()) as { settings: Settings }).settings;
+}
+
+/** The live settings version (GET /api/settings), the `baseVersion` of an admin Save made from a freshly loaded form (T14). */
+export async function liveVersion(): Promise<number> {
+  return ((await (await call('GET', '/api/settings')).json()) as { version: number }).version;
+}
+
+/** Back to the built-in defaults: no saved version, the API's cache dropped. */
+export async function resetSettings(): Promise<void> {
+  await env.DB.exec('truncate settings_versions restart identity');
+  resetSettingsCache();
+}

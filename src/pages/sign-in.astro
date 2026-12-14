@@ -33,6 +33,7 @@ const digits = [1, 2, 3, 4, 5, 6];
             <input class="inp" id="si-email" name="email" type="email" autocomplete="email" inputmode="email" autocapitalize="none" spellcheck="false" aria-describedby="si-email-err" />
             <p class="err" id="si-email-err" role="alert" data-email-err hidden></p>
           </div>
+          <label class="chk"><input type="checkbox" name="marketing" data-marketing /><span>{COPY.marketing}</span></label>
           <button type="submit" class="btn bp cta" data-email-cta>{COPY.emailCta}</button>
         </form>
         <p class="fine">
@@ -107,6 +108,9 @@ const digits = [1, 2, 3, 4, 5, 6];
   .inp[aria-invalid='true'] { box-shadow: inset 0 0 0 1.5px var(--errRing); background: var(--errBg); }
   .cta { min-height: 48px; }
   .cta:disabled { opacity: 0.6; cursor: default; transform: none; }
+  .chk { display: grid; grid-template-columns: 20px 1fr; gap: 10px; align-items: start; margin-top: -4px; font-size: 14px; line-height: 1.5; color: var(--tx2); cursor: pointer; }
+  .chk input { width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--ac); cursor: pointer; }
+  .chk input:focus-visible { outline: 2px solid var(--acx); outline-offset: 2px; }
   .fine { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--tx3); }
   .fine .lnk { font-weight: 500; }
   .err { margin: 0; display: flex; gap: 8px; align-items: flex-start; font-size: 14px; line-height: 1.5; color: var(--tx); }

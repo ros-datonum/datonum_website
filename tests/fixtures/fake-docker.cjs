@@ -1,8 +1,13 @@
 #!/usr/bin/env node
 // A stand-in for the `docker` CLI used by tests/deployment.test.mjs to run deploy/github-deploy.sh without a daemon.
 // It appends every call to $FAKE_DOCKER_LOG and keeps a tiny world in $FAKE_DOCKER_STATE (JSON):
-//   web / api: {image, rev, running} or null     db: {health}     schema: does the database have its schema
-//   tags: image tag -> image id                  revOf: image id -> revision label
+//   web / api: {image, rev, running, settings} or null     db: {health}     schema: does the database have its schema
+//     web.settings is the version in the website's deployment.json (missing = 0); api.settings is what GET /api/settings
+//     answers inside the API container (a number, or anything else for an answer the deploy script cannot use; missing = the read fails)
+//   tags: image tag -> image id                  revOf: image id -> revision label     settingsOf: website image id -> its settings version
+//   builds: service -> number of builds (the first build is sha256:<service>-new, later ones sha256:<service>-new-<n>)
+//   builtSettings: the settings version a website build bakes in (default: api.settings, as the build fetches it)
+//   apiSettingsAfterBuild: a Save that lands while the website builds: api.settings becomes this before the build fetches it
 //   buildFails: service -> true                  health: image id -> false marks an image whose API never turns healthy
 //   dumpFails, invalidSnapshot: a snapshot file name (e.g. compose.api.yaml) that `compose -f <it> config -q` rejects, composeFlag: false hides --no-env-resolution from `compose config --help`, webProbe: false fails the website probe
 // Anything it does not model exits 99 and is logged as FORBIDDEN, so a stray `down`, `volume rm` or `rm` fails the test.
@@ -34,16 +39,20 @@ if (sub === 'tag') { st.tags[tagKey(argv[2])] = st.tags[tagKey(argv[2])] ?? argv
 if (sub === 'exec') {
   const name = argv[1], rest = argv.slice(2);
   if (name === 'datonum-website') {
-    if (rest.includes('-qO-')) { if (st.webProbe === false) process.exit(1); out(`{"commit":"${st.web.rev}"}`); }
+    if (rest.includes('-qO-')) { if (st.webProbe === false) process.exit(1); out(JSON.stringify({ commit: st.web.rev, settings: st.web.settings ?? 0 })); }
     process.exit(0);
   }
   if (name === 'datonum-db') {
     if (rest[0] === 'psql') { out(st.schema ? 't' : 'f'); process.exit(0); }
     if (rest[0] === 'pg_dump') { if (st.dumpFails) process.exit(1); st.dumps = (st.dumps || 0) + 1; save(); out(`PGDMP-FAKE-DUMP-${st.dumps}`); process.exit(0); }
   }
-  if (name === 'datonum-api' && rest[0] === 'node') {
-    const c = st.api;
-    process.exit(c && c.running && (st.health || {})[c.image] !== false ? 0 : 1);
+  if (name === 'datonum-api' && rest[0] === 'node' && rest[1] === '-e') {
+    const c = st.api, js = rest[2] || '';
+    if (js.includes('/api/settings')) {
+      if (!c || !c.running || c.settings === undefined) process.exit(1);
+      out(String(c.settings)); process.exit(0);
+    }
+    if (js.includes('/api/health')) process.exit(c && c.running && (st.health || {})[c.image] !== false ? 0 : 1);
   }
   forbid();
 }
@@ -68,15 +77,20 @@ if (sub === 'compose') {
     const s = slot(svc);
     if (!s) forbid();
     const image = st.tags[svc + ':latest'];
-    st[s] = { image, rev: st.revOf[image] ?? '', running: true };
+    // The API's settings live in the database, so a new API container answers the same version; a website's come from its image.
+    const settings = s === 'web' ? (st.settingsOf || {})[image] ?? 0 : st.api ? st.api.settings : undefined;
+    st[s] = { image, rev: st.revOf[image] ?? '', running: true, settings };
     save(); process.exit(0);
   }
   if (verb === 'build') {
     const s = slot(svc);
     if (!s || (st.buildFails || {})[svc]) { process.stderr.write('fixture build stop\n'); process.exit(3); }
     const arg = rest.find((a) => a.startsWith('DEPLOY_SHA='));
-    const image = `sha256:${svc}-new`;
+    st.builds = st.builds || {}; const n = st.builds[svc] = (st.builds[svc] || 0) + 1;
+    const image = `sha256:${svc}-new${n > 1 ? `-${n}` : ''}`;
     st.tags[svc + ':latest'] = image; st.revOf[image] = arg.slice('DEPLOY_SHA='.length);
+    if (svc === 'datonum-website' && st.apiSettingsAfterBuild !== undefined && st.api) st.api.settings = st.apiSettingsAfterBuild;
+    if (svc === 'datonum-website') { st.settingsOf = st.settingsOf || {}; st.settingsOf[image] = st.builtSettings ?? (st.api && st.api.settings) ?? 0; }
     save(); process.exit(0);
   }
   if (verb === 'stop' && svc === 'datonum-api') { if (st.api) st.api.running = false; save(); process.exit(0); }

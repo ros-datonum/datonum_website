@@ -21,11 +21,16 @@ export function files(dir: string, ext: RegExp = EXT): string[] {
 // "[date]" is filled in at render time from LEGAL_PUBLISHED and has its own test in launch-guard.test.ts.
 // A fenced block (```) holds the model withdrawal form, whose brackets are blanks for the reader to fill in.
 const ANY_BRACKET = /\[(?!date\])[^\]\n]+\](?!\()/g;
+/** The `{{name}}` value tokens src/config/legal.ts fills from the settings; any other `{{...}}` in legal prose is an open item. */
+export const LEGAL_TOKENS = ['guaranteeDays', 'claimWindowEndDay', 'spendCondition', 'uncoveredSentence', 'guaranteedSizes', 'deliveryS', 'deliveryM', 'deliveryL', 'inputsRange'] as const;
+const ANY_TOKEN = /\{\{[^}\n]*\}\}/g;
+const KNOWN_TOKEN = new RegExp(`^\\{\\{(?:${LEGAL_TOKENS.join('|')})\\}\\}$`);
 const FENCED_BLOCK = /^```[^\n]*\n[\s\S]*?^```[^\n]*$/gm;
 
 /** Open items in legal prose: every bracket outside a fenced block. */
 export function legalOpenItems(text: string): string[] {
-  return [...text.replace(FENCED_BLOCK, '').matchAll(ANY_BRACKET)].map((m) => m[0]);
+  const prose = text.replace(FENCED_BLOCK, '');
+  return [...prose.matchAll(ANY_BRACKET), ...[...prose.matchAll(ANY_TOKEN)].filter((m) => !KNOWN_TOKEN.test(m[0]))].map((m) => m[0]);
 }
 
 // In code (.ts files) only text inside string literals is copy; `words[n]` or `a[1]` is indexing,

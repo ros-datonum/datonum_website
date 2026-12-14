@@ -102,6 +102,7 @@ export type OauthState = {
   /** return path */ r: string;
   /** link flag */ l: boolean;
   /** user id the link belongs to (link flow only) */ u: string | null;
+  /** the marketing box was ticked (plan 4): applied only if the callback creates the account */ m?: boolean;
   /** expiry, epoch ms */ x: number;
 };
 
@@ -139,7 +140,7 @@ export async function openState(env: Env, raw: string | null, provider: Provider
 export async function beginAuthorization(
   env: Env,
   provider: Provider,
-  opts: { returnPath: string; link: boolean; userId: string | null },
+  opts: { returnPath: string; link: boolean; userId: string | null; marketing?: boolean },
 ): Promise<{ url: string; cookie: string }> {
   const state = randomToken();
   const verifier = randomToken();
@@ -151,6 +152,7 @@ export async function beginAuthorization(
     r: opts.returnPath,
     l: opts.link,
     u: opts.link ? opts.userId : null,
+    ...(opts.marketing && !opts.link ? { m: true } : {}),
     x: Date.now() + OAUTH_SECONDS * 1000,
   });
   return { url, cookie: secure(OAUTH_COOKIE, sealed, OAUTH_SECONDS) };
@@ -250,32 +252,38 @@ async function sha256Hex(s: string): Promise<string> {
  * into a cookie on this browser only, so a code confirmed elsewhere (say, by the real owner of the address
  * after someone else started the flow) cannot link it. Returns the cookie token.
  */
-export async function createPending(env: Env, provider: Provider, subject: string, email: string): Promise<string> {
+export async function createPending(env: Env, provider: Provider, subject: string, email: string, marketing = false): Promise<string> {
   const token = randomToken();
   const now = Date.now();
   await env.DB.batch([
     env.DB.prepare('delete from pending_identities where expires_at <= ?').bind(now),
-    env.DB.prepare('insert into pending_identities (provider, subject, email, token_hash, expires_at) values (?, ?, ?, ?, ?) on conflict (provider, subject, email) do update set token_hash = excluded.token_hash, expires_at = excluded.expires_at').bind(
+    env.DB.prepare('insert into pending_identities (provider, subject, email, token_hash, expires_at, marketing) values (?, ?, ?, ?, ?, ?) on conflict (provider, subject, email) do update set token_hash = excluded.token_hash, expires_at = excluded.expires_at, marketing = excluded.marketing').bind(
       provider,
       subject,
       email,
       await sha256Hex(token),
       now + OAUTH_SECONDS * 1000,
+      marketing,
     ),
   ]);
   return token;
 }
 
-/** After the email code for `email` is confirmed: links pending identities held by this browser for that email. */
-export async function completePending(env: Env, req: Request, email: string, userId: string): Promise<void> {
+/**
+ * After the email code for `email` is confirmed: links pending identities held by this browser for that email. Returns
+ * `{ marketing }`: whether the marketing box was ticked when one of them started (the caller applies it only to an account
+ * this confirmation created).
+ */
+export async function completePending(env: Env, req: Request, email: string, userId: string): Promise<{ marketing: boolean }> {
   const token = readCookie(req, PENDING_COOKIE);
-  if (!token) return;
+  if (!token) return { marketing: false };
   const hash = await sha256Hex(token);
   const rows = (
-    await env.DB.prepare('select provider, subject from pending_identities where token_hash = ? and email = ? and expires_at > ?')
+    await env.DB.prepare('select provider, subject, marketing from pending_identities where token_hash = ? and email = ? and expires_at > ?')
       .bind(hash, email, Date.now())
-      .all<{ provider: string; subject: string }>()
+      .all<{ provider: string; subject: string; marketing: boolean }>()
   ).results;
   for (const r of rows) if (isProvider(r.provider)) await linkIdentity(env, r.provider, r.subject, userId, email);
   await env.DB.prepare('delete from pending_identities where token_hash = ? and email = ?').bind(hash, email).run();
+  return { marketing: rows.some((r) => r.marketing === true) };
 }

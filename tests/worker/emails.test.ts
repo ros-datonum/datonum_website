@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { env } from './env';
-import { fullReportEmail, fullReportsEmail, orderConfirmedEmail, orderReceivedEmail, refundAttentionEmail, refundUnmatchedEmail, signInCodeEmail } from '../../worker/lib/emails';
+import { fullReportEmail, fullReportsEmail, orderConfirmedEmail, inputsReminderEmail, orderReceivedEmail, refundAttentionEmail, refundUnmatchedEmail, signInCodeEmail } from '../../worker/lib/emails';
 import { BrevoMailer, MailError, MemoryMailer, mailerFor } from '../../worker/lib/mailer';
 
 const FOOTER = 'You got this because you scanned a workflow on datonum.com and asked for the report.';
@@ -113,7 +113,7 @@ describe('fullReportsEmail (several workflows in one save)', () => {
 describe('orderConfirmedEmail (email 3), plan 3b: a private order', () => {
   const base3 = {
     number: 1042, lines: [{ name: 'flow-0.json', size: 'M', kind: 'fix' as const, amount: '€639' }], inputsUrl: 'https://datonum.com/account/orders#order-o1',
-    termsUrl: 'https://datonum.com/terms', invoiceNumber: 'F260001', guarantee: false,
+    termsUrl: 'https://datonum.com/terms', invoiceNumber: 'F260001', guarantee: false, inputs: '10–20', guaranteeDays: 90,
   };
   const WITHDRAW = 'You asked us to start the work right away. You can withdraw from this order until 28 Dec 2026. Use “Withdraw from contract” on the order page, or email legal@datonum.com. Once we deliver the fixed workflow, you can’t withdraw anymore. If you withdraw before that, you pay for the work done up to that point.';
 
@@ -145,6 +145,19 @@ Your invoice F260001 is attached.
     expect(e.html.indexOf('Send past inputs')).toBeLessThan(e.html.indexOf('You asked us to start'));
     expect(e.html.indexOf('You asked us to start')).toBeLessThan(e.html.indexOf('Your invoice F260001'));
     expect(e.html).not.toContain('ex. VAT');
+  });
+
+  it('the inputs range and the guarantee period come from the values the job passes (plan 4, Task 2)', () => {
+    const e = orderConfirmedEmail({ ...base3, vat: null, totalLabel: 'Total, ex. VAT', total: '€639', private: null, inputs: '5–15', guarantee: true, guaranteeDays: 60 });
+    for (const body of [e.text, e.html]) {
+      expect(body).toContain('5–15 past inputs for each workflow');
+      expect(body).toContain('60-day payback guarantee');
+      expect(body).not.toMatch(/10–20|90-day/);
+    }
+    expect(e.preheader).toBe('Next: send 5–15 past inputs for each workflow.');
+    const r = inputsReminderEmail({ number: 1042, names: ['a'], days: '7', inputs: '5–15', inputsUrl: 'https://datonum.com/x' });
+    expect(r.text).toContain('until we have 5–15 past inputs.');
+    expect(r.text).toContain('Delivery takes 7 working days');
   });
 
   it('business: "Total, ex. VAT", no withdrawal block', () => {

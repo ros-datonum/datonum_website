@@ -1,6 +1,8 @@
 import { Hono } from 'hono';
 import type { AppEnv } from '../env';
+import { isAdminEmail } from '../lib/admin';
 import { issueCode, normalizeEmail, timingSafeEqual, verifyCode } from '../lib/codes';
+import { publishAdmin } from '../lib/bus';
 import { recordEvent } from '../lib/facts';
 import { fail, json } from '../lib/http';
 import {
@@ -23,6 +25,16 @@ import {
 } from '../lib/oauth';
 import { clearCookie, destroySession, replaceSession, requireUser } from '../lib/session';
 import { findOrCreateUser, findUserById } from '../lib/users';
+import { CONSENT_VERSION, setConsent } from '../lib/marketing';
+
+/**
+ * A new account's marketing consent (plan 4, Task 11): recorded when the visitor ticked the box; otherwise the plain
+ * `client` event. One admin event either way (setConsent publishes it). An existing account is never changed here.
+ */
+async function announceNewAccount(env: AppEnv['Bindings'], userId: string, marketing: boolean): Promise<void> {
+  if (marketing) await setConsent(env.DB, userId, CONSENT_VERSION, Date.now());
+  else publishAdmin({ type: 'admin', change: 'client', userId });
+}
 
 export const auth = new Hono<AppEnv>();
 
@@ -61,13 +73,16 @@ auth.post('/verify', async (c) => {
   if (!found) return fail(c, 500, 'server_error');
   const { user, created } = found;
   // A provider sign-in this browser started with an unconfirmed email links now that the email is confirmed.
+  let pendingMarketing = false;
   if (readCookie(c.req.raw, PENDING_COOKIE)) {
-    await completePending(c.env, c.req.raw, email, user.id);
+    pendingMarketing = (await completePending(c.env, c.req.raw, email, user.id)).marketing;
     c.header('Set-Cookie', clearPendingCookie(), { append: true });
   }
 
   c.header('Set-Cookie', await replaceSession(c.env, user.id, c.req.raw), { append: true });
   await recordEvent(c.env, { kind: 'code_confirmed', userId: user.id, props: { created } });
+  // The box on the scan step or the sign-in page (`marketing: true`), or the one ticked before an unverified provider sign-in.
+  if (created) await announceNewAccount(c.env, user.id, b.marketing === true || pendingMarketing);
   return json(c, { user: { id: user.id, email: user.email, name: user.name, company: user.company }, created });
 });
 
@@ -78,8 +93,10 @@ auth.post('/sign-out', async (c) => {
   return c.body(null, 204);
 });
 
+// `isAdmin` lets the back office tell "Page not found" from the shell without a request to /api/admin (plan 4).
 auth.get('/me', requireUser(), (c) => {
-  return json(c, { user: c.get('user') });
+  const user = c.get('user')!;
+  return json(c, { user, isAdmin: isAdminEmail(c.env, user.email) });
 });
 
 // ---- Google and Microsoft ------------------------------------------------------------------
@@ -92,7 +109,9 @@ auth.get('/:provider/start', async (c) => {
   const user = c.get('user');
   if (link && !user) return c.redirect(`/sign-in?return=${encodeURIComponent('/account')}`, 302);
   const returnPath = safeReturn(c.req.query('return'));
-  const { url, cookie } = await beginAuthorization(c.env, provider, { returnPath, link, userId: user?.id ?? null });
+  // `mc=1`: the marketing box next to the provider buttons was ticked; sealed in the state, applied if the account is new.
+  const marketing = c.req.query('mc') === '1';
+  const { url, cookie } = await beginAuthorization(c.env, provider, { returnPath, link, userId: user?.id ?? null, marketing });
   c.header('Set-Cookie', cookie, { append: true });
   return c.redirect(url, 302);
 });
@@ -133,7 +152,7 @@ auth.get('/:provider/callback', async (c) => {
     if (!claims.email) return errorPage(c);
     if (!claims.emailVerified) {
       // Never sign in or create an account from an address the provider did not vouch for: confirm it by email code first.
-      const token = await createPending(c.env, provider, claims.subject, claims.email);
+      const token = await createPending(c.env, provider, claims.subject, claims.email, st.m === true);
       c.header('Set-Cookie', pendingCookie(token), { append: true });
       const ret = st.r === '/account' ? '' : `&return=${encodeURIComponent(st.r)}`;
       return c.redirect(`/sign-in?email=${encodeURIComponent(claims.email)}&verify=1${ret}`, 302);
@@ -148,5 +167,6 @@ auth.get('/:provider/callback', async (c) => {
 
   c.header('Set-Cookie', await replaceSession(c.env, user.id, c.req.raw), { append: true });
   await recordEvent(c.env, { kind: 'provider_signed_in', userId: user.id, props: { provider, created } });
+  if (created) await announceNewAccount(c.env, user.id, st.m === true);
   return c.redirect(st.r, 302);
 });

@@ -3,9 +3,12 @@
 // server and follows the visitor's currency here (src/lib/currencyChoice.ts). A stored EUR or GBP
 // is on <html data-currency> before paint (Base.astro), and base.css hides [data-price-pending]
 // until this has rewritten it, so the USD amount never flashes.
-import { GUARANTEE_MIN_SPEND, PRICES } from '../config/pricing';
 import { currentCurrency, initCurrency, onCurrencyChange } from '../lib/currencyChoice';
 import { formatPrice, type Size } from '../lib/quoteView';
+import { SITE_SETTINGS } from '../config/siteSettings';
+
+/** Prices and the guarantee's spends. */
+const { prices: PRICES, guarantee: { minSpend: GUARANTEE_MIN_SPEND } } = SITE_SETTINGS;
 import type { Currency } from '../lib/scanner/summary';
 
 function set(el: HTMLElement, text: string): void {

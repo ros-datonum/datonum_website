@@ -1,8 +1,20 @@
 // Admin API (plan 3, Task 9), mounted at /api/admin behind requireFeature('orders'). Every route needs a session whose email
 // passes isAdminEmail; anyone else (signed out, a client, a lookalike address) gets 404, never 401 or 403. No admin screen
 // yet (plan 4): these are one-shot reads and writes; the screens refresh from stream events, never on a timer.
-//   GET   /orders?status=                list, newest first (200 at most)
-//   GET   /orders/:id                    the whole order: lines, events, every file, testing, measurement, outcome rows, refunds, claims
+//   GET   /orders?tab=&status=&before=&id=  list, newest first, 100 a page (plan 4, Task 8): tab active | needs_me | measuring | done |
+//                                        refunded | all (default; worker/lib/needsMe.ts), status one status, before the previous page's
+//                                        `next` ("createdAt,number"), id one order. -> { orders: [{ ...fields, sizes, names, totalMinor,
+//                                        inputsReceivedAt, needsMe, needsMeWhy, claimOpen, failedRefund, failedJob, withdrawalToSettle }], next }
+//                                        q: search (order number, email, company or name, order file or workflow name)
+//   GET   /quotes?userId=                one account's custom quotes, newest first (plan 4)
+//   GET   /orders/:id/workflows/:wfId    the sanitized workflow export a line was ordered from, streamed (plan 4, Task 8)
+//   POST  /jobs/:id/retry                {} -> { jobId } a failed job queued again (same kind, payload, dedupe key); the failed one
+//                                        marked handled (ruling T8-r1); 409 not_failed
+//   POST  /jobs/:id/handled              { note? } -> { handled: true } a failed job dealt with by hand (T8-r1); 409 not_failed
+//   GET   /orders/:id                    the whole order: lines, events, every file, testing, measurement, outcome rows, refunds, claims,
+//                                        and the terms it was sold under (guaranteeDays, termsVersion, termsDate, termsLabel, plan 4);
+//                                        inputs and each line's delivery resolved against the live settings for older rows (T3-m3),
+//                                        each line's hotspots and saved export, the failed jobs, buyerKind, needsMe and needsMeWhy (Task 8)
 //   GET   /orders/:id/files/:fileId      any stored file of the order, streamed
 //   POST  /orders/:id/status             { to: 'in_progress' | 'delivered' | 'done', note? } (refunds and cancels: below and Task 11)
 //                                        (delivered → done: the never-live close, 14+ days after delivery with a note; the fallback for
@@ -36,28 +48,31 @@
 // Errors: 400 bad_request | note_required, 404 not_found, 409 invalid_transition | invalid_status | missing_deliverables |
 // missing_testing | results_differ | no_measurement | too_early | not_accepting_files | not_waiting | no_account | not_paid |
 // nothing_to_refund | exceeds_remaining | no_open_claim | failed_refund_has_credit_note | not_failed | already_retried, 413 too_large.
-import { Hono, type Context, type MiddlewareHandler } from 'hono';
+import { Hono, type Context } from 'hono';
 import type { AppEnv, Env } from '../env';
-import { isAdminEmail } from '../lib/admin';
+import { adminOnly } from './adminCore';
+import { needsMeWhySql, orderTabSql, panelFailedJobSql, ORDER_TABS, type NeedsMeCode, type OrderTab } from '../lib/needsMe';
 import { publish, publishAdmin } from '../lib/bus';
 import { recordEvent } from '../lib/facts';
 import { readLimited } from '../lib/facts';
 import { fail, HttpError, json } from '../lib/http';
 import { randomId } from '../lib/ids';
-import { enqueue } from '../lib/jobs';
+import { enqueue, type JobKind } from '../lib/jobs';
 import { loadMeasurement } from '../lib/orderEmails';
 import { madridDate } from '../lib/workdays';
 import { normalizeEmail } from '../lib/codes';
 import { findOrCreateUser } from '../lib/users';
 import { availableCurrencies } from '../../src/lib/quoteView';
+import { formatLegalDate, LEGAL_PUBLISHED } from '../../src/config/legal';
+import { currentSettings } from '../lib/settings';
 import { closeNeverLive } from '../lib/neverLive';
 import { withdrawOrderByEmail } from '../lib/withdrawal';
-import { ALLOWED, ORDER_COLUMNS, OrderNotFoundError, orderLines, sizeCounts, transition, TransitionError, type Order } from '../lib/orders';
+import { ALLOWED, lineDelivery, ORDER_COLUMNS, OrderNotFoundError, orderInputs, orderLines, sizeCounts, transition, TransitionError, type Order } from '../lib/orders';
 import { ORDER_STATUSES, type OrderStatus } from '../lib/orderStatus';
 import { replaceFixes, spendBand, upsertOutcome, type FixEntry } from '../lib/outcomes';
 import { defaultRefund, failedWithCreditNote, loadRefund, queueRefund, queueRetry, refundedSoFar, REFUND_REASONS } from '../lib/refund';
 import type { RefundReason } from '../lib/emails';
-import { downloadFile, readUpload, sniffJson, sniffProof } from '../lib/uploads';
+import { DELIVERABLE_MAX_BYTES, downloadFile, readUpload, sniffJson, sniffProof } from '../lib/uploads';
 import { RULES } from '../../src/lib/scanner/features';
 import { FIX_CODES, SPEND_PROVIDERS, buyerName, goLiveDeadline, savingView, type MeasurementInput, type FixCode, type SpendProvider } from '../../src/lib/orderView';
 
@@ -68,19 +83,13 @@ const touched = (orderId: string) => publishAdmin({ type: 'admin', change: 'orde
 
 const notFound = (c: Context) => fail(c, 404, 'not_found');
 
-/** 404 for everyone but the admin addresses: the routes do not exist for anyone else. */
-const adminOnly: MiddlewareHandler<AppEnv> = async (c, next) => {
-  const user = c.get('user');
-  if (!user || !isAdminEmail(c.env, user.email)) return notFound(c);
-  await next();
-};
 admin.use('*', adminOnly);
 
 const MAX_BODY = 16 * 1024;
 const MAX_NOTE = 500;
 const MAX_ADMIN_NOTE = 2000;
 /** The statuses an admin may move an order into here; `measuring` is the client's ("It's live"), refunds and cancels are Task 11's. */
-const ADMIN_TARGETS: readonly OrderStatus[] = ['in_progress', 'delivered', 'done'];
+export const ADMIN_TARGETS: readonly OrderStatus[] = ['in_progress', 'delivered', 'done'];
 /** Entries (testing, measurement, spend proof, hours, fixes) apply to a paid order, whatever its stage. */
 const PAID: readonly OrderStatus[] = ['paid', 'data_requested', 'in_progress', 'delivered', 'measuring', 'done'];
 /** Deliverables are uploaded or replaced from the start of the work until the order is done. */
@@ -123,19 +132,58 @@ async function entryOrder(c: Context<AppEnv>): Promise<Order | Response> {
 
 /* ---------- reads ---------- */
 
+/** Rows per page of the orders list. */
+const PAGE = 100;
+
 admin.get('/orders', async (c) => {
-  const s = c.req.query('status');
+  const q = (k: string) => c.req.query(k);
+  const s = q('status');
   if (s !== undefined && !ORDER_STATUSES.includes(s as OrderStatus)) return fail(c, 400, 'bad_request');
+  const tab = (q('tab') ?? 'all') as OrderTab;
+  if (!ORDER_TABS.includes(tab)) return fail(c, 400, 'bad_request');
+  // The cursor is the last row's "createdAt,number": rows strictly older, the number breaking a tie on created_at.
+  const before = q('before');
+  const cursor = before === undefined ? null : /^(\d{1,16}),(\d{1,16})$/.exec(before);
+  if (before !== undefined && !cursor) return fail(c, 400, 'bad_request');
+  const id = q('id') ?? null;
+  // ?q=: the order number (with or without '#'), the client's email, the buyer's company or name, an order file or workflow
+  // name; case-insensitive, taken literally (LIKE wildcards escaped), bound as a value.
+  const search = (q('q') ?? '').trim().slice(0, 200);
+  const like = search ? `%${search.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%` : null;
+  const num = /^#?\d{1,15}$/.test(search) ? search.replace('#', '') : null;
+  const now = Date.now();
   const rows = (await c.env.DB.prepare(
-    `select o.id, o.number, o.status, o.currency, o.net_minor as "netMinor", o.created_at as "createdAt", o.paid_at as "paidAt", o.due_date as "dueDate",
-       o.delivered_at as "deliveredAt", u.email,
+    `select o.id, o.number, o.status, o.currency, o.net_minor as "netMinor", o.total_minor as "totalMinor", o.created_at as "createdAt", o.paid_at as "paidAt",
+       o.due_date as "dueDate", o.delivered_at as "deliveredAt", o.inputs_received_at as "inputsReceivedAt", u.email,
        coalesce(o.billing_snapshot->>'companyName', o.billing_snapshot->>'fullName') as "companyName",
-       (select count(*) from order_lines l where l.order_id = o.id) as lines
+       array(select l.size from order_lines l where l.order_id = o.id order by l.id) as sizes,
+       array(select l.name from order_lines l where l.order_id = o.id order by l.id) as names,
+       ${needsMeWhySql('o', now)} as "needsMeWhy"
      from orders o left join users u on u.id = o.user_id
-     where (?::text is null or o.status = ?) order by o.created_at desc, o.number desc limit 200`,
-  ).bind(s ?? null, s ?? null).all<Record<string, unknown>>()).results;
-  return json(c, { orders: rows.map((r) => ({ ...r, lines: Number(r.lines) })) });
+     where ${orderTabSql(tab, 'o', now)} and (?::text is null or o.status = ?) and (?::text is null or o.id = ?)
+       and (?::bigint is null or (o.created_at, o.number) < (?::bigint, ?::bigint))
+       and (?::text is null or o.number = ?::bigint or u.email ilike ? escape '\\'
+         or o.billing_snapshot->>'companyName' ilike ? escape '\\' or o.billing_snapshot->>'fullName' ilike ? escape '\\'
+         or exists (select 1 from order_files f where f.order_id = o.id and f.name ilike ? escape '\\')
+         or exists (select 1 from order_lines l where l.order_id = o.id and l.name ilike ? escape '\\'))
+     order by o.created_at desc, o.number desc limit ${PAGE + 1}`,
+  ).bind(s ?? null, s ?? null, id, id, cursor?.[1] ?? null, cursor?.[1] ?? null, cursor?.[2] ?? null, like, num, like, like, like, like, like).all<AdminOrderRowDb>()).results;
+  const page = rows.slice(0, PAGE);
+  const last = rows.length > PAGE ? page[page.length - 1]! : null;
+  return json(c, { orders: page.map(listRow), next: last ? `${last.createdAt},${last.number}` : null });
 });
+
+type AdminOrderRowDb = { createdAt: number; number: number; sizes: string[]; names: string[]; needsMeWhy: NeedsMeCode[] } & Record<string, unknown>;
+
+/** One list row: the stored fields, the line count, and the flags the "needs me" codes give. */
+function listRow(r: AdminOrderRowDb) {
+  const why = r.needsMeWhy ?? [];
+  return {
+    ...r, lines: r.sizes.length, needsMe: why.length > 0, needsMeWhy: why,
+    claimOpen: why.includes('claim'), failedRefund: why.includes('refund_failed'),
+    failedJob: why.includes('job_failed') || why.includes('close_failed'), withdrawalToSettle: why.includes('withdrawal'),
+  };
+}
 
 admin.get('/orders/:id', async (c) => {
   const o = await orderOr404(c);
@@ -157,9 +205,40 @@ admin.get('/orders/:id', async (c) => {
        created_at as "createdAt", finished_at as "finishedAt" from refunds where order_id = ? order by created_at, id`,
   ).bind(o.id).all()).results;
   const claims = (await c.env.DB.prepare('select id, at, message, status, closed_at as "closedAt", close_note as "closeNote" from claims where order_id = ? order by at, id').bind(o.id).all()).results;
+  // The Terms the order was sold under (plan 4): version 0 is the built-in defaults, published on LEGAL_PUBLISHED; any other is
+  // the settings save of that number (its values stay in settings_versions, so the Terms can be rebuilt).
+  const saved = o.termsVersion > 0
+    ? await c.env.DB.prepare('select saved_at as "savedAt" from settings_versions where version = ?').bind(o.termsVersion).first<{ savedAt: number | string }>()
+    : null;
+  const termsDate = o.termsVersion > 0 ? (saved ? madridDate(Number(saved.savedAt)) : null) : LEGAL_PUBLISHED;
+  // T3-m3: lines and orders from before the terms were frozen read the live settings for delivery days and inputs, as the owner's view does.
+  const settings = await currentSettings(c.env);
+  const lines = await orderLines(c.env.DB, o.id);
+  // Task 9: what the refund dialog shows, computed here so the browser never works out money: what is left to refund, and the
+  // guarantee's default amount (the covered fixes, VAT included, capped at what is left; null when no line is covered).
+  const leftMinor = Math.max(0, o.totalMinor - (await refundedSoFar(c.env.DB, o.id)));
+  const refundable = { leftMinor, guaranteeMinor: leftMinor > 0 ? defaultRefund(o, lines, 'guarantee', leftMinor) : null };
+  const wfIds = lines.map((l) => l.workflowId).filter((x): x is string => !!x);
+  const hotspots = new Map(wfIds.length
+    ? (await c.env.DB.prepare(`select id, hotspots from workflows where id in (${wfIds.map(() => '?').join(', ')})`).bind(...wfIds).all<{ id: string; hotspots: number }>()).results.map((w) => [w.id, w.hotspots] as const)
+    : []);
+  const why = (await c.env.DB.prepare(`select ${needsMeWhySql('o')} as why from orders o where o.id = ?`).bind(o.id).first<{ why: NeedsMeCode[] }>())?.why ?? [];
+  // The saved (sanitized) workflow export behind each line, while it is kept: its file name and when it was saved.
+  const exports = new Map(wfIds.length
+    ? (await c.env.DB.prepare(`select id, coalesce(file_name, name) as "fileName", coalesce(scanned_at, created_at) as "savedAt", r2_key is not null as "hasFile" from workflows where id in (${wfIds.map(() => '?').join(', ')})`)
+      .bind(...wfIds).all<{ id: string; fileName: string; savedAt: number; hasFile: boolean }>()).results.map((w) => [w.id, w] as const)
+    : []);
+  // T8-r1: the order's failed jobs that still need the admin, with the two actions (retry, mark handled).
+  const jobs = (await c.env.DB.prepare(
+    `select j.id, j.kind, coalesce(j.payload->>'template', j.payload->>'action') as what, j.last_error as "lastError", j.run_at as at
+     from jobs j, orders o where o.id = ? and ${panelFailedJobSql('o')} order by j.id`,
+  ).bind(o.id).all()).results;
   return json(c, {
-    ...rest, email: user?.email ?? null, companyName: buyerName(billingSnapshot), billingEmail: billingSnapshot.billingEmail, country: billingSnapshot.country,
-    lines: await orderLines(c.env.DB, o.id), events, files, measurement, saving: m ? savingView(m, o.netMinor) : null, outcome, fixes, refunds, claims,
+    ...rest, termsDate, buyerKind: billingSnapshot.kind === 'private' ? 'private' : 'business', inputs: orderInputs(o, settings), needsMe: why.length > 0, needsMeWhy: why, termsLabel: `Terms version ${o.termsVersion}${termsDate ? ` of ${formatLegalDate(termsDate)}` : ''}`, email: user?.email ?? null, companyName: buyerName(billingSnapshot), billingEmail: billingSnapshot.billingEmail, country: billingSnapshot.country,
+    lines: lines.map((l) => {
+      const w = l.workflowId ? exports.get(l.workflowId) : undefined;
+      return { ...l, delivery: lineDelivery(l, settings), hotspots: l.workflowId ? (hotspots.get(l.workflowId) ?? null) : null, export: w?.hasFile ? { fileName: w.fileName, savedAt: w.savedAt } : null };
+    }), jobs, events, files, measurement, saving: m ? savingView(m, o.netMinor) : null, outcome, fixes, refunds, claims, refundable,
   });
 });
 
@@ -167,6 +246,69 @@ admin.get('/orders/:id/files/:fileId', async (c) => {
   const row = await c.env.DB.prepare('select name, file_key as "fileKey" from order_files where id = ? and order_id = ? and deleted_at is null')
     .bind(c.req.param('fileId'), c.req.param('id')).first<{ name: string; fileKey: string }>();
   return (row && (await downloadFile(c.env, row.name, row.fileKey))) || notFound(c);
+});
+
+// The sanitized workflow export a line was ordered from (keys, webhook URLs and pinned data removed when it was saved), streamed.
+// 404 when the line has no workflow, the workflow was deleted or its file is gone.
+admin.get('/orders/:id/workflows/:workflowId', async (c) => {
+  const row = await c.env.DB.prepare(
+    `select coalesce(w.file_name, w.name) as name, w.r2_key as "fileKey" from order_lines l join workflows w on w.id = l.workflow_id
+     where l.order_id = ? and l.workflow_id = ? and w.r2_key is not null limit 1`,
+  ).bind(c.req.param('id'), c.req.param('workflowId')).first<{ name: string; fileKey: string }>();
+  return (row && (await downloadFile(c.env, row.name.endsWith('.json') ? row.name : `${row.name}.json`, row.fileKey))) || notFound(c);
+});
+
+/* ---------- failed jobs (ruling T8-r1) ---------- */
+
+/** The order a job belongs to: its payload's orderId, or its refundId's order. */
+async function jobOrder(db: Env['DB'], payload: Record<string, unknown>): Promise<string | null> {
+  if (typeof payload.orderId === 'string') return payload.orderId;
+  if (typeof payload.refundId === 'string') return (await db.prepare('select order_id as "orderId" from refunds where id = ?').bind(payload.refundId).first<{ orderId: string }>())?.orderId ?? null;
+  return null;
+}
+
+type FailedJob = { id: number; kind: JobKind; payload: Record<string, unknown>; dedupeKey: string | null; status: string; handledAt: number | null };
+const jobId = (c: Context) => (/^\d{1,15}$/.test(c.req.param('id') ?? '') ? Number(c.req.param('id')) : null);
+
+// Retry: a new job with the same kind, payload and dedupe key, and the failed one marked handled ("retried as job N"), in one
+// transaction. 404 unknown, 409 not_failed (not failed, or handled already).
+admin.post('/jobs/:id/retry', async (c) => {
+  const id = jobId(c);
+  if (id === null) return notFound(c);
+  const r = await c.env.DB.tx(async (db) => {
+    const j = await db.prepare('select id, kind, payload, dedupe_key as "dedupeKey", status, handled_at as "handledAt", locked_until as "lockedUntil" from jobs where id = ? for update').bind(id).first<FailedJob & { lockedUntil: number | null }>();
+    if (!j) return 'not_found' as const;
+    if (j.status !== 'failed' || j.handledAt !== null) return 'not_failed' as const;
+    // A job that failed by timeout keeps its lease (the abandoned handler may still run): the copy starts after it (T8-m1).
+    const made = await enqueue(db, j.kind, j.payload, { runAt: Math.max(Date.now(), Number(j.lockedUntil ?? 0)), ...(j.dedupeKey ? { dedupeKey: j.dedupeKey } : {}) });
+    await db.prepare('update jobs set handled_at = ?, handled_note = ? where id = ?')
+      .bind(Date.now(), made ? `Retried as job ${made.id}` : 'Retried: the same job was already queued', id).run();
+    return { jobId: made?.id ?? null, orderId: await jobOrder(db, j.payload) };
+  });
+  if (r === 'not_found') return notFound(c);
+  if (typeof r === 'string') return fail(c, 409, r);
+  if (r.orderId) touched(r.orderId);
+  return json(c, { jobId: r.jobId });
+});
+
+// Mark handled: the admin dealt with the failure by hand; the job stays failed, with when and an optional note (≤ 500).
+admin.post('/jobs/:id/handled', async (c) => {
+  const b = await body(c);
+  if (b.note !== undefined && (typeof b.note !== 'string' || b.note.length > MAX_NOTE)) return fail(c, 400, 'bad_request');
+  const id = jobId(c);
+  if (id === null) return notFound(c);
+  const note = typeof b.note === 'string' && b.note.trim() ? b.note.trim() : null;
+  const r = await c.env.DB.tx(async (db) => {
+    const j = await db.prepare('select id, kind, payload, dedupe_key as "dedupeKey", status, handled_at as "handledAt" from jobs where id = ? for update').bind(id).first<FailedJob>();
+    if (!j) return 'not_found' as const;
+    if (j.status !== 'failed' || j.handledAt !== null) return 'not_failed' as const;
+    await db.prepare('update jobs set handled_at = ?, handled_note = ? where id = ?').bind(Date.now(), note, id).run();
+    return { orderId: await jobOrder(db, j.payload) };
+  });
+  if (r === 'not_found') return notFound(c);
+  if (typeof r === 'string') return fail(c, 409, r);
+  if (r.orderId) touched(r.orderId);
+  return json(c, { handled: true });
 });
 
 /* ---------- status ---------- */
@@ -240,7 +382,7 @@ admin.post('/orders/:id/deliverables', async (c) => {
   if (!order) return notFound(c);
   if (!DELIVERY_STATUSES.includes(order.status)) return fail(c, 409, 'not_accepting_files');
   if (!order.userId) return fail(c, 409, 'no_account');
-  const up = await readUpload(c.req.raw);
+  const up = await readUpload(c.req.raw, DELIVERABLE_MAX_BYTES);
   if ('code' in up) return fail(c, up.status, up.code);
   const kind = up.fields.get('kind');
   if (kind !== 'fixed' && kind !== 'report') return fail(c, 400, 'bad_request');
@@ -497,6 +639,18 @@ admin.post('/orders/:id/withdraw', async (c) => {
 
 /* ---------- custom quotes (Task 13) ---------- */
 
+// Plan 4: one account's custom quotes, newest first (the client page and the orders panel). userId is required.
+admin.get('/quotes', async (c) => {
+  const userId = c.req.query('userId');
+  if (!userId) return fail(c, 400, 'bad_request');
+  const quotes = (await c.env.DB.prepare(
+    `select q.id, q.user_id as "userId", q.title, q.workflows, q.ai_nodes as "aiNodes", q.amount_minor as "amountMinor", q.currency,
+       q.delivery_days as "deliveryDays", q.valid_until as "validUntil", q.created_at as "createdAt", q.accepted_order_id as "acceptedOrderId"
+     from quotes q where q.user_id = ? order by q.created_at desc, q.id desc limit 200`,
+  ).bind(userId).all()).results;
+  return json(c, { quotes });
+});
+
 const MAX_TITLE = 120;
 /** Stripe's largest charge: 99,999,999.99 in major units. */
 const MAX_QUOTE_MINOR = 9_999_999_999;
@@ -509,7 +663,7 @@ admin.post('/quotes', async (c) => {
   if (!email || !title || title.length > MAX_TITLE) return bad();
   if (!wholeNumber(b.workflows, 1, MAX_INT) || !wholeNumber(b.aiNodes, 1, MAX_INT)) return bad();
   if (!wholeNumber(b.amountMinor, 1, MAX_QUOTE_MINOR)) return bad();
-  if (typeof b.currency !== 'string' || !(availableCurrencies() as string[]).includes(b.currency)) return bad();
+  if (typeof b.currency !== 'string' || !(availableCurrencies((await currentSettings(c.env)).prices) as string[]).includes(b.currency)) return bad();
   if (!wholeNumber(b.deliveryDays, 1, 90)) return bad();
   if (typeof b.validUntil !== 'string' || !isMadridDate(b.validUntil) || b.validUntil < madridDate(Date.now())) return bad();
   const found = await findOrCreateUser(c.env, email);

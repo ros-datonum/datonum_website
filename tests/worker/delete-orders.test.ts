@@ -221,6 +221,19 @@ describe('R17: deletion refused while an order is active; the claim window needs
   });
 });
 
+describe('plan 4: the claim window is each order\'s own period + 30 days', () => {
+  it('a 120-day order live 130 days ago still blocks; a 90-day order live 130 days ago does not', async () => {
+    const ninety = await doneOrder(130);
+    const long = await doneOrder(130);
+    await env.DB.prepare('update orders set guarantee_days = 120 where id = ?').bind(long.orderId).run();
+    expect(await claimWindowOpen(env, ninety.userId, Date.now())).toBe(false);
+    expect(await claimWindowOpen(env, long.userId, Date.now())).toBe(true);
+    // ...until day 150.
+    expect(await claimWindowOpen(env, long.userId, Date.now() + 20 * DAY - 60_000)).toBe(true);
+    expect(await claimWindowOpen(env, long.userId, Date.now() + 21 * DAY)).toBe(false);
+  });
+});
+
 describe('QA37: the deletion race with a payment', () => {
   it('the R17 checks run again under the order lock: an order that became active after the first check stops the deletion', async () => {
     const o = await requested();

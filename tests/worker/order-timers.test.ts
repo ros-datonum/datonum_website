@@ -3,7 +3,7 @@
 // gone is not an error (P34). The runner never polls: it sleeps on a one-shot timer until the next due time.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { env } from './env';
-import { admin, paidOrder, startCheckout, stripe, useFakes, withOrder, type Body } from './orderSetup';
+import { admin, paidOrder, putSettings, resetSettings, startCheckout, stripe, useFakes, withOrder, type Body } from './orderSetup';
 import { call } from './helpers';
 import { openBus, subscribe, type LiveEvent } from '../../worker/lib/bus';
 import { runDueJobs, startJobRunner } from '../../worker/lib/jobs';
@@ -22,6 +22,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   for (const r of runners.splice(0)) await r.stop();
+  await resetSettings();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -261,6 +262,30 @@ describe('deleting inputs and spend proof', () => {
     await runDueJobs(env, live + 150 * DAY);
     expect(await stored(proof.key)).toBe(false);
     expect((await fileRow(proof.id))!.deleted_at).toEqual(expect.any(Number));
+  });
+
+  it('plan 4 (W5): the live timer is the order\'s own period + 60 days: 150 for a 90-day order after a Save to 60, 180 for a 120-day order', async () => {
+    const ninety = await requested(T0);
+    await putSettings((s) => (s.guarantee.days = 60));
+    await putSettings((s) => (s.guarantee.days = 120));
+    const long = await requested(T0);
+    await putSettings((s) => (s.guarantee.days = 60));
+    expect((await one('select guarantee_days as d from orders where id = ?', ninety.orderId))!.d).toBe(90);
+    expect((await one('select guarantee_days as d from orders where id = ?', long.orderId))!.d).toBe(120);
+    const proof = await seedFile(long, 'spend_proof');
+    const live = T0 + 8 * DAY;
+    for (const o of [ninety, long]) {
+      await move(o.orderId, 'in_progress', T0 + DAY);
+      await move(o.orderId, 'delivered', T0 + 5 * DAY);
+      await move(o.orderId, 'measuring', live);
+    }
+    expect(await timer(`proof:${ninety.orderId}:live`)).toMatchObject({ run_at: live + 150 * DAY });
+    expect(await timer(`proof:${long.orderId}:live`)).toMatchObject({ run_at: live + 180 * DAY });
+    // The 120-day order's proof outlives day 150 and goes at day 180.
+    await runDueJobs(env, live + 180 * DAY - 1);
+    expect(await stored(proof.key)).toBe(true);
+    await runDueJobs(env, live + 180 * DAY);
+    expect(await stored(proof.key)).toBe(false);
   });
 
   it('a delivered order never set live loses its spend proof at delivery + 44 days; one set live on day 10 keeps it until live + 150', async () => {

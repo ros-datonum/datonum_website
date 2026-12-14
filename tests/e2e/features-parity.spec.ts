@@ -4,6 +4,7 @@
 // How: esbuild bundles the scanner modules (the same TypeScript the site ships) into one script,
 // the script runs in Chrome on a page of the built site (a secure context, like production), and the
 // result is compared with the same call made here in Node.
+import { DEFAULT_SETTINGS } from '../../src/lib/settings';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { build } from 'esbuild';
@@ -15,7 +16,7 @@ import { classAFactsSchema, extractFeatures } from '../../src/lib/scanner/featur
 const root = process.cwd(); // Playwright runs from the repo root
 const FIXTURES = ['demo-1-before', 'demo-1-after', 'demo-2-before', 'demo-2-after', 'demo-3-before', 'demo-3-after',
   'ai-with-secrets', 'gemini-classifier', 'three-agents-l', 'rag-docs-agent', 'community-node'];
-const CTX = { pricesV: PRICES_V, scannerV: SCANNER_V, runsPerMonth: 12000, currency: 'USD' as const, page: 'home' as const, source: 'upload' as const };
+const CTX = { pricesV: PRICES_V, scannerV: SCANNER_V, sitePrices: DEFAULT_SETTINGS.prices, runsPerMonth: 12000, currency: 'USD' as const, page: 'home' as const, source: 'upload' as const };
 
 test('features computed in Chrome equal those computed in Node, and pass the schema', async ({ page }) => {
   const bundle = await build({

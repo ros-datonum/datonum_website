@@ -260,6 +260,16 @@ describe('dormant accounts with orders (P33)', () => {
     for (const id of [old, unpaid]) expect((await env.DB.prepare('select user_id from orders where id = ?').bind(id).first<{ user_id: string | null }>())!.user_id).toBeNull();
   });
 
+  it('plan 4: the claim window is per order: a 120-day order live 130 days ago spares the account, a 90-day one does not', async () => {
+    await user('long', monthsAgo(13));
+    await order('long', 'done', { paid_at: monthsAgo(14), live_at: NOW - 130 * DAY, guarantee_days: 120 });
+    await user('ninety', monthsAgo(13));
+    await order('ninety', 'done', { paid_at: monthsAgo(14), live_at: NOW - 130 * DAY });
+    expect(await deleteDormantAccounts(E, NOW)).toBe(1);
+    expect(await count("users where id = 'long'")).toBe(1);
+    expect(await count("users where id = 'ninety'")).toBe(0);
+  });
+
   it('an open claim spares the account even past day 120 (QA38)', async () => {
     await user('claiming', monthsAgo(13));
     const o = await order('claiming', 'done', { paid_at: monthsAgo(14), live_at: NOW - 200 * DAY });

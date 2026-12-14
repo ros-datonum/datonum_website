@@ -25,12 +25,16 @@ testHooks.get('/last-code', (c) => {
   return json(c, { code: m[1]! + m[2]! });
 });
 
-// The last message the in-memory mailer "sent" to an address: lets the e2e suite check the report email.
+// The last message the in-memory mailer "sent" to an address: lets the e2e suite check the report email, and the sender,
+// reply-to and headers of a marketing email (plan 4).
 testHooks.get('/last-mail', (c) => {
   const email = normalizeEmail(c.req.query('email'));
   const mail = email ? [...testMailer.sent].reverse().find((m) => m.to.toLowerCase() === email && !/sign-in code/.test(m.subject)) : undefined;
   if (!mail) return fail(c, 404, 'not_found');
-  return json(c, { subject: mail.subject, text: mail.text, attachments: (mail.attachments ?? []).map((a) => a.name) });
+  return json(c, {
+    subject: mail.subject, text: mail.text, attachments: (mail.attachments ?? []).map((a) => a.name),
+    from: mail.from ?? null, replyTo: mail.replyTo ?? null, headers: mail.headers ?? {},
+  });
 });
 
 // Stands in for Stripe calling the webhook: builds an event `{ type, data: { object } }` (the object as given, or the Checkout

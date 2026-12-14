@@ -170,8 +170,10 @@ async function runOne(env: Env, job: JobRow, clock: () => number): Promise<Outco
     return 'failed';
   }
   if (job.attempts > BACKOFF_MIN.length) {
-    const r = await env.DB.prepare("update jobs set status = 'failed', locked_until = null, last_error = ? where id = ? and status = 'queued'")
-      .bind(name, job.id).run();
+    // A timeout keeps the lease: the abandoned handler may still run, and an admin retry waits for the lease to pass (T8-m1).
+    const lease = error instanceof JobTimeoutError ? job.locked_until : null;
+    const r = await env.DB.prepare("update jobs set status = 'failed', locked_until = ?, last_error = ? where id = ? and status = 'queued'")
+      .bind(lease, name, job.id).run();
     console.error(`job ${job.id} (${job.kind}) failed after ${job.attempts} attempts (${name})`);
     if (r.meta.changes) await reportFailure(env, job);
     return 'failed';

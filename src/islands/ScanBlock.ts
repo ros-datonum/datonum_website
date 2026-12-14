@@ -13,8 +13,9 @@ import { submitScanLead } from '../lib/hubspot';
 import { attachFacts } from '../lib/factsClient';
 import { ApiError, type ApiErrorCode, me, requestCode, saveWorkflows, sendAnonymousScan, verifyCode, type SessionUser } from '../lib/api';
 import { clearCode, codeValue, wireCodeInput } from '../lib/codeInput';
-import { COPY as AUTH_COPY, noticeCopy, type Notice } from '../lib/authView';
+import { COPY as AUTH_COPY, noticeCopy, providerStartHref, type Notice } from '../lib/authView';
 import { formatPrice, privateTotalLine } from '../lib/quoteView';
+import { SITE_SETTINGS } from '../config/siteSettings';
 import { currentCurrency, initCurrency, onCurrencyChange } from '../lib/currencyChoice';
 import { iconSvg } from '../lib/icons';
 import { esc, hotspotCardsMarkup, mapMarkup, nodeListMarkup } from '../lib/reportHtml';
@@ -25,6 +26,9 @@ import {
   applyCollected, type BlockEvent, type BlockState, type Entry, type FileStatus, type Replacement,
   NUMBERS_NOTE,
 } from '../lib/scanView';
+
+/** Sizes, prices and the guarantee. */
+const SETTINGS = SITE_SETTINGS;
 
 const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms)); // timer-ok: scan animation pacing, fetches nothing
@@ -52,6 +56,8 @@ class ScanBlock extends HTMLElement {
   private sending = false;
   /** The email step of the report: the field, or the code step once a code was sent. */
   private mail: 'email' | 'code' = 'email';
+  /** The tips-and-offers box on the email step (unticked): sent with the code, or as `mc=1` on the provider links. */
+  private marketing = false;
   /** The signed-in visitor: undefined until checked, null when signed out. */
   private user: SessionUser | null | undefined;
   /** Keys of the rows already saved to the account. */
@@ -120,6 +126,10 @@ class ScanBlock extends HTMLElement {
 
     this.addEventListener('click', (e) => this.onClick(e));
     this.addEventListener('submit', (e) => this.onSubmit(e));
+    this.addEventListener('change', (e) => {
+      const t = e.target as HTMLElement;
+      if (t instanceof HTMLInputElement && t.hasAttribute('data-marketing')) this.marketing = t.checked;
+    });
     window.addEventListener('resize', () => {
       clearTimeout(this.resizeTimer);
       this.resizeTimer = window.setTimeout(() => this.renderMap(), 150); // timer-ok: resize debounce, redraws the map
@@ -197,7 +207,7 @@ class ScanBlock extends HTMLElement {
         this.setBar((i + 1) / files.length);
         await wait(pause);
       }
-      ({ entries, replaced, files: statuses } = collect(parsed, this.seen, this.entries));
+      ({ entries, replaced, files: statuses } = collect(parsed, this.seen, this.entries, { limits: SETTINGS.sizeLimits }));
     } catch {
       // Anything unexpected: report every file of this batch as unreadable instead of hanging in "scanning".
       entries = [];
@@ -272,7 +282,7 @@ class ScanBlock extends HTMLElement {
   }
 
   private quoteNow(cur: Currency): ReturnType<typeof quote> {
-    return quote(this.entries.map((e) => ({ name: e.name, result: e.result })), cur);
+    return quote(this.entries.map((e) => ({ name: e.name, result: e.result })), cur, SETTINGS.prices);
   }
 
   /** New currency: rewrite the row prices and the totals in place (a typed email stays). */
@@ -280,7 +290,7 @@ class ScanBlock extends HTMLElement {
     if (this.state.base !== 'result' || !this.querySelector('[data-totals]')) return;
     const cur = this.currency();
     const q = this.quoteNow(cur);
-    rowViews(this.entries, q, cur).forEach((r, i) => {
+    rowViews(this.entries, q, cur, SETTINGS).forEach((r, i) => {
       const el = this.querySelector<HTMLElement>(`[data-row="${i}"] [data-row-price]`);
       if (el) el.textContent = r.price;
       const g = this.querySelector<HTMLElement>(`[data-row="${i}"] [data-row-g]`);
@@ -331,6 +341,7 @@ class ScanBlock extends HTMLElement {
           <label class="mail-l"><span class="sr">Work email</span><input class="inp" type="email" name="email" autocomplete="email" placeholder="you@company.com" value="${esc(this.lastEmail)}" /></label>
           <button type="submit" class="btn bp">Send me the full report</button>
         </div>
+        <label class="mail-chk"><input type="checkbox" name="marketing" data-marketing${this.marketing ? ' checked' : ''} /><span>${esc(AUTH_COPY.marketing)}</span></label>
         <p class="mail-note">${esc(reportNote(withHotspots))}</p>
         <p class="msg err" role="alert" data-mail-err hidden></p>
       </form>`;
@@ -338,7 +349,8 @@ class ScanBlock extends HTMLElement {
 
   /** Board Auth state 4: the field turns into the code step in the same place. */
   private codeHtml(withHotspots: number): string {
-    const ret = encodeURIComponent(SCAN_RETURN);
+    // The box ticked on the email step goes with a provider sign-in too (mc=1): the API applies it if the account is new.
+    const href = (p: 'google' | 'microsoft') => esc(providerStartHref(p, SCAN_RETURN, this.marketing));
     const wrong = !!this.codeNotice;
     return `
       <form class="mail code" data-form="code" novalidate>
@@ -349,7 +361,7 @@ class ScanBlock extends HTMLElement {
         <p class="msg err" role="alert" data-code-err${wrong ? '' : ' hidden'}>${esc(this.codeNotice)}</p>
         <div class="code-act">
           <button type="submit" class="btn bp" data-code-cta>${esc(OPEN_REPORT)}</button>
-          <span class="code-or">or <a class="lnk" href="/api/auth/google/start?return=${ret}" data-provider="google">Google</a> · <a class="lnk" href="/api/auth/microsoft/start?return=${ret}" data-provider="microsoft">Microsoft</a></span>
+          <span class="code-or">or <a class="lnk" href="${href('google')}" data-provider="google">Google</a> · <a class="lnk" href="${href('microsoft')}" data-provider="microsoft">Microsoft</a></span>
         </div>
         <p class="mail-note">${esc(reportNote(withHotspots))}</p>
         <span class="code-links"><button type="button" class="lnk linkbtn" data-act="code-back">${esc(AUTH_COPY.back)}</button>${wrong ? `<button type="button" class="lnk linkbtn" data-act="code-new">${esc(AUTH_COPY.sendNew)}</button>` : ''}</span>
@@ -412,16 +424,16 @@ class ScanBlock extends HTMLElement {
   /** The total (or the custom-size path) under the rows, with the guarantee footnote. */
   private totalsHtml(q: ReturnType<typeof quote>, cur: Currency): string {
     const priced = q.lines.filter((l) => l.price !== null).length;
-    if (showsCustom(q)) {
+    if (showsCustom(q, SETTINGS)) {
       return `
         <div class="custom">
           <p class="custom-h">Need a custom size?</p>
-          <p class="custom-p">16+ AI nodes in one workflow, or more than 10 workflows at once. We price it from your scan.</p>
+          <p class="custom-p">${SETTINGS.sizeLimits.L + 1}+ AI nodes in one workflow, or more than ${SETTINGS.sizeLimits.workflows} workflows at once. We price it from your scan.</p>
           <a href="/custom" class="btn btnq">Send request ${iconSvg('arrow', 18)}</a>
         </div>`;
     }
     if (priced === 0) return '';
-    const note = guaranteeNote(q);
+    const note = guaranteeNote(q, SETTINGS);
     return `
         <div class="totals">
           <div class="total-line"><span class="total-l">${esc(totalLabel(priced))}</span><span class="mono total-v" data-testid="scan-total">${esc(formatPrice(q.total, cur))}</span><span class="dim small">one-time · ex. VAT</span></div>
@@ -431,7 +443,7 @@ class ScanBlock extends HTMLElement {
   }
 
   private listHtml(q: ReturnType<typeof quote>, cur: Currency): string {
-    const rows = rowViews(this.entries, q, cur);
+    const rows = rowViews(this.entries, q, cur, SETTINGS);
     return `
       <div class="res-card" data-testid="scan-summary">
         <div class="res-head">
@@ -550,6 +562,7 @@ class ScanBlock extends HTMLElement {
     this.unlockedUpTo = 0;
     this.savedKeys.clear();
     this.mail = 'email';
+    this.marketing = false;
     this.codeNotice = '';
     this.saveFailed = false;
     this.sel = 0;
@@ -635,7 +648,7 @@ class ScanBlock extends HTMLElement {
     let user: SessionUser | null = null;
     let problem = '';
     try {
-      user = (await verifyCode(this.lastEmail, code)).user;
+      user = (await verifyCode(this.lastEmail, code, this.marketing)).user;
     } catch (err) {
       const c = err instanceof ApiError ? err.code : 'network';
       problem = c === 'wrong_code' ? AUTH_COPY.wrong : c === 'expired' ? AUTH_COPY.expired : noticeCopy({ kind: 'network' }, 0);
@@ -722,7 +735,7 @@ class ScanBlock extends HTMLElement {
       sessionStorage.removeItem(PENDING_KEY);
     } catch { /* blocked: nothing to restore */ }
     history.replaceState(null, '', location.pathname + location.hash);
-    const rows = unpackPending(text);
+    const rows = unpackPending(text, SETTINGS.sizeLimits);
     if (!rows) return;
     this.entries = rows;
     rows.forEach((e) => this.seen.add(e.key));

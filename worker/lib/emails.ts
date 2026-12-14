@@ -1,26 +1,27 @@
 import type { Size } from '../../src/lib/quoteView';
+import { claimClosesDays } from '../../src/lib/orderView';
 
 export type Email = { subject: string; preheader: string; html: string; text: string };
 
-const esc = (s: string) =>
+export const esc = (s: string) =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
 const NAVY = '#0B1F3A';
 const TEAL = '#0F766E';
 const FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
 
-type Block = { html: string };
-const p = (inner: string): Block => ({
+export type Block = { html: string };
+export const p = (inner: string): Block => ({
   html: `<p style="margin:0 0 16px;font-size:16px;line-height:24px;color:${NAVY};">${inner}</p>`,
 });
 const button = (label: string, href: string): Block => ({
   html: `<table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin:8px 0 24px;"><tr><td style="background:${TEAL};border-radius:6px;"><a href="${esc(href)}" style="display:inline-block;padding:12px 20px;font-family:${FONT};font-size:16px;line-height:20px;font-weight:600;color:#ffffff;text-decoration:none;">${esc(label)}</a></td></tr></table>`,
 });
-const small = (inner: string): Block => ({
+export const small = (inner: string): Block => ({
   html: `<p style="margin:0 0 8px;font-size:14px;line-height:21px;color:#51627a;">${inner}</p>`,
 });
 
-function layout(preheader: string, blocks: Block[]): string {
+export function layout(preheader: string, blocks: Block[]): string {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"></head>
 <body style="margin:0;padding:0;background:#ffffff;">
@@ -34,6 +35,18 @@ ${blocks.map((b) => b.html).join('\n')}
 </table>
 </td></tr></table>
 </body></html>`;
+}
+
+/**
+ * The footer of a marketing email (plan 4, Task 12; copy-task-12.md, verbatim): why the person gets it and the unsubscribe link.
+ * Used only by marketing email; `html` is a small block (the link is an anchor on "Unsubscribe"), `text` the plain line.
+ */
+export function marketingFooter(unsubscribeUrl: string): { block: Block; text: string } {
+  const why = "You're getting this because you said yes to tips and offers from Datonum, or you're a client of ours.";
+  return {
+    block: small(`${esc(why)} <a href="${esc(unsubscribeUrl)}" style="color:${TEAL};">Unsubscribe</a>`),
+    text: `${why} Unsubscribe: ${unsubscribeUrl}`,
+  };
 }
 
 /** Splits a 6-digit code into two groups of three: 482913 -> 482 913. */
@@ -217,7 +230,8 @@ const workflowName = (name: string) => name.replace(/\.json$/i, '');
  * the net ("Total, ex. VAT") for a business, the total with VAT ("Total, incl. VAT") for a private person (plan 3b).
  * The guarantee sentence shows only when a line carries the payback guarantee. `private` (a private person's order, plan 3b)
  * adds the withdrawal block after the inputs request, with the last day of the withdrawal period (`until`, already formatted).
- * `vat` (plan 3b, QB5): a row between the lines and a total that includes VAT, so the figures add up.
+ * `vat` (plan 3b, QB5): a row between the lines and a total that includes VAT, so the figures add up. `inputs` ("10–20") and
+ * `guaranteeDays` (90) are the order's own, as sold (plan 4: frozen at creation; the live settings' for an order from before).
  */
 export function orderConfirmedEmail(o: {
   number: number;
@@ -229,11 +243,13 @@ export function orderConfirmedEmail(o: {
   termsUrl: string;
   invoiceNumber: string;
   guarantee: boolean;
+  guaranteeDays: number;
+  inputs: string;
   private: { until: string } | null;
 }): Email {
-  const preheader = 'Next: send 10–20 past inputs for each workflow.';
+  const preheader = `Next: send ${o.inputs} past inputs for each workflow.`;
   const label = (l: (typeof o.lines)[number]) => (l.kind === 'custom' ? workflowName(l.name) : `${workflowName(l.name)} · Size ${l.size}`);
-  const need = '10–20 past inputs for each workflow, so we can test the fixed copies. Pick them from n8n or upload files in your account.';
+  const need = `${o.inputs} past inputs for each workflow, so we can test the fixed copies. Pick them from n8n or upload files in your account.`;
   const invoice = `Your invoice ${o.invoiceNumber} is attached.`;
   const withdraw = o.private ? withdrawalBlock(o.private.until) : null;
   const html = layout(preheader, [
@@ -246,7 +262,7 @@ export function orderConfirmedEmail(o: {
     p(`<b>One thing we need from you:</b> ${esc(need)}`),
     button('Send past inputs', o.inputsUrl),
     ...(withdraw ? [p(withdraw.html)] : []),
-    small(`${esc(invoice)}${o.guarantee ? ` 90-day payback guarantee: see the <a href="${esc(o.termsUrl)}" style="color:${TEAL};">Terms</a>.` : ''}`),
+    small(`${esc(invoice)}${o.guarantee ? ` ${o.guaranteeDays}-day payback guarantee: see the <a href="${esc(o.termsUrl)}" style="color:${TEAL};">Terms</a>.` : ''}`),
   ]);
   const text = `Datonum
 
@@ -259,7 +275,7 @@ One thing we need from you: ${need}
 
 Send past inputs: ${o.inputsUrl}
 
-${withdraw ? `${withdraw.text}\n\n` : ''}${invoice}${o.guarantee ? ` 90-day payback guarantee: see the Terms (${o.termsUrl}).` : ''}
+${withdraw ? `${withdraw.text}\n\n` : ''}${invoice}${o.guarantee ? ` ${o.guaranteeDays}-day payback guarantee: see the Terms (${o.termsUrl}).` : ''}
 `;
   return { subject: `Order #${o.number} confirmed`, preheader, html, text };
 }
@@ -381,13 +397,14 @@ const bold = (names: string[]): string => nameList(names.map((n) => `<b>${esc(n)
 
 /**
  * Email 4, "Inputs reminder" (board Emails #4), three days after the request or when the admin sends it again. `days` is the
- * "[n]" of "Delivery takes [n] working days" (null leaves the sentence out when no figure is known).
+ * "[n]" of "Delivery takes [n] working days" (null leaves the sentence out when no figure is known); `inputs` the order's
+ * past-inputs range ("10–20"), both as sold (plan 4, T2-r2).
  */
-export function inputsReminderEmail(o: { number: number; names: string[]; days: string | null; inputsUrl: string }): Email {
+export function inputsReminderEmail(o: { number: number; names: string[]; days: string | null; inputs: string; inputsUrl: string }): Email {
   const many = o.names.length > 1;
   const preheader = `Order #${o.number} starts when they arrive.`;
   const delivery = o.days ? ` Delivery takes ${o.days} working days from the day they arrive.` : '';
-  const need = `until we have 10–20 past inputs${many ? ' for each' : ''}.`;
+  const need = `until we have ${o.inputs} past inputs${many ? ' for each' : ''}.`;
   const tip = 'Not sure which ones to pick? A mix of typical cases and a few unusual ones works best. Remove personal data first.';
   const html = layout(preheader, [
     p(`We can’t start the fix for ${bold(o.names)} ${need}${esc(delivery)}`),
@@ -457,15 +474,15 @@ See the order: ${o.orderUrl}
 
 /**
  * The go-live reminder (plan 3b, Task 8; Ros, 13 Dec 2026), three days before the never-live close. `delivered` and `closeOn` are
- * Madrid days as the boards show them ("2 Dec"). `guarantee`: a line of the order carries the 90-day payback guarantee, which
- * going live keeps and the close ends; without one neither sentence is there. Several workflows say "copies", "they’re" and
- * "If they aren’t" (QB9).
+ * Madrid days as the boards show them ("2 Dec"). `guarantee`: a line of the order carries the payback guarantee (of
+ * `guaranteeDays`), which going live keeps and the close ends; without one neither sentence is there. Several workflows say
+ * "copies", "they’re" and "If they aren’t" (QB9).
  */
-export function goLiveReminderEmail(o: { names: string[]; delivered: string; closeOn: string; guarantee: boolean; orderUrl: string }): Email {
+export function goLiveReminderEmail(o: { names: string[]; delivered: string; closeOn: string; guarantee: boolean; guaranteeDays: number; orderUrl: string }): Email {
   const many = o.names.length > 1;
   const preheader = `Click “It’s live” by ${o.closeOn}.`;
   const lead = (names: string) =>
-    `We delivered the fixed ${many ? 'copies' : 'copy'} of ${names} on ${o.delivered}. Once ${many ? 'they’re' : 'it’s'} running, click “It’s live” on the order page by ${o.closeOn}. That starts the measurement week.${o.guarantee ? ' It also keeps your 90-day payback guarantee.' : ''}`;
+    `We delivered the fixed ${many ? 'copies' : 'copy'} of ${names} on ${o.delivered}. Once ${many ? 'they’re' : 'it’s'} running, click “It’s live” on the order page by ${o.closeOn}. That starts the measurement week.${o.guarantee ? ` It also keeps your ${o.guaranteeDays}-day payback guarantee.` : ''}`;
   const close = `If ${many ? 'they aren’t' : 'it isn’t'} marked live by then, we’ll close the order.${o.guarantee ? ' After that, the guarantee no longer applies.' : ''}`;
   const html = layout(preheader, [p(lead(bold(o.names))), p(esc(close)), button('Open the order', o.orderUrl)]);
   const text = `Datonum
@@ -484,10 +501,10 @@ Open the order: ${o.orderUrl}
  * time) without "It’s live", by the timer or by the admin. `guarantee` as in goLiveReminderEmail. The deliverables stay on
  * the order page. Several workflows say "They weren’t" (QB9).
  */
-export function neverLiveClosedEmail(o: { number: number; names: string[]; delivered: string; guarantee: boolean; orderUrl: string }): Email {
+export function neverLiveClosedEmail(o: { number: number; names: string[]; delivered: string; guarantee: boolean; guaranteeDays: number; orderUrl: string }): Email {
   const many = o.names.length > 1;
   const lead = (names: string) =>
-    `We delivered ${names} on ${o.delivered}. ${many ? 'They weren’t' : 'It wasn’t'} marked live within 14 days, so we closed the order.${o.guarantee ? ' The 90-day payback guarantee no longer applies.' : ''}`;
+    `We delivered ${names} on ${o.delivered}. ${many ? 'They weren’t' : 'It wasn’t'} marked live within 14 days, so we closed the order.${o.guarantee ? ` The ${o.guaranteeDays}-day payback guarantee no longer applies.` : ''}`;
   const keep = many ? 'The fixed workflows and their report stay in your account.' : 'The fixed workflow and its report stay in your account.';
   const html = layout(keep, [p(lead(bold(o.names))), p(esc(keep)), button('Open the order', o.orderUrl)]);
   const text = `Datonum
@@ -605,9 +622,8 @@ export function withdrawalRefundDueEmail(o: { orderId: string; number: number; a
 
 export type RefundReason = 'guarantee' | 'partial' | 'cancelled' | 'no_inputs' | 'withdrawal' | 'other';
 
-/** Why the refund happened, after "We’ve refunded …" (board Emails #8 for the guarantee; the others are not on the board). */
-const REFUND_WHY: Record<RefundReason, string> = {
-  guarantee: 'The fix saved less than its price within 90 days, so the guarantee applied. You keep the fixed workflow. The corrective invoice is attached.',
+/** Why the refund happened, after "We’ve refunded …" (the guarantee's sentence, board Emails #8, is in refundEmail with the order's period; these are not on the board). */
+const REFUND_WHY: Record<Exclude<RefundReason, 'guarantee'>, string> = {
   cancelled: 'You canceled the order before sending inputs, so we refunded it in full. The corrective invoice is attached.',
   no_inputs: 'We didn’t get your past inputs within 60 days of payment, so we closed the order and refunded it. The corrective invoice is attached.',
   /** Plan 3b, Task 6: a private person withdrew (the whole total before inputs, the admin's share after). */
@@ -619,13 +635,15 @@ const REFUND_WHY: Record<RefundReason, string> = {
 /**
  * Email 8, "Refund" (board Emails #8), once the refund is through Stripe and the Holded credit note exists; the credit note
  * PDF goes with it (the email job adds it). `amount` is already formatted with formatMinor. The board's last line (what
- * changed in how the workflow runs) belongs to a guarantee refund only.
+ * changed in how the workflow runs) belongs to a guarantee refund only; its sentence names the order's period (`guaranteeDays`).
  */
-export function refundEmail(o: { number: number; amount: string; reason: RefundReason }): Email {
+export function refundEmail(o: { number: number; amount: string; reason: RefundReason; guaranteeDays: number }): Email {
   const subject = `Refund for order #${o.number} sent`;
   const preheader = `${o.amount} back to your card.`;
   const banks = 'to the card you paid with. Banks usually show it within 5–10 working days.';
-  const why = REFUND_WHY[o.reason];
+  const why = o.reason === 'guarantee'
+    ? `The fix saved less than its price within ${o.guaranteeDays} days, so the guarantee applied. You keep the fixed workflow. The corrective invoice is attached.`
+    : REFUND_WHY[o.reason];
   const ask = o.reason === 'guarantee' ? 'If you tell us what changed in how the workflow runs, it helps us get the next estimate closer.' : null;
   const html = layout(preheader, [p(`We’ve refunded <b>${esc(o.amount)}</b> ${esc(banks)}`), p(esc(why)), ...(ask ? [small(esc(ask))] : [])]);
   const text = `Datonum
@@ -643,16 +661,19 @@ ${ask ? `\n${ask}\n` : ''}`;
  */
 export function claimFiledEmail(o: {
   orderId: string; number: number; message: string | null; saved: string; price: string; refund: string | null; mixed: boolean; savingChecked: boolean; weeks: number;
+  /** The order's guarantee period (plan 4): the window runs from that day to 30 days later. */
+  guaranteeDays: number;
 }): Email {
-  const checks = `sizes, spend proof, go-live, the 90 to 120 day window${o.savingChecked ? ', the saving below the price' : ''}`;
+  const d = o.guaranteeDays;
+  const checks = `sizes, spend proof, go-live, the ${d} to ${claimClosesDays({ guaranteeDays: d })} day window${o.savingChecked ? ', the saving below the price' : ''}`;
   const lines = [
     `The client of order #${o.number} asked for the payback guarantee refund. The order passed the checks the site can make (${checks}).`,
     `Order: ${o.orderId}`,
     `Saved so far: ${o.saved} over ${o.weeks} ${o.weeks === 1 ? 'week' : 'weeks'} entered. Price of the covered fixes: ${o.price}.`,
     // QA34: the site measures the order, the terms guarantee each fix; with several lines the saving was not checked.
     ...(o.mixed ? ['Mixed order: check the saving per fix.'] : []),
-    // QA36: fewer weeks than the 90 days: the saving was not checked either.
-    ...(!o.savingChecked && !o.mixed ? ['The weeks entered don’t cover the 90 days, so the site didn’t check the saving: check the 90 days of provider invoices.'] : []),
+    // QA36: fewer weeks than the guarantee period: the saving was not checked either.
+    ...(!o.savingChecked && !o.mixed ? [`The weeks entered don’t cover the ${d} days, so the site didn’t check the saving: check the ${d} days of provider invoices.`] : []),
     'Check what the site can’t: the AI nodes, models, prompts and schedule unchanged, and the invoices sent.',
     // No covered line any more (the spend proof changed since): no default, never a $0 figure.
     o.refund !== null

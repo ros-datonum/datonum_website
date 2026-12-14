@@ -11,8 +11,9 @@ const unique = () => {
 const digit = (page: Page, n: number) => page.getByLabel(`Digit ${n}`);
 
 /** A fresh account, signed in on `page` (code flow), landing on /account. */
-async function signedIn(page: Page): Promise<void> {
-  const { email, ip } = unique();
+async function signedIn(page: Page, as?: string): Promise<void> {
+  const { email: fresh, ip } = unique();
+  const email = as ?? fresh;
   await page.route('**/api/auth/code', (route) => route.continue({ headers: { ...route.request().headers(), 'cf-connecting-ip': ip } }));
   await page.goto('/sign-in');
   await page.getByLabel('Work email').fill(email);
@@ -61,6 +62,29 @@ test('portal makes no idle requests: after load and 10 minutes, only the one ope
     await page.waitForTimeout(1_500);
     expect(paths(seen.slice(loaded)), `${path}: requests after load`).toEqual([]);
     expect(paths(seen).filter((p) => p === 'GET /api/stream'), `${path}: one stream`).toHaveLength(1);
+  }
+});
+
+// ADMIN_EMAILS (scripts/e2e-api.mjs) lists live-admin@acme-e2e.io for this file only.
+test('back-office pages make no idle requests: after load and 10 minutes, only the open stream', async ({ page }) => {
+  await page.clock.install();
+  await signedIn(page, 'live-admin@acme-e2e.io');
+  const pages = ['/admin', '/admin/scans', '/admin/clients', '/admin/settings'];
+  for (const path of pages) {
+    const seen = apiRequests(page);
+    const stream = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/stream');
+    await page.goto(path);
+    expect((await stream).status()).toBe(200);
+    await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+    await expect(page.getByRole('navigation', { name: 'Back office' })).toBeVisible();
+    await expect.poll(() => paths(seen).includes('GET /api/admin/counts')).toBe(true);
+    await page.waitForTimeout(1_000);
+    const loaded = seen.length;
+    await page.clock.fastForward('10:00');
+    await page.waitForTimeout(1_500);
+    expect(paths(seen.slice(loaded)), `${path}: requests after load`).toEqual([]);
+    expect(paths(seen).filter((p) => p === 'GET /api/stream'), `${path}: one stream`).toHaveLength(1);
+    expect(paths(seen).filter((p) => p === 'GET /api/admin/counts'), `${path}: counts once`).toHaveLength(1);
   }
 });
 

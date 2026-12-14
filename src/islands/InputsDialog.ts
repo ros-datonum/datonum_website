@@ -14,10 +14,14 @@
 import { ApiError, checkN8nInputs, getN8n, inputsDone, listExecutions, sendN8nInputs, uploadOrderFile, type ExecutionItem, type N8nCheckItem } from '../lib/api';
 import { iconSvg } from '../lib/icons';
 import {
-  INPUTS_COPY, INPUT_EXTS, MAX_UPLOAD_BYTES, UPLOAD_COPY, countItems, fileExt, inputsDialogView, personalDataHints, personalDataWarning, uploadErrorText,
+  INPUTS_COPY, INPUT_EXTS, UPLOAD_COPY, countItems, fileExt, inputsDialogView, maxUploadBytes, personalDataHints, personalDataWarning, uploadErrorText, uploadTooLarge,
   type InputExt, type OrderDetail,
 } from '../lib/orderView';
-import { PICK_COPY, PICK_LIMITS, dayTime, executionLabel, executionWarning, n8nErrorText, pickReady, recentExecutions, selectedLine, sendOutcomeAll } from '../lib/n8nView';
+import { PICK_COPY, dayTime, executionLabel, executionWarning, n8nErrorText, pickLimits, pickReady, pickTooLarge, recentExecutions, selectedLine, sendOutcomeAll } from '../lib/n8nView';
+import { SITE_SETTINGS } from '../config/siteSettings';
+
+/** The upload cap. The past-inputs range is the order's own (as sold). The API checks both again. */
+const SETTINGS = SITE_SETTINGS;
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
@@ -29,7 +33,7 @@ export async function readPicked(file: File, key: number): Promise<Picked> {
   const base = { key, file, name: file.name, items: 0, warning: null, error: null };
   const ext = fileExt(file.name);
   if (!ext || !(INPUT_EXTS as readonly string[]).includes(ext)) return { ...base, error: UPLOAD_COPY.inputType };
-  if (file.size > MAX_UPLOAD_BYTES) return { ...base, error: UPLOAD_COPY.tooLarge };
+  if (file.size > maxUploadBytes(SETTINGS)) return { ...base, error: uploadTooLarge(SETTINGS) };
   const text = await file.text();
   const items = countItems(ext as InputExt, text);
   if (items === null) return { ...base, error: UPLOAD_COPY.badJson };
@@ -134,7 +138,7 @@ class InputsDialog {
   }
 
   private picksOk(): boolean {
-    return [...this.picks.values()].every((s) => pickReady(s.size));
+    return [...this.picks.values()].every((s) => pickReady(s.size, this.order));
   }
 
   private selectionKey(set: Set<string>): string {
@@ -161,7 +165,7 @@ class InputsDialog {
   private async check(): Promise<void> {
     const wid = this.line().workflowId;
     const set = this.picks.get(wid);
-    if (!set || !pickReady(set.size) || this.checking) return;
+    if (!set || !pickReady(set.size, this.order) || this.checking) return;
     this.checking = true;
     this.checkError = null;
     this.render('check');
@@ -171,7 +175,7 @@ class InputsDialog {
       this.checks.set(wid, { key, items: new Map(items.map((i) => [i.id, i])) });
     } catch (err) {
       this.checkError = err instanceof ApiError
-        ? ['too_large', 'too_many', 'not_accepting_inputs'].includes(err.code) ? uploadErrorText(err.code) : n8nErrorText(err.code, err.reason)
+        ? ['too_large', 'too_many', 'not_accepting_inputs'].includes(err.code) ? uploadErrorText(err.code, SETTINGS) : n8nErrorText(err.code, err.reason)
         : UPLOAD_COPY.failed;
     } finally {
       this.checking = false;
@@ -228,7 +232,7 @@ class InputsDialog {
       const wid = this.line().workflowId;
       const set = this.picks.get(wid) ?? new Set<string>();
       const id = t.getAttribute('data-i-exec')!;
-      if ((t as HTMLInputElement).checked && set.size < PICK_LIMITS.max) set.add(id);
+      if ((t as HTMLInputElement).checked && set.size < pickLimits(this.order).max) set.add(id);
       else set.delete(id);
       if (set.size) this.picks.set(wid, set);
       else this.picks.delete(wid);
@@ -268,7 +272,7 @@ class InputsDialog {
         this.files = this.files.filter((x) => x.key !== f.key);
       } catch (err) {
         const code = err instanceof ApiError ? err.code : 'server_error';
-        failed = uploadErrorText(code);
+        failed = uploadErrorText(code, SETTINGS);
         if (code === 'too_large' || code === 'bad_file') f.error = failed;
         break;
       }
@@ -287,7 +291,7 @@ class InputsDialog {
           results.push(r);
         } catch (err) {
           failed = err instanceof ApiError
-            ? ['too_large', 'too_many', 'not_accepting_inputs'].includes(err.code) ? uploadErrorText(err.code) : n8nErrorText(err.code, err.reason)
+            ? ['too_large', 'too_many', 'not_accepting_inputs'].includes(err.code) ? uploadErrorText(err.code, SETTINGS) : n8nErrorText(err.code, err.reason)
             : UPLOAD_COPY.failed;
           break;
         }
@@ -306,7 +310,7 @@ class InputsDialog {
     const line = this.line();
     const list = this.executions.get(line.workflowId);
     const set = this.picks.get(line.workflowId) ?? new Set<string>();
-    const full = set.size >= PICK_LIMITS.max;
+    const full = set.size >= pickLimits(this.order).max;
     const select = this.lines.length > 1
       ? `<label class="idlg-wf">${esc(PICK_COPY.workflow)}<select class="inp" data-i-workflow data-focus-key="workflow"${this.sending ? ' disabled' : ''}>${
         this.lines.map((l, i) => `<option value="${i}"${i === this.current ? ' selected' : ''}>${esc(l.name)}</option>`).join('')}</select></label>`
@@ -320,12 +324,12 @@ class InputsDialog {
       body = `<ul class="idlg-execs" data-testid="n8n-executions">${list.map((x) => {
         const on = set.has(x.id);
         const c = on ? found?.get(x.id) : undefined;
-        const note = c ? (c.tooLarge ? PICK_COPY.tooLarge : executionWarning(c.hints)) : null;
+        const note = c ? (c.tooLarge ? pickTooLarge(SETTINGS) : executionWarning(c.hints)) : null;
         return `<li><label class="idlg-exec"><input type="checkbox" data-i-exec="${esc(x.id)}" data-focus-key="exec-${esc(x.id)}"${on ? ' checked' : ''}${(full && !on) || this.sending ? ' disabled' : ''}${note ? ` aria-describedby="idlg-w-${esc(x.id)}"` : ''}>
           <span class="mono">${esc(executionLabel(x.id))}</span><span class="idlg-when">${x.startedAt === null ? '' : esc(dayTime(x.startedAt))}</span></label>${
           note ? `<p class="idlg-warn idlg-exec-warn" id="idlg-w-${esc(x.id)}" data-testid="n8n-warning">${iconSvg('alert', 15, 1.6)}${esc(note)}</p>` : ''}</li>`;
       }).join('')}</ul>`;
-      const ready = pickReady(set.size) && set.size > 0;
+      const ready = pickReady(set.size, this.order) && set.size > 0;
       const clean = found && [...set].every((id) => { const c = found.get(id); return c && !c.tooLarge && !c.hints.length; });
       body += this.checkError
         ? `<p class="idlg-err" role="alert">${esc(this.checkError)}</p>`
@@ -334,7 +338,7 @@ class InputsDialog {
     }
     return `<div class="idlg-n8n" role="tabpanel" id="idlg-panel-pick" aria-labelledby="idlg-tab-pick">
       ${select}
-      <div class="idlg-execs-head"><span>${esc(recentExecutions(line.name))}</span><span data-testid="n8n-selected"><b>${set.size}</b> ${esc(selectedLine(set.size).replace(/^\d+ /, ''))}</span></div>
+      <div class="idlg-execs-head"><span>${esc(recentExecutions(line.name))}</span><span data-testid="n8n-selected"><b>${set.size}</b> ${esc(selectedLine(set.size, this.order).replace(/^\d+ /, ''))}</span></div>
       ${body}
       <p class="odlg-hint">${esc(INPUTS_COPY.mix)}</p>
     </div>`;

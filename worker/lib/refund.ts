@@ -41,7 +41,7 @@ import { ALLOWED, ORDER_COLUMNS, orderLines, transition, type Order, type OrderL
 import { upsertOutcome } from './outcomes';
 import { stripeFor, stripeLineName, StripeUnavailableError } from './stripe';
 import { formatMinor } from '../../src/lib/quoteView';
-import { CLAIM_FULL_WEEKS, claimEligibility, coveredGross, coveredLines, savingView, type MeasurementInput } from '../../src/lib/orderView';
+import { claimEligibility, claimFullWeeks, coveredGross, coveredLines, savingView, type MeasurementInput } from '../../src/lib/orderView';
 
 export const REFUND_REASONS: readonly RefundReason[] = ['guarantee', 'partial', 'cancelled', 'no_inputs', 'withdrawal', 'other'];
 
@@ -98,15 +98,19 @@ export async function refundedSoFar(db: Db, orderId: string): Promise<number> {
   return Number(r?.n ?? 0);
 }
 
-/** The measurement as §9 counts it for a claim: the first 13 weeks after go-live (the 90 days), never the weeks after. */
-export const claimWindow = (m: MeasurementInput | null): MeasurementInput | null => (m ? { ...m, weeks: m.weeks.slice(0, CLAIM_FULL_WEEKS) } : null);
+/**
+ * The measurement as §9 counts it for a claim: the weeks after go-live that cover the order's guarantee period (13 for 90
+ * days, claimFullWeeks), never the weeks after.
+ */
+export const claimWindow = (m: MeasurementInput | null, o: Pick<Order, 'guaranteeDays'>): MeasurementInput | null =>
+  (m ? { ...m, weeks: m.weeks.slice(0, claimFullWeeks(o)) } : null);
 
 /**
  * What claimEligibility needs beyond the order row (QA36): the §9 sum of the measurement and its weeks after go-live, and
  * whether a guarantee refund was made or is under way (a claim refunded, or a refund row with reason `guarantee`, not failed).
  */
-export async function claimFacts(db: Db, order: Pick<Order, 'id' | 'netMinor'>): Promise<{ savedMinor: number | null; measuredWeeks: number; guaranteeRefunded: boolean }> {
-  const m = claimWindow(await loadMeasurement({ DB: db }, order.id));
+export async function claimFacts(db: Db, order: Pick<Order, 'id' | 'netMinor' | 'guaranteeDays'>): Promise<{ savedMinor: number | null; measuredWeeks: number; guaranteeRefunded: boolean }> {
+  const m = claimWindow(await loadMeasurement({ DB: db }, order.id), order);
   const done = await db.prepare(
     `select 1 as x where exists (select 1 from claims where order_id = ? and status = 'refunded')
        or exists (select 1 from refunds where order_id = ? and reason = 'guarantee' and steps->'failed' is null)`,
@@ -197,11 +201,11 @@ export async function queueRetry(db: Db, failed: RefundRow): Promise<string> {
  * C1: the earliest failed refund of the order that holds a Holded credit note, or may (QB10: its creation started, no id was
  * saved), and was not refunded again.
  */
-export async function failedWithCreditNote(db: Db, orderId: string): Promise<string | null> {
+export async function failedWithCreditNote(db: Db, orderId: string, skip: string[] = []): Promise<string | null> {
   const r = await db.prepare(
     `select id from refunds where order_id = ? and steps->'failed' is not null and (holded_credit_note_id is not null or steps->'creditStartedAt' is not null)
-       and steps->'retriedBy' is null order by created_at, id limit 1`,
-  ).bind(orderId).first<{ id: string }>();
+       and steps->'retriedBy' is null and id not in (select jsonb_array_elements_text(?::jsonb)) order by created_at, id limit 1`,
+  ).bind(orderId, JSON.stringify(skip)).first<{ id: string }>();
   return r?.id ?? null;
 }
 
@@ -219,10 +223,17 @@ export async function refundRest(db: Db, order: Pick<Order, 'id' | 'totalMinor'>
   const leftMinor = Math.max(0, order.totalMinor - earlierMinor);
   let rest = leftMinor;
   let refundId: string | null = null;
+  // D1: a held refund larger than what is left stays for a person; the loop skips it and goes on to the next one.
+  const skip: string[] = [];
   for (;;) {
-    const held = rest > 0 ? await failedWithCreditNote(db, order.id) : null;
-    const failed = held ? await loadRefund(db, held, true) : null;
-    if (!failed || failed.amountMinor > rest) break;
+    const held = rest > 0 ? await failedWithCreditNote(db, order.id, skip) : null;
+    if (!held) break;
+    const failed = await loadRefund(db, held, true);
+    if (!failed) break;
+    if (failed.amountMinor > rest) {
+      skip.push(held);
+      continue;
+    }
     refundId = await queueRetry(db, failed);
     rest -= failed.amountMinor;
   }
@@ -441,7 +452,7 @@ registerEmailTemplate('refund-sent', async (env, p): Promise<MailMessage[]> => {
   const cn = r.steps.creditNote;
   if (!cn || !r.holdedCreditNoteId) throw new CreditNoteMissingError();
   const pdf = await holdedFor(env).pdf('creditnote', r.holdedCreditNoteId);
-  const mail = refundEmail({ number: order.number, amount: formatMinor(r.amountMinor, order.currency), reason: r.reason });
+  const mail = refundEmail({ number: order.number, amount: formatMinor(r.amountMinor, order.currency), reason: r.reason, guaranteeDays: order.guaranteeDays });
   const billing = order.billingSnapshot.billingEmail?.trim();
   const cc = billing && billing.toLowerCase() !== user.email.toLowerCase() ? [billing] : undefined;
   return [{
@@ -470,6 +481,7 @@ registerEmailTemplate('claim-filed', async (env, p): Promise<MailMessage[]> => {
     mixed: lines.length > 1,
     savingChecked: claimEligibility({ ...order, ...facts }, lines, Date.now()).savingChecked,
     weeks: facts.measuredWeeks,
+    guaranteeDays: order.guaranteeDays,
   });
   return adminAddresses(env).map((to) => ({ to, subject: mail.subject, html: mail.html, text: mail.text, tags: ['admin', 'claim-filed'] }));
 });

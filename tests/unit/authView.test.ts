@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import {
-  authStep, codeDigits, codeSentLine, COPY, formatCountdown, initialAuth, isEmail, noticeCopy, resendLine, safeReturnPath,
+  authStep, codeDigits, codeSentLine, COPY, formatCountdown, initialAuth, isEmail, noticeCopy, providerStartHref, resendLine, safeReturnPath,
   type AuthState,
 } from '../../src/lib/authView';
 
@@ -139,5 +139,12 @@ describe('noticeCopy', () => {
     expect(noticeCopy({ kind: 'too_many' }, 45)).toBe('Too many codes requested. Try again in 0:45.');
     expect(noticeCopy({ kind: 'mail_failed' }, 0)).toBe('We couldn’t send the email. Try again in a minute, or continue with Google or Microsoft.');
     expect(noticeCopy({ kind: 'network' }, 0)).toBe('We couldn’t reach the server. Check your connection and try again.');
+  });
+});
+
+describe('providerStartHref (plan 4: the tips-and-offers box)', () => {
+  test('carries the return path, and mc=1 only while the box is ticked', () => {
+    expect(providerStartHref('google', '/account', false)).toBe('/api/auth/google/start?return=%2Faccount');
+    expect(providerStartHref('microsoft', '/?scan=report', true)).toBe('/api/auth/microsoft/start?return=%2F%3Fscan%3Dreport&mc=1');
   });
 });

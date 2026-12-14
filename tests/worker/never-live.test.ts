@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { env } from './env';
 import { call } from './helpers';
 import { goLiveDeadline } from '../../src/lib/orderView';
-import { admin, count, paidOrder, useFakes, type Body } from './orderSetup';
+import { admin, count, paidOrder, putSettings, resetSettings, useFakes, type Body } from './orderSetup';
 import { openBus, subscribe, type LiveEvent } from '../../worker/lib/bus';
 import { goLiveReminderEmail, neverLiveClosedEmail } from '../../worker/lib/emails';
 import { runDueJobs } from '../../worker/lib/jobs';
@@ -33,9 +33,10 @@ beforeEach(async () => {
   // Only this test's jobs run: every earlier queued job of the file is set aside.
   await env.DB.prepare("update jobs set status = 'cancelled' where status = 'queued'").run();
 });
-afterEach(() => {
+afterEach(async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  await resetSettings();
 });
 
 const one = <T = Body>(q: string, ...args: unknown[]) => env.DB.prepare(q).bind(...args).first<T>();
@@ -189,6 +190,18 @@ describe('the go-live timers', () => {
   });
 });
 
+describe('plan 4: the go-live emails print the order\'s own guarantee period', () => {
+  it('a 120-day order after a Save to 60: the reminder and the close both say 120-day', async () => {
+    const o = await delivered({ guarantee: true });
+    await env.DB.prepare('update orders set guarantee_days = 120 where id = ?').bind(o.orderId).run();
+    await putSettings((s) => (s.guarantee.days = 60));
+    await runAt(DELIVERED + 11 * DAY);
+    expect(reminders(o.email)[0]!.text).toContain('It also keeps your 120-day payback guarantee.');
+    await runAt(DEADLINE + 1000);
+    expect(closes(o.email, o.number)[0]!.text).toContain('The 120-day payback guarantee no longer applies.');
+  });
+});
+
 describe('the last day ends at midnight Madrid (QB8)', () => {
   const live = (o: { orderId: string; cookie: string }) => call('POST', `/api/orders/${o.orderId}/live`, undefined, o.cookie);
   const row = (id: string) => one('select status, guarantee_void from orders where id = ?', id);
@@ -281,7 +294,7 @@ describe('the emails', () => {
   const url = 'https://datonum.com/account/orders#order-o1';
 
   it('the reminder: subject, the dates, the button; the guarantee sentences only with a guaranteed line', () => {
-    const plain = goLiveReminderEmail({ names: ['support-inbox'], delivered: '16 Dec', closeOn: '30 Dec', guarantee: false, orderUrl: url });
+    const plain = goLiveReminderEmail({ names: ['support-inbox'], delivered: '16 Dec', closeOn: '30 Dec', guarantee: false, guaranteeDays: 90, orderUrl: url });
     expect(plain.subject).toBe('Is your fixed workflow live?');
     expect(plain.text).toContain('We delivered the fixed copy of support-inbox on 16 Dec. Once it’s running, click “It’s live” on the order page by 30 Dec. That starts the measurement week.\n\nIf it isn’t marked live by then, we’ll close the order.\n');
     expect(plain.text).not.toContain('guarantee');
@@ -289,28 +302,28 @@ describe('the emails', () => {
     expect(plain.html).toContain('Open the order</a>');
     expect(plain.html).toContain(`href="${url}"`);
 
-    const kept = goLiveReminderEmail({ names: ['support-inbox'], delivered: '16 Dec', closeOn: '30 Dec', guarantee: true, orderUrl: url });
+    const kept = goLiveReminderEmail({ names: ['support-inbox'], delivered: '16 Dec', closeOn: '30 Dec', guarantee: true, guaranteeDays: 90, orderUrl: url });
     expect(kept.text).toContain('That starts the measurement week. It also keeps your 90-day payback guarantee.');
     expect(kept.text).toContain('If it isn’t marked live by then, we’ll close the order. After that, the guarantee no longer applies.');
 
-    const many = goLiveReminderEmail({ names: ['a', 'b'], delivered: '16 Dec', closeOn: '30 Dec', guarantee: false, orderUrl: url });
+    const many = goLiveReminderEmail({ names: ['a', 'b'], delivered: '16 Dec', closeOn: '30 Dec', guarantee: false, guaranteeDays: 90, orderUrl: url });
     expect(many.subject).toBe('Are your fixed workflows live?');
     expect(many.text).toContain('We delivered the fixed copies of a and b on 16 Dec. Once they’re running, click “It’s live”');
     expect(many.text).toContain('If they aren’t marked live by then, we’ll close the order.');
     expect(many.text).not.toContain('If it isn’t');
-    expect(goLiveReminderEmail({ names: ['<x>'], delivered: '16 Dec', closeOn: '30 Dec', guarantee: false, orderUrl: url }).html).toContain('<b>&lt;x&gt;</b>');
+    expect(goLiveReminderEmail({ names: ['<x>'], delivered: '16 Dec', closeOn: '30 Dec', guarantee: false, guaranteeDays: 90, orderUrl: url }).html).toContain('<b>&lt;x&gt;</b>');
   });
 
   it('the close: subject with the order number; the guarantee sentence only with a guaranteed line', () => {
-    const plain = neverLiveClosedEmail({ number: 1042, names: ['support-inbox'], delivered: '16 Dec', guarantee: false, orderUrl: url });
+    const plain = neverLiveClosedEmail({ number: 1042, names: ['support-inbox'], delivered: '16 Dec', guarantee: false, guaranteeDays: 90, orderUrl: url });
     expect(plain.subject).toBe('Order #1042 is closed');
     expect(plain.text).toContain('We delivered support-inbox on 16 Dec. It wasn’t marked live within 14 days, so we closed the order.\n\nThe fixed workflow and its report stay in your account.');
     expect(plain.text).not.toContain('guarantee');
     expect(plain.html).toContain('Open the order</a>');
 
-    const lost = neverLiveClosedEmail({ number: 1042, names: ['support-inbox'], delivered: '16 Dec', guarantee: true, orderUrl: url });
+    const lost = neverLiveClosedEmail({ number: 1042, names: ['support-inbox'], delivered: '16 Dec', guarantee: true, guaranteeDays: 90, orderUrl: url });
     expect(lost.text).toContain('so we closed the order. The 90-day payback guarantee no longer applies.');
-    expect(neverLiveClosedEmail({ number: 7, names: ['a', 'b'], delivered: '16 Dec', guarantee: false, orderUrl: url }).text)
+    expect(neverLiveClosedEmail({ number: 7, names: ['a', 'b'], delivered: '16 Dec', guarantee: false, guaranteeDays: 90, orderUrl: url }).text)
       .toContain('We delivered a and b on 16 Dec. They weren’t marked live within 14 days, so we closed the order.\n\nThe fixed workflows and their report stay in your account.');
   });
 });

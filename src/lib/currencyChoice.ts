@@ -6,8 +6,13 @@
 // fires CURRENCY_EVENT on window with the currency as `detail`. An inline script in Base.astro
 // puts a stored choice there before paint, so the first render is already in that currency.
 import { currencyFor } from './currency';
-import { availableCurrencies, pickCurrency } from './quoteView';
+import { availableCurrencies, pickCurrency as pick } from './quoteView';
+import { SITE_SETTINGS } from '../config/siteSettings';
 import type { Currency } from './scanner/summary';
+
+/** The list prices the browser offers currencies from: the build's settings (plan 4). */
+const PRICES = SITE_SETTINGS.prices;
+const pickCurrency = (c: Currency | null | undefined): Currency => pick(c, PRICES);
 
 export const STORE_KEY = 'currency';
 export const CURRENCY_EVENT = 'datonum:currency';
@@ -59,7 +64,7 @@ export function initCurrency(): Promise<void> {
   if (geo) return geo;
   const stored = storedCurrency();
   if (stored) apply(stored);
-  if (stored || availableCurrencies().length < 2) return (geo = Promise.resolve());
+  if (stored || availableCurrencies(PRICES).length < 2) return (geo = Promise.resolve());
   geo = (async () => {
     try {
       const res = await fetch('/api/geo', { headers: { accept: 'application/json' } });

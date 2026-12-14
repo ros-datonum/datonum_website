@@ -1,0 +1,21 @@
+---
+// Back office, Scans and leads (board Backoffice, "scans"): the table is filled by <admin-scans> (src/islands/AdminScans.ts) once the
+// shell knows the account is an admin. noindex through the Admin layout.
+import Admin from '../../layouts/Admin.astro';
+---
+
+<Admin title="Scans and leads" active="scans">
+  <div class="ad-head">
+    <div class="ad-head-text">
+      <h1>Scans and leads</h1>
+      <p>Every free scan. A scan stays anonymous until the visitor leaves an email. Until then the file stays in their browser.</p>
+    </div>
+  </div>
+  <admin-scans class="ao"></admin-scans>
+</Admin>
+
+<script>
+  import '../../islands/AdminScans';
+  import { listenForLeadEmail } from '../../islands/AdminLeadEmailDialog';
+  listenForLeadEmail();
+</script>

@@ -7,7 +7,7 @@
 //   inputs-60-day       paid_at + 60 days: one admin email (terms §7: close and refund in full) and an `inputs_60_day`
 //                       admin event; nothing is refunded here
 //   delete-inputs       done / refunded / cancelled + 30 days: the order's input files
-//   delete-spend-proof  basis `live` (live_at + 150 days), `delivered` (delivered_at + 44 days, skipped when the order went
+//   delete-spend-proof  basis `live` (live_at + guarantee days + 60: 150 for 90), `delivered` (delivered_at + 44 days, skipped when the order went
 //                       live within 14 days of delivery), `ended` (refunded / cancelled + 30 days): the spend-proof files;
 //                       while a claim on the order is open, the timer comes back in 30 days instead (QA37)
 //   n8n-key-cleanup     { userId }: the n8n connection, once a disconnect was asked for and no active order uses n8n
@@ -28,7 +28,7 @@ import type { MailMessage } from './mailer';
 import { ACTIVE_STATUSES, type OrderStatus } from './orderStatus';
 import { AUTO_CLOSE_NOTE, closeNeverLive } from './neverLive';
 import { goLiveDeadline } from '../../src/lib/orderView';
-import { AFTER_END_MS, ORDER_COLUMNS, SPEND_PROOF_KEEP_MS, SPEND_PROOF_UNLIVE_MS, type Order } from './orders';
+import { AFTER_END_MS, ORDER_COLUMNS, SPEND_PROOF_UNLIVE_MS, spendProofKeepMs, type Order } from './orders';
 import { retrieveSession } from './stripe';
 import { withdrawalRefundRecorded, withdrawalTimeText } from './withdrawal';
 
@@ -47,13 +47,14 @@ export class UnknownTimerError extends Error {
 
 type Row = {
   status: OrderStatus; userId: string | null; number: number; deliveredAt: number | null; liveAt: number | null;
-  inputsReceivedAt: number | null; stripeSessionId: string | null; refundedAt: number | null; cancelledAt: number | null;
+  inputsReceivedAt: number | null; stripeSessionId: string | null; refundedAt: number | null; cancelledAt: number | null; guaranteeDays: number;
 };
 
 const loadRow = (env: Env, orderId: string) =>
   env.DB.prepare(
     `select status, user_id as "userId", number, delivered_at as "deliveredAt", live_at as "liveAt", inputs_received_at as "inputsReceivedAt",
-       stripe_session_id as "stripeSessionId", refunded_at as "refundedAt", cancelled_at as "cancelledAt" from orders where id = ?`,
+       stripe_session_id as "stripeSessionId", refunded_at as "refundedAt", cancelled_at as "cancelledAt", guarantee_days as "guaranteeDays"
+     from orders where id = ?`,
   ).bind(orderId).first<Row>();
 
 /** Still waiting for inputs: `data_requested`, none received and no live input file. */
@@ -108,7 +109,7 @@ async function deleteInputs(env: Env, orderId: string): Promise<void> {
 
 /** When the first timer of `basis` was due: the time a claim re-check counts on from when the payload carries none. */
 function proofDue(o: Row, basis: string): number {
-  if (basis === 'live') return o.liveAt! + SPEND_PROOF_KEEP_MS;
+  if (basis === 'live') return o.liveAt! + spendProofKeepMs(o);
   if (basis === 'delivered') return o.deliveredAt! + SPEND_PROOF_UNLIVE_MS;
   return (o.status === 'refunded' ? o.refundedAt : o.cancelledAt)! + AFTER_END_MS;
 }
@@ -120,7 +121,7 @@ async function deleteSpendProof(env: Env, orderId: string, basis: string, at: nu
     if (o.liveAt === null) return;
   } else if (basis === 'delivered') {
     if (o.deliveredAt === null) return;
-    // Live in time: the live timer (live_at + 150 days) covers it.
+    // Live in time: the live timer (live_at + the guarantee days + 60) covers it.
     if (o.liveAt !== null && o.liveAt <= goLiveDeadline(o.deliveredAt)) return;
   } else if (basis === 'ended') {
     if (o.status !== 'refunded' && o.status !== 'cancelled') return;

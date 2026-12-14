@@ -1,7 +1,9 @@
 // The n8n connection (plan 3, Task 15): the words of the n8n connection page (board Portal, "n8n connection"), the "Pick
 // from n8n" part of the inputs dialog (board Portal-Dialogs #1) and the runs note on the report (board
 // Portal-Report-Dollars). Pure: no DOM, no import.meta.env, so the unit tests and the API can import it.
-// Strings marked "Not on the board" are new copy (listed in the task report).
+// Strings marked "Not on the board" are new copy (listed in the task report). The past-inputs range and the upload cap come
+// from the settings passed in (plan 4).
+import { rangeText, type PublicSettings } from './settings';
 
 /** Board Portal, n8n connection, verbatim. */
 export const N8N_COPY = {
@@ -151,9 +153,10 @@ export const PICK_COPY = {
   checking: 'Checking the executions.',
   /** Not on the board. */
   checkedClean: 'None of these look like they have email addresses or phone numbers in them.',
-  /** Not on the board. */
-  tooLarge: 'This execution is over 8 MB. Untick it and pick another one.',
 } as const;
+
+/** Not on the board: a picked execution over the upload cap (the settings' `inputs.maxFileMb`). */
+export const pickTooLarge = (s: Pick<PublicSettings, 'inputs'>): string => `This execution is over ${s.inputs.maxFileMb} MB. Untick it and pick another one.`;
 
 /** Not on the board: a send that stored nothing, because every picked execution was on the order already (a retry). */
 export const ALL_SENT = 'We already have these executions for this order. To add more, pick other ones.';
@@ -176,17 +179,17 @@ export function executionWarning(hints: readonly ('email' | 'phone')[]): string 
 /** "Recent executions · support-inbox" (board). */
 export const recentExecutions = (name: string): string => `Recent executions · ${name}`;
 
-/** "14 selected · 10–20 needed" (board). */
-export const selectedLine = (n: number): string => `${n} selected · 10–20 needed`;
+/** "14 selected · 10–20 needed" (board); the range is the order's past inputs, as sold (or the settings'). */
+export const selectedLine = (n: number, s: { inputs: { min: number; max: number } }): string => `${n} selected · ${rangeText(s.inputs)} needed`;
 
 /** "#48211" (board): an execution id as the dialog shows it. */
 export const executionLabel = (id: string): string => `#${id}`;
 
-/** Executions one "Pick from n8n" send takes per workflow (board: "10–20 needed"; the API refuses other counts). */
-export const PICK_LIMITS = { min: 10, max: 20 } as const;
+/** Executions one "Pick from n8n" send takes per workflow: the order's past inputs, as sold (board: "10–20 needed"; the API refuses other counts). */
+export const pickLimits = (s: { inputs: { min: number; max: number } }): { min: number; max: number } => ({ min: s.inputs.min, max: s.inputs.max });
 
-/** The selection of one workflow can be sent: none picked, or 10 to 20. */
-export const pickReady = (n: number): boolean => n === 0 || (n >= PICK_LIMITS.min && n <= PICK_LIMITS.max);
+/** The selection of one workflow can be sent: none picked, or 10 to 20 (the order's range). */
+export const pickReady = (n: number, s: { inputs: { min: number; max: number } }): boolean => n === 0 || (n >= s.inputs.min && n <= s.inputs.max);
 
 
 /* ---------- the report: runs read from n8n executions (board Portal-Report-Dollars) ---------- */

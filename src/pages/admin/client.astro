@@ -1,0 +1,16 @@
+---
+// Back office, Client (board Backoffice, "clients"): one account, /admin/client?id=<userId> (W7: a query string, no dynamic segment).
+// <admin-client> (src/islands/AdminClient.ts) draws the breadcrumb, the account card and the tabs once the shell knows the account
+// is an admin. noindex through the Admin layout.
+import Admin from '../../layouts/Admin.astro';
+---
+
+<Admin title="Client" active="clients">
+  <admin-client class="ao"></admin-client>
+</Admin>
+
+<script>
+  import '../../islands/AdminClient';
+  import { listenForLeadEmail } from '../../islands/AdminLeadEmailDialog';
+  listenForLeadEmail();
+</script>

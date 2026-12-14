@@ -14,7 +14,11 @@
 import { ApiError, acceptQuote, cancelOrder, getOrder, listOrders, markLive, startCheckout, uploadOrderFile, withdrawOrder } from '../lib/api';
 import { iconSvg } from '../lib/icons';
 import { onLive } from '../lib/live';
-import { BILLING_CHANGED, CANCEL_COPY, CLAIM_COPY, ORDERS_COPY, ORDER_COPY, PAYMENT_BANNER_EVENT, PAYMENT_COPY, QUOTE_COPY, VIES_UNAVAILABLE, WITHDRAWAL_CONSENT, WITHDRAW_COPY, liveRefusedText, orderCardView, pageActions, quoteCardView, uploadErrorText, type BuyerKind, type OrderCard, type OrderDetail, type QuoteCard, type QuoteItem } from '../lib/orderView';
+import { BILLING_CHANGED, CANCEL_COPY, CLAIM_COPY, ORDERS_COPY, ORDER_COPY, PAYMENT_BANNER_EVENT, PAYMENT_COPY, QUOTE_COPY, TERMS_CHANGED, VIES_UNAVAILABLE, WITHDRAWAL_CONSENT, WITHDRAW_COPY, liveRefusedText, orderCardView, pageActions, quoteCardView, uploadErrorText, type BuyerKind, type OrderCard, type OrderDetail, type QuoteCard, type QuoteItem } from '../lib/orderView';
+import { SITE_SETTINGS } from '../config/siteSettings';
+/** The upload cap and the Terms version the page shows (quote accept, F-r2). Delivery days and the inputs range come with each order. */
+const SETTINGS = SITE_SETTINGS;
+
 import { openClaimDialog } from './ClaimDialog';
 import { openInputsDialog } from './InputsDialog';
 
@@ -31,7 +35,8 @@ class OrdersList extends HTMLElement {
   /** GET /api/orders' `email`: the account email the withdrawal confirm step names. */
   private email: string | null = null;
   /** The boxes ticked on each quote row; "Accept and pay" waits for all of them. */
-  private ticks = new Map<string, { terms: boolean; consent: boolean }>();
+  /** The boxes on a quote row; `optout` is "Don't email me tips and offers" (plan 4), which the accept button does not wait for. */
+  private ticks = new Map<string, { terms: boolean; consent: boolean; optout: boolean }>();
   private state: 'loading' | 'ready' | 'error' = 'loading';
   private loading: Promise<void> | null = null;
   private again = false;
@@ -130,10 +135,10 @@ class OrdersList extends HTMLElement {
   /** A box on a quote row: kept per quote, and the row is drawn again so the button follows (focus returns by its key). */
   private onTick(e: Event): void {
     const t = e.target as HTMLInputElement;
-    const kind = t.hasAttribute('data-q-terms') ? 'terms' : t.hasAttribute('data-q-consent') ? 'consent' : null;
+    const kind = t.hasAttribute('data-q-terms') ? 'terms' : t.hasAttribute('data-q-consent') ? 'consent' : t.hasAttribute('data-q-optout') ? 'optout' : null;
     const id = t.closest<HTMLElement>('[data-quote]')?.dataset.quote;
     if (!kind || !id) return;
-    this.ticks.set(id, { ...(this.ticks.get(id) ?? { terms: false, consent: false }), [kind]: t.checked });
+    this.ticks.set(id, { ...(this.ticks.get(id) ?? { terms: false, consent: false, optout: false }), [kind]: t.checked });
     this.draw();
   }
 
@@ -279,7 +284,7 @@ class OrdersList extends HTMLElement {
       await uploadOrderFile(id, 'spend-proof', file);
       // The order's `files` event redraws the card with the new file.
     } catch (err) {
-      this.notes.set(id, { text: uploadErrorText(err instanceof ApiError ? err.code : 'server_error', 'proof'), err: true });
+      this.notes.set(id, { text: uploadErrorText(err instanceof ApiError ? err.code : 'server_error', SETTINGS, 'proof'), err: true });
     }
     this.busy.delete(id);
     this.draw();
@@ -319,7 +324,14 @@ class OrdersList extends HTMLElement {
     this.draw();
     try {
       // The button waited for the row's boxes; an individual's consent goes as the WITHDRAWAL_CONSENT version.
-      const { orderId } = await acceptQuote(id, this.buyer === 'private' ? { acceptTerms: true, withdrawalConsent: WITHDRAWAL_CONSENT.version } : { acceptTerms: true });
+      // The tips-and-offers opt-out goes only when ticked.
+      const { orderId } = await acceptQuote(id, {
+        acceptTerms: true,
+        ...(this.buyer === 'private' ? { withdrawalConsent: WITHDRAWAL_CONSENT.version } : {}),
+        ...(this.ticks.get(id)?.optout ? { marketingOptOut: true as const } : {}),
+        // F-r2: the Terms this page shows (the build's); the API refuses the accept when the live Terms are another version.
+        termsVersion: SETTINGS.termsVersion,
+      });
       try {
         const { url } = await startCheckout(orderId);
         location.assign(url);
@@ -344,7 +356,7 @@ class OrdersList extends HTMLElement {
       }
       this.notes.set(id, {
         text: code === 'withdrawal_consent_required' ? BILLING_CHANGED : code === 'billing_required' ? QUOTE_COPY.billing : code === 'quote_expired' ? QUOTE_COPY.expired : code === 'quote_accepted' ? QUOTE_COPY.accepted
-          : code === 'vies_unavailable' ? VIES_UNAVAILABLE : QUOTE_COPY.failed,
+          : code === 'vies_unavailable' ? VIES_UNAVAILABLE : code === 'terms_changed' ? TERMS_CHANGED : QUOTE_COPY.failed,
         err: true,
       });
     }
@@ -420,7 +432,8 @@ class OrdersList extends HTMLElement {
       : esc(ORDER_COPY.termsPrivate).replace(t.terms, `<a href="/terms" class="lnk" target="_blank" rel="noopener">${esc(t.terms)}</a>`);
     const agree = q.action ? `<div class="ord-agree">
         <label class="ord-tick"><input type="checkbox" data-q-terms data-focus-key="qterms-${esc(q.id)}"${tick?.terms ? ' checked' : ''}><span>${termsLabel}</span></label>
-        ${q.agree.consent ? `<label class="ord-tick"><input type="checkbox" data-q-consent data-focus-key="qconsent-${esc(q.id)}"${tick?.consent ? ' checked' : ''}><span>${esc(q.agree.consent)}</span></label>` : ''}</div>` : '';
+        ${q.agree.consent ? `<label class="ord-tick"><input type="checkbox" data-q-consent data-focus-key="qconsent-${esc(q.id)}"${tick?.consent ? ' checked' : ''}><span>${esc(q.agree.consent)}</span></label>` : ''}
+        <label class="ord-tick"><input type="checkbox" data-q-optout data-focus-key="qoptout-${esc(q.id)}"${tick?.optout ? ' checked' : ''}><span>${esc(ORDER_COPY.marketingOptOut)}</span></label></div>` : '';
     return `<article class="card ord ord-quote" id="${esc(q.anchor)}" data-quote="${esc(q.id)}" data-focus-key="qcard-${esc(q.id)}" tabindex="-1" aria-labelledby="${esc(q.anchor)}-h">
       <div class="ord-head"><div class="ord-ht"><span class="mono ord-no">${esc(q.head)}</span><h2 id="${esc(q.anchor)}-h">${esc(q.title)}</h2>
         ${detail ? `<p class="ord-meta">${esc(detail)}</p>` : ''}</div>

@@ -182,7 +182,7 @@ test('private quote accept: the button waits for both boxes, then the accept car
   await expect(accept).toHaveAttribute('aria-disabled', 'false');
   await accept.click();
   await expect(page).toHaveURL(STRIPE_PAGE);
-  expect(sent.map((b) => JSON.parse(b))).toEqual([{ acceptTerms: true, withdrawalConsent: WITHDRAWAL_CONSENT.version }]);
+  expect(sent.map((b) => JSON.parse(b))).toEqual([{ acceptTerms: true, withdrawalConsent: WITHDRAWAL_CONSENT.version, termsVersion: 0 }]);
 });
 
 // Final fix wave, item 3: the billing details became an individual's after the page read them (another tab). The order or the

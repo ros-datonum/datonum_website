@@ -15,11 +15,15 @@ import { estimateCosts } from '../lib/scanner/estimate';
 import { estimatedMonthlySpend } from '../lib/spend';
 import { PRICES, priceOf } from '../lib/scanner/prices';
 import type { N8nWorkflow, ScanResult } from '../lib/scanner/scan';
-import { DELIVERY_DAYS } from '../config/pricing';
-import { formatPrice, guaranteeCovered, guaranteeIfLine, privatePriceLine } from '../lib/quoteView';
+import { formatPrice, guaranteeCovered, guaranteeIfLine, privateTotalLine, sizeCopy } from '../lib/quoteView';
+import { rangeText } from '../lib/settings';
+import { SITE_SETTINGS } from '../config/siteSettings';
 import type { Currency } from '../lib/scanner/summary';
 import { readFromN8n, reportRuns, runsToSave } from '../lib/n8nView';
 import { ESTIMATE_CAVEAT, REPORT, dollarRows, dollarsText, reportConnectN8n, reportOrderLink, longDate, parseRuns, paybackSentence, usd, withAgentModel } from '../lib/portalView';
+
+/** Sizes, delivery, inputs and the guarantee. Prices are the row's own, from the API. */
+const SETTINGS = SITE_SETTINGS;
 
 const LOAD_FAILED = 'We couldn’t load this report. Try again in a minute.';
 const NOT_FOUND = 'We couldn’t find this report. It may have been removed.';
@@ -117,14 +121,14 @@ class ReportView extends HTMLElement {
     return { file: d.fileName, name: d.fileName, key: d.id, wf: d.workflow as N8nWorkflow, result: d.result as ScanResult };
   }
 
-  private priceOf(): { text: string; usd: number | null; currency: Currency } | null {
+  private priceOf(): { text: string; amount: number; usd: number | null; currency: Currency } | null {
     const d = this.detail!;
     if (d.size !== 'S' && d.size !== 'M' && d.size !== 'L') return null;
     const cur = currentCurrency();
     const own = d.price[cur];
     return own !== null
-      ? { text: formatPrice(own, cur), usd: d.price.USD, currency: cur }
-      : { text: formatPrice(d.price.USD as number, 'USD'), usd: d.price.USD, currency: 'USD' };
+      ? { text: formatPrice(own, cur), amount: own, usd: d.price.USD, currency: cur }
+      : { text: formatPrice(d.price.USD as number, 'USD'), amount: d.price.USD as number, usd: d.price.USD, currency: 'USD' };
   }
 
   /** The estimate's "before" monthly figure in USD (a lower bound of model spend); null without a dollar estimate. */
@@ -197,21 +201,21 @@ class ReportView extends HTMLElement {
     const size = d.size;
     if (!p || (size !== 'S' && size !== 'M' && size !== 'L')) {
       return `<section class="card fix"><p class="fix-h">Custom size</p>
-        <p class="fix-p">16+ AI nodes in one workflow. We price it from your scan.</p>
+        <p class="fix-p">${SETTINGS.sizeLimits.L + 1}+ AI nodes in one workflow. We price it from your scan.</p>
         <a href="/custom" class="btn btnq">Send request ${iconSvg('arrow', 18)}</a></section>`;
     }
     // The guarantee is a covered item only when the estimate shows spend at or above the size's threshold; otherwise the condition.
-    const covered = guaranteeCovered(size, this.monthlySpend());
-    const items = [...REPORT.includes(n), ...(covered ? [REPORT.guarantee] : [])];
-    const condition = covered ? null : guaranteeIfLine(size, currentCurrency());
+    const covered = guaranteeCovered(size, this.monthlySpend(), SETTINGS);
+    const items = [...REPORT.includes(n, SETTINGS), ...(covered ? [REPORT.guarantee(SETTINGS)] : [])];
+    const condition = covered ? null : guaranteeIfLine(size, currentCurrency(), SETTINGS);
     const order = reportOrderLink(p.text);
     return `<section class="card fix" data-testid="fix-card" aria-labelledby="fix-h">
       <p class="fix-h" id="fix-h">${esc(REPORT.fixTitle)}</p>
-      <div class="fix-row"><span class="fix-size">Size <b>${esc(size)}</b> · ${esc(size === 'S' ? '0–2 AI nodes' : size === 'M' ? '3–6 AI nodes' : '7–15 AI nodes')}</span><span class="mono fix-price" data-testid="fix-price">${esc(p.text)}</span></div>
+      <div class="fix-row"><span class="fix-size">Size <b>${esc(size)}</b> · ${esc(sizeCopy(SETTINGS)[size].range)}</span><span class="mono fix-price" data-testid="fix-price">${esc(p.text)}</span></div>
       <ul class="fix-list">${items.map((t) => `<li>${iconSvg('check', 16, 1.8)}${esc(t)}</li>`).join('')}</ul>
       ${condition ? `<p class="fix-cond" data-testid="fix-guarantee-condition">${esc(condition)}</p>` : ''}
       ${order ? `<button type="button" class="btn bp fix-order" data-r-order data-focus-key="order">${esc(order.label)}</button>` : ''}
-      <p class="fix-terms">${esc(REPORT.terms(DELIVERY_DAYS[size]))}<br><span data-testid="fix-private">${esc(privatePriceLine(size, p.currency))}</span></p></section>`;
+      <p class="fix-terms">${esc(REPORT.terms(rangeText(SETTINGS.delivery[size])))}<br><span data-testid="fix-private">${esc(privateTotalLine([p.amount], p.currency))}</span></p></section>`;
   }
 
   /** The "Want numbers in dollars?" card (no numbers saved yet). */

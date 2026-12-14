@@ -5,6 +5,7 @@ import { classAFactsSchema, extractFeatures, type ClassAFacts } from '../../src/
 import { PRICES_V } from '../../src/lib/scanner/prices';
 import { SCANNER_V, scanWorkflow, type N8nWorkflow, type ScanResult } from '../../src/lib/scanner/scan';
 import { pepperHash } from './pepper';
+import type { Settings } from '../../src/lib/settings';
 
 /** Kinds the browser may report through POST /api/events. Every other kind is written by a server route. */
 export const CLIENT_EVENT_KINDS = ['report_opened', 'dollars_used', 'order_dialog_opened', 'custom_quote_requested'] as const;
@@ -52,6 +53,11 @@ type FactInput = {
   workflowId: string | null;
   /** Already peppered; used instead of the browser's instance hash when the API carries it over from an earlier scan. */
   instanceHash?: string | null;
+  /**
+   * The settings version the scan's sizes came from (`scan_facts.settings_v`): the server's current version for a saved or
+   * n8n scan, null for an anonymous one (W8: the browser's limits are the build's, not a known version).
+   */
+  settingsV: number | null;
 };
 
 /**
@@ -64,8 +70,8 @@ export function factStatement(env: Env, now: number, i: FactInput) {
   const content = pepperHash(env.CODE_PEPPER, hashes.content);
   const instance = i.instanceHash !== undefined ? i.instanceHash : pepperHash(env.CODE_PEPPER, hashes.instance);
   return env.DB.prepare(
-    'insert into scan_facts (created_at, source, features_v, scanner_v, prices_v, content_hash, instance_hash, user_id, workflow_id, country, facts) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)',
-  ).bind(now, i.source, stored.featuresV, stored.scannerV, stored.pricesV, content, instance, i.userId, i.workflowId, i.country, JSON.stringify(stored));
+    'insert into scan_facts (created_at, source, features_v, scanner_v, prices_v, content_hash, instance_hash, user_id, workflow_id, country, facts, settings_v) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?)',
+  ).bind(now, i.source, stored.featuresV, stored.scannerV, stored.pricesV, content, instance, i.userId, i.workflowId, i.country, JSON.stringify(stored), i.settingsV);
 }
 
 /** The two facts that need the raw export (errorWorkflowSet, instance hash), as the browser sent them (AG2). */
@@ -81,14 +87,17 @@ export function readBrowserFacts(v: unknown): ClassAFacts | null | 'invalid' {
 /**
  * Facts of a saved workflow (AG2): everything is extracted again from the stored sanitized copy and its scan. The sanitized
  * copy has no `settings` or `meta`, so `errorWorkflowSet` and the instance hash come from `hints` (the validated browser
- * facts, or the earlier row on a rescan). The content hash is the API's own.
+ * facts, or the earlier row on a rescan). The content hash is the API's own. `sitePrices`: the live settings' prices (payback).
  */
 export function savedFacts(
   wf: N8nWorkflow, result: ScanResult,
-  o: { source: 'upload' | 'n8n'; currency: 'USD' | 'EUR' | 'GBP'; page: 'portal' | 'home'; country: string | null; runsPerMonth?: number | null; errorWorkflowSet: boolean },
+  o: {
+    source: 'upload' | 'n8n'; currency: 'USD' | 'EUR' | 'GBP'; page: 'portal' | 'home'; country: string | null; runsPerMonth?: number | null; errorWorkflowSet: boolean;
+    sitePrices: Settings['prices'];
+  },
 ): ClassAFacts {
   const f = extractFeatures(wf, result, {
-    pricesV: PRICES_V, scannerV: SCANNER_V, currency: o.currency, page: o.page, source: o.source, country: o.country,
+    pricesV: PRICES_V, scannerV: SCANNER_V, sitePrices: o.sitePrices, currency: o.currency, page: o.page, source: o.source, country: o.country,
     ...(o.runsPerMonth ? { runsPerMonth: o.runsPerMonth } : {}),
   });
   f.workflow.errorWorkflowSet = o.errorWorkflowSet;

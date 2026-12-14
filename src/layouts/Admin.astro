@@ -1,0 +1,63 @@
+---
+// Back-office shell (board Backoffice): side navigation with counts, the signed-in chip, theme and sign out. Every /admin page is
+// noindex. The <admin-app> island (src/islands/AdminShell.ts) checks the session and the admin status: a signed-out visitor goes
+// to /sign-in and back, anyone who is not an admin sees "Page not found" in place (no /api/admin request, no stream).
+import '../styles/admin.css';
+import Base from './Base.astro';
+import Ico from '../components/v2/Ico.astro';
+import { FEATURES } from '../config/features';
+import { adminNavItems, NOT_FOUND, type AdminPageId } from '../lib/adminView';
+
+interface Props { title: string; active: AdminPageId }
+const { title, active } = Astro.props;
+const items = adminNavItems(FEATURES);
+---
+
+<Base title={`${title} · Datonum back-office`} description="Datonum back-office." noindex>
+  <admin-app class="ad-shell" data-page={active} data-state="checking">
+    <a class="ad-skip" href="#main">Skip to content</a>
+    <aside class="ad-side">
+      <div class="ad-top">
+        <a href="/" class="ad-brand" aria-label="Datonum home">
+          <img class="ad-logo ad-logo-light" src="/brand/logo/datonum-lockup.svg" alt="" width="152" height="28" />
+          <img class="ad-logo ad-logo-dark" src="/brand/logo/datonum-lockup-white.svg" alt="" width="152" height="28" />
+        </a>
+        <div class="ad-tools-sm">
+          <theme-switch></theme-switch>
+          <button type="button" class="ad-nav ad-icon" data-sign-out aria-label="Sign out"><Ico name="signOut" size={18} stroke={1.5} /></button>
+        </div>
+      </div>
+      <nav class="ad-navlist" aria-label="Back office">
+        {items.map((n) => (
+          <a href={n.href} class="ad-nav" aria-current={n.id === active ? 'page' : undefined}>
+            <Ico name={n.icon} size={20} stroke={1.5} />{n.label}
+            {n.count && <span class="mono ad-count" data-count={n.count} hidden></span>}
+          </a>
+        ))}
+      </nav>
+      <div class="ad-foot">
+        <div class="ad-chip" data-chip hidden>
+          <span class="ad-avatar" aria-hidden="true" data-avatar></span>
+          <span class="ad-who"><span class="ad-who-main" data-who></span><span class="ad-who-sub" data-sub></span></span>
+        </div>
+        <div class="ad-tools">
+          <theme-switch></theme-switch>
+          <button type="button" class="ad-nav" data-sign-out><Ico name="signOut" size={18} stroke={1.5} />Sign out</button>
+        </div>
+      </div>
+    </aside>
+    <main class="ad-main" id="main" tabindex="-1">
+      <div class="ad-inner" data-content><slot /></div>
+      <section class="ad-nf" data-not-found hidden>
+        <h1>{NOT_FOUND.title}</h1>
+        <p>{NOT_FOUND.text}</p>
+        <a href="/" class="btn btnq">{NOT_FOUND.action}</a>
+      </section>
+    </main>
+  </admin-app>
+</Base>
+
+<script>
+  import '../islands/ThemeSwitch';
+  import '../islands/AdminShell';
+</script>

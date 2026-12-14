@@ -1,0 +1,19 @@
+---
+// Back office, Clients (board Backoffice, "clients"): the table is filled by <admin-clients> (src/islands/AdminClients.ts) once the
+// shell knows the account is an admin. noindex through the Admin layout.
+import Admin from '../../layouts/Admin.astro';
+---
+
+<Admin title="Clients" active="clients">
+  <div class="ad-head">
+    <div class="ad-head-text">
+      <h1>Clients</h1>
+      <p>Everyone who has paid, and every account.</p>
+    </div>
+  </div>
+  <admin-clients class="ao"></admin-clients>
+</Admin>
+
+<script>
+  import '../../islands/AdminClients';
+</script>

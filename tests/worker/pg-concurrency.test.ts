@@ -1,6 +1,7 @@
 // Real-Postgres tests (V4, V5): what PGlite cannot prove, because it runs one connection and serialises everything.
 // Run with `npm run test:pg` and TEST_DATABASE_URL pointing at a server where the user may create databases; each run
 // works in a database of its own and drops it at the end. Without TEST_DATABASE_URL the suite is skipped.
+import { DEFAULT_SETTINGS } from '../../src/lib/settings';
 import { execFile } from 'node:child_process';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -26,6 +27,7 @@ import { runOrderTimer } from '../../worker/lib/orderTimers';
 import { deleteAccount } from '../../worker/lib/accounts';
 import { createStripeFake } from '../portal/stubs.mjs';
 import { WITHDRAWAL_CONSENT } from '../../src/lib/orderView';
+import { resetSettingsCache } from '../../worker/lib/settings';
 
 const execFileP = promisify(execFile);
 
@@ -68,15 +70,15 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
   });
 
   it('the schema applies once, even with two servers migrating at the same time', async () => {
-    expect(await count('schema_migrations')).toBe(2);
+    expect(await count('schema_migrations')).toBe(3);
     const [a, b] = [open(names[1]!), open(names[1]!)];
     const results = await Promise.all([migrate(a), migrate(b)]);
-    expect(results.flat()).toEqual(['0001_init.sql', '0002_orders.sql']);
-    expect(await a.prepare('select count(*) as n from schema_migrations').first('n')).toBe(2);
+    expect(results.flat()).toEqual(['0001_init.sql', '0002_orders.sql', '0003_backoffice.sql']);
+    expect(await a.prepare('select count(*) as n from schema_migrations').first('n')).toBe(3);
     expect(await migrate(a)).toEqual([]);
   });
 
-  it('0002 applies on top of a 0001 database with data in it (the previous image\'s schema)', async () => {
+  it('0002 and 0003 apply on top of a 0001 database with data in it (the previous image\'s schema)', async () => {
     const name = `${names[0]}_o`;
     await admin.unsafe(`create database ${name}`);
     names.push(name);
@@ -85,12 +87,15 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
     copyFileSync(join(MIGRATIONS_DIR, '0001_init.sql'), join(only1, '0001_init.sql'));
     expect(await migrate(db, only1)).toEqual(['0001_init.sql']);
     await db.exec("insert into users (id, email, created_at) values ('u', 'u@acme.io', 1); insert into funnel_events (at, user_id, kind) values (1, 'u', 'scan_done')");
-    expect(await migrate(db)).toEqual(['0002_orders.sql']);
+    expect(await migrate(db)).toEqual(['0002_orders.sql', '0003_backoffice.sql']);
     expect(await migrate(db)).toEqual([]);
     // Money and order numbers as numbers; the outcome and funnel links set null with the order; one outcome per order.
     await db.exec(`insert into orders (id, user_id, status, currency, subtotal_minor, net_minor, tax_kind, tax_rate_pct, tax_minor, total_minor, billing_snapshot, created_at)
       values ('o', 'u', 'paid', 'USD', 429900000, 429900000, 'not-subject', 0, 0, 429900000, '{}', 1)`);
     expect(await db.prepare("select number, total_minor from orders where id = 'o'").first()).toEqual({ number: 1001, total_minor: 429_900_000 });
+    // Plan 4: an order written as the previous image writes it gets the 90-day period and Terms version 0; no inputs range frozen.
+    expect(await db.prepare("select guarantee_days, terms_version, inputs_min, inputs_max from orders where id = 'o'").first())
+      .toEqual({ guarantee_days: 90, terms_version: 0, inputs_min: null, inputs_max: null });
     await db.exec("insert into order_outcomes (order_id, at) values ('o', 1); insert into funnel_events (at, order_id, kind) values (1, 'o', 'paid')");
     await expect(db.exec("insert into order_outcomes (order_id, at) values ('o', 2)")).rejects.toMatchObject({ code: '23505' });
     await db.exec("insert into jobs (kind, payload, dedupe_key, status, run_at, created_at) values ('k', '{}', 'd', 'done', 1, 1), ('k', '{}', 'd', 'queued', 1, 1)");
@@ -230,7 +235,7 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
 
   it('V10: 45 parallel anonymous scan posts from one network: exactly 30 are stored', async () => {
     const wf = JSON.parse(readFileSync(join(process.cwd(), 'tests/fixtures/demo-1-before.json'), 'utf8'));
-    const facts = extractFeatures(wf, scanWorkflow(sanitizeWorkflow(wf)), { pricesV: PRICES_V, scannerV: SCANNER_V, currency: 'USD', page: 'home', source: 'anonymous' });
+    const facts = extractFeatures(wf, scanWorkflow(sanitizeWorkflow(wf)), { pricesV: PRICES_V, scannerV: SCANNER_V, sitePrices: DEFAULT_SETTINGS.prices, currency: 'USD', page: 'home', source: 'anonymous' });
     for (let round = 0; round < ROUNDS; round++) {
       await target.DB.exec('delete from scan_facts');
       const ip = `198.51.100.${100 + round}`;
@@ -1060,5 +1065,27 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
       expect(await count("jobs where kind = 'order-timer' and payload->>'action' = 'remove-unpaid' and payload->>'orderId' = (select id from orders where quote_id = ?)", quoteId)).toBe(1);
       expect(await target.DB.prepare('select (select id from orders where quote_id = ?) = accepted_order_id as same from quotes where id = ?').bind(quoteId, quoteId).first<boolean>('same')).toBe(true);
     }
+  });
+  it('T14: two Saves at once from the same settings version leave one new version and one 409 settings_changed, round after round', async () => {
+    Object.assign(target, { FEATURES: { orders: false, billing: false, n8n: false }, OUTBOUND: NO_NETWORK, GITHUB_DEPLOY_TOKEN: '' });
+    const ip = '192.0.2.250';
+    await post('/api/auth/code', { email: 'hello@datonum.com', purpose: 'sign-in' }, ip);
+    const m = /(\d{3}) (\d{3})/.exec(testMailer.sent.at(-1)!.text)!;
+    const cookie = (await post('/api/auth/verify', { email: 'hello@datonum.com', code: m[1]! + m[2]! }, ip)).headers.get('set-cookie')!.split(';')[0]!;
+    const put = (body: unknown) => call('/api/admin/settings', { method: 'PUT', headers: { Origin: ORIGIN, 'content-type': 'application/json', 'CF-Connecting-IP': ip, cookie }, body: JSON.stringify(body) });
+    const { version: _v, savedAt: _s, termsVersion: _t, termsUpdatedAt: _u, ...input } = structuredClone(DEFAULT_SETTINGS);
+    for (let round = 0; round < ROUNDS; round++) {
+      const base = Number(await target.DB.prepare('select coalesce(max(version), 0) as v from settings_versions').first<number>('v'));
+      const a = structuredClone(input);
+      a.prices.S.USD = 200 + round;
+      const b = structuredClone(input);
+      b.marketing.senderName = `Datonum ${round}`;
+      const res = await Promise.all([put({ ...a, baseVersion: base }), put({ ...b, baseVersion: base })]);
+      expect(res.map((r) => r.status).sort(), `round ${round}`).toEqual([200, 409]);
+      expect(await count('settings_versions where version > ?', base), `round ${round}`).toBe(1);
+      const lost = res.find((r) => r.status === 409)!;
+      expect(await lost.json()).toEqual({ error: 'settings_changed' });
+    }
+    resetSettingsCache();
   });
 });

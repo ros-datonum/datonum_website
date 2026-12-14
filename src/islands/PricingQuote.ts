@@ -3,10 +3,15 @@
 // Currency: the shared choice in src/lib/currencyChoice.ts (stored switch, else /api/geo, else
 // USD; a stored choice is already on <html data-currency> before paint). The switch buttons ([data-cur]) render only when more than one currency is set; a pick
 // here is remembered and moves every other price on the page with it.
-import { PRICES } from '../config/pricing';
 import type { Currency } from '../lib/scanner/summary';
 import { chooseCurrency, currentCurrency, initCurrency, onCurrencyChange } from '../lib/currencyChoice';
-import { SIZES, SIZE_COPY, formatPrice, hasGuarantee, privatePriceLine, type Size } from '../lib/quoteView';
+import { SIZES, formatPrice, hasGuarantee, privatePriceLine, sizeCopy, type Size } from '../lib/quoteView';
+import { SITE_SETTINGS } from '../config/siteSettings';
+
+/** Prices, sizes and delivery. */
+const SETTINGS = SITE_SETTINGS;
+const SIZE_COPY = sizeCopy(SETTINGS);
+const PRICES = SETTINGS.prices;
 
 class PricingQuote extends HTMLElement {
   private size: Size = 'M';
@@ -50,10 +55,10 @@ class PricingQuote extends HTMLElement {
     this.setText('[data-q="scope"]', copy.scope);
     this.setText('[data-q="delivery"]', copy.delivery);
     this.setText('[data-q="price"]', price);
-    this.setText('[data-q="private"]', privatePriceLine(this.size, this.currency));
+    this.setText('[data-q="private"]', privatePriceLine(this.size, this.currency, PRICES));
     this.setText('[data-q="zero"]', formatPrice(0, this.currency));
     this.querySelectorAll('[data-price-pending]').forEach((el) => el.removeAttribute('data-price-pending'));
-    const g = hasGuarantee(this.size);
+    const g = hasGuarantee(this.size, SETTINGS);
     this.querySelectorAll<HTMLElement>('[data-g]').forEach((el) => (el.hidden = (el.dataset.g === 'on') !== g));
   }
 

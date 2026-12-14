@@ -1,19 +1,22 @@
 // The server quote (plan 3, Task 5). Every order amount comes from here, in the order's currency and in minor units; the
 // browser never sends a price. POST /api/orders/quote shows it, POST /api/orders freezes it on the order.
 //
-// Per line: list price (PRICES) → tax per line (P7). The payback guarantee is
-// offered when the monthly model spend reaches the size's threshold (GUARANTEE_MIN_SPEND, the same number in the order's
-// currency, QA1); the spend is the largest of
+// Per line: list price (the live settings' `prices`, plan 4) → tax per line (P7). The payback guarantee is
+// offered when the monthly model spend reaches the size's threshold (the settings' `guarantee.minSpend`, the same number in the
+// order's currency, QA1); the spend is the largest of
 //   'estimate' — the dollar view's estimate from the runs and model the client entered (workflows.runs_per_month),
 //   'n8n'      — the same estimate with the runs read from n8n executions (workflows.n8n_runs_per_month, Task 15),
 //   'stated'   — the monthly spend the client states in the order dialog (proof uploaded later, Task 8).
-// The order currency is the billing row's (QA19). L is never offered. VIES is never called here: a stored vies_valid null counts as not valid (P43); order creation asks
+// The order currency is the billing row's (QA19). A size without a minimum spend is never offered (L by default). Settings are
+// read once per request (currentSettings); an order freezes the amounts, so a later Save never moves it (Review Focus 1). A
+// workflow keeps the size stored at its last scan (design: stored sizes do not move with the limits), so orderableRows reads it. VIES is never called here: a stored vies_valid null counts as not valid (P43); order creation asks
 // VIES once and refuses the order while it does not answer (QA44, worker/lib/orders.ts).
 import type { Db, Env } from '../env';
-import { PRICES } from '../../src/config/pricing';
 import { currencyFor, type Currency } from '../../src/lib/currency';
 import { MAX_STATED_SPEND, type BuyerKind, type ServerQuote, type ServerQuoteLine, type SpendBasis } from '../../src/lib/orderView';
 import { availableCurrencies, guaranteeCovered, guaranteeMinSpend, toMinor } from '../../src/lib/quoteView';
+import type { Settings } from '../../src/lib/settings';
+import { currentSettings } from './settings';
 import type { N8nWorkflow, ScanResult } from '../../src/lib/scanner/scan';
 import { estimatedMonthlySpend } from '../../src/lib/spend';
 import { HttpError } from './http';
@@ -35,12 +38,13 @@ export { MAX_STATED_SPEND };
 
 /**
  * Reads `{ workflowIds, currency, statedMonthlySpend? }` from a request body. Any other field (a price, an amount, a
- * guarantee) is ignored. Throws QuoteError 400 `bad_currency` or `bad_request`.
+ * guarantee) is ignored. `prices`: the live settings' (a currency not set for every size is refused). Throws QuoteError 400
+ * `bad_currency` or `bad_request`.
  */
-export function parseQuoteInput(body: unknown): QuoteInput {
+export function parseQuoteInput(body: unknown, prices: Settings['prices']): QuoteInput {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new QuoteError(400, 'bad_request');
   const b = body as Record<string, unknown>;
-  if (typeof b.currency !== 'string' || !(availableCurrencies() as string[]).includes(b.currency)) throw new QuoteError(400, 'bad_currency');
+  if (typeof b.currency !== 'string' || !(availableCurrencies(prices) as string[]).includes(b.currency)) throw new QuoteError(400, 'bad_currency');
   const ids = b.workflowIds;
   if (!Array.isArray(ids) || ids.length < 1 || ids.length > MAX_ORDER_WORKFLOWS) throw new QuoteError(400, 'bad_request');
   if (!ids.every((id) => typeof id === 'string' && id.length > 0 && id.length <= 64)) throw new QuoteError(400, 'bad_request');
@@ -111,18 +115,23 @@ export async function orderableRows(env: Env, userId: string, ids: string[]): Pr
 }
 
 /**
- * The quote for `input` with the given billing row (order creation passes the row it froze in the snapshot, and the rows it
- * has already checked).
+ * The quote for `input` with the given billing row (order creation passes the row it froze in the snapshot, the rows it
+ * has already checked and the settings it read), at the live settings' prices and guarantee thresholds.
  */
-export async function quoteWith(env: Env, userId: string, input: QuoteInput, billing: BillingRow, checked?: OrderableRow[]): Promise<ServerQuote> {
+export async function quoteWith(
+  env: Env, userId: string, input: QuoteInput, billing: BillingRow, checked?: OrderableRow[], live?: Settings,
+): Promise<ServerQuote> {
   checkCurrency(input, billing);
+  const settings = live ?? (await currentSettings(env));
+  // A Save between the request's parse and here may have dropped the currency for a size: refused, never priced at null.
+  if (!(availableCurrencies(settings.prices) as string[]).includes(input.currency)) throw new QuoteError(400, 'bad_currency');
   const rows = checked ?? (await orderableRows(env, userId, input.workflowIds));
 
   const tax = taxTreatment({ kind: billing.kind, country: billing.country, vatId: billing.vatId, viesValid: billing.viesValid });
   const priced = await Promise.all(rows.map(async (r) => {
     const size = r.size;
-    const unitMinor = toMinor(PRICES[size][input.currency] as number);
-    return { r, size, unitMinor, amountMinor: unitMinor, guarantee: await guaranteeFor(env, r, size, input) };
+    const unitMinor = toMinor(settings.prices[size][input.currency] as number);
+    return { r, size, unitMinor, amountMinor: unitMinor, guarantee: await guaranteeFor(env, r, size, input, settings) };
   }));
   const { perLine, total: taxMinor } = taxForLines(priced.map((p) => p.amountMinor), tax.ratePct);
   const lines: ServerQuoteLine[] = priced.map((p, i) => ({
@@ -135,8 +144,8 @@ export async function quoteWith(env: Env, userId: string, input: QuoteInput, bil
 }
 
 /** The guarantee of one line: the largest known spend and where it came from (estimate, then n8n, then stated on a tie). */
-async function guaranteeFor(env: Env, r: WorkflowRow, size: 'S' | 'M' | 'L', input: QuoteInput): Promise<ServerQuoteLine['guarantee']> {
-  const min = guaranteeMinSpend(size);
+async function guaranteeFor(env: Env, r: WorkflowRow, size: 'S' | 'M' | 'L', input: QuoteInput, settings: Settings): Promise<ServerQuoteLine['guarantee']> {
+  const min = guaranteeMinSpend(size, settings);
   const candidates: [SpendBasis, number | null][] = [];
   if (r.runs !== null || r.n8nRuns !== null) {
     const scan = await scanOf(env, r);
@@ -150,7 +159,7 @@ async function guaranteeFor(env: Env, r: WorkflowRow, size: 'S' | 'M' | 'L', inp
   for (const [basis, v] of candidates) if (v !== null && (best === null || v > best[1])) best = [basis, v];
   return {
     minMinor: min === null ? null : toMinor(min),
-    offered: best !== null && guaranteeCovered(size, best[1]),
+    offered: best !== null && guaranteeCovered(size, best[1], settings),
     basis: best ? best[0] : null,
     monthlyMinor: best ? toMinor(best[1]) : null,
   };

@@ -28,3 +28,9 @@ test('a bracket outside a fenced block in legal text is an open item, one inside
 test('a placeholder after a fenced block is still caught', () => {
   expect(legalOpenItems('```form\n[a]\n```\n\nLater [open].\n')).toEqual(['[open]']);
 });
+
+test('the legal value tokens are not open items; an unknown token is', () => {
+  expect(legalOpenItems('Within {{guaranteeDays}} days, {{spendCondition}}, {{deliveryL}} and {{inputsRange}}.')).toEqual([]);
+  expect(legalOpenItems('Within {{guaranteeDay}} days.')).toEqual(['{{guaranteeDay}}']);
+  expect(legalOpenItems('Over {{ guaranteeDays }}.')).toEqual(['{{ guaranteeDays }}']);
+});

@@ -1,10 +1,12 @@
 // Pure view logic for orders (plan 3): the order dialog (board Portal-Dialogs #2) now; the orders page and the saving view
 // join it in Tasks 8 and 10. No DOM, no import.meta, never config/features or portalView (P10): the API may import it.
-// Every order amount goes through formatMinor (P23); "[n]" comes from DELIVERY_DAYS and "[Exact terms to confirm]" from the
-// guarantee copy in quoteView.ts.
-import { DELIVERY_DAYS, REFUND_DAYS } from '../config/pricing';
+// Every order amount goes through formatMinor (P23); "[n]" comes from the delivery settings and "[Exact terms to confirm]" from
+// the guarantee copy in quoteView.ts. Delivery days, the past-inputs range and the upload cap come from the settings passed in
+// (plan 4): the API passes currentSettings(env), the browser the build's settings.
+import { REFUND_DAYS } from '../config/refunds';
 import { hotspotLabel } from './scanView';
-import { GUARANTEE, formatMinor, formatPrice, guaranteeCovered, guaranteeIfLine, guaranteeMinSpend, type Size } from './quoteView';
+import { formatMinor, formatPrice, guaranteeCopy, guaranteeIfLine, type Size } from './quoteView';
+import { rangeText, type PublicSettings } from './settings';
 import type { Currency } from './scanner/summary';
 
 export type TaxKind = 'not-subject' | 'reverse-charge' | 'spanish-vat';
@@ -59,7 +61,7 @@ function madridDayStart(iso: string): number {
 }
 
 /** The last instant (epoch ms) of the Madrid day `iso` (YYYY-MM-DD): one ms before the next Madrid day starts. */
-function madridDayEnd(iso: string): number {
+export function madridDayEnd(iso: string): number {
   return madridDayStart(addDays(iso, 1)) - 1;
 }
 
@@ -97,6 +99,8 @@ export const ORDER_COPY = {
   terms: { before: 'I agree to the ', terms: 'Terms', mid: ' and the ', dpa: 'Data Processing Agreement', after: '.' },
   /** An individual agrees to the Terms only (no DPA: they have no personal-data processor role for a business). */
   termsPrivate: 'I agree to the Terms.',
+  /** Plan 4 (humanized): one unticked box next to the terms; ticked, the order opts the account out of marketing email. */
+  marketingOptOut: "Don't email me tips and offers.",
   edit: 'Edit',
   cancel: 'Cancel',
   cont: 'Continue to payment',
@@ -125,12 +129,14 @@ export function parseSpend(text: string): number | undefined | null {
 /** "Order fix" for one workflow (the report's button), "Order 2 fixes" for more (the board). */
 export const orderTitle = (n: number): string => (n === 1 ? 'Order fix' : `Order ${n} fixes`);
 
+/** "5" or "5–21": the range over several delivery ranges (the shortest minimum to the longest maximum). */
+export function deliveryRangeText(ranges: readonly { min: number; max: number }[]): string {
+  return rangeText({ min: Math.min(...ranges.map((r) => r.min)), max: Math.max(...ranges.map((r) => r.max)) });
+}
+
 /** "[n]" in "You get each fixed copy in [n] working days": one size's days, or the range over the sizes ordered. */
-export function deliveryDaysText(sizes: readonly Size[]): string {
-  const bounds = sizes.map((s) => DELIVERY_DAYS[s].split(/[–-]/).map(Number));
-  const low = Math.min(...bounds.map((b) => b[0]!));
-  const high = Math.max(...bounds.map((b) => b[b.length - 1]!));
-  return low === high ? String(low) : `${low}–${high}`;
+export function deliveryDaysText(sizes: readonly Size[], s: Pick<PublicSettings, 'delivery'>): string {
+  return deliveryRangeText(sizes.map((x) => s.delivery[x]));
 }
 
 /** What the opener knows about each workflow (the portal row or the report's detail). */
@@ -167,18 +173,19 @@ const VIES_PENDING = 'We couldn’t check your VAT number just now, so this tota
 export const VIES_UNAVAILABLE = 'We couldn’t check your VAT number just now. Try again in a few minutes.';
 const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
 
-export function orderDialogView(q: ServerQuote, rows: readonly DialogRow[], billing: DialogBilling, currency: Currency): OrderDialogView {
+export function orderDialogView(q: ServerQuote, rows: readonly DialogRow[], billing: DialogBilling, currency: Currency, s: PublicSettings): OrderDialogView {
   const byId = new Map(rows.map((r) => [r.id, r]));
+  const guarantee = guaranteeCopy(s);
   const lines = q.lines.map((l) => {
     const r = byId.get(l.workflowId);
-    const ifLine = guaranteeIfLine(l.size, currency);
+    const ifLine = guaranteeIfLine(l.size, currency, s);
     return {
       workflowId: l.workflowId,
       name: r?.name ?? l.name,
       size: l.size,
       meta: r ? `${r.nodes} ${plural(r.nodes, 'node', 'nodes')} · ${hotspotLabel(r.hotspots)}` : '',
       amount: formatMinor(l.unitMinor, currency),
-      guarantee: l.guarantee.offered ? { offered: true, text: GUARANTEE.label } : ifLine ? { offered: false, text: ifLine } : null,
+      guarantee: l.guarantee.offered ? { offered: true, text: guarantee.label } : ifLine ? { offered: false, text: ifLine } : null,
     };
   });
   const vatApplies = q.tax.kind === 'spanish-vat';
@@ -194,11 +201,11 @@ export function orderDialogView(q: ServerQuote, rows: readonly DialogRow[], bill
       title: ORDER_COPY.nextTitle,
       steps: [
         'You pay on the next screen. Card, Apple Pay or Google Pay.',
-        'We ask for 10–20 past inputs for each workflow.',
-        `You get each fixed copy in ${deliveryDaysText(q.lines.map((l) => l.size))} working days, then we measure the saving.`,
+        `We ask for ${inputsRange(s)} past inputs for each workflow.`,
+        `You get each fixed copy in ${deliveryDaysText(q.lines.map((l) => l.size), s)} working days, then we measure the saving.`,
       ],
     },
-    refund: q.lines.some((l) => l.guarantee.offered) ? GUARANTEE.refund : null,
+    refund: q.lines.some((l) => l.guarantee.offered) ? guarantee.refund : null,
     spendField: q.lines.some((l) => l.guarantee.minMinor !== null && !l.guarantee.offered),
     invoiceTo: `Invoice to ${billing.name}`,
     terms: { dpa: billing.kind !== 'private' },
@@ -219,6 +226,12 @@ export function tooManyText(retryAfter?: number): string {
  */
 export const BILLING_CHANGED = 'Your billing details changed. Check the boxes below and try again.';
 
+/**
+ * Plan 4, F-r2: POST /api/orders or a quote's accept answered 409 terms_changed: a Save changed the Terms after this page was
+ * built, so the guarantee, delivery days and inputs it shows are not the ones an order would get. No order was made.
+ */
+export const TERMS_CHANGED = 'Our terms changed a moment ago. Reload the page to see them, then place your order again.';
+
 /** The dialog's message for a failed quote or order request (error codes from worker/routes/orders.ts). */
 export function quoteErrorText(code: string, retryAfter?: number): string {
   if (code === 'too_many') return tooManyText(retryAfter);
@@ -227,6 +240,7 @@ export function quoteErrorText(code: string, retryAfter?: number): string {
   if (code === 'not_orderable') return 'One of these workflows has no fix we can offer at a fixed price.';
   if (code === 'currency_mismatch') return 'Prices changed since this page loaded. Reload to see them.';
   if (code === 'vies_unavailable') return VIES_UNAVAILABLE;
+  if (code === 'terms_changed') return TERMS_CHANGED;
   if (code === 'withdrawal_consent_required') return 'Check the box that asks us to start now. We can’t take the order without it.';
   if (code === 'create_failed') return 'We couldn’t create your order just now. Try again in a minute.';
   return 'We couldn’t price this order just now. Try again in a minute.';
@@ -257,6 +271,8 @@ export type OrderDetail = {
   lines: {
     id: number; workflowId: string | null; kind: 'fix' | 'custom'; name: string; size: Size | 'custom'; unitMinor: number; amountMinor: number; taxMinor: number;
     guarantee: { offered: boolean; minMinor: number | null; basis: SpendBasis | null; monthlyMinor: number | null };
+    /** Working days to deliver this line, as sold (plan 4, T2-r2: frozen at creation); null for a custom line without them. */
+    delivery: { min: number; max: number } | null;
     /** The line's workflow was synced from n8n (Task 15): its executions can be picked as inputs. */
     n8n?: boolean;
   }[];
@@ -274,7 +290,7 @@ export type OrderDetail = {
   spendProofMonthlyMinor: number | null;
   /** The terms §9 sum over the weeks measured so far, while measuring or done; null without a measurement. */
   savedMinor: number | null;
-  /** Weeks after go-live in that measurement (0 without one): the saving is judged only once they cover the 90 days (QA36). */
+  /** Weeks after go-live in that measurement (0 without one): the saving is judged only once they cover the guarantee period (QA36). */
   measuredWeeks: number;
   /** A guarantee refund was made or is under way (a claim refunded, or a refund with reason `guarantee`): one per order (QA36). */
   guaranteeRefunded: boolean;
@@ -282,6 +298,12 @@ export type OrderDetail = {
   refundedMinor: number;
   /** The latest guarantee claim, if any. */
   claim: { status: 'open' | 'refunded' | 'rejected'; at: number } | null;
+  /** Plan 4: the payback guarantee period the order was sold with (days from going live; the claim window ends 30 days later). */
+  guaranteeDays: number;
+  /** Plan 4: the Terms version the order was sold under (0 = the built-in defaults). */
+  termsVersion: number;
+  /** Plan 4 (T2-r2): the past inputs asked for per workflow, as sold. */
+  inputs: { min: number; max: number };
 };
 
 /**
@@ -358,20 +380,21 @@ export const invoiceHref = (orderId: string): string => `/account/billing#invoic
  * The return banner for `state`; `order` fills the order line, the amounts and "[n]" (null while it could not be read).
  * `invoiced`: the invoice exists (the order's `invoice` event arrived, or the read said so) → "See the invoice" when paid.
  */
-export function paymentView(state: PaymentState, order: OrderDetail | null, invoiced = false): PaymentView {
+export function paymentView(state: PaymentState, order: OrderDetail | null, s: PublicSettings, invoiced = false): PaymentView {
   const total = order ? formatMinor(order.totalMinor, order.currency) : '';
   const anchor = order ? `#order-${order.id}` : '#';
   const back = { label: PAYMENT_COPY.back, href: '/account' };
   const base = { need: null, actions: [], link: null, invoice: null, foot: null };
   if (state === 'paid') {
-    const sizes = (order?.lines ?? []).map((l) => l.size).filter((s): s is Size => s !== 'custom');
-    const when = sizes.length ? `, and delivery takes ${deliveryDaysText(sizes)} working days from then` : '';
+    // The order's own delivery days and inputs range, as sold (T2-r2); the settings only while the order is not read yet.
+    const ranges = (order?.lines ?? []).map((l) => l.delivery).filter((d): d is { min: number; max: number } => d !== null);
+    const when = ranges.length ? `, and delivery takes ${deliveryRangeText(ranges)} working days from then` : '';
     return {
       ...base, state, tone: 'ok', title: PAYMENT_COPY.paid,
       text: order ? `Order #${order.number} · ${fixes(order.lines.length)} · ${total}. The receipt is on its way to ${order.billingEmail}.` : '',
       need: {
         title: PAYMENT_COPY.needTitle,
-        text: `Send 10–20 past inputs for each workflow. The work starts when they arrive${when}.`,
+        text: `Send ${inputsRange(order ?? s)} past inputs for each workflow. The work starts when they arrive${when}.`,
         action: { label: PAYMENT_COPY.sendInputs, href: anchor },
       },
       link: { label: PAYMENT_COPY.seeOrder, href: anchor },
@@ -413,8 +436,8 @@ export function readPaymentReturn(search: string): { kind: 'paid'; orderId: stri
 
 /* ---------- uploads: the checks the inputs dialog and the API share (Task 8) ---------- */
 
-/** Largest uploaded file (R13): one file per request, at most this many bytes. */
-export const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
+/** Largest file a client uploads (R13): one file per request, at most the settings' `inputs.maxFileMb` (1–8 MB, W9). */
+export const maxUploadBytes = (s: Pick<PublicSettings, 'inputs'>): number => s.inputs.maxFileMb * 1024 * 1024;
 /** Past inputs: n8n execution exports and plain lists. */
 export const INPUT_EXTS = ['json', 'csv', 'txt'] as const;
 /** The provider invoice for the payback guarantee (spend proof). */
@@ -423,8 +446,10 @@ export type InputExt = (typeof INPUT_EXTS)[number];
 export type ProofExt = (typeof PROOF_EXTS)[number];
 /** Spend-proof files per order at most (QA30). */
 export const MAX_PROOF_FILES = 5;
-/** Past inputs the fix is tested on, per workflow (board: "10–20 needed"). */
-export const INPUTS_NEEDED = { min: 10, max: 20 } as const;
+/** Past inputs the fix is tested on, per workflow (board: "10–20 needed"): the `inputs` range of the settings or of an order (as sold). */
+export const inputsNeeded = (s: { inputs: { min: number; max: number } }): { min: number; max: number } => ({ min: s.inputs.min, max: s.inputs.max });
+/** "10–20": the past-inputs range as the copy prints it. */
+export const inputsRange = (s: { inputs: { min: number; max: number } }): string => rangeText(inputsNeeded(s));
 
 /** The lower-case extension of a file name ("jpeg" is "jpg"), or null when it has none. */
 export function fileExt(name: string): string | null {
@@ -501,9 +526,11 @@ export function personalDataWarning(hints: readonly ('email' | 'phone')[]): stri
   return what ? `This file looks like it has ${what} in it. Remove them or replace them with made-up ones.` : null;
 }
 
-/** Messages for a refused upload (the dialog and the orders page). */
+/** "This file is over 8 MB…": the upload cap in the settings' MB. */
+export const uploadTooLarge = (s: Pick<PublicSettings, 'inputs'>): string => `This file is over ${s.inputs.maxFileMb} MB. Split it into smaller files.`;
+
+/** Messages for a refused upload (the dialog and the orders page); the size refusal is uploadTooLarge(). */
 export const UPLOAD_COPY = {
-  tooLarge: 'This file is over 8 MB. Split it into smaller files.',
   inputType: 'Use a .json, .csv or .txt file.',
   proofType: 'Use a PDF, PNG or JPG file.',
   badJson: 'This file isn’t valid JSON.',
@@ -514,8 +541,8 @@ export const UPLOAD_COPY = {
 } as const;
 
 /** The message for an upload error code from the API. */
-export function uploadErrorText(code: string, kind: 'input' | 'proof' = 'input'): string {
-  if (code === 'too_large') return UPLOAD_COPY.tooLarge;
+export function uploadErrorText(code: string, s: Pick<PublicSettings, 'inputs'>, kind: 'input' | 'proof' = 'input'): string {
+  if (code === 'too_large') return uploadTooLarge(s);
   if (code === 'bad_file') return kind === 'proof' ? UPLOAD_COPY.proofType : UPLOAD_COPY.inputType;
   if (code === 'too_many') return UPLOAD_COPY.tooMany;
   if (code === 'too_many_files') return UPLOAD_COPY.tooManyProofs;
@@ -545,11 +572,12 @@ export const TIMELINE: readonly { status: OrderStatusName; label: string }[] = [
   { status: 'done', label: 'Done' },
 ];
 
+/** The board's "We need 10–20 past inputs for this workflow" (for each workflow, on an order of several), from the settings. */
+export const inputsTitle = (s: { inputs: { min: number; max: number } }, one: boolean): string =>
+  `We need ${inputsRange(s)} past inputs for ${one ? 'this workflow' : 'each workflow'}`;
+
 /** Board Portal, Orders, verbatim where the board has the words. */
 export const ORDERS_COPY = {
-  inputsOne: 'We need 10–20 past inputs for this workflow',
-  /** Not on the board: an order of several workflows. */
-  inputsMany: 'We need 10–20 past inputs for each workflow',
   inputsText: 'Export recent executions from n8n, or connect n8n and pick them. Remove personal data first.',
   /** Not on the board: the same advice while the n8n connection is off. */
   inputsTextNoN8n: 'Export recent executions from n8n. Remove personal data first.',
@@ -676,7 +704,7 @@ export function orderCardView(o: OrderDetail, opts: { n8n: boolean; email?: stri
     status,
     timeline,
     inputs: o.status === 'data_requested' && inputFiles.length === 0
-      ? { title: one ? ORDERS_COPY.inputsOne : ORDERS_COPY.inputsMany, text: opts.n8n ? ORDERS_COPY.inputsText : ORDERS_COPY.inputsTextNoN8n, action: ORDERS_COPY.upload }
+      ? { title: inputsTitle(o, !!one), text: opts.n8n ? ORDERS_COPY.inputsText : ORDERS_COPY.inputsTextNoN8n, action: ORDERS_COPY.upload }
       : null,
     sent: inputFiles.length
       ? {
@@ -801,8 +829,6 @@ export function resultFigures(m: MeasurementInput, netMinor: number, currency: C
   };
 }
 
-/** The payback guarantee runs this many days (GUARANTEE.refund: "in 90 days"). */
-const GUARANTEE_DAYS = 90;
 /** Run counts this close (within 20%) are called "similar" in the Done panel's footnote. */
 const SIMILAR_RUNS = 0.2;
 
@@ -820,8 +846,8 @@ function resultCard(o: OrderDetail, names: string[], report: { id: string; name:
   const m = o.result!;
   const f = resultFigures(m, o.netMinor, o.currency);
   const guaranteed = o.lines.some((l) => (l.size === 'S' || l.size === 'M') && l.guarantee.offered);
-  // "Well inside the 90 days" only where the guarantee applies and the payback is under half the window.
-  const inside = guaranteed && f.paybackWeeks !== null && f.paybackWeeks * 7 * 2 <= GUARANTEE_DAYS ? `, well inside the ${GUARANTEE_DAYS} days` : '';
+  // "Well inside the 90 days" (the order's own period) only where the guarantee applies and the payback is under half of it.
+  const inside = guaranteed && f.paybackWeeks !== null && f.paybackWeeks * 7 * 2 <= o.guaranteeDays ? `, well inside the ${o.guaranteeDays} days` : '';
   const payback = f.paybackWeeks === null ? null : `At this rate the fix pays back its ${f.price} in about ${f.paybackWeeks} ${f.paybackWeeks === 1 ? 'week' : 'weeks'}${inside}.`;
   const after = m.weeks[0]!.runs;
   const runs = (n: number) => n.toLocaleString('en-US');
@@ -941,7 +967,8 @@ export const INPUTS_COPY = {
 export interface InputsDialogView { title: string; sub: string; ready: string; send: string; consent: string; mix: string }
 
 /** The dialog's words for `order` with the files picked so far (their item counts). */
-export function inputsDialogView(o: Pick<OrderDetail, 'number' | 'lines'>, files: readonly { items: number }[]): InputsDialogView {
+export function inputsDialogView(o: Pick<OrderDetail, 'number' | 'lines' | 'inputs'>, files: readonly { items: number }[]): InputsDialogView {
+  const need = inputsNeeded(o);
   const one = o.lines.length === 1 ? o.lines[0]! : null;
   const n = files.reduce((a, f) => a + f.items, 0);
   return {
@@ -949,7 +976,7 @@ export function inputsDialogView(o: Pick<OrderDetail, 'number' | 'lines'>, files
     sub: one
       ? `Order #${o.number}. We test the fixed copy on these and check it gives the same results.`
       : `Order #${o.number}. We run each fixed copy on these inputs and check it gives the same results.`,
-    ready: `${n} ${n === 1 ? 'input' : 'inputs'} ready${n < INPUTS_NEEDED.min ? ` · ${INPUTS_NEEDED.min}–${INPUTS_NEEDED.max} needed` : ''}`,
+    ready: `${n} ${n === 1 ? 'input' : 'inputs'} ready${n < need.min ? ` · ${rangeText(need)} needed` : ''}`,
     send: files.length ? `Send ${n} ${n === 1 ? 'input' : 'inputs'}` : 'Send inputs',
     consent: INPUTS_COPY.consent,
     mix: INPUTS_COPY.mix,
@@ -1083,27 +1110,36 @@ export type ClaimReason =
 export type ClaimOrder = {
   status: OrderStatusName; liveAt: number | null; guaranteeVoid: string | null; spendProofChecked: boolean | null; spendProofMonthlyMinor: number | null;
   savedMinor: number | null; measuredWeeks: number; guaranteeRefunded: boolean;
+  /** The guarantee period the order was sold with (plan 4: orders.guarantee_days, 90 by default). */
+  guaranteeDays: number;
 };
-/** What claimEligibility reads of a line. `amountMinor` is the line's price, ex. VAT. */
-export type ClaimLine = { size: string; amountMinor: number; taxMinor: number; guaranteeOffered: boolean };
+/**
+ * What claimEligibility reads of a line. `amountMinor` is the line's price, ex. VAT; `guaranteeMinMinor` the monthly spend the
+ * line's guarantee needed when it was sold (order_lines.guarantee_min_minor, W3), null when its size had none.
+ */
+export type ClaimLine = { size: string; amountMinor: number; taxMinor: number; guaranteeOffered: boolean; guaranteeMinMinor: number | null };
 
 const DAY_MS = 86_400_000;
-/** Terms §9: the saving is measured over 90 days from going live; the refund is asked for within 30 days after day 90. */
-export const CLAIM_OPENS_DAYS = 90;
-export const CLAIM_CLOSES_DAYS = 120;
-/** Weeks of measurement that cover the 90 days (13 weeks = 91 days): fewer, and the saving is left to the admin (QA36). */
-export const CLAIM_FULL_WEEKS = 13;
+/** Terms §9: the refund is asked for within this many days after the guarantee period ends (W5). */
+export const CLAIM_AFTER_DAYS = 30;
+/** Terms §9: the saving is measured over the order's guarantee period from going live (90 days by default): the claim opens then. */
+export const claimOpensDays = (o: { guaranteeDays: number }): number => o.guaranteeDays;
+/** The claim window closes CLAIM_AFTER_DAYS after the period (day 120 for 90 days). */
+export const claimClosesDays = (o: { guaranteeDays: number }): number => o.guaranteeDays + CLAIM_AFTER_DAYS;
+/** Weeks of measurement that cover the period (13 weeks for 90 days): fewer, and the saving is left to the admin (QA36). */
+export const claimFullWeeks = (o: { guaranteeDays: number }): number => Math.ceil(o.guaranteeDays / 7);
 
 const isSM = (size: string) => size === 'S' || size === 'M';
 
 /**
  * The lines the guarantee covers (terms §9): S or M, the guarantee offered when ordered, and the monthly spend the checked
- * provider invoice shows at or above that size's threshold (guaranteeCovered, the helper and threshold the UI used). Without a
- * confirmed spend none are covered.
+ * provider invoice shows at or above the line's own minimum, frozen when it was sold (W3: a Save never moves an open
+ * guarantee). Compared in whole units, as guaranteeCovered does. Without a confirmed spend none are covered.
  */
 export function coveredLines<L extends ClaimLine>(o: Pick<ClaimOrder, 'spendProofChecked' | 'spendProofMonthlyMinor'>, lines: readonly L[]): L[] {
   if (o.spendProofChecked !== true || o.spendProofMonthlyMinor === null) return [];
-  return lines.filter((l) => isSM(l.size) && l.guaranteeOffered && guaranteeCovered(l.size, o.spendProofMonthlyMinor! / 100));
+  const spend = Math.round(o.spendProofMonthlyMinor / 100) * 100;
+  return lines.filter((l) => isSM(l.size) && l.guaranteeOffered && l.guaranteeMinMinor !== null && spend >= l.guaranteeMinMinor);
 }
 
 /** The guarantee refund of an order: what was paid for the covered fixes, VAT included (their net plus their tax, P7). */
@@ -1118,10 +1154,10 @@ export const coveredGross = (lines: readonly ClaimLine[]): number => lines.reduc
  *     for an S fix, or $1,000 or more a month for an M fix": the admin has not confirmed the invoice, or the confirmed spend
  *     is below the threshold of every offered line;
  *   - never-live / late-go-live: "you put the fixed workflow live within 14 days of delivery and clicked 'It's live'";
- *   - too-early / window-closed: "you ask for the refund within 30 days after day 90": from day 90 to day 120 after going live;
+ *   - too-early / window-closed: "you ask for the refund within 30 days after day 90": from day 90 to day 120 after going live (the order's own period: from claimOpensDays to claimClosesDays);
  *   - saved-enough: the saving (the §9 sum: cost per run before minus cost per run in each week, times that week's runs,
  *     added up) reached the price of the covered fixes, ex. VAT. Judged only for an order of one line (QA34: the measurement
- *     is per order, §9 per fix) and only once the weeks entered cover the 90 days (CLAIM_FULL_WEEKS, QA36). Otherwise it is
+ *     is per order, §9 per fix) and only once the weeks entered cover the guarantee period (claimFullWeeks, QA36). Otherwise it is
  *     not judged here (`savingChecked: false`) and the admin checks the saving from the provider invoices;
  *   - already-refunded: one guarantee refund per order (QA36): a claim was refunded, or a guarantee refund was made or is
  *     under way.
@@ -1142,11 +1178,11 @@ export function claimEligibility(o: ClaimOrder, lines: readonly ClaimLine[], now
   if (o.guaranteeVoid === 'late_go_live') reasons.push('late-go-live');
   if (o.liveAt === null || o.guaranteeVoid === 'never_live') reasons.push('never-live');
   if (o.liveAt !== null) {
-    if (now < o.liveAt + CLAIM_OPENS_DAYS * DAY_MS) reasons.push('too-early');
-    else if (now > o.liveAt + CLAIM_CLOSES_DAYS * DAY_MS) reasons.push('window-closed');
+    if (now < o.liveAt + claimOpensDays(o) * DAY_MS) reasons.push('too-early');
+    else if (now > o.liveAt + claimClosesDays(o) * DAY_MS) reasons.push('window-closed');
   }
   const priced = covered.length ? covered : offered;
-  const savingChecked = priced.length > 0 && lines.length === 1 && o.measuredWeeks >= CLAIM_FULL_WEEKS;
+  const savingChecked = priced.length > 0 && lines.length === 1 && o.measuredWeeks >= claimFullWeeks(o);
   if (savingChecked) {
     const price = priced.reduce((a, l) => a + l.amountMinor, 0);
     if ((o.savedMinor ?? 0) >= price) reasons.push('saved-enough');
@@ -1160,9 +1196,9 @@ export const claimInput = (o: OrderDetail): { order: ClaimOrder; lines: ClaimLin
   order: {
     status: o.status, liveAt: o.liveAt, guaranteeVoid: o.guaranteeVoid ?? null, spendProofChecked: o.spendProofChecked ?? null,
     spendProofMonthlyMinor: o.spendProofMonthlyMinor ?? null, savedMinor: o.savedMinor ?? null, measuredWeeks: o.measuredWeeks ?? 0,
-    guaranteeRefunded: o.guaranteeRefunded ?? false,
+    guaranteeRefunded: o.guaranteeRefunded ?? false, guaranteeDays: o.guaranteeDays,
   },
-  lines: o.lines.map((l) => ({ size: l.size, amountMinor: l.amountMinor, taxMinor: l.taxMinor, guaranteeOffered: l.guarantee.offered })),
+  lines: o.lines.map((l) => ({ size: l.size, amountMinor: l.amountMinor, taxMinor: l.taxMinor, guaranteeOffered: l.guarantee.offered, guaranteeMinMinor: l.guarantee.minMinor })),
 });
 
 /** Board Portal-Delivery #3, verbatim where the board has the words. The board's "Example figures" tag is the mock's. */
@@ -1184,9 +1220,10 @@ export const CLAIM_COPY = {
   sending: 'Sending your request.',
   failed: 'We couldn’t send your request just now. Try again in a minute.',
   notEligible: 'The payback guarantee no longer applies to this order.',
-  /** Not on the board (QA36): the weeks entered do not cover the 90 days, so the saving is checked by hand. */
-  unchecked: 'Ask for your money back and we’ll check your provider invoices for the 90 days.',
 } as const;
+
+/** Not on the board (QA36): the weeks entered do not cover the guarantee period (`days`), so the saving is checked by hand. */
+export const claimUncheckedText = (days: number): string => `Ask for your money back and we’ll check your provider invoices for the ${days} days.`;
 
 /** Longest message with a claim (the API refuses more). */
 export const MAX_CLAIM_MESSAGE = 2000;
@@ -1221,7 +1258,8 @@ export function claimView(o: OrderDetail, now: number): ClaimView | null {
   const covered = coveredLines(order, lines);
   const price = covered.reduce((a, l) => a + l.amountMinor, 0);
   const refund = Math.min(coveredGross(covered), refundable(o));
-  const threshold = Math.max(...covered.map((l) => guaranteeMinSpend(l.size) ?? 0));
+  // The minimum spend each covered line was sold with (W3), in whole units.
+  const threshold = Math.max(...covered.map((l) => (l.guaranteeMinMinor ?? 0) / 100));
   const one = o.lines.length === 1 ? o.lines[0]! : null;
   const net = formatMinor(o.netMinor, o.currency);
   const what = one ? `${one.name.replace(/\.json$/i, '')} · Size ${one.size} · ${net}` : `${fixes(o.lines.length)} · ${net}`;
@@ -1230,14 +1268,14 @@ export function claimView(o: OrderDetail, now: number): ClaimView | null {
     title: CLAIM_COPY.open,
     sub: `Order #${o.number} · ${what}. Paid ${dayOf(o.paidAt ?? o.createdAt)}, live ${dayOf(o.liveAt!)}.`,
     rows: [
-      { label: CLAIM_COPY.days, value: `${days} of ${CLAIM_OPENS_DAYS}` },
+      { label: CLAIM_COPY.days, value: `${days} of ${claimOpensDays(order)}` },
       { label: CLAIM_COPY.saved, value: formatMinor(Math.max(0, o.savedMinor ?? 0), o.currency) },
       { label: covered.length === 1 ? CLAIM_COPY.price : CLAIM_COPY.prices, value: formatMinor(price, o.currency) },
       { label: CLAIM_COPY.spend, value: `${formatPrice(threshold, o.currency)}+ · checked` },
     ],
     note: check.savingChecked
-      ? `The fix saved less than its price in ${CLAIM_OPENS_DAYS} days, so the guarantee applies. We refund ${formatMinor(refund, o.currency)} to the card you paid with, within ${REFUND_DAYS} working days.`
-      : CLAIM_COPY.unchecked,
+      ? `The fix saved less than its price in ${claimOpensDays(order)} days, so the guarantee applies. We refund ${formatMinor(refund, o.currency)} to the card you paid with, within ${REFUND_DAYS} working days.`
+      : claimUncheckedText(claimOpensDays(order)),
     refund: formatMinor(refund, o.currency),
     message: CLAIM_COPY.message,
     optional: CLAIM_COPY.optional,

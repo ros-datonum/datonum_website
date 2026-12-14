@@ -6,14 +6,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { env } from './env';
 import { call, signIn } from './helpers';
-import { admin, count, deliver, paidOrder, postMultipart, stripe, holded, stripeEvent, useFakes, type Body } from './orderSetup';
+import { admin, count, deliver, paidOrder, postMultipart, putSettings, resetSettings, stripe, holded, stripeEvent, useFakes, type Body } from './orderSetup';
 import { openBus, subscribe, type LiveEvent } from '../../worker/lib/bus';
 import { runDueJobs } from '../../worker/lib/jobs';
 import { testMailer } from '../../worker/lib/mailer';
 import { requeueSql } from '../../worker/lib/emails';
 import { markPaid } from '../../worker/lib/orders';
-import { refundedSoFar } from '../../worker/lib/refund';
-import { REFUND_DAYS } from '../../src/config/pricing';
+import { refundedSoFar, refundRest } from '../../worker/lib/refund';
+import { REFUND_DAYS } from '../../src/config/refunds';
 
 const DAY = 86_400_000;
 const MIN = 60_000;
@@ -25,9 +25,10 @@ beforeEach(async () => {
   // The database is per file: a job an earlier test left queued must not run against this test's fresh fakes.
   await env.DB.prepare("update jobs set status = 'cancelled' where status = 'queued'").run();
 });
-afterEach(() => {
+afterEach(async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  await resetSettings();
 });
 
 const one = <T = Body>(q: string, ...args: unknown[]) => env.DB.prepare(q).bind(...args).first<T>();
@@ -158,6 +159,24 @@ describe('POST /api/orders/:id/claim (terms §9, P29)', () => {
     expect(await res.json()).toEqual({ error: 'not_eligible', reasons: [reason] });
     expect(await count('claims where order_id = ?', o.orderId)).toBe(0);
     expect(await count("jobs where kind = 'email' and payload->>'template' = 'claim-filed' and payload->>'orderId' = ?", o.orderId)).toBe(0);
+  });
+
+  it('plan 4: the window is the order\'s own period: a 90-day order stays too early on day 89 after a Save to 60; a 120-day order opens on day 120 and its email says so', async () => {
+    const ninety = await doneOrder({ day: 89 });
+    await putSettings((s) => (s.guarantee.days = 60));
+    const early = await call('POST', `/api/orders/${ninety.orderId}/claim`, {}, ninety.cookie);
+    expect(early.status).toBe(409);
+    expect(await early.json()).toEqual({ error: 'not_eligible', reasons: ['too-early'] });
+
+    const long = await doneOrder({ day: 119 });
+    await env.DB.prepare('update orders set guarantee_days = 120 where id = ?').bind(long.orderId).run();
+    expect(await (await call('POST', `/api/orders/${long.orderId}/claim`, {}, long.cookie)).json()).toEqual({ error: 'not_eligible', reasons: ['too-early'] });
+    await env.DB.prepare('update orders set live_at = live_at - 2 * 86400000 where id = ?').bind(long.orderId).run();
+    expect((await call('POST', `/api/orders/${long.orderId}/claim`, {}, long.cookie)).status).toBe(200);
+    await runJobs();
+    const mail = testMailer.sent.find((m) => m.to === 'hello@datonum.com' && m.subject === `Guarantee claim: order #${long.number}`)!;
+    expect(mail.text).toContain('(sizes, spend proof, go-live, the 120 to 150 day window).');
+    expect(mail.text).toContain('The weeks entered don’t cover the 120 days, so the site didn’t check the saving: check the 120 days of provider invoices.');
   });
 
   it('QA34: an order of several lines is never refused on the saving (more saved than the covered price); the admin email says to check it per fix', async () => {
@@ -392,6 +411,15 @@ describe('POST /api/admin/orders/:id/refund (P30)', () => {
     expect(await one('select claimed, refunded from order_outcomes where order_id = ?', o.orderId)).toEqual({ claimed: true, refunded: true });
   });
 
+  it('plan 4: email 8 for a guarantee refund names the order\'s own period', async () => {
+    const o = await doneOrder({ day: 121 });
+    await env.DB.prepare('update orders set guarantee_days = 120 where id = ?').bind(o.orderId).run();
+    testMailer.reset();
+    expect((await refund(o.orderId, { reason: 'guarantee' })).status).toBe(200);
+    await runJobs();
+    expect(testMailer.sent.find((m) => m.to === o.email)!.text).toContain('The fix saved less than its price within 120 days, so the guarantee applied.');
+  });
+
   it('unpaid order: 409 not_paid; a bad reason or note: 400; a client: 404', async () => {
     const p = await paidOrder();
     expect((await refund(p.orderId, { reason: 'other' })).status).toBe(409);
@@ -577,8 +605,9 @@ describe('runRefund resumes and never refunds or credits twice', () => {
 async function sPlusL() {
   const o = await doneOrder({ lines: 2, monthly: 30_000 });
   const ids = (await rows<{ id: number }>('select id from order_lines where order_id = ? order by id', o.orderId)).map((l) => l.id);
-  await env.DB.prepare("update order_lines set size = 'S', unit_minor = 19900, amount_minor = 19900, guarantee_offered = true where id = ?").bind(ids[0]).run();
-  await env.DB.prepare("update order_lines set size = 'L', unit_minor = 118100, amount_minor = 118100, guarantee_offered = false where id = ?").bind(ids[1]).run();
+  // The minimum spend frozen with each size at creation (plan 4, W3) changes with it.
+  await env.DB.prepare("update order_lines set size = 'S', unit_minor = 19900, amount_minor = 19900, guarantee_offered = true, guarantee_min_minor = 30000 where id = ?").bind(ids[0]).run();
+  await env.DB.prepare("update order_lines set size = 'L', unit_minor = 118100, amount_minor = 118100, guarantee_offered = false, guarantee_min_minor = null where id = ?").bind(ids[1]).run();
   return o;
 }
 
@@ -1202,6 +1231,32 @@ describe('QB15: the client\'s cancel or withdrawal after a failed refund with a 
       }
     });
   }
+
+  // D1 (plan 3b rulings): a held failed refund larger than what is left no longer stops the loop.
+  it('D1: refundRest skips a held failed refund that is larger than what is left, retries a later smaller one, and ends', { timeout: 2_000 }, async () => {
+    const o = await requested();
+    const at = Date.now() - 10_000;
+    const insert = (kind: string, amount: number, n: number, steps: Body, cn: string | null) => env.DB.prepare(
+      'insert into refunds (id, order_id, amount_minor, reason, note, steps, holded_credit_note_id, stripe_refund_id, created_at) values (?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?)',
+    ).bind(`d1-${kind}`, o.orderId, amount, 'partial', null, JSON.stringify(steps), cn, `re_d1_${kind}`, at + n).run();
+    const failed = { failed: { at, why: 'stripe-failed' } };
+    await insert('big', 8_000, 1, failed, 'cn-big');
+    await insert('small', 3_000, 2, failed, 'cn-small');
+    await insert('paid', o.total - 5_000, 3, {}, null);
+    const order = (await one('select id, total_minor from orders where id = ?', o.orderId))!;
+    const res = await env.DB.tx((db) => refundRest(db, { id: order.id, totalMinor: Number(order.total_minor) }, 'cancelled'));
+    expect(res).toMatchObject({ earlierMinor: o.total - 5_000, leftMinor: 5_000 });
+    const all = await refundsOf(o.orderId);
+    expect(all).toHaveLength(5);
+    // The oversized one is left for a person; the small one was refunded again with its credit note.
+    expect(all.find((r) => r.id === 'd1-big')!.steps.retriedBy).toBeUndefined();
+    const retry = all.find((r) => r.note === 'Retry of d1-small')!;
+    expect(retry).toMatchObject({ amount_minor: 3_000, holded_credit_note_id: 'cn-small' });
+    expect(all.find((r) => r.id === 'd1-small')!.steps.retriedBy).toBe(retry.id);
+    // The remainder (5,000 - 3,000) is one new refund.
+    const rest = all.find((r) => r.id === res.refundId)!;
+    expect(rest).toMatchObject({ amount_minor: 2_000, reason: 'cancelled' });
+  });
 
   it('cancel after a failure whose credit note may exist (marker, no id): the retry keeps the marker and stops for a person; the rest is credited once', async () => {
     const o = await requested();

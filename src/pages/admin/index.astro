@@ -1,0 +1,21 @@
+---
+// Back office, Orders (board Backoffice, "orders"): tabs, the table and the order panel, filled by <admin-orders>
+// (src/islands/AdminOrders.ts) once the shell knows the account is an admin. noindex through the Admin layout.
+import Admin from '../../layouts/Admin.astro';
+import { FEATURES } from '../../config/features';
+import '../../styles/order-dialog.css';
+---
+
+<Admin title="Orders" active="orders">
+  <div class="ad-head">
+    <div class="ad-head-text">
+      <h1>Orders</h1>
+      <p>Set the status by hand. The client sees it in the portal.</p>
+    </div>
+  </div>
+  {FEATURES.orders ? <admin-orders class="ao"></admin-orders> : <p class="ad-note">Orders are not switched on yet. Scans and clients work as usual.</p>}
+</Admin>
+
+<script>
+  import '../../islands/AdminOrders';
+</script>

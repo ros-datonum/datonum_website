@@ -1,3 +1,4 @@
+// SEED ONLY: these constants seed DEFAULT_SETTINGS (src/lib/settings.ts). Read settings, not these constants.
 // One-time prices, ex. VAT. EUR and GBP set by the owner on 9 Dec 2026: whole numbers near the
 // ECB rate of that day (1 EUR = 1.0880 USD, 1 GBP ≈ 1.299 USD).
 // Sizes count AI nodes: each AI step, its model, its memory, and one for its tool set
@@ -15,7 +16,3 @@ export const DELIVERY_DAYS: Record<'S' | 'M' | 'L', string> = { S: '5', M: '10',
 // time of the order is at least this many USD (or the same in EUR or GBP). L has no guarantee.
 // Terms of Service §9 has the full conditions.
 export const GUARANTEE_MIN_SPEND: Record<'S' | 'M' | 'L', number | null> = { S: 300, M: 1000, L: null };
-
-// Refunds (plan 3, R9): the copy promises the money back "within 5 working days" (board "[5]"). Stripe refunds at once on our
-// side; the rest is the card network.
-export const REFUND_DAYS = 5;

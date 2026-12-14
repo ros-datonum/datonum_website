@@ -11,6 +11,8 @@ Last updated: [date]. The controller of your personal data is Rostyslav Bachyk (
 | The prompts and tool descriptions inside that saved copy | You confirm your email or sign in | To make the report. After names, emails, phone numbers, URLs and number strings that look like ids are removed, to study how prompts are written | Steps before a contract (b); legitimate interest (f) for the study |
 | Facts about your use, linked to your account or order: the scan numbers, steps taken (report opened, checkout started), what we changed and the measured result | You sign in, scan, order | To improve estimates and fixes, set prices, and build benchmarks | Legitimate interest (f) |
 | Name, company, email, sign-in method | You create an account | To run your account | Contract (b) |
+| Your choice about tips and offers by email: when you agreed and the wording you saw, when you unsubscribed, when we last wrote to you | You tick the box when you sign up, change it in your profile, order from us, or unsubscribe | To send tips and offers only to people who agreed, or to clients who didn't say no, and to stop when you unsubscribe | Consent (a); for clients, legitimate interest (f) under Spanish law LSSI art. 21.2 |
+| Notes we write about you as a client, such as what you asked us to keep in mind | We work with you on an order or answer your questions | To run your account and orders well | Contract (b); legitimate interest (f) |
 | Signed-in devices: browser and system, city and country | You sign in | To show your active sessions and let you end them | Contract (b) |
 | A keyed hash of your network address | You ask for a sign-in code or run a free scan | To limit code requests and automated scans | Legitimate interest (f) |
 | Billing details: company name or your full name, address, billing email, VAT number for businesses, order history | You order | To deliver, invoice and keep tax records | Contract (b), legal obligation (c) |
@@ -57,6 +59,8 @@ To object, write to legal@datonum.com. We then remove the links between your acc
 
 - Account data: while your account is active. We delete it 12 months after you last used your account, unless an order is still active or its payback guarantee can still be claimed.
 - Scans and reports: until you delete them or your account.
+- Tips and offers choice: kept until you delete your account.
+- Our notes about you as a client: kept until you delete your account.
 - Workflows synced from n8n: until you delete the workflow or your account. Each keeps the URL of the n8n instance it came from, also after you disconnect.
 - Signed-in devices: 30 days after you last used them.
 - The hash of your network address: 24 hours.
@@ -64,14 +68,14 @@ To object, write to legal@datonum.com. We then remove the links between your acc
 - Backups: server database backups are kept for up to 7 days (nightly) and pre-deploy backups for up to 30 days. Off-site backups are encrypted before they leave our server and kept for up to 30 days. Deleted data leaves backups when they expire.
 - Past inputs, uploaded or picked from n8n executions: deleted 30 days after the order is done, refunded or canceled.
 - n8n API key: deleted when you disconnect, or when the last order that uses your n8n data ends if that is later. It always goes with your account.
-- Spend proof: deleted 30 days after the guarantee's claim window closes (120 days after go-live), 44 days after delivery if the order didn’t go live by the end of the 14th day after delivery (Madrid time), or 30 days after a refund or cancellation. While a guarantee claim is open we keep it, and delete it within 30 days after the claim is closed.
+- Spend proof: deleted 30 days after the guarantee's claim window closes (the claim window ends 30 days after the guarantee period, which is {{guaranteeDays}} days unless your order says otherwise), 44 days after delivery if the order didn’t go live by the end of the 14th day after delivery (Madrid time), or 30 days after a refund or cancellation. While a guarantee claim is open we keep it, and delete it within 30 days after the claim is closed.
 - Fixed workflows and their reports: until you delete your account, at most 6 years after payment, or after the last refund if that is later.
 - Custom quotes: an accepted quote is part of its order's records and is kept with them. Other quotes: until you delete your account.
 - Orders never paid: deleted with their files about 30 days after they were created.
 - Order and payment records (the order, the billing details on it, the times you gave your consent to start at once and withdrew, refunds and guarantee claims): 6 years after payment, or after the last refund if that is later, as Spanish commercial law requires. Invoices and credit notes are kept in Holded.
 - Messages: 2 years.
 
-You can delete your account from your profile. You can't delete it while an order is active: wait until the order is done, refunded or canceled. If you delete it during the 120 days after an order went live, or while a guarantee claim is open, you lose the right to claim the payback guarantee, and we ask you to confirm first. When you delete your account, we delete its files: workflows, inputs, spend proofs, fixed workflows and reports. Order and payment records stay for the 6 years above, with no link to an account.
+You can delete your account from your profile. You can't delete it while an order is active: wait until the order is done, refunded or canceled. If you delete it before an order's guarantee claim window closes (30 days after its guarantee period ends), or while a guarantee claim is open, you lose the right to claim the payback guarantee, and we ask you to confirm first. When you delete your account, we delete its files: workflows, inputs, spend proofs, fixed workflows and reports. Order and payment records stay for the 6 years above, with no link to an account.
 
 ## Automated decisions
 
@@ -79,7 +83,7 @@ The scan sets a workflow's size, and so its price, automatically from the number
 
 ## Your rights
 
-You can ask to see, correct, delete or export your data, to restrict or object to its use, and to withdraw consent at any time. Write to legal@datonum.com; we answer within one month. You can also complain to the Spanish data protection authority (AEPD, aepd.es), or to the ICO if you are in the UK.
+You can ask to see, correct, delete or export your data, to restrict or object to its use, and to withdraw consent at any time. You can unsubscribe from tips and offers with the link in any of those emails or in your profile, at any time. Write to legal@datonum.com; we answer within one month. You can also complain to the Spanish data protection authority (AEPD, aepd.es), or to the ICO if you are in the UK.
 
 ## Changes
 
