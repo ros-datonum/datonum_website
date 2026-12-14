@@ -201,11 +201,11 @@ export async function queueRetry(db: Db, failed: RefundRow): Promise<string> {
  * C1: the earliest failed refund of the order that holds a Holded credit note, or may (QB10: its creation started, no id was
  * saved), and was not refunded again.
  */
-export async function failedWithCreditNote(db: Db, orderId: string): Promise<string | null> {
+export async function failedWithCreditNote(db: Db, orderId: string, skip: string[] = []): Promise<string | null> {
   const r = await db.prepare(
     `select id from refunds where order_id = ? and steps->'failed' is not null and (holded_credit_note_id is not null or steps->'creditStartedAt' is not null)
-       and steps->'retriedBy' is null order by created_at, id limit 1`,
-  ).bind(orderId).first<{ id: string }>();
+       and steps->'retriedBy' is null and id not in (select jsonb_array_elements_text(?::jsonb)) order by created_at, id limit 1`,
+  ).bind(orderId, JSON.stringify(skip)).first<{ id: string }>();
   return r?.id ?? null;
 }
 
@@ -223,10 +223,17 @@ export async function refundRest(db: Db, order: Pick<Order, 'id' | 'totalMinor'>
   const leftMinor = Math.max(0, order.totalMinor - earlierMinor);
   let rest = leftMinor;
   let refundId: string | null = null;
+  // D1: a held refund larger than what is left stays for a person; the loop skips it and goes on to the next one.
+  const skip: string[] = [];
   for (;;) {
-    const held = rest > 0 ? await failedWithCreditNote(db, order.id) : null;
-    const failed = held ? await loadRefund(db, held, true) : null;
-    if (!failed || failed.amountMinor > rest) break;
+    const held = rest > 0 ? await failedWithCreditNote(db, order.id, skip) : null;
+    if (!held) break;
+    const failed = await loadRefund(db, held, true);
+    if (!failed) break;
+    if (failed.amountMinor > rest) {
+      skip.push(held);
+      continue;
+    }
     refundId = await queueRetry(db, failed);
     rest -= failed.amountMinor;
   }

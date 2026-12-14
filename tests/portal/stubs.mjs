@@ -10,6 +10,7 @@
 //   /stripe/pay/:id          A stand-in for the Stripe-hosted checkout page: "Pay" marks the session paid and redirects to
 //                              its success_url (the session id filled in), "Cancel" goes to its cancel_url.
 //   /stripe/__expire/:id     Test control: expires an open session without paying (the declined/expired return).
+//   /stripe/__refund-status/:id/failed|succeeded   Test control: POST sets a refund's status (a refund that failed after Stripe took it).
 //   /github/repos/:owner/:repo/actions/workflows/:file/dispatches
 //                            GitHub's workflow dispatch (Task 6 of plan 4): answers 204 and records { path, authorization, body }
 //                              in `github.calls`; `github.status` (default 204) sets the answer for a test of a failed request.
@@ -503,6 +504,14 @@ async function stripePages(fake, req, res, path) {
     if (!s) return send(res, 409, { error: 'not_open' });
     res.writeHead(303, { location: s.success_url.replace('{CHECKOUT_SESSION_ID}', s.id) });
     return res.end();
+  }
+  // Test control (Task 9): a refund Stripe accepted and then could not make (its status, before a `refund.updated` webhook says so).
+  const refundStatus = /^\/__refund-status\/([^/]+)\/(failed|succeeded)$/.exec(path);
+  if (req.method === 'POST' && refundStatus) {
+    const r = fake.refunds.get(refundStatus[1]);
+    if (!r) return send(res, 404, { error: 'not_found' });
+    r.status = refundStatus[2];
+    return send(res, 200, { id: r.id, status: r.status });
   }
   if (req.method === 'POST' && expire) {
     const s = fake.expire(expire[1]);

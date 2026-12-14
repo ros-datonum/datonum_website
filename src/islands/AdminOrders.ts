@@ -7,11 +7,11 @@
 // a timer. `/admin?order=<id>` opens the panel (W7); opening a row puts its id in the address.
 // Every control of the panel shows the API's error inline (adminErrorText), is busy while its request runs, and keeps focus
 // across redraws by `data-focus-key`. Typed values survive a redraw (an event while typing): they are kept per field until saved.
-// "Refund order" only fires ADMIN_REFUND_EVENT (Task 9's dialog). Pure view logic and copy: src/lib/adminView.ts.
+// "Refund order" opens src/islands/AdminRefundDialog.ts. Pure view logic and copy: src/lib/adminView.ts.
 import { AdminApiError, adminExportHref, adminFileHref, adminPatch, adminPost, adminUpload, getAdminOrder, listAdminOrders } from '../lib/adminApi';
 import {
   adminDateTime, adminDay, adminErrorText, majorText, moveLabel, moveNeedsNote, orderRowView, parseMajor, parseWhole, refundState, rowBefore, statusRail,
-  withdrawalReceivedAt, failedJobText, ADMIN_COUNTS_EVENT, ADMIN_MOVES, ADMIN_REFUND_EVENT, ADMIN_STATUS_LABEL, FIX_RULES, NEEDS_ME_LABEL, ORDER_TABS, statusTone, madridIsoDay,
+  withdrawalReceivedAt, failedJobText, ADMIN_COUNTS_EVENT, ADMIN_MOVES, ADMIN_STATUS_LABEL, FIX_RULES, NEEDS_ME_LABEL, ORDER_TABS, statusTone, madridIsoDay,
   type AdminCounts, type AdminOrderDetail, type AdminOrderRow, type AdminOrderTab,
 } from '../lib/adminView';
 import { iconSvg } from '../lib/icons';
@@ -20,6 +20,7 @@ import { countryName } from '../lib/countries';
 import { claimFullWeeks, FIX_CODES, SPEND_PROVIDERS, WITHDRAW_STATUSES, dayText, type OrderStatusName } from '../lib/orderView';
 import { formatMinor } from '../lib/quoteView';
 import { openAdminQuoteDialog } from './AdminQuoteDialog';
+import { openAdminRefundDialog } from './AdminRefundDialog';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const attr = (on: boolean, name: string) => (on ? ` ${name}` : '');
@@ -350,7 +351,16 @@ class AdminOrders extends HTMLElement {
     }
     if (d.retryRefund) return void this.act(`retry-${d.retryRefund}`, () => adminPost(`/refunds/${encodeURIComponent(d.retryRefund!)}/retry`, {}), 'Retry queued.');
     if (d.refund !== undefined && this.selected) {
-      window.dispatchEvent(new CustomEvent(ADMIN_REFUND_EVENT, { detail: { orderId: this.selected } }));
+      const id = this.selected;
+      if (this.detail?.id !== id) return;
+      openAdminRefundDialog(this.detail, (queued) => {
+        if (queued) {
+          this.pageNote = `Refund queued for order #${this.detail?.number ?? ''}.`;
+          this.status.textContent = this.pageNote;
+          void this.refreshPanel(id);
+        }
+        this.side.querySelector<HTMLElement>('[data-focus-key="refund"]')?.focus();
+      });
     }
   }
 

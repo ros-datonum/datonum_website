@@ -12,7 +12,7 @@ import { runDueJobs } from '../../worker/lib/jobs';
 import { testMailer } from '../../worker/lib/mailer';
 import { requeueSql } from '../../worker/lib/emails';
 import { markPaid } from '../../worker/lib/orders';
-import { refundedSoFar } from '../../worker/lib/refund';
+import { refundedSoFar, refundRest } from '../../worker/lib/refund';
 import { REFUND_DAYS } from '../../src/config/refunds';
 
 const DAY = 86_400_000;
@@ -1231,6 +1231,32 @@ describe('QB15: the client\'s cancel or withdrawal after a failed refund with a 
       }
     });
   }
+
+  // D1 (plan 3b rulings): a held failed refund larger than what is left no longer stops the loop.
+  it('D1: refundRest skips a held failed refund that is larger than what is left, retries a later smaller one, and ends', { timeout: 2_000 }, async () => {
+    const o = await requested();
+    const at = Date.now() - 10_000;
+    const insert = (kind: string, amount: number, n: number, steps: Body, cn: string | null) => env.DB.prepare(
+      'insert into refunds (id, order_id, amount_minor, reason, note, steps, holded_credit_note_id, stripe_refund_id, created_at) values (?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?)',
+    ).bind(`d1-${kind}`, o.orderId, amount, 'partial', null, JSON.stringify(steps), cn, `re_d1_${kind}`, at + n).run();
+    const failed = { failed: { at, why: 'stripe-failed' } };
+    await insert('big', 8_000, 1, failed, 'cn-big');
+    await insert('small', 3_000, 2, failed, 'cn-small');
+    await insert('paid', o.total - 5_000, 3, {}, null);
+    const order = (await one('select id, total_minor from orders where id = ?', o.orderId))!;
+    const res = await env.DB.tx((db) => refundRest(db, { id: order.id, totalMinor: Number(order.total_minor) }, 'cancelled'));
+    expect(res).toMatchObject({ earlierMinor: o.total - 5_000, leftMinor: 5_000 });
+    const all = await refundsOf(o.orderId);
+    expect(all).toHaveLength(5);
+    // The oversized one is left for a person; the small one was refunded again with its credit note.
+    expect(all.find((r) => r.id === 'd1-big')!.steps.retriedBy).toBeUndefined();
+    const retry = all.find((r) => r.note === 'Retry of d1-small')!;
+    expect(retry).toMatchObject({ amount_minor: 3_000, holded_credit_note_id: 'cn-small' });
+    expect(all.find((r) => r.id === 'd1-small')!.steps.retriedBy).toBe(retry.id);
+    // The remainder (5,000 - 3,000) is one new refund.
+    const rest = all.find((r) => r.id === res.refundId)!;
+    expect(rest).toMatchObject({ amount_minor: 2_000, reason: 'cancelled' });
+  });
 
   it('cancel after a failure whose credit note may exist (marker, no id): the retry keeps the marker and stops for a person; the rest is credited once', async () => {
     const o = await requested();

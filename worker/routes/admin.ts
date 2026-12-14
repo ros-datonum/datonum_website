@@ -214,6 +214,10 @@ admin.get('/orders/:id', async (c) => {
   // T3-m3: lines and orders from before the terms were frozen read the live settings for delivery days and inputs, as the owner's view does.
   const settings = await currentSettings(c.env);
   const lines = await orderLines(c.env.DB, o.id);
+  // Task 9: what the refund dialog shows, computed here so the browser never works out money: what is left to refund, and the
+  // guarantee's default amount (the covered fixes, VAT included, capped at what is left; null when no line is covered).
+  const leftMinor = Math.max(0, o.totalMinor - (await refundedSoFar(c.env.DB, o.id)));
+  const refundable = { leftMinor, guaranteeMinor: leftMinor > 0 ? defaultRefund(o, lines, 'guarantee', leftMinor) : null };
   const wfIds = lines.map((l) => l.workflowId).filter((x): x is string => !!x);
   const hotspots = new Map(wfIds.length
     ? (await c.env.DB.prepare(`select id, hotspots from workflows where id in (${wfIds.map(() => '?').join(', ')})`).bind(...wfIds).all<{ id: string; hotspots: number }>()).results.map((w) => [w.id, w.hotspots] as const)
@@ -234,7 +238,7 @@ admin.get('/orders/:id', async (c) => {
     lines: lines.map((l) => {
       const w = l.workflowId ? exports.get(l.workflowId) : undefined;
       return { ...l, delivery: lineDelivery(l, settings), hotspots: l.workflowId ? (hotspots.get(l.workflowId) ?? null) : null, export: w?.hasFile ? { fileName: w.fileName, savedAt: w.savedAt } : null };
-    }), jobs, events, files, measurement, saving: m ? savingView(m, o.netMinor) : null, outcome, fixes, refunds, claims,
+    }), jobs, events, files, measurement, saving: m ? savingView(m, o.netMinor) : null, outcome, fixes, refunds, claims, refundable,
   });
 });
 
@@ -272,10 +276,11 @@ admin.post('/jobs/:id/retry', async (c) => {
   const id = jobId(c);
   if (id === null) return notFound(c);
   const r = await c.env.DB.tx(async (db) => {
-    const j = await db.prepare('select id, kind, payload, dedupe_key as "dedupeKey", status, handled_at as "handledAt" from jobs where id = ? for update').bind(id).first<FailedJob>();
+    const j = await db.prepare('select id, kind, payload, dedupe_key as "dedupeKey", status, handled_at as "handledAt", locked_until as "lockedUntil" from jobs where id = ? for update').bind(id).first<FailedJob & { lockedUntil: number | null }>();
     if (!j) return 'not_found' as const;
     if (j.status !== 'failed' || j.handledAt !== null) return 'not_failed' as const;
-    const made = await enqueue(db, j.kind, j.payload, j.dedupeKey ? { dedupeKey: j.dedupeKey } : {});
+    // A job that failed by timeout keeps its lease (the abandoned handler may still run): the copy starts after it (T8-m1).
+    const made = await enqueue(db, j.kind, j.payload, { runAt: Math.max(Date.now(), Number(j.lockedUntil ?? 0)), ...(j.dedupeKey ? { dedupeKey: j.dedupeKey } : {}) });
     await db.prepare('update jobs set handled_at = ?, handled_note = ? where id = ?')
       .bind(Date.now(), made ? `Retried as job ${made.id}` : 'Retried: the same job was already queued', id).run();
     return { jobId: made?.id ?? null, orderId: await jobOrder(db, j.payload) };

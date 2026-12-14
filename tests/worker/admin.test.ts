@@ -1353,6 +1353,28 @@ describe('failed jobs: the refund link, retry and handled (ruling T8-r1)', () =>
     expect((await call('POST', `/api/admin/jobs/${jid}/retry`, {}, o.cookie)).status).toBe(404);
   });
 
+  it('Task 9: the order detail carries what the refund dialog shows: what is left, and no guarantee default without a covered line', async () => {
+    const o = await requested();
+    const total = Number((await detail(o.orderId)).totalMinor);
+    expect((await detail(o.orderId)).refundable).toEqual({ leftMinor: total, guaranteeMinor: null });
+    await refundRow(o.orderId, {});
+    expect(((await detail(o.orderId)).refundable as Body).leftMinor).toBe(total - 100);
+  });
+
+  it('T8-m1: retry of a job that failed by timeout starts the copy after the old lease; without a lease it starts now', async () => {
+    const o = await requested();
+    const lease = Date.now() + 600_000;
+    const leased = await failedJob('email', { template: 'order-delivered', orderId: o.orderId }, `email:order-delivered:${o.orderId}`, 'JobTimeoutError');
+    await env.DB.prepare('update jobs set locked_until = ? where id = ?').bind(lease, leased).run();
+    const { jobId } = (await (await post(`/api/admin/jobs/${leased}/retry`, {})).json()) as { jobId: number };
+    expect((await one<{ run_at: string | number }>('select run_at from jobs where id = ?', jobId))!.run_at).toEqual(lease);
+
+    const plain = await failedJob('email', { template: 'order-delivered', orderId: o.orderId }, null);
+    const before = Date.now();
+    const again = (await (await post(`/api/admin/jobs/${plain}/retry`, {})).json()) as { jobId: number };
+    expect(Number((await one<{ run_at: string | number }>('select run_at from jobs where id = ?', again.jobId))!.run_at)).toBeGreaterThanOrEqual(before);
+  });
+
   it('handled marks the job with time and note, clears job_failed and close_failed, tells the admin sessions; a long note → 400; twice → 409', async () => {
     const o = await requested();
     const jid = await failedJob('order-timer', { action: 'inputs-reminder', orderId: o.orderId });

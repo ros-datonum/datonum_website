@@ -399,6 +399,19 @@ describe('failures, backoff and the lease', () => {
     expect(await job(id)).toMatchObject({ attempts: 2, run_at: T0 + LEASE_MS + 1 + LEASE_MS });
   });
 
+  it('T8-m1: a handler that times out on its last attempt fails the job but keeps the lease', async () => {
+    registerJob('email', () => new Promise<void>(() => undefined));
+    start({ ...env, DB: spyDb(env.DB, { fakeListen: true }).db });
+    await settle(() => timers() === 0);
+    await env.DB.prepare("insert into jobs (kind, payload, run_at, created_at, attempts) values ('email', '{}', ?, ?, 4)").bind(T0, T0).run();
+    const id = await lastId();
+    await vi.advanceTimersByTimeAsync(1);
+    await settle(async () => (await job(id))?.status === 'queued' && (await job(id))?.attempts === 5);
+    await vi.advanceTimersByTimeAsync(JOB_TIMEOUT_MS);
+    await settle(async () => (await job(id))?.status === 'failed');
+    expect(await job(id)).toMatchObject({ status: 'failed', last_error: 'JobTimeoutError', locked_until: T0 + LEASE_MS });
+  });
+
   it('the backoff counts from the failure time, not from when the run started (one clock read per outcome)', async () => {
     registerJob('email', () => new Promise<void>((_, reject) => setTimeout(() => reject(new RangeError('late')), 70_000)));
     await insertJob(T0);

@@ -71,7 +71,6 @@ export const madridIsoDay = (ms: number): string => new Intl.DateTimeFormat('en-
 /** Fired on `window` by the shell after each counts load (detail: AdminCounts); the Orders page shows the tab counts from it. */
 export const ADMIN_COUNTS_EVENT = 'datonum:admin-counts';
 /** Fired on `window` by the order panel's "Refund order" (detail: { orderId }); Task 9's refund dialog listens for it. */
-export const ADMIN_REFUND_EVENT = 'datonum:admin-refund';
 
 /** Back-office status names (the board's status rail). */
 export const ADMIN_STATUS_LABEL: Record<OrderStatusName, string> = {
@@ -155,6 +154,9 @@ export const ADMIN_ERRORS: Record<string, string> = {
   not_failed: 'It did not fail, or it was dealt with already.',
   already_retried: 'This refund was retried already.',
   exceeds_remaining: 'That is more than what is left to refund.',
+  not_paid: 'The order was not paid, so there is nothing to refund.',
+  nothing_to_refund: 'The whole order is refunded already.',
+  amount_required: 'Enter the amount: the guarantee covers no line of this order.',
   not_withdrawable: 'Outside the withdrawal window, or the order cannot be withdrawn.',
   network: 'Could not reach the server. Try again.',
 };
@@ -247,6 +249,8 @@ export interface AdminOrderDetail {
   fixes: { ruleId: string; fixCode: string; applied: boolean }[];
   refunds: { id: string; amountMinor: number; reason: string; note: string | null; steps: { failed?: { at: number; why: string }; retriedBy?: string; creditNote?: { number?: string } }; createdAt: number; finishedAt: number | null }[];
   claims: { id: string; at: number; message: string | null; status: 'open' | 'refunded' | 'rejected'; closedAt: number | null; closeNote: string | null }[];
+  /** What the refund dialog shows, from the server: what is left to refund, and the guarantee refund's default (null: no covered line). */
+  refundable: { leftMinor: number; guaranteeMinor: number | null };
 }
 
 /** The status rail (board): each status with the day the order first entered it, the current one marked. */

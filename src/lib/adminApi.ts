@@ -6,11 +6,11 @@ import type { AdminCounts, AdminOrderDetail, AdminOrderRow, AdminOrderTab } from
 
 const JSON_HEADERS = { accept: 'application/json' };
 
-type Failure = { error?: string; retryAfter?: number; reason?: string };
+type Failure = { error?: string; retryAfter?: number; reason?: string; refundId?: string };
 
 /** A failed admin call: `adminCode` is the server's error code as sent ('network' when the API was not reached). */
 export class AdminApiError extends ApiError {
-  constructor(readonly adminCode: string, base: ApiError) {
+  constructor(readonly adminCode: string, base: ApiError, readonly refundId?: string) {
     super(base.code, base.status, base.retryAfter, base.reason);
     this.name = 'AdminApiError';
   }
@@ -20,7 +20,7 @@ function adminFail(status: number, body: Failure): never {
   try {
     fail(status, body);
   } catch (err) {
-    throw new AdminApiError(typeof body.error === 'string' ? body.error : 'server_error', err as ApiError);
+    throw new AdminApiError(typeof body.error === 'string' ? body.error : 'server_error', err as ApiError, typeof body.refundId === 'string' ? body.refundId : undefined);
   }
 }
 
