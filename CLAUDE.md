@@ -109,7 +109,7 @@ copy or UI.
   the order and quote dialogs). Eligible: not opted out, and consented or a paying client. `/unsubscribe` page and the
   one-click `POST /api/marketing/unsubscribe` (exempt from same-origin; a valid token is not rate-limited). Lead email is
   sent from the back office; sender and template are in Settings, and the server adds the unsubscribe footer and
-  `List-Unsubscribe` headers. Unsubscribe requests that arrive by email (mailto:) are handled by hand.
+  `List-Unsubscribe` headers. Unsubscribe requests that arrive by email (mailto:) are recorded by hand with "Record unsubscribe" on the client page.
 
 ## Design tokens
 - Tokens live in `src/styles/tokens.css` (from the design canvas and DESIGN.md: navy, teal,

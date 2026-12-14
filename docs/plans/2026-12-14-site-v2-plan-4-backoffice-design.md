@@ -1,6 +1,6 @@
 # Site v2, plan 4: the back office (design)
 
-Status: draft for Ros's approval, 14 Dec 2026. Branch `site-v2-plan4`, cut from `site-v2` at a1bd336.
+Status: approved by Ros on 14 Dec 2026; built and merged into `site-v2` (PR #7). Rulings made while building: `docs/plans/2026-12-14-site-v2-plan-4-rulings.md`. Branch `site-v2-plan4`, cut from `site-v2` at a1bd336.
 
 ## Intent
 
