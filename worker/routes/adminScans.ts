@@ -9,6 +9,8 @@ import type { Context } from 'hono';
 import type { AppEnv } from '../env';
 import { fail, json } from '../lib/http';
 import { marketingEligible, marketingState, type MarketingState } from '../lib/marketing';
+import { leadDraft, MAX_SUBJECT, MAX_TEXT, sendLeadEmail } from '../lib/leadEmail';
+import { readJsonBody, TOO_LARGE } from '../lib/jsonBody';
 
 export type ScanRow =
   | {
@@ -76,4 +78,33 @@ export async function listScans(c: Context<AppEnv>): Promise<Response> {
   });
   const last = rows.length > PAGE ? page[page.length - 1]! : null;
   return json(c, { rows: out, next: last ? `${last.ts},${last.key}` : null });
+}
+
+/**
+ * GET /leads/:userId/email -> { to, subject, text, marketing, lastSentAt }: the settings template filled for this account.
+ * 404 no such account, 403 not_eligible (opted out, or never consented and no paid order).
+ */
+export async function leadEmailDraft(c: Context<AppEnv>): Promise<Response> {
+  const d = await leadDraft(c.env, c.req.param('userId')!);
+  if (!d) return fail(c, 404, 'not_found');
+  if (!marketingEligible(d.marketing)) return fail(c, 403, 'not_eligible');
+  return json(c, d);
+}
+
+/**
+ * POST /leads/:userId/email { subject, text, confirmRepeat? } -> { ok: true } | 400 bad_request | 403 not_eligible
+ * | 409 sent_recently { lastSentAt } (one went within 24 h and no confirmRepeat) | 502 send_failed (nothing recorded).
+ */
+export async function sendLeadEmailRoute(c: Context<AppEnv>): Promise<Response> {
+  const body = await readJsonBody(c.req.raw, 32 * 1024);
+  if (body === TOO_LARGE) return fail(c, 413, 'too_large');
+  const b = body as { subject?: unknown; text?: unknown; confirmRepeat?: unknown } | null;
+  const subject = typeof b?.subject === 'string' ? b.subject.trim() : '';
+  const text = typeof b?.text === 'string' ? b.text : '';
+  if (!subject || subject.length > MAX_SUBJECT || /[\r\n]/.test(subject) || !text.trim() || text.length > MAX_TEXT || (b?.confirmRepeat !== undefined && b.confirmRepeat !== true)) {
+    return fail(c, 400, 'bad_request');
+  }
+  const r = await sendLeadEmail(c.env, c.req.param('userId')!, { subject, text, confirmRepeat: b?.confirmRepeat === true });
+  if (r.ok) return json(c, { ok: true });
+  return r.error === 'sent_recently' ? json(c, { error: r.error, lastSentAt: r.lastSentAt }, 409) : fail(c, r.status, r.error);
 }

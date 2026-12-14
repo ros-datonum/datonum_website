@@ -229,3 +229,8 @@ dialog.ard{width:min(560px,calc(100vw - 32px))}
 .as-row .td:first-child{min-width:220px}
 .as-row .td:last-child{white-space:nowrap}
 admin-scans{display:block;min-width:0;max-width:100%}
+
+/* Lead email dialog (Task 12) */
+.ald .ard-note{font-size:13px}
+.ald-text{min-height:260px;line-height:1.5}
+.ald input[readonly]{color:var(--tx3)}

@@ -25,6 +25,19 @@ export type SettingsInput = Omit<Settings, 'version' | 'savedAt' | 'termsVersion
 /** `{name}` placeholders the lead email may use. */
 export const TEMPLATE_VARS: readonly string[] = ['firstName', 'workflow', 'hotspots', 'savingPerMonth', 'size', 'price'];
 
+/**
+ * Fills the lead email template: `{name}` becomes `vars[name]` for the names in TEMPLATE_VARS. An empty or missing value removes the
+ * variable and the one space before it, so "Hi {firstName}," becomes "Hi,". Any other `{...}` is left as typed. Pure: the API's draft
+ * and the Settings preview both use it.
+ */
+export function fillTemplate(text: string, vars: Record<string, string>): string {
+  return text.replace(/( ?)\{(\w+)\}/g, (whole, space: string, name: string) => {
+    if (!TEMPLATE_VARS.includes(name)) return whole;
+    const v = vars[name] ?? '';
+    return v === '' ? '' : space + v;
+  });
+}
+
 /** "5" or "14–21": a range of whole numbers as the copy prints it (delivery days, past inputs). */
 export function rangeText(d: { min: number; max: number }): string {
   return d.min === d.max ? String(d.min) : `${d.min}–${d.max}`;

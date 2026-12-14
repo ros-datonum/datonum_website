@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_SETTINGS, deliveryText, publicSettings, sizeFor, termsChanged, validateSettings, TEMPLATE_VARS, type SettingsInput } from '../../src/lib/settings';
+import { DEFAULT_SETTINGS, fillTemplate, deliveryText, publicSettings, sizeFor, termsChanged, validateSettings, TEMPLATE_VARS, type SettingsInput } from '../../src/lib/settings';
 
 const input = (): SettingsInput => {
   const { version: _v, savedAt: _s, termsVersion: _t, termsUpdatedAt: _u, ...rest } = structuredClone(DEFAULT_SETTINGS);
@@ -132,5 +132,18 @@ describe('publicSettings, sizeFor, deliveryText', () => {
   it('deliveryText', () => {
     expect(deliveryText({ min: 14, max: 21 })).toBe('14–21');
     expect(deliveryText({ min: 5, max: 5 })).toBe('5');
+  });
+});
+
+describe('fillTemplate', () => {
+  const vars = { firstName: 'Ana', workflow: 'flow.json', hotspots: '3', savingPerMonth: '$120', size: 'M', price: '$690' };
+  it('fills every variable', () => {
+    expect(fillTemplate('Hi {firstName}, {workflow}: {hotspots}, {savingPerMonth}, {size}, {price}', vars)).toBe('Hi Ana, flow.json: 3, $120, M, $690');
+  });
+  it('an empty firstName turns "Hi {firstName}," into "Hi,"', () => {
+    expect(fillTemplate('Hi {firstName},\n\nText', { ...vars, firstName: '' })).toBe('Hi,\n\nText');
+  });
+  it('leaves unknown braces as typed', () => {
+    expect(fillTemplate('a {nope} b', vars)).toBe('a {nope} b');
   });
 });

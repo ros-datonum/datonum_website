@@ -3,25 +3,25 @@ import { claimClosesDays } from '../../src/lib/orderView';
 
 export type Email = { subject: string; preheader: string; html: string; text: string };
 
-const esc = (s: string) =>
+export const esc = (s: string) =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
 const NAVY = '#0B1F3A';
 const TEAL = '#0F766E';
 const FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
 
-type Block = { html: string };
-const p = (inner: string): Block => ({
+export type Block = { html: string };
+export const p = (inner: string): Block => ({
   html: `<p style="margin:0 0 16px;font-size:16px;line-height:24px;color:${NAVY};">${inner}</p>`,
 });
 const button = (label: string, href: string): Block => ({
   html: `<table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin:8px 0 24px;"><tr><td style="background:${TEAL};border-radius:6px;"><a href="${esc(href)}" style="display:inline-block;padding:12px 20px;font-family:${FONT};font-size:16px;line-height:20px;font-weight:600;color:#ffffff;text-decoration:none;">${esc(label)}</a></td></tr></table>`,
 });
-const small = (inner: string): Block => ({
+export const small = (inner: string): Block => ({
   html: `<p style="margin:0 0 8px;font-size:14px;line-height:21px;color:#51627a;">${inner}</p>`,
 });
 
-function layout(preheader: string, blocks: Block[]): string {
+export function layout(preheader: string, blocks: Block[]): string {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"></head>
 <body style="margin:0;padding:0;background:#ffffff;">
@@ -35,6 +35,18 @@ ${blocks.map((b) => b.html).join('\n')}
 </table>
 </td></tr></table>
 </body></html>`;
+}
+
+/**
+ * The footer of a marketing email (plan 4, Task 12; copy-task-12.md, verbatim): why the person gets it and the unsubscribe link.
+ * Used only by marketing email; `html` is a small block (the link is an anchor on "Unsubscribe"), `text` the plain line.
+ */
+export function marketingFooter(unsubscribeUrl: string): { block: Block; text: string } {
+  const why = "You're getting this because you said yes to tips and offers from Datonum, or you're a client of ours.";
+  return {
+    block: small(`${esc(why)} <a href="${esc(unsubscribeUrl)}" style="color:${TEAL};">Unsubscribe</a>`),
+    text: `${why} Unsubscribe: ${unsubscribeUrl}`,
+  };
 }
 
 /** Splits a 6-digit code into two groups of three: 482913 -> 482 913. */

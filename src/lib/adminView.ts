@@ -158,6 +158,8 @@ export const ADMIN_ERRORS: Record<string, string> = {
   nothing_to_refund: 'The whole order is refunded already.',
   amount_required: 'Enter the amount: the guarantee covers no line of this order.',
   not_withdrawable: 'Outside the withdrawal window, or the order cannot be withdrawn.',
+  not_eligible: 'This account may not get marketing email (unsubscribed, or no consent).',
+  send_failed: 'The mail provider did not take the email. Nothing was sent. Try again.',
   network: 'Could not reach the server. Try again.',
 };
 export const adminErrorText = (code: string): string => ADMIN_ERRORS[code] ?? 'That did not work. Try again in a minute.';

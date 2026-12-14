@@ -19,3 +19,15 @@ export function estimatedMonthlySpend(wf: N8nWorkflow, result: ScanResult, runsP
   const dr = dollarRows(entry, estimateCosts(wf, withAgentModel(result, agentModel), { runsPerMonth }));
   return dr.priced > 0 ? dr.totalNow : null;
 }
+
+/**
+ * The estimated saving per month of the fix, in USD list prices: the "saved" figure of the report's dollar view (dollarRows), so a
+ * lead email quotes the same number the client sees. Null when runs are unknown, nothing is priced or the fix saves nothing.
+ */
+export function estimatedMonthlySaving(wf: N8nWorkflow, result: ScanResult, runsPerMonth: number | null, agentModel: string | null): number | null {
+  if (runsPerMonth === null || result.hotspots.length === 0) return null;
+  const name = typeof wf.name === 'string' ? wf.name : '';
+  const entry: Entry = { file: name, name, key: '', wf, result };
+  const dr = dollarRows(entry, estimateCosts(wf, withAgentModel(result, agentModel), { runsPerMonth }));
+  return dr.priced > 0 && dr.saved > 0 ? dr.saved : null;
+}

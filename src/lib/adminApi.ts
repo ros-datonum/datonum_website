@@ -89,4 +89,11 @@ export function listAdminScans(before?: string | null): Promise<{ rows: AdminSca
   return adminGet(`/scans${before ? `?before=${enc(before)}` : ''}`);
 }
 
+/** The lead email draft for an account (GET /api/admin/leads/:userId/email). */
+export type LeadEmailDraft = { to: string; subject: string; text: string; lastSentAt: number | null };
+export const getLeadEmailDraft = (userId: string): Promise<LeadEmailDraft> => adminGet(`/leads/${enc(userId)}/email`);
+/** Sends it. A 409 `sent_recently` (an AdminApiError with that `adminCode`) asks for the same call again with `confirmRepeat: true`. */
+export const sendLeadEmail = (userId: string, body: { subject: string; text: string; confirmRepeat?: true }): Promise<{ ok: true }> =>
+  adminPost(`/leads/${enc(userId)}/email`, body);
+
 export { ApiError };

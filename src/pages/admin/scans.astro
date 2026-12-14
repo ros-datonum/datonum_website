@@ -16,4 +16,6 @@ import Admin from '../../layouts/Admin.astro';
 
 <script>
   import '../../islands/AdminScans';
+  import { listenForLeadEmail } from '../../islands/AdminLeadEmailDialog';
+  listenForLeadEmail();
 </script>

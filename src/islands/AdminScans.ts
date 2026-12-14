@@ -2,7 +2,7 @@
 // anonymous scan on its own row. Loads on the shell's first live signal (the stream's hello: the account is an admin), then reads
 // the first page again on every `admin` event (a scan, a client change such as consent or an unsubscribe) and on a reconnect.
 // "Show older scans" pages by the server's cursor. "Email" (a lead that may be emailed) fires ADMIN_EMAIL_EVENT on `window` and
-// carries data-email-lead; Task 12's dialog listens for it. Nothing runs on a timer. View logic: src/lib/adminView.ts.
+// carries data-email-lead; src/islands/AdminLeadEmailDialog.ts listens for it. Nothing runs on a timer. View logic: src/lib/adminView.ts.
 import { listAdminScans } from '../lib/adminApi';
 import { ADMIN_EMAIL_EVENT, scanRowView, type AdminScanRow } from '../lib/adminView';
 import { onLive } from '../lib/live';
