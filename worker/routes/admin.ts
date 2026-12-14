@@ -37,9 +37,9 @@
 // Errors: 400 bad_request | note_required, 404 not_found, 409 invalid_transition | invalid_status | missing_deliverables |
 // missing_testing | results_differ | no_measurement | too_early | not_accepting_files | not_waiting | no_account | not_paid |
 // nothing_to_refund | exceeds_remaining | no_open_claim | failed_refund_has_credit_note | not_failed | already_retried, 413 too_large.
-import { Hono, type Context, type MiddlewareHandler } from 'hono';
+import { Hono, type Context } from 'hono';
 import type { AppEnv, Env } from '../env';
-import { isAdminEmail } from '../lib/admin';
+import { adminOnly } from './adminCore';
 import { publish, publishAdmin } from '../lib/bus';
 import { recordEvent } from '../lib/facts';
 import { readLimited } from '../lib/facts';
@@ -71,12 +71,6 @@ const touched = (orderId: string) => publishAdmin({ type: 'admin', change: 'orde
 
 const notFound = (c: Context) => fail(c, 404, 'not_found');
 
-/** 404 for everyone but the admin addresses: the routes do not exist for anyone else. */
-const adminOnly: MiddlewareHandler<AppEnv> = async (c, next) => {
-  const user = c.get('user');
-  if (!user || !isAdminEmail(c.env, user.email)) return notFound(c);
-  await next();
-};
 admin.use('*', adminOnly);
 
 const MAX_BODY = 16 * 1024;

@@ -1,0 +1,14 @@
+---
+// Back office, Clients. A host only: the page's island fills [data-region] (later tasks). noindex through the Admin layout.
+import Admin from '../../layouts/Admin.astro';
+---
+
+<Admin title="Clients" active="clients">
+  <div class="ad-head">
+    <div class="ad-head-text">
+      <h1>Clients</h1>
+      <p>Everyone with an account.</p>
+    </div>
+  </div>
+  <div class="ad-region" data-region tabindex="-1"></div>
+</Admin>

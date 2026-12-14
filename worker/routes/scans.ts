@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import type { AppEnv } from '../env';
 import { reserveNetworkSlot } from '../lib/codes';
+import { publishAdmin } from '../lib/bus';
 import { MAX_FACTS_BODY, MAX_FACTS_ITEMS, factStatement, readLimited } from '../lib/facts';
 import { fail, json } from '../lib/http';
 import { classAFactsSchema, type ClassAFacts } from '../../src/lib/scanner/features';
@@ -41,5 +42,6 @@ scans.post('/anonymous', async (c) => {
   if (c.get('user')) return c.body(null, 204);
   const now = Date.now();
   await c.env.DB.batch(facts.map((f) => factStatement(c.env, now, { facts: f, source: 'anonymous', country: hints.country, userId: null, workflowId: null, settingsV: null })));
+  publishAdmin({ type: 'admin', change: 'scan' });
   return c.body(null, 204);
 });

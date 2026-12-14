@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import type { AppEnv } from '../env';
 import { deleteAccount } from '../lib/accounts';
-import { endSessions } from '../lib/bus';
+import { endSessions, publishAdmin } from '../lib/bus';
 import { hmacHex, issueCode, normalizeEmail, reserveCodeSlots, verifyCode } from '../lib/codes';
 import { emailChangedEmail } from '../lib/emails';
 import { mailerFor } from '../lib/mailer';
@@ -73,7 +73,10 @@ me.patch('/', requireUser(), async (c) => {
     vals.push(b[k] as boolean);
   }
   const id = c.get('user')!.id;
-  if (sets.length) await c.env.DB.prepare(`update users set ${sets.join(', ')} where id = ?`).bind(...vals, id).run();
+  if (sets.length) {
+    await c.env.DB.prepare(`update users set ${sets.join(', ')} where id = ?`).bind(...vals, id).run();
+    publishAdmin({ type: 'admin', change: 'client', userId: id });
+  }
   const p = await profileOf(c, id);
   if (!p) return fail(c, 401, 'signed_out');
   return json(c, p);

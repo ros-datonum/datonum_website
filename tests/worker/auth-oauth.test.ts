@@ -1,6 +1,7 @@
 import { call, env } from './env';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { testMailer } from '../../worker/lib/mailer';
+import { subscribe } from '../../worker/lib/bus';
 
 const ORIGIN = 'https://datonum.com';
 const GOOGLE_TOKEN = 'https://oauth2.googleapis.com/token';
@@ -147,6 +148,17 @@ describe('start', () => {
     expect(res.status).toBe(302);
     expect(res.headers.get('location')).toBe('/sign-in?return=%2Faccount');
     expect(cookieNamed(res, '__Host-dn_oauth')).toBeUndefined();
+  });
+});
+
+describe('admin live event on account creation', () => {
+  it('a provider sign-in that creates the account publishes one client event (id only)', async () => {
+    const seen: unknown[] = [];
+    const off = subscribe({ userId: 'adm', sessionHash: 'h', isAdmin: true }, (e) => seen.push(e));
+    await signInVia('google', { sub: 'g-new', email: 'new-oauth@acme.io', email_verified: true });
+    const row = await env.DB.prepare('select id from users where email = ?').bind('new-oauth@acme.io').first<{ id: string }>();
+    expect(seen).toEqual([{ type: 'admin', change: 'client', userId: row!.id }]);
+    off();
   });
 });
 

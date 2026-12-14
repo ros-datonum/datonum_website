@@ -1,0 +1,16 @@
+---
+// Back office, Orders. A host only: the page's island fills [data-region] (later tasks). noindex through the Admin layout.
+import Admin from '../../layouts/Admin.astro';
+import { FEATURES } from '../../config/features';
+---
+
+<Admin title="Orders" active="orders">
+  <div class="ad-head">
+    <div class="ad-head-text">
+      <h1>Orders</h1>
+      <p>Set the status by hand. The client sees it in the portal.</p>
+    </div>
+  </div>
+  {!FEATURES.orders && <p class="ad-note">Orders are not switched on yet. Scans and clients work as usual.</p>}
+  <div class="ad-region" data-region tabindex="-1"></div>
+</Admin>

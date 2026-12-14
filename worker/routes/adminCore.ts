@@ -4,9 +4,12 @@
 //   GET /settings   -> { settings, deploy }   (deploy: the latest version's rebuild state, null before the first Save)
 //   PUT /settings   SettingsInput -> 200 { settings, deploy } | 400 { error: 'invalid_settings', fields } | 413 too_large
 //   POST /settings/deploy -> 200 { deploy } (asks for the rebuild again) | 409 no_saved_settings
+//   GET /counts     -> { orders: { active, needsMe, measuring, done, refunded, all } | null, scans, clients }  (the back office nav;
+//                      orders is null while the `orders` feature is off; scans = saved workflows + anonymous scans; clients = accounts)
 import { Hono, type MiddlewareHandler } from 'hono';
 import type { AppEnv } from '../env';
 import { isAdminEmail } from '../lib/admin';
+import { needsMeSql } from '../lib/needsMe';
 import { fail, json } from '../lib/http';
 import { readJsonBody, TOO_LARGE } from '../lib/jsonBody';
 import { currentDeployState, requestSiteDeploy } from '../lib/deploy';
@@ -42,4 +45,25 @@ adminCore.post('/settings/deploy', adminOnly, async (c) => {
   const settings = await currentSettings(c.env);
   if (settings.version === 0) return fail(c, 409, 'no_saved_settings');
   return json(c, { deploy: await requestSiteDeploy(c.env, settings.version) });
+});
+
+type Counts = { active: number; needsMe: number; measuring: number; done: number; refunded: number; all: number };
+
+adminCore.get('/counts', adminOnly, async (c) => {
+  const n = async (sql: string) => (await c.env.DB.prepare(sql).first<{ n: number }>())?.n ?? 0;
+  let orders: Counts | null = null;
+  if (c.env.FEATURES.orders) {
+    const row = await c.env.DB.prepare(
+      `select count(*) filter (where status in ('paid','data_requested','in_progress','delivered','measuring'))::int as active,
+              count(*) filter (where ${needsMeSql('orders')})::int as "needsMe",
+              count(*) filter (where status = 'measuring')::int as measuring,
+              count(*) filter (where status = 'done')::int as done,
+              count(*) filter (where status = 'refunded')::int as refunded,
+              count(*)::int as "all"
+         from orders`,
+    ).first<Counts>();
+    orders = row ?? { active: 0, needsMe: 0, measuring: 0, done: 0, refunded: 0, all: 0 };
+  }
+  const scans = (await n('select count(*)::int as n from workflows')) + (await n("select count(*)::int as n from scan_facts where source = 'anonymous'"));
+  return json(c, { orders, scans, clients: await n('select count(*)::int as n from users') });
 });

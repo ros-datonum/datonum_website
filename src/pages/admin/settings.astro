@@ -1,0 +1,14 @@
+---
+// Back office, Settings. A host only: the page's island fills [data-region] (later tasks). noindex through the Admin layout.
+import Admin from '../../layouts/Admin.astro';
+---
+
+<Admin title="Settings" active="settings">
+  <div class="ad-head">
+    <div class="ad-head-text">
+      <h1>Settings</h1>
+      <p>Prices, size limits, delivery, the guarantee and the lead email.</p>
+    </div>
+  </div>
+  <div class="ad-region" data-region tabindex="-1"></div>
+</Admin>

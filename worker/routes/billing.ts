@@ -12,7 +12,7 @@ import { Hono } from 'hono';
 import type { AppEnv } from '../env';
 import { isCountryCode } from '../../src/lib/countries';
 import { currencyFor, EU_27 } from '../../src/lib/currency';
-import { publish } from '../lib/bus';
+import { publish, publishAdmin } from '../lib/bus';
 import { reserveKeySlot } from '../lib/codes';
 import { fail, json } from '../lib/http';
 import { cancelJobs } from '../lib/jobs';
@@ -163,6 +163,7 @@ billing.put('/', requireUser(), async (c) => {
   });
   // The save has committed. The event names no field and no value.
   publish(userId, { type: 'billing', change: 'saved' });
+  publishAdmin({ type: 'admin', change: 'client', userId });
   const row = await c.env.DB.prepare(`select ${COLUMNS} from billing where user_id = ?`).bind(userId).first<Row>();
   return json(c, view(row!));
 });

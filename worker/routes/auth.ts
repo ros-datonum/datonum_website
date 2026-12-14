@@ -1,6 +1,8 @@
 import { Hono } from 'hono';
 import type { AppEnv } from '../env';
+import { isAdminEmail } from '../lib/admin';
 import { issueCode, normalizeEmail, timingSafeEqual, verifyCode } from '../lib/codes';
+import { publishAdmin } from '../lib/bus';
 import { recordEvent } from '../lib/facts';
 import { fail, json } from '../lib/http';
 import {
@@ -68,6 +70,7 @@ auth.post('/verify', async (c) => {
 
   c.header('Set-Cookie', await replaceSession(c.env, user.id, c.req.raw), { append: true });
   await recordEvent(c.env, { kind: 'code_confirmed', userId: user.id, props: { created } });
+  if (created) publishAdmin({ type: 'admin', change: 'client', userId: user.id });
   return json(c, { user: { id: user.id, email: user.email, name: user.name, company: user.company }, created });
 });
 
@@ -78,8 +81,10 @@ auth.post('/sign-out', async (c) => {
   return c.body(null, 204);
 });
 
+// `isAdmin` lets the back office tell "Page not found" from the shell without a request to /api/admin (plan 4).
 auth.get('/me', requireUser(), (c) => {
-  return json(c, { user: c.get('user') });
+  const user = c.get('user')!;
+  return json(c, { user, isAdmin: isAdminEmail(c.env, user.email) });
 });
 
 // ---- Google and Microsoft ------------------------------------------------------------------
@@ -148,5 +153,6 @@ auth.get('/:provider/callback', async (c) => {
 
   c.header('Set-Cookie', await replaceSession(c.env, user.id, c.req.raw), { append: true });
   await recordEvent(c.env, { kind: 'provider_signed_in', userId: user.id, props: { provider, created } });
+  if (created) publishAdmin({ type: 'admin', change: 'client', userId: user.id });
   return c.redirect(st.r, 302);
 });

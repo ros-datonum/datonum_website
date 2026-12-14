@@ -7,7 +7,7 @@ import { scanWorkflow, type ScanResult } from '../../src/lib/scanner/scan';
 import { formatPrice } from '../../src/lib/quoteView';
 import type { Settings } from '../../src/lib/settings';
 import { currentSettings } from '../lib/settings';
-import { publish } from '../lib/bus';
+import { publish, publishAdmin } from '../lib/bus';
 import { fullReportEmail, fullReportsEmail } from '../lib/emails';
 import { factStatement, isObjected, readBrowserFacts, recordEvent, savedFacts } from '../lib/facts';
 import { fail, json } from '../lib/http';
@@ -245,7 +245,10 @@ workflows.post('/', requireUser(), async (c) => {
   }
   const all = await accountRows(c.env.DB, user.id);
   // Live update (Task 3): the account's other open pages refetch the list. `count` is the account's workflows now.
-  if (saved.length) publish(user.id, { type: 'workflows', change: 'saved', count: all.length });
+  if (saved.length) {
+    publish(user.id, { type: 'workflows', change: 'saved', count: all.length });
+    publishAdmin({ type: 'admin', change: 'scan', userId: user.id });
+  }
   const dup = duplicates(all);
   return json(c, { saved: saved.map((r) => ({ ...toRow(r, dup, settings.prices), key: r.key })), replaced });
 });
@@ -326,6 +329,7 @@ workflows.delete('/:id', requireUser(), async (c) => {
   await c.env.DB.prepare('delete from workflows where id = ? and user_id = ?').bind(row.id, user.id).run();
   const left = await c.env.DB.prepare('select count(*)::int as n from workflows where user_id = ?').bind(user.id).first<{ n: number }>();
   publish(user.id, { type: 'workflows', change: 'deleted', count: left?.n ?? 0 });
+  publishAdmin({ type: 'admin', change: 'scan', userId: user.id });
   return c.body(null, 204);
 });
 
@@ -365,6 +369,7 @@ workflows.post('/:id/rescan', requireUser(), async (c) => {
     }
     const rows = await accountRows(c.env.DB, user.id);
     publish(user.id, { type: 'workflows', change: 'rescanned', count: rows.length });
+    publishAdmin({ type: 'admin', change: 'scan', userId: user.id });
     return json(c, toRow(rows.find((r) => r.id === row.id)!, duplicates(rows), (await currentSettings(c.env)).prices));
   }
   const obj = row?.r2Key ? await c.env.FILES.get(row.r2Key) : null;
@@ -402,6 +407,7 @@ workflows.post('/:id/rescan', requireUser(), async (c) => {
   }
   const rows = await accountRows(c.env.DB, user.id);
   publish(user.id, { type: 'workflows', change: 'rescanned', count: rows.length });
+  publishAdmin({ type: 'admin', change: 'scan', userId: user.id });
   const mine = rows.find((r) => r.id === row.id)!;
   return json(c, toRow(mine, duplicates(rows), settings.prices));
 });

@@ -1,0 +1,65 @@
+/* Back-office shell (board Backoffice): 256px side navigation and one content column; under 860px the nav becomes a top bar and
+   lists stack. Tokens only; the operate surface has no glow. State on <admin-app data-state>: checking (nothing shown),
+   admin (shell), not-found (only the missing-page view). */
+.ad-shell{display:grid;grid-template-columns:256px minmax(0,1fr);min-height:100vh;min-height:100dvh;background:var(--bg2);color:var(--tx)}
+.ad-shell[data-state='checking']>*{visibility:hidden}
+.ad-shell[data-state='not-found']{grid-template-columns:minmax(0,1fr)}
+.ad-shell[data-state='not-found'] .ad-side{display:none}
+.ad-skip{position:absolute;left:var(--sp-sm);top:-64px;z-index:5;padding:10px 14px;border-radius:var(--r-md);background:var(--sf);box-shadow:var(--e2);font-weight:600;text-decoration:none}
+.ad-skip:focus{top:var(--sp-sm)}
+
+.ad-side{position:sticky;top:0;align-self:start;height:100vh;height:100dvh;display:flex;flex-direction:column;gap:22px;padding:22px 16px;background:var(--sf);box-shadow:1px 0 0 var(--line);overflow-y:auto}
+.ad-top{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-sm)}
+.ad-brand{display:inline-flex;margin:4px 8px 6px}
+.ad-logo{display:block;height:26px;width:auto}
+.t-dark .ad-logo-light,.t-light .ad-logo-dark{display:none}
+.ad-tools-sm{display:none}
+.ad-navlist{display:flex;flex-direction:column;gap:2px}
+.ad-nav{display:flex;align-items:center;gap:12px;width:100%;min-height:44px;padding:10px 12px;border-radius:var(--r-md);border:0;background:transparent;color:var(--tx2);font:500 15px var(--font-sans);cursor:pointer;text-align:left;text-decoration:none}
+.ad-nav svg{flex-shrink:0}
+.ad-nav:hover{background:var(--bg2);color:var(--tx)}
+.ad-nav[aria-current='page']{background:var(--scan);color:var(--tx);box-shadow:inset 0 0 0 1.5px var(--ac)}
+.ad-count{margin-left:auto;font-size:12px;color:var(--tx3)}
+.ad-count[hidden]{display:none}
+.ad-foot{margin-top:auto;display:flex;flex-direction:column;gap:6px;padding-top:16px;border-top:1px solid var(--line)}
+.ad-chip{display:flex;align-items:center;gap:10px;padding:4px 8px}
+.ad-chip[hidden]{display:none}
+.ad-avatar{width:34px;height:34px;border-radius:var(--r-md);display:flex;align-items:center;justify-content:center;flex-shrink:0;font-weight:600;color:var(--acT);background:var(--ac)}
+.ad-who{display:flex;flex-direction:column;min-width:0}
+.ad-who-main{font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ad-who-sub{font-size:12.5px;color:var(--tx3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ad-tools{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-xs)}
+.ad-tools .ad-nav{width:auto}
+.ad-icon{width:44px;padding:0;justify-content:center;box-shadow:var(--e1);background:var(--sf)}
+
+.ad-main{min-width:0;padding:32px 32px 64px}
+.ad-main:focus{outline:none}
+.ad-inner{max-width:1280px}
+.ad-head{display:flex;justify-content:space-between;align-items:flex-end;gap:var(--sp-lg);margin-bottom:var(--sp-lg)}
+.ad-head-text{display:flex;flex-direction:column;gap:6px;min-width:0}
+.ad-head h1{font-size:30px;font-weight:600;letter-spacing:-.02em;line-height:1.2}
+.ad-head p{margin:0;font-size:15px;color:var(--tx2)}
+.ad-region:focus{outline:none}
+.ad-region:empty{display:none}
+
+/* "Page not found" in place, for an account that is not an admin */
+.ad-nf{display:flex;flex-direction:column;align-items:flex-start;gap:var(--sp-md);max-width:560px;margin:0 auto;padding:var(--sp-section) 0}
+.ad-nf[hidden]{display:none}
+.ad-nf h1{font-size:34px;font-weight:600;letter-spacing:-.02em;line-height:1.15}
+.ad-nf p{margin:0;font-size:17px;line-height:1.6;color:var(--tx2)}
+
+@media (max-width:860px){
+  .ad-shell{grid-template-columns:minmax(0,1fr)}
+  .ad-side{position:static;height:auto;gap:6px;padding:12px 16px 8px;box-shadow:0 1px 0 var(--line)}
+  .ad-tools-sm{display:flex;align-items:center;gap:var(--sp-xs)}
+  .ad-foot{margin:0;padding:0;border:0}
+  .ad-tools{display:none}
+  .ad-navlist{flex-direction:row;overflow-x:auto;gap:4px;margin:0 -16px;padding:0 16px 4px;scrollbar-width:none}
+  .ad-navlist::-webkit-scrollbar{display:none}
+  .ad-navlist .ad-nav{width:auto;flex-shrink:0;white-space:nowrap}
+  .ad-main{padding:24px 20px 48px}
+  .ad-head{flex-direction:column;align-items:stretch;gap:var(--sp-md)}
+  .ad-nf{padding:48px 0}
+}
+@media (prefers-reduced-motion:reduce){.ad-skip{transition:none}}
+.ad-note{margin:0 0 var(--sp-md);font-size:14px;line-height:1.5;color:var(--tx2)}

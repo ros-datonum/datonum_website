@@ -24,7 +24,7 @@ import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } f
 import type { Db, Env } from '../env';
 import { sanitizeWorkflow, workflowKey } from '../../src/lib/scanner/parse';
 import { scanWorkflow, type N8nWorkflow, type ScanResult } from '../../src/lib/scanner/scan';
-import { publish } from './bus';
+import { publish, publishAdmin } from './bus';
 import { factStatement, isObjected, savedFacts } from './facts';
 import { currentSettings } from './settings';
 import type { Settings } from '../../src/lib/settings';
@@ -394,6 +394,7 @@ export async function runSync(env: Env, userId: string, syncId: string, connecte
     if (wrote) {
       const n = await env.DB.prepare('select count(*)::int as n from workflows where user_id = ?').bind(userId).first<{ n: number }>();
       publish(userId, { type: 'workflows', change: 'saved', count: n?.n ?? 0 });
+      publishAdmin({ type: 'admin', change: 'scan', userId });
     }
   };
 
@@ -468,6 +469,7 @@ export async function runSync(env: Env, userId: string, syncId: string, connecte
       if (wrote) {
         const n = await env.DB.prepare('select count(*)::int as n from workflows where user_id = ?').bind(userId).first<{ n: number }>();
         publish(userId, { type: 'workflows', change: 'saved', count: n?.n ?? 0 });
+      publishAdmin({ type: 'admin', change: 'scan', userId });
       }
       return;
     }

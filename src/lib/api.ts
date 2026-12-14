@@ -21,7 +21,7 @@ export class ApiError extends Error {
   }
 }
 
-async function call<T>(path: string, init: RequestInit = {}): Promise<{ status: number; body: T }> {
+export async function call<T>(path: string, init: RequestInit = {}): Promise<{ status: number; body: T }> {
   let res: Response;
   try {
     res = await fetch(path, { credentials: 'same-origin', ...init });
@@ -34,7 +34,7 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<{ status: 
   return { status: res.status, body: (await res.json().catch(() => ({}))) as T };
 }
 
-function post<T>(path: string, data?: unknown) {
+export function post<T>(path: string, data?: unknown) {
   return call<T>(path, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -44,7 +44,7 @@ function post<T>(path: string, data?: unknown) {
 
 const KNOWN: ApiErrorCode[] = ['bad_email', 'too_many', 'mail_failed', 'wrong_code', 'expired', 'signed_out', 'too_many_workflows', 'too_large', 'not_found', 'bad_request', 'email_in_use', 'same_email', 'not_linked', 'company_required', 'name_required', 'bad_country', 'bad_vat_id', 'billing_required', 'not_orderable', 'terms_required', 'bad_currency', 'currency_mismatch', 'not_payable', 'already_paid', 'busy', 'session_mismatch', 'stripe_unavailable', 'unavailable', 'bad_file', 'confirm_required', 'not_accepting_inputs', 'not_accepting_proof', 'not_needed', 'too_many_files', 'not_delivered', 'claim_open', 'not_eligible', 'inputs_received', 'not_cancellable', 'active_order', 'claim_window_open', 'quote_accepted', 'quote_expired', 'bad_n8n_url', 'n8n_key', 'n8n_unreachable', 'not_connected', 'not_n8n', 'not_on_order', 'vies_unavailable', 'withdrawal_consent_required', 'not_withdrawable'];
 
-function fail(status: number, body: { error?: string; retryAfter?: number; reason?: string }): never {
+export function fail(status: number, body: { error?: string; retryAfter?: number; reason?: string }): never {
   const code = KNOWN.find((k) => k === body.error) ?? 'server_error';
   throw new ApiError(code, status, typeof body.retryAfter === 'number' ? body.retryAfter : undefined, typeof body.reason === 'string' ? body.reason : undefined);
 }
@@ -62,12 +62,17 @@ export async function verifyCode(email: string, code: string): Promise<{ user: S
   return fail(status, body);
 }
 
-/** The signed-in user, or null when signed out. Throws ApiError('network') when the API cannot be reached. */
-export async function me(): Promise<SessionUser | null> {
-  const { status, body } = await call<{ user?: SessionUser; error?: string }>('/api/auth/me', { headers: { accept: 'application/json' } });
-  if (status === 200 && body.user) return body.user;
+/** The signed-in user and whether their address is an admin address, or null when signed out. Throws ApiError('network') when the API cannot be reached. */
+export async function session(): Promise<{ user: SessionUser; isAdmin: boolean } | null> {
+  const { status, body } = await call<{ user?: SessionUser; isAdmin?: boolean; error?: string }>('/api/auth/me', { headers: { accept: 'application/json' } });
+  if (status === 200 && body.user) return { user: body.user, isAdmin: body.isAdmin === true };
   if (status === 401) return null;
   return fail(status, body);
+}
+
+/** The signed-in user, or null when signed out. Throws ApiError('network') when the API cannot be reached. */
+export async function me(): Promise<SessionUser | null> {
+  return (await session())?.user ?? null;
 }
 
 export async function signOut(): Promise<void> {
@@ -86,6 +91,17 @@ export function signInUrl(path: string): string {
 export async function requireSession(): Promise<SessionUser> {
   const user = await me().catch(() => null);
   if (user) return user;
+  location.replace(signInUrl(location.pathname + location.search));
+  return new Promise<never>(() => {});
+}
+
+/**
+ * Client guard for /admin pages: like requireSession, and it also resolves with `isAdmin`. A signed-out visitor goes to
+ * /sign-in?return=<this page>; a signed-in account that is not an admin gets `isAdmin: false` (the page then shows "Page not found").
+ */
+export async function requireAdminSession(): Promise<{ user: SessionUser; isAdmin: boolean }> {
+  const s = await session().catch(() => null);
+  if (s) return s;
   location.replace(signInUrl(location.pathname + location.search));
   return new Promise<never>(() => {});
 }
