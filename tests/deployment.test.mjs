@@ -64,7 +64,7 @@ test('rollback refuses to replace a newer unrelated deployment',async()=>{
 
 const fakeDocker=fileURLToPath(new URL('./fixtures/fake-docker.cjs',import.meta.url));
 const initialWorld=()=>({
-  web:{image:'sha256:web-old',rev:'oldweb',running:true},api:{image:'sha256:api-old',rev:'oldapi',running:true},db:{health:'healthy'},schema:true,
+  web:{image:'sha256:web-old',rev:'oldweb',running:true,settings:0},api:{image:'sha256:api-old',rev:'oldapi',running:true,settings:0},db:{health:'healthy'},schema:true,
   tags:{'datonum-website:latest':'sha256:web-old','datonum-api:latest':'sha256:api-old'},revOf:{'sha256:web-old':'oldweb','sha256:api-old':'oldapi'},health:{},buildFails:{}
 });
 async function bingFixture({different=false,failMerge=false,world={},supersede=false,envApi='API_SECRET=do-not-print\n',envDb='DB_SECRET=do-not-print\n'}={}) {
@@ -263,6 +263,17 @@ test('verify-site gives every request a timeout and exposes --require-api on the
   const src=await read('deploy/verify-site.mjs');assert.match(src,/requireApi:args\.includes\('--require-api'\)/); // CLI wiring is a static check
 });
 
+test('verify-site --settings <n> also checks the marker\'s settings version; without it extra marker keys are fine',async()=>{
+  const marker=settings=>async url=>url.endsWith('/deployment.json')?json({commit,settings}):pages(()=>json({ok:true,db:true}))(url);
+  assert((await verifySite({commit,attempts:1,fetcher:marker(3)})).verified);
+  assert((await verifySite({commit,settings:4,attempts:1,fetcher:marker(4)})).verified);
+  await assert.rejects(()=>verifySite({commit,settings:4,attempts:1,fetcher:marker(3)}),/settings version 4/);
+  await assert.rejects(()=>verifySite({commit,settings:4,attempts:1,fetcher:async url=>url.endsWith('/deployment.json')?json({commit}):pages(()=>json({ok:true,db:true}))(url)}),/settings version 4/);
+  await assert.rejects(()=>verifySite({commit,settings:-1,attempts:1,fetcher:marker(3)}),/settings version must be/);
+  const cli=(...a)=>spawnSync(process.execPath,[fileURLToPath(new URL('../deploy/verify-site.mjs',import.meta.url)),'--commit',commit,'--origin','http://127.0.0.1:1',...a],{encoding:'utf8'});
+  const bad=cli('--settings','four');assert.equal(bad.status,1);assert.match(bad.stderr,/settings version must be/);
+});
+
 // --- deploy script behaviour (stub docker, real git) ---
 const index=(calls,re,from=0)=>{const i=calls.findIndex((c,n)=>n>=from&&re.test(c));return i;};
 const forbidden=calls=>calls.filter(c=>/^FORBIDDEN|^compose .*\b(down|rm)\b|volume|(^| )-v( |$)|--force-recreate|^(rm|stop|kill) /.test(c));
@@ -274,6 +285,7 @@ test('deploy: db is started without recreate, dumped before the API starts, API 
     const apiBuild=index(c,new RegExp(`^compose --project-name datonum_website build --build-arg DEPLOY_SHA=${f.target} datonum-api$`)),apiUp=index(c,/up -d --no-deps --no-build datonum-api$/),health=index(c,/^exec datonum-api node /,apiUp);
     const webBuild=index(c,/build .* datonum-website$/),webUp=index(c,/up -d --no-deps --no-build datonum-website$/);
     const order=[dbUp,psql,dump,apiBuild,webBuild,apiUp,health,webUp];assert(order.every(n=>n>=0),JSON.stringify(order));
+    assert.equal(c[webBuild],`compose --project-name datonum_website build --build-arg DEPLOY_SHA=${f.target} datonum-website`,'a new commit builds the website as before');
     assert.deepEqual([...order].sort((a,b)=>a-b),order,'steps run in this order');
     assert.equal(await fs.readFile(`${f.stateDir}/pre-deploy.dump`,'utf8'),'PGDMP-FAKE-DUMP-1\n');
     assert.equal((await fs.stat(`${f.stateDir}/pre-deploy.dump`)).mode&0o777,0o600);
@@ -373,8 +385,8 @@ test('deploy: the "already deployed" shortcut needs the API at the target and he
   const at={image:'sha256:x',rev:commit,running:true};
   let f=await bingFixture({world:{web:{...at,rev:undefined}}});await f.clean();
   const target=async world=>{const g=await bingFixture();const t=g.target;await fs.writeFile(g.env.FAKE_DOCKER_STATE,JSON.stringify({...initialWorld(),...world(t)}));return g;};
-  // both at target and healthy: nothing is built or started
-  f=await target(t=>({web:{image:'sha256:w',rev:t,running:true},api:{image:'sha256:a',rev:t,running:true}}));try{
+  // both at target and healthy, and the site serves the API's settings version: nothing is built or started
+  f=await target(t=>({web:{image:'sha256:w',rev:t,running:true,settings:2},api:{image:'sha256:a',rev:t,running:true,settings:2}}));try{
     const r=f.run('deploy',f.target);assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/DEPLOY_RESULT=deployed/);
     const c=await f.calls();assert.equal(index(c,/build |up /),-1);
   }finally{await f.clean();}
@@ -482,4 +494,92 @@ test('deploy: superseded at the re-check activates neither service and restores 
   }finally{await f.clean();}
   const src=await read('deploy/github-deploy.sh');const apiUp=src.indexOf('if ! docker compose --project-name "$project" up -d --no-deps --no-build "$api_service"');
   assert(apiUp>0&&src.lastIndexOf('DEPLOY_RESULT=superseded')<apiUp,'superseded is only decided before the API is activated'); // static check
+});
+
+// --- settings-only rebuild: the commit is live but the API's settings version differs from the site's (W10) ---
+async function liveCommitFixture(world={}){
+  const f=await bingFixture({world:{api:{...initialWorld().api,settings:3},...world}});
+  const r=f.run('deploy',f.target);assert.equal(r.status,0,r.stderr);
+  const w=await f.state();assert.equal(w.web.settings,3);assert.equal(w.web.rev,f.target);
+  const before={web:w.web.image,api:w.api.image,dumps:w.dumps};
+  // Ros saves settings: the API now answers version 4. Only calls from the next run are looked at.
+  w.api.settings=4;await fs.writeFile(f.env.FAKE_DOCKER_STATE,JSON.stringify(w));await fs.writeFile(f.env.FAKE_DOCKER_LOG,'');
+  const set=async patch=>{const s=await f.state();await fs.writeFile(f.env.FAKE_DOCKER_STATE,JSON.stringify({...s,...patch}));};
+  return {...f,before,set};
+}
+const untouchedApiAndDb=(c,f,w)=>{
+  for(const re of [/ build .*datonum-api$/,/ up .*datonum-api$/,/datonum-db/,/pg_dump|psql/,/ stop /])assert.equal(index(c,re),-1,`${re}\n${c.join('\n')}`);
+  assert.equal(w.api.image,f.before.api);assert.equal(w.api.rev,f.target);assert.equal(w.dumps,f.before.dumps);
+  assert.deepEqual(forbidden(c),[]);
+};
+test('deploy: a live commit whose site has an older settings version rebuilds only the website, without the cache',async()=>{
+  const f=await liveCommitFixture();try{
+    const r=f.run('deploy',f.target);assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/^DEPLOY_RESULT=deployed$/m);
+    const c=await f.calls(),w=await f.state();
+    assert.deepEqual(c.filter(l=>/ build /.test(l)),[`compose --project-name datonum_website build --no-cache --build-arg DEPLOY_SHA=${f.target} datonum-website`]);
+    assert(index(c,/ up -d --no-deps --no-build datonum-website$/)>index(c,/ build /),'activated after the build');
+    untouchedApiAndDb(c,f,w);
+    assert.equal(w.web.settings,4,'the probe saw settings 4');assert.equal(w.web.rev,f.target);assert.notEqual(w.web.image,f.before.web);
+    assert.equal(await fs.readFile(`${f.stateDir}/previous-image`,'utf8'),`${f.before.web}\n`,'previous-image is the image running just before the rebuild (W10)');
+    assert.equal(w.tags[`datonum-website:rollback-${f.target}`],f.before.web,'and it keeps a tag');
+    assert.equal(await fs.readFile(`${f.stateDir}/status`,'utf8'),'origin_verified\n');
+    // a second dispatch finds the site at the API's version and changes nothing
+    await fs.writeFile(f.env.FAKE_DOCKER_LOG,'');const again=f.run('deploy',f.target);assert.equal(again.status,0,again.stderr);assert.match(again.stdout,/^DEPLOY_RESULT=deployed$/m);
+    assert.equal(index(await f.calls(),/ build | up /),-1);
+  }finally{await f.clean();}
+});
+test('deploy: a failed settings rebuild leaves the running website untouched and fails',async()=>{
+  const f=await liveCommitFixture();try{
+    await f.set({buildFails:{'datonum-website':true}});
+    const r=f.run('deploy',f.target);assert.notEqual(r.status,0);assert.doesNotMatch(r.stdout,/DEPLOY_RESULT=deployed/);assert.match(r.stderr,/running website was not changed/);
+    const c=await f.calls(),w=await f.state();
+    assert.equal(index(c,/ up /),-1,'nothing activated');untouchedApiAndDb(c,f,w);
+    assert.equal(w.web.image,f.before.web);assert.equal(w.web.settings,3);assert.equal(w.tags['datonum-website:latest'],f.before.web);
+  }finally{await f.clean();}
+});
+test('deploy: a settings rebuild that does not serve the new version restores the previous image, not the API, and fails',async()=>{
+  // e.g. SETTINGS_URL is missing from the VPS .env, so the build used the defaults
+  const f=await liveCommitFixture();try{
+    await f.set({builtSettings:0});
+    const r=f.run('deploy',f.target);assert.notEqual(r.status,0);assert.doesNotMatch(r.stdout,/DEPLOY_RESULT=deployed/);
+    assert.match(r.stderr,/settings 4/);assert.match(r.stdout,/ROLLBACK_RESULT=restored/);
+    const c=await f.calls(),w=await f.state();untouchedApiAndDb(c,f,w);
+    assert.equal(w.web.image,f.before.web);assert.equal(w.web.settings,3);assert.equal(w.web.rev,f.target);assert.equal(w.tags['datonum-website:latest'],f.before.web);
+    assert.equal(await fs.readFile(`${f.stateDir}/status`,'utf8'),'rolled_back\n');
+  }finally{await f.clean();}
+});
+test('rollback <sha> after a settings rebuild restores the pre-settings site of the same commit and leaves the API',async()=>{
+  const f=await liveCommitFixture();try{
+    assert.equal(f.run('deploy',f.target).status,0);await fs.writeFile(f.env.FAKE_DOCKER_LOG,'');
+    const r=f.run('rollback',f.target);assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/ROLLBACK_RESULT=restored/);
+    const c=await f.calls(),w=await f.state();
+    assert.equal(w.web.image,f.before.web);assert.equal(w.web.rev,f.target);assert.equal(w.web.settings,3);
+    assert.equal(w.api.image,f.before.api);assert.equal(index(c,/datonum-api/),-1);assert.deepEqual(forbidden(c),[]);
+  }finally{await f.clean();}
+});
+test('deploy: a settings rebuild is refused when the checkout is not at the live commit',async()=>{
+  const f=await liveCommitFixture();try{
+    f.git('reset','--hard',f.base);
+    const r=f.run('deploy',f.target);assert.notEqual(r.status,0);assert.match(r.stderr,/checkout is not at the deployed commit/);assert.doesNotMatch(r.stdout,/DEPLOY_RESULT/);
+    const c=await f.calls();assert.equal(index(c,/ build | up |^tag /),-1);assert.deepEqual(forbidden(c),[]);
+  }finally{await f.clean();}
+});
+test('deploy: when the API settings read fails, a live commit is reported deployed as before, with one log line',async()=>{
+  for(const settings of [undefined,'garbage','-1']){
+    const f=await liveCommitFixture();try{
+      const w=await f.state();w.api.settings=settings;await fs.writeFile(f.env.FAKE_DOCKER_STATE,JSON.stringify(w));
+      const r=f.run('deploy',f.target);assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/^DEPLOY_RESULT=deployed$/m);
+      assert.equal(r.stderr.trim().split('\n').length,1,r.stderr);assert.match(r.stderr,/settings version/);
+      const c=await f.calls();assert.equal(index(c,/ build | up /),-1);assert.deepEqual(forbidden(c),[]);
+    }finally{await f.clean();}
+  }
+});
+test('the API settings read prints a whole version and exits non-zero on any other answer',async()=>{
+  const src=await read('deploy/github-deploy.sh');const js=src.match(/^api_settings_js="([^"$`\\]+)"$/m)?.[1];assert(js,'api_settings_js is a plain double-quoted string');
+  assert.match(js,/http:\/\/127\.0\.0\.1:8787\/api\/settings/);
+  const run=response=>spawnSync(process.execPath,['-e',`globalThis.fetch=async()=>(${response});${js}`],{encoding:'utf8'});
+  const ok=run('{ok:true,json:async()=>({version:4,prices:{}})}');assert.equal(ok.status,0,ok.stderr);assert.equal(ok.stdout,'4\n');
+  for(const response of ['{ok:true,json:async()=>({version:\'4\'})}','{ok:true,json:async()=>({version:-1})}','{ok:true,json:async()=>({version:1.5})}','{ok:true,json:async()=>null}',
+    '{ok:true,json:async()=>{throw new SyntaxError(\'bad json\')}}','{ok:false,status:503,json:async()=>({version:4})}','Promise.reject(new Error(\'down\'))'])
+    assert.equal(run(response).status,1,response);
 });

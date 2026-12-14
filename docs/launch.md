@@ -350,6 +350,43 @@ Unverified in the workspace (no Docker daemon): the images, the PGDG install, th
 script's real Docker calls (`--no-recreate`, `pg_dump`, health probe, `config --no-env-resolution`) have not run; the
 deploy script is tested against a stub `docker` (`tests/deployment.test.mjs`).
 
+### Settings and site rebuilds
+
+Prices, sizes, delivery days, the guarantee and the input limits live in the back office (`/admin/settings`). The site is
+static, so a Save asks GitHub Actions to run the website workflow on `main` again; the deploy job then runs
+`deploy/github-deploy.sh` for the commit that is already live. When the API serves a newer settings version than the
+site's `deployment.json`, the script rebuilds the website only (`--no-cache`, so the build fetches the settings again),
+starts it and checks that `deployment.json` carries the new version. It never touches the API container, the database
+or the dumps.
+
+- A failed build leaves the running site as it was, and the run fails.
+- A failed start or check puts the image from just before the rebuild back, and the run fails.
+- A later `rollback` of that commit restores the site as it was before the settings change and leaves the API running.
+- If the script cannot read the settings version from the API, it treats that as no change: the run reports the commit
+  deployed, as before, and logs one line. The site picks the settings up at the next Save or deploy.
+
+1. `SETTINGS_URL`. Add `SETTINGS_URL=https://datonum.com/api/settings` to the production `.env` on the VPS (the
+   site build file next to `.env.api`) **only after the first plan-4 deploy is live**. Before that, `/api/settings` does
+   not exist and every build would fail. Without the line the build uses the built-in defaults (version 0). The first
+   Save after that then produces a rebuild that cannot pass its check, so it is rolled back and the run fails.
+2. `GITHUB_DEPLOY_TOKEN` (the API uses it to start the workflow). On GitHub: Settings → Developer settings → Personal
+   access tokens → Fine-grained tokens → Generate new token.
+   - Resource owner: the owner of `ros-datonum/datonum_website`.
+   - Expiration: one year. Put a renewal reminder in your calendar a week before.
+   - Repository access: Only select repositories → `ros-datonum/datonum_website`.
+   - Permissions: Repository permissions → Actions: Read and write. Nothing else. GitHub adds Metadata: Read-only by
+     itself; leave it.
+
+   Put it in `.env.api` as `GITHUB_DEPLOY_TOKEN=…` and in your password manager, then restart the API with the
+   `--force-recreate` block in section 6 (or let the next deploy pick it up). An expired or wrong token does not stop a
+   Save: the new settings are stored and served, and the settings page shows the failed rebuild request.
+3. Watching a rebuild. The settings page links to the workflow's runs:
+   <https://github.com/ros-datonum/datonum_website/actions/workflows/website.yml>. A Save shows there as a run
+   triggered by `workflow_dispatch`. In its `deploy` job, the deploy step logs
+   `Settings changed (site <old>, API <new>); rebuilding the website only.` before `DEPLOY_RESULT=deployed`. A run
+   without that line found the site already at the API's version. To check by hand:
+   `node deploy/verify-site.mjs --commit <live commit> --settings <version>` (the version is on the settings page).
+
 ## 5. Until you merge
 
 Pushing `main` runs CI and deploys the stack to the VPS (`deploy/github-deploy.sh`), so merging `site-v2`

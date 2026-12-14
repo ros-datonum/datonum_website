@@ -98,7 +98,18 @@ The public check also requests `/api/health`. By default it accepts a JSON 200 o
 today (see `docs/launch.md` for the optional workflow change). The deploy script itself already
 requires a healthy API on the server before the website is rolled out.
 
-The public marker contains only the commit SHA. Image labels record the same revision.
+The public marker holds the commit SHA and the settings version the site was built from
+(`{"commit":"<sha>","settings":<n>}`, 0 = the built-in defaults). Image labels record the same revision.
+`verify-site.mjs --settings <n>` also checks the settings version.
+
+**Settings-only rebuild.** When the website and the API already run the target and the API is healthy, the script
+reads the settings version from the API (`GET /api/settings` inside `datonum-api`) and from the site's marker. If they
+are equal, the result is `DEPLOY_RESULT=deployed`, as before. If they differ, only the website is rebuilt
+(`build --no-cache`), started, and probed for the commit and the API's settings version. The API, the database and
+the dumps are not touched. The image that ran just before the rebuild becomes the commit's `previous-image`, and
+`settings-rebuild` in its state directory makes a later rollback of that commit restore the website only. A failed build
+leaves the running site alone. A failed start or probe restores that image. Both fail the run without
+`DEPLOY_RESULT=deployed`. If the API's settings version cannot be read, that counts as no change, and one line is logged.
 Manual `docker compose up -d --build` still works, but uses marker `local` unless passed
 the intended `DEPLOY_SHA` build argument. Such a build is not mistaken for a successful
 Actions deployment.
