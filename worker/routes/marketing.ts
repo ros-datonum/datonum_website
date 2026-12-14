@@ -9,7 +9,7 @@ import { clientHints } from '../platform/request';
 // POST /api/marketing/unsubscribe (plan 4, Task 11). No sign-in and no Origin (exempt from sameOrigin in worker/index.ts):
 // mail providers POST `List-Unsubscribe=One-Click` as a form body to the List-Unsubscribe URL, which carries u and t in the
 // query (RFC 8058); the /unsubscribe page POSTs JSON {u, t}. A bad token is 404. Idempotent. There is no GET: a link scanner
-// that opens the URL unsubscribes nobody.
+// that opens the URL unsubscribes nobody. Requests with a bad or missing token are rate-limited per network.
 export const marketing = new Hono<AppEnv>();
 
 const MAX_BODY = 2048;
@@ -43,15 +43,17 @@ async function params(req: Request): Promise<{ u: unknown; t: unknown; form: boo
 }
 
 marketing.post('/unsubscribe', async (c) => {
-  const slot = await reserveNetworkSlot(c.env, 'unsubscribe', clientHints(c.req.raw).ip, UNSUBSCRIBE_LIMIT, UNSUBSCRIBE_WINDOW_MS);
-  if (!slot.ok) {
-    c.header('Retry-After', String(slot.retryAfter));
-    return json(c, { error: 'too_many', retryAfter: slot.retryAfter }, 429);
-  }
   const p = await params(c.req.raw);
   if (!p) return fail(c, 413, 'too_large');
-  const { u, t } = p;
-  if (typeof u !== 'string' || !USER_ID.test(u) || typeof t !== 'string' || !timingSafeEqual(unsubscribeToken(c.env, u), t)) {
+  const u = typeof p.u === 'string' && USER_ID.test(p.u) ? p.u : null;
+  if (!u || typeof p.t !== 'string' || !timingSafeEqual(unsubscribeToken(c.env, u), p.t)) {
+    // Only failed attempts count against the network: one-click POSTs from a mail provider's shared addresses carry a valid
+    // token and are never refused, while guessing tokens stays limited.
+    const slot = await reserveNetworkSlot(c.env, 'unsubscribe', clientHints(c.req.raw).ip, UNSUBSCRIBE_LIMIT, UNSUBSCRIBE_WINDOW_MS);
+    if (!slot.ok) {
+      c.header('Retry-After', String(slot.retryAfter));
+      return json(c, { error: 'too_many', retryAfter: slot.retryAfter }, 429);
+    }
     return fail(c, 404, 'not_found');
   }
   // A deleted account has nothing left to opt out of: still ok.

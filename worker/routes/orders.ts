@@ -39,7 +39,6 @@ import { readJsonBody, TOO_LARGE } from '../lib/jsonBody';
 import { enqueue } from '../lib/jobs';
 import { loadMeasurement } from '../lib/orderEmails';
 import { createOrder, lineDelivery, loadOwnOrder, markPaid, orderInputs, orderLines, ORDER_COLUMNS, sizeCounts, transition, type Order, type OrderStatus } from '../lib/orders';
-import { optOut } from '../lib/marketing';
 import { loadBilling, parseQuoteInput, serverQuote } from '../lib/pricing';
 import { currentSettings } from '../lib/settings';
 import { requireUser } from '../lib/session';
@@ -93,10 +92,10 @@ orders.post('/', requireUser(), async (c) => {
   const input = parseQuoteInput(b, (await currentSettings(c.env)).prices);
   const refused = await limited(c, 'order', ORDERS_PER_HOUR);
   if (refused) return refused;
-  const created = await createOrder(c.env, c.get('user')!.id, input, (b as Record<string, unknown>).withdrawalConsent);
-  // The order dialog's "Don't email me tips and offers" (plan 4, Task 11): a client may otherwise get marketing email (LSSI 21.2).
-  if ((b as Record<string, unknown>).marketingOptOut === true) await optOut(c.env.DB, c.get('user')!.id, Date.now());
-  return json(c, created, 201);
+  // `marketingOptOut`: the order dialog's "Don't email me tips and offers" (plan 4, Task 11); a client may otherwise get
+  // marketing email (LSSI 21.2). Recorded in the order's transaction.
+  const r = b as Record<string, unknown>;
+  return json(c, await createOrder(c.env, c.get('user')!.id, input, r.withdrawalConsent, r.marketingOptOut === true), 201);
 });
 
 orders.post('/:id/checkout', requireUser(), async (c) => {

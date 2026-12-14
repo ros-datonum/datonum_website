@@ -3,6 +3,7 @@
 // order with one `custom` line priced exactly at the quote, in the quote's currency (QA19), taxed by the billing treatment, written by
 // the same insertOrder as a normal order; the browser then calls the normal checkout. The browser never sends a price.
 import type { Env } from '../env';
+import { optOut } from './marketing';
 import { publish, publishAdmin } from './bus';
 import { recordEvent } from './facts';
 import { HttpError } from './http';
@@ -49,7 +50,8 @@ function check(q: QuoteRow | null, userId: string): QuoteRow {
  * at once leave one order and one 409 `quote_accepted`. Throws HttpError 404 | 409 `quote_accepted` | 409 `billing_required` | 410
  * `quote_expired` | 400 `withdrawal_consent_required`. Publishes after commit: the order and `quotes accepted` to the owner, `quote_accepted` to the admins.
  */
-export async function acceptQuote(env: Env, userId: string, quoteId: string, withdrawalConsent?: unknown): Promise<{ orderId: string }> {
+/** `marketingOptOut`: the accept step's "Don't email me tips and offers" box (plan 4); recorded in the order's transaction. */
+export async function acceptQuote(env: Env, userId: string, quoteId: string, withdrawalConsent?: unknown, marketingOptOut = false): Promise<{ orderId: string }> {
   check(await env.DB.prepare(`select ${QUOTE_COLUMNS} from quotes where id = ? and user_id = ?`).bind(quoteId, userId).first<QuoteRow>(), userId);
   let billing = await loadBilling(env.DB, userId);
   if (!billing) throw new HttpError(409, 'billing_required');
@@ -78,6 +80,7 @@ export async function acceptQuote(env: Env, userId: string, quoteId: string, wit
     });
     await db.prepare('update quotes set accepted_order_id = ? where id = ?').bind(orderId, q.id).run();
     await recordEvent(env, { kind: 'custom_quote_accepted', userId, orderId, props: { quoteId: q.id, orderId, netMinor: q.amountMinor, currency: q.currency } }, db);
+    if (marketingOptOut) await optOut(db, userId, Date.now());
   });
   publish(userId, { type: 'order', orderId, status: 'pending_payment', change: 'status' });
   publish(userId, { type: 'quotes', change: 'accepted' });

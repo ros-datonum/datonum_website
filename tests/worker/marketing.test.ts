@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { app } from '../../worker/index';
 import { call as raw, env } from './env';
 import { call, fresh, ORIGIN, signIn } from './helpers';
-import { useFakes, withOrder } from './orderSetup';
+import { account, admin, useFakes, withOrder } from './orderSetup';
 import { subscribe, type LiveEvent } from '../../worker/lib/bus';
 import { BrevoMailer, testMailer } from '../../worker/lib/mailer';
 import {
@@ -301,6 +301,44 @@ describe('clients and the order opt-out', () => {
     expect((await loadMarketing(env.DB, a.userId)).state).toBe('opted_out');
     expect(seen).toContainEqual({ type: 'admin', change: 'client', userId: a.userId });
   });
+
+  it('a refused order (not orderable) records no opt-out: the opt-out is part of the order\'s transaction', async () => {
+    const a = await withOrder('US');
+    const res = await call('POST', '/api/orders', { workflowIds: ['nope'], currency: 'USD', acceptTerms: true, marketingOptOut: true }, a.cookie);
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect((await userRow(a.email))!.optedOutAt).toBeNull();
+  });
+});
+
+describe('the quote accept opt-out', () => {
+  beforeEach(() => useFakes());
+  const quoteFor = async (email: string) => {
+    const validUntil = new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10);
+    const res = await call('POST', '/api/admin/quotes', { email, workflows: 14, aiNodes: 61, amountMinor: 450000, currency: 'USD', deliveryDays: 15, title: 'Support stack', validUntil }, (await admin()).cookie);
+    expect(res.status).toBe(201);
+    return ((await res.json()) as { quoteId: string }).quoteId;
+  };
+
+  it('accept with marketingOptOut:true opts the account out with the order; without it nothing changes', async () => {
+    const a = await account('US');
+    const plain = await call('POST', `/api/quotes/${await quoteFor(a.email)}/accept`, { acceptTerms: true }, a.cookie);
+    expect(plain.status).toBe(201);
+    expect((await userRow(a.email))!.optedOutAt).toBeNull();
+    const seen: LiveEvent[] = [];
+    const off = subscribe({ userId: 'adm', sessionHash: 'h', isAdmin: true }, (e) => seen.push(e));
+    const res = await call('POST', `/api/quotes/${await quoteFor(a.email)}/accept`, { acceptTerms: true, marketingOptOut: true }, a.cookie);
+    off();
+    expect(res.status).toBe(201);
+    expect((await loadMarketing(env.DB, a.userId)).state).toBe('opted_out');
+    expect(seen).toContainEqual({ type: 'admin', change: 'client', userId: a.userId });
+  });
+
+  it('a refused accept (no terms) records no opt-out', async () => {
+    const a = await account('US');
+    const res = await call('POST', `/api/quotes/${await quoteFor(a.email)}/accept`, { marketingOptOut: true }, a.cookie);
+    expect(res.status).toBe(400);
+    expect((await userRow(a.email))!.optedOutAt).toBeNull();
+  });
 });
 
 describe('setConsent and optOut', () => {
@@ -401,16 +439,20 @@ describe('POST /api/marketing/unsubscribe', () => {
     expect(res.status).toBe(200);
   });
 
-  it('is rate-limited per network', async () => {
+  it('bad or missing tokens are rate-limited per network; valid ones never count and are never refused', async () => {
     const id = await insertUser(fresh());
-    const path = new URL(unsubscribePostUrl(env, id));
-    for (let i = 0; i < UNSUBSCRIBE_LIMIT; i++) {
-      const r = await unsubscribe(path.pathname + path.search, { headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'List-Unsubscribe=One-Click' });
-      expect(r.status).toBe(200);
-    }
-    const limited = await unsubscribe(path.pathname + path.search, { headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'List-Unsubscribe=One-Click' });
+    const good = new URL(unsubscribePostUrl(env, id));
+    const oneClick = (path: string) => unsubscribe(path, { headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'List-Unsubscribe=One-Click' });
+    // A mail provider's shared address: more valid one-click posts than the limit, all answered.
+    for (let i = 0; i < UNSUBSCRIBE_LIMIT + 5; i++) expect((await oneClick(good.pathname + good.search)).status).toBe(200);
+    const bad = `/api/marketing/unsubscribe?u=${id}&t=${'0'.repeat(64)}`;
+    for (let i = 0; i < UNSUBSCRIBE_LIMIT; i++) expect((await oneClick(bad)).status).toBe(404);
+    const limited = await oneClick(bad);
     expect(limited.status).toBe(429);
     expect(limited.headers.get('retry-after')).toBeTruthy();
+    expect((await oneClick('/api/marketing/unsubscribe')).status).toBe(429);
+    // Still: a valid token goes through on the same network.
+    expect((await oneClick(good.pathname + good.search)).status).toBe(200);
   });
 
   it('a GET never unsubscribes (link scanners)', async () => {

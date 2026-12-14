@@ -68,9 +68,11 @@ test('a new quote appears from the event, then Accept and pay: billing first, th
   // No billing details yet: the message says so and links to them. Nothing was created.
   const sent: string[] = [];
   page.on('request', (r) => { if (r.method() === 'POST' && r.url().includes('/api/')) sent.push(`${new URL(r.url()).pathname} ${r.postData() ?? ''}`); });
-  // The button waits for the terms box (plan 3b); a business has no consent box.
+  // The button waits for the terms box (plan 3b); a business has no consent box. The tips-and-offers opt-out (plan 4) starts
+  // unticked and the button does not wait for it.
   await expect(accept).toHaveAttribute('aria-disabled', 'true');
-  await expect(row.getByRole('checkbox')).toHaveCount(1);
+  await expect(row.getByRole('checkbox')).toHaveCount(2);
+  await expect(row.getByRole('checkbox', { name: "Don't email me tips and offers." })).not.toBeChecked();
   await row.getByRole('checkbox', { name: /I agree to the Terms and the Data Processing Agreement/ }).check();
   await expect(accept).toHaveAttribute('aria-disabled', 'false');
   await accept.focus();

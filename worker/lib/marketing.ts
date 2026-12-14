@@ -83,6 +83,6 @@ export async function loadMarketing(db: Db, userId: string): Promise<{ state: Ma
   return { state: marketingState(u, u.paid), lastSentAt: u.lastSentAt };
 }
 
-/** Unsubscribe posts per network: 30 per 10 minutes, as the other public posts (V10). */
+/** Unsubscribe posts with a bad or missing token, per network: 30 per 10 minutes, as the other public posts (V10). */
 export const UNSUBSCRIBE_LIMIT = 30;
 export const UNSUBSCRIBE_WINDOW_MS = 10 * 60_000;

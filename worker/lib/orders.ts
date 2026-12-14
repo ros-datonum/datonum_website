@@ -6,6 +6,7 @@
 // calls onTransition, the one place where status-driven timers are enqueued (P22). Actor checks (who may move an order where)
 // stay in the callers. Callers publish `{ type: 'order', orderId, status, change: 'status' }` after their transaction commits.
 import type { Db, Env } from '../env';
+import { optOut } from './marketing';
 import { EU_27 } from '../../src/lib/currency';
 import { publish, publishAdmin } from './bus';
 import { recordEvent } from './facts';
@@ -439,7 +440,8 @@ export async function insertOrder(
  * (`withdrawalConsent`, plan 3b) is checked first, then the VIES re-check (ensureVies) runs before the quote (P43). Throws
  * QuoteError (400/404/409). Publishes the new order's id and status after commit.
  */
-export async function createOrder(env: Env, userId: string, input: QuoteInput, withdrawalConsent?: unknown): Promise<{ orderId: string }> {
+/** `marketingOptOut`: the order dialog's "Don't email me tips and offers" box (plan 4); recorded in the order's transaction. */
+export async function createOrder(env: Env, userId: string, input: QuoteInput, withdrawalConsent?: unknown, marketingOptOut = false): Promise<{ orderId: string }> {
   let billing = await loadBilling(env.DB, userId);
   if (!billing) throw new QuoteError(409, 'billing_required');
   withdrawalConsentFor(billing, withdrawalConsent);
@@ -453,7 +455,10 @@ export async function createOrder(env: Env, userId: string, input: QuoteInput, w
   const settings = await currentSettings(env);
   const q = await quoteWith(env, userId, input, billing, rows, settings);
   const orderId = randomId();
-  await env.DB.tx((db) => insertOrder(db, { orderId, userId, currency: input.currency, quote: q, billing: billing!, withdrawalConsentVersion, settings }));
+  await env.DB.tx(async (db) => {
+    await insertOrder(db, { orderId, userId, currency: input.currency, quote: q, billing: billing!, withdrawalConsentVersion, settings });
+    if (marketingOptOut) await optOut(db, userId, Date.now());
+  });
   publish(userId, { type: 'order', orderId, status: 'pending_payment', change: 'status' });
   return { orderId };
 }

@@ -1,10 +1,13 @@
 import { createHmac } from 'node:crypto';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 
 // Marketing consent and unsubscribe (plan 4, Task 11) against the Node API bundle: the box on the scan's email step and on the
 // sign-in page, as the profile's "Tips and offers" toggle shows it, and the /unsubscribe page (PF4-3: the client side; the
 // admin Scans row is Task 10's and Task 12's). The unsubscribe link is built here as the API builds it (e2e CODE_PEPPER).
 const PEPPER = 'e2e-pepper';
+// Its own admin address (scripts/e2e-api.mjs ADMIN_EMAILS): sign-in codes are rate limited per address.
+const ADMIN = 'consent-admin@acme-e2e.io';
+const BASE = `http://localhost:${process.env.E2E_PORT ?? 8788}`;
 const HS = /^https:\/\/api(-eu1)?\.hsforms\.com\//;
 const BOX = 'Email me tips and offers about my workflows. You can unsubscribe at any time.';
 let counter = 0;
@@ -77,6 +80,55 @@ test('sign-in page: the unticked box under the email field records consent for a
   await typeCode(page, email);
   await expect(page).toHaveURL(/\/account$/);
   await expect(await tipsToggle(page)).toBeChecked();
+});
+
+test('sign-in page: the Google and Microsoft links carry mc=1 exactly while the box is ticked', async ({ page }) => {
+  await page.goto('/sign-in?return=%2Faccount%2Forders');
+  const google = page.getByRole('link', { name: 'Continue with Google' });
+  const microsoft = page.getByRole('link', { name: 'Continue with Microsoft' });
+  await expect(google).toHaveAttribute('href', '/api/auth/google/start?return=%2Faccount%2Forders');
+  await page.getByLabel(BOX).check();
+  await expect(google).toHaveAttribute('href', '/api/auth/google/start?return=%2Faccount%2Forders&mc=1');
+  await expect(microsoft).toHaveAttribute('href', '/api/auth/microsoft/start?return=%2Faccount%2Forders&mc=1');
+  await page.getByLabel(BOX).uncheck();
+  await expect(google).toHaveAttribute('href', '/api/auth/google/start?return=%2Faccount%2Forders');
+});
+
+test('quote accept: the unticked opt-out box, ticked, goes with the accept and turns Tips and offers off', async ({ page, playwright }) => {
+  const { email, ip } = unique();
+  await asVisitor(page, ip);
+  await page.goto('/sign-in');
+  await page.getByLabel('Work email').fill(email);
+  await page.getByLabel(BOX).check();
+  await page.getByRole('button', { name: 'Email me a code' }).click();
+  await expect(page.getByRole('heading', { name: 'Check your email' })).toBeVisible();
+  await typeCode(page, email);
+  await expect(page).toHaveURL(/\/account$/);
+  const hdr = { Origin: new URL(page.url()).origin };
+  expect((await page.request.put('/api/billing', { headers: hdr, data: { companyName: 'Acme Automation Ltd', billingEmail: 'ap@acme.example', country: 'US', addressLine1: '1 High Street', city: 'Town', postcode: '1000' } })).status()).toBe(200);
+
+  const adm: APIRequestContext = await playwright.request.newContext({ baseURL: BASE, extraHTTPHeaders: { Origin: BASE } });
+  const aip = '198.57.1.1';
+  expect((await adm.post('/api/auth/code', { headers: { 'cf-connecting-ip': aip }, data: { email: ADMIN, purpose: 'sign-in' } })).status()).toBe(202);
+  const { code } = await (await adm.get(`/api/test/last-code?email=${encodeURIComponent(ADMIN)}`)).json();
+  expect((await adm.post('/api/auth/verify', { headers: { 'cf-connecting-ip': aip }, data: { email: ADMIN, code } })).status()).toBe(200);
+  const validUntil = new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10);
+  const made = await adm.post('/api/admin/quotes', { data: { email, title: 'Support stack', workflows: 14, aiNodes: 61, amountMinor: 450000, currency: 'USD', deliveryDays: 15, validUntil } });
+  expect(made.status()).toBe(201);
+  const { quoteId } = (await made.json()) as { quoteId: string };
+  await adm.dispose();
+
+  await page.goto('/account/orders');
+  const row = page.locator(`#quote-${quoteId}`);
+  const optOut = row.getByRole('checkbox', { name: "Don't email me tips and offers." });
+  await expect(optOut).not.toBeChecked();
+  await row.getByRole('checkbox', { name: /I agree to the Terms/ }).check();
+  await optOut.check();
+  const accepted = page.waitForRequest((r) => r.url().endsWith(`/api/quotes/${quoteId}/accept`));
+  await row.getByRole('button', { name: 'Accept and pay' }).click();
+  expect(JSON.parse((await accepted).postData()!)).toEqual({ acceptTerms: true, marketingOptOut: true });
+  await expect(page).toHaveURL(/\/stripe\/pay\/cs_test_/);
+  await expect(await tipsToggle(page)).not.toBeChecked();
 });
 
 test('unsubscribe page: nothing happens on load; the button opts out; the profile toggle is off', async ({ page }) => {

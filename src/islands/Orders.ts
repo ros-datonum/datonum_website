@@ -35,7 +35,8 @@ class OrdersList extends HTMLElement {
   /** GET /api/orders' `email`: the account email the withdrawal confirm step names. */
   private email: string | null = null;
   /** The boxes ticked on each quote row; "Accept and pay" waits for all of them. */
-  private ticks = new Map<string, { terms: boolean; consent: boolean }>();
+  /** The boxes on a quote row; `optout` is "Don't email me tips and offers" (plan 4), which the accept button does not wait for. */
+  private ticks = new Map<string, { terms: boolean; consent: boolean; optout: boolean }>();
   private state: 'loading' | 'ready' | 'error' = 'loading';
   private loading: Promise<void> | null = null;
   private again = false;
@@ -134,10 +135,10 @@ class OrdersList extends HTMLElement {
   /** A box on a quote row: kept per quote, and the row is drawn again so the button follows (focus returns by its key). */
   private onTick(e: Event): void {
     const t = e.target as HTMLInputElement;
-    const kind = t.hasAttribute('data-q-terms') ? 'terms' : t.hasAttribute('data-q-consent') ? 'consent' : null;
+    const kind = t.hasAttribute('data-q-terms') ? 'terms' : t.hasAttribute('data-q-consent') ? 'consent' : t.hasAttribute('data-q-optout') ? 'optout' : null;
     const id = t.closest<HTMLElement>('[data-quote]')?.dataset.quote;
     if (!kind || !id) return;
-    this.ticks.set(id, { ...(this.ticks.get(id) ?? { terms: false, consent: false }), [kind]: t.checked });
+    this.ticks.set(id, { ...(this.ticks.get(id) ?? { terms: false, consent: false, optout: false }), [kind]: t.checked });
     this.draw();
   }
 
@@ -323,7 +324,12 @@ class OrdersList extends HTMLElement {
     this.draw();
     try {
       // The button waited for the row's boxes; an individual's consent goes as the WITHDRAWAL_CONSENT version.
-      const { orderId } = await acceptQuote(id, this.buyer === 'private' ? { acceptTerms: true, withdrawalConsent: WITHDRAWAL_CONSENT.version } : { acceptTerms: true });
+      // The tips-and-offers opt-out goes only when ticked.
+      const { orderId } = await acceptQuote(id, {
+        acceptTerms: true,
+        ...(this.buyer === 'private' ? { withdrawalConsent: WITHDRAWAL_CONSENT.version } : {}),
+        ...(this.ticks.get(id)?.optout ? { marketingOptOut: true as const } : {}),
+      });
       try {
         const { url } = await startCheckout(orderId);
         location.assign(url);
@@ -424,7 +430,8 @@ class OrdersList extends HTMLElement {
       : esc(ORDER_COPY.termsPrivate).replace(t.terms, `<a href="/terms" class="lnk" target="_blank" rel="noopener">${esc(t.terms)}</a>`);
     const agree = q.action ? `<div class="ord-agree">
         <label class="ord-tick"><input type="checkbox" data-q-terms data-focus-key="qterms-${esc(q.id)}"${tick?.terms ? ' checked' : ''}><span>${termsLabel}</span></label>
-        ${q.agree.consent ? `<label class="ord-tick"><input type="checkbox" data-q-consent data-focus-key="qconsent-${esc(q.id)}"${tick?.consent ? ' checked' : ''}><span>${esc(q.agree.consent)}</span></label>` : ''}</div>` : '';
+        ${q.agree.consent ? `<label class="ord-tick"><input type="checkbox" data-q-consent data-focus-key="qconsent-${esc(q.id)}"${tick?.consent ? ' checked' : ''}><span>${esc(q.agree.consent)}</span></label>` : ''}
+        <label class="ord-tick"><input type="checkbox" data-q-optout data-focus-key="qoptout-${esc(q.id)}"${tick?.optout ? ' checked' : ''}><span>${esc(ORDER_COPY.marketingOptOut)}</span></label></div>` : '';
     return `<article class="card ord ord-quote" id="${esc(q.anchor)}" data-quote="${esc(q.id)}" data-focus-key="qcard-${esc(q.id)}" tabindex="-1" aria-labelledby="${esc(q.anchor)}-h">
       <div class="ord-head"><div class="ord-ht"><span class="mono ord-no">${esc(q.head)}</span><h2 id="${esc(q.anchor)}-h">${esc(q.title)}</h2>
         ${detail ? `<p class="ord-meta">${esc(detail)}</p>` : ''}</div>

@@ -13,7 +13,7 @@ import { submitScanLead } from '../lib/hubspot';
 import { attachFacts } from '../lib/factsClient';
 import { ApiError, type ApiErrorCode, me, requestCode, saveWorkflows, sendAnonymousScan, verifyCode, type SessionUser } from '../lib/api';
 import { clearCode, codeValue, wireCodeInput } from '../lib/codeInput';
-import { COPY as AUTH_COPY, noticeCopy, type Notice } from '../lib/authView';
+import { COPY as AUTH_COPY, noticeCopy, providerStartHref, type Notice } from '../lib/authView';
 import { formatPrice, privateTotalLine } from '../lib/quoteView';
 import { SITE_SETTINGS } from '../config/siteSettings';
 import { currentCurrency, initCurrency, onCurrencyChange } from '../lib/currencyChoice';
@@ -349,8 +349,8 @@ class ScanBlock extends HTMLElement {
 
   /** Board Auth state 4: the field turns into the code step in the same place. */
   private codeHtml(withHotspots: number): string {
-    // The box ticked on the email step goes with a provider sign-in too: the API applies it if the account is new.
-    const ret = encodeURIComponent(SCAN_RETURN) + (this.marketing ? '&mc=1' : '');
+    // The box ticked on the email step goes with a provider sign-in too (mc=1): the API applies it if the account is new.
+    const href = (p: 'google' | 'microsoft') => esc(providerStartHref(p, SCAN_RETURN, this.marketing));
     const wrong = !!this.codeNotice;
     return `
       <form class="mail code" data-form="code" novalidate>
@@ -361,7 +361,7 @@ class ScanBlock extends HTMLElement {
         <p class="msg err" role="alert" data-code-err${wrong ? '' : ' hidden'}>${esc(this.codeNotice)}</p>
         <div class="code-act">
           <button type="submit" class="btn bp" data-code-cta>${esc(OPEN_REPORT)}</button>
-          <span class="code-or">or <a class="lnk" href="/api/auth/google/start?return=${ret}" data-provider="google">Google</a> · <a class="lnk" href="/api/auth/microsoft/start?return=${ret}" data-provider="microsoft">Microsoft</a></span>
+          <span class="code-or">or <a class="lnk" href="${href('google')}" data-provider="google">Google</a> · <a class="lnk" href="${href('microsoft')}" data-provider="microsoft">Microsoft</a></span>
         </div>
         <p class="mail-note">${esc(reportNote(withHotspots))}</p>
         <span class="code-links"><button type="button" class="lnk linkbtn" data-act="code-back">${esc(AUTH_COPY.back)}</button>${wrong ? `<button type="button" class="lnk linkbtn" data-act="code-new">${esc(AUTH_COPY.sendNew)}</button>` : ''}</span>

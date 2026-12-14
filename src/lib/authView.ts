@@ -143,3 +143,12 @@ export function safeReturnPath(input: string | null | undefined): string {
   if (/[\\\u0000-\u001f\u007f]/.test(input)) return fallback;
   return input;
 }
+
+/**
+ * The Google or Microsoft start link (plan 4): `return` is where the callback sends the visitor; `mc=1` while the tips-and-offers
+ * box is ticked (the API seals it and records consent only if the sign-in creates the account). An unescaped URL: escape it
+ * (&amp;) when it goes into HTML markup.
+ */
+export function providerStartHref(provider: 'google' | 'microsoft', returnPath: string, marketing: boolean): string {
+  return `/api/auth/${provider}/start?return=${encodeURIComponent(returnPath)}${marketing ? '&mc=1' : ''}`;
+}

@@ -1,5 +1,5 @@
 // Quotes API (plan 3, Task 13), mounted at /api/quotes behind requireFeature('orders'). Owner only.
-//   POST /api/quotes/:id/accept { acceptTerms: true, withdrawalConsent? }  -> 201 { orderId } (a pending_payment order priced at
+//   POST /api/quotes/:id/accept { acceptTerms: true, withdrawalConsent?, marketingOptOut? }  -> 201 { orderId } (a pending_payment order priced at
 //        the quote; the browser then calls POST /api/orders/:id/checkout). The price is never read from the body: any other field
 //        is ignored. Plan 3b: a private person's billing row needs withdrawalConsent = WITHDRAWAL_CONSENT.version (stored on the
 //        order); a business's is ignored.
@@ -22,6 +22,7 @@ quotes.post('/:id/accept', requireUser(), async (c) => {
   const b = await readJsonBody(c.req.raw, MAX_BODY);
   if (b === TOO_LARGE) return fail(c, 413, 'too_large');
   if (!b || typeof b !== 'object' || (b as Record<string, unknown>).acceptTerms !== true) return fail(c, 400, 'terms_required');
-  const withdrawalConsent = (b as Record<string, unknown>).withdrawalConsent;
-  return json(c, await acceptQuote(c.env, c.get('user')!.id, c.req.param('id'), withdrawalConsent), 201);
+  const r = b as Record<string, unknown>;
+  // `marketingOptOut: true`: the accept step's "Don't email me tips and offers" (plan 4, Task 11), as on POST /api/orders.
+  return json(c, await acceptQuote(c.env, c.get('user')!.id, c.req.param('id'), r.withdrawalConsent, r.marketingOptOut === true), 201);
 });
