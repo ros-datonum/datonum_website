@@ -1,3 +1,4 @@
+// SEED ONLY: these constants seed DEFAULT_SETTINGS (src/lib/settings.ts). Read settings, not these constants.
 // One-time prices, ex. VAT. EUR and GBP set by the owner on 9 Dec 2026: whole numbers near the
 // ECB rate of that day (1 EUR = 1.0880 USD, 1 GBP ≈ 1.299 USD).
 // Sizes count AI nodes: each AI step, its model, its memory, and one for its tool set

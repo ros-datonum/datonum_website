@@ -1,0 +1,136 @@
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_SETTINGS, deliveryText, publicSettings, sizeFor, termsChanged, validateSettings, TEMPLATE_VARS, type SettingsInput } from '../../src/lib/settings';
+
+const input = (): SettingsInput => {
+  const { version: _v, savedAt: _s, termsVersion: _t, termsUpdatedAt: _u, ...rest } = structuredClone(DEFAULT_SETTINGS);
+  return rest;
+};
+const errorsFor = (mut: (i: any) => void) => {
+  const i: any = input();
+  mut(i);
+  const r = validateSettings(i);
+  return r.ok ? null : r.errors;
+};
+
+describe('DEFAULT_SETTINGS', () => {
+  it('equals today\'s values', () => {
+    const d = DEFAULT_SETTINGS;
+    expect(d.version).toBe(0);
+    expect(d.prices.L.GBP).toBe(1299);
+    expect(d.prices.S).toEqual({ USD: 199, EUR: 179, GBP: 149 });
+    expect(d.delivery.L).toEqual({ min: 14, max: 21 });
+    expect(d.delivery.S).toEqual({ min: 5, max: 5 });
+    expect(d.guarantee.days).toBe(90);
+    expect(d.guarantee.minSpend).toEqual({ S: 300, M: 1000, L: null });
+    expect(d.inputs).toEqual({ min: 10, max: 20, maxFileMb: 8 });
+    expect(d.sizeLimits).toEqual({ S: 2, M: 6, L: 15, workflows: 10 });
+    expect(d.marketing.senderEmail).toBe('hello@datonum.com');
+  });
+  it('validates itself', () => {
+    expect(validateSettings(input()).ok).toBe(true);
+  });
+  it('uses only known template variables', () => {
+    expect(TEMPLATE_VARS).toHaveLength(6);
+  });
+});
+
+describe('validateSettings', () => {
+  it('rejects a non-object', () => {
+    expect(validateSettings(null).ok).toBe(false);
+    expect(validateSettings('x').ok).toBe(false);
+  });
+  it.each([
+    ['prices.S.USD', (i: any) => (i.prices.S.USD = 0)],
+    ['prices.S.USD', (i: any) => (i.prices.S.USD = 100_001)],
+    ['prices.M.EUR', (i: any) => (i.prices.M.EUR = 1.5)],
+    ['prices.L.GBP', (i: any) => (i.prices.L.GBP = 0)],
+    ['sizeLimits', (i: any) => (i.sizeLimits.M = 2)],
+    ['sizeLimits', (i: any) => (i.sizeLimits.S = 0)],
+    ['sizeLimits', (i: any) => (i.sizeLimits.L = 101)],
+    ['sizeLimits.workflows', (i: any) => (i.sizeLimits.workflows = 1)],
+    ['sizeLimits.workflows', (i: any) => (i.sizeLimits.workflows = 51)],
+    ['delivery.M', (i: any) => (i.delivery.M = { min: 11, max: 10 })],
+    ['delivery.M', (i: any) => (i.delivery.M = { min: 0, max: 10 })],
+    ['delivery.L', (i: any) => (i.delivery.L = { min: 1, max: 91 })],
+    ['guarantee.days', (i: any) => (i.guarantee.days = 29)],
+    ['guarantee.days', (i: any) => (i.guarantee.days = 366)],
+    ['guarantee.minSpend.S', (i: any) => (i.guarantee.minSpend.S = -1)],
+    ['guarantee.minSpend.M', (i: any) => (i.guarantee.minSpend.M = 1_000_001)],
+    ['inputs.min', (i: any) => (i.inputs.min = 0)],
+    ['inputs.max', (i: any) => (i.inputs.max = 5)],
+    ['inputs.max', (i: any) => (i.inputs.max = 201)],
+    ['inputs.maxFileMb', (i: any) => (i.inputs.maxFileMb = 9)],
+    ['inputs.maxFileMb', (i: any) => (i.inputs.maxFileMb = 0)],
+    ['marketing.senderName', (i: any) => (i.marketing.senderName = '')],
+    ['marketing.senderName', (i: any) => (i.marketing.senderName = 'x'.repeat(61))],
+    ['marketing.senderEmail', (i: any) => (i.marketing.senderEmail = 'ros@example.com')],
+    ['marketing.subject', (i: any) => (i.marketing.subject = 'x'.repeat(151))],
+    ['marketing.subject', (i: any) => (i.marketing.subject = 'Hi {name}')],
+    ['marketing.text', (i: any) => (i.marketing.text = '')],
+    ['marketing.text', (i: any) => (i.marketing.text = 'Hello {unknown}')],
+    ['marketing.text', (i: any) => (i.marketing.text = 'x'.repeat(5001))],
+  ])('rejects %s', (key, mut) => {
+    expect(errorsFor(mut)).toHaveProperty([key as string]);
+  });
+  it('accepts null EUR, GBP and minimum spend, and the edges', () => {
+    const i: any = input();
+    i.prices.S.EUR = null;
+    i.prices.S.GBP = null;
+    i.guarantee.minSpend.S = null;
+    i.guarantee.minSpend.M = 0;
+    i.prices.L.USD = 100_000;
+    i.inputs.maxFileMb = 1;
+    i.guarantee.days = 365;
+    expect(validateSettings(i).ok).toBe(true);
+  });
+  it('drops unknown keys', () => {
+    const i: any = input();
+    i.version = 99;
+    i.extra = 1;
+    const r = validateSettings(i);
+    expect(r.ok && Object.keys(r.value).sort()).toEqual(['delivery', 'guarantee', 'inputs', 'marketing', 'prices', 'sizeLimits']);
+  });
+});
+
+describe('termsChanged', () => {
+  it.each([
+    (i: any) => (i.guarantee.days = 60),
+    (i: any) => (i.guarantee.minSpend.S = 500),
+    (i: any) => (i.guarantee.minSpend.L = 100),
+    (i: any) => (i.delivery.L.max = 25),
+    (i: any) => (i.inputs.min = 5),
+  ])('true when terms content changes', (mut) => {
+    const b: any = input();
+    mut(b);
+    expect(termsChanged(input(), b)).toBe(true);
+  });
+  it('false for a price, a size limit or marketing', () => {
+    const b = input();
+    b.prices.S.USD = 250;
+    b.sizeLimits.S = 3;
+    b.marketing.subject = 'Other {workflow}';
+    expect(termsChanged(input(), b)).toBe(false);
+  });
+});
+
+describe('publicSettings, sizeFor, deliveryText', () => {
+  it('publicSettings drops marketing', () => {
+    expect(publicSettings(DEFAULT_SETTINGS)).not.toHaveProperty('marketing');
+    expect(publicSettings(DEFAULT_SETTINGS).prices).toEqual(DEFAULT_SETTINGS.prices);
+  });
+  it('sizeFor', () => {
+    const l = DEFAULT_SETTINGS.sizeLimits;
+    expect(sizeFor(0, l)).toBeNull();
+    expect(sizeFor(1, l)).toBe('S');
+    expect(sizeFor(2, l)).toBe('S');
+    expect(sizeFor(3, l)).toBe('M');
+    expect(sizeFor(6, l)).toBe('M');
+    expect(sizeFor(7, l)).toBe('L');
+    expect(sizeFor(15, l)).toBe('L');
+    expect(sizeFor(16, l)).toBe('custom');
+  });
+  it('deliveryText', () => {
+    expect(deliveryText({ min: 14, max: 21 })).toBe('14–21');
+    expect(deliveryText({ min: 5, max: 5 })).toBe('5');
+  });
+});

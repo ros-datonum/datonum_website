@@ -13,6 +13,8 @@ import { invoices, orders } from './routes/orders';
 import { files } from './routes/files';
 import { n8n, n8nInputs } from './routes/n8n';
 import { admin } from './routes/admin';
+import { adminCore } from './routes/adminCore';
+import { settings } from './routes/settings';
 import { quotes } from './routes/quotes';
 import { scans } from './routes/scans';
 import { stream } from './routes/stream';
@@ -78,6 +80,9 @@ app.route('/api/quotes', quotes);
 app.use('/api/invoices', requireFeature('orders'));
 app.use('/api/invoices/*', requireFeature('orders'));
 app.route('/api/invoices', invoices);
+// No flag: the back office settings (plan 4). Unmatched /api/admin paths fall through to the flagged router below.
+app.route('/api/settings', settings);
+app.route('/api/admin', adminCore);
 app.use('/api/admin/*', requireFeature('orders'));
 app.route('/api/admin', admin);
 app.route('/api/stream', stream);

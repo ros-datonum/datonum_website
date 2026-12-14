@@ -1,0 +1,34 @@
+// Admin routes with no feature flag (plan 4): the back office works while FEATURES is empty. Mounted at /api/admin before the
+// flagged admin router (worker/routes/admin.ts); a path this router does not match falls through to it. Same guard: anyone
+// but an admin address gets 404.
+//   GET /settings   -> { settings, deploy }   (deploy: null until the deploy state exists, plan 4 Task 6)
+//   PUT /settings   SettingsInput -> 200 { settings } | 400 { error: 'invalid_settings', fields } | 413 too_large
+import { Hono, type MiddlewareHandler } from 'hono';
+import type { AppEnv } from '../env';
+import { isAdminEmail } from '../lib/admin';
+import { fail, json } from '../lib/http';
+import { readJsonBody, TOO_LARGE } from '../lib/jsonBody';
+import { currentSettings, saveSettings } from '../lib/settings';
+import { validateSettings } from '../../src/lib/settings';
+
+export const adminCore = new Hono<AppEnv>();
+
+/** 404 for everyone but the admin addresses. Only runs for the paths this router defines, so the rest reach the flagged router. */
+export const adminOnly: MiddlewareHandler<AppEnv> = async (c, next) => {
+  const user = c.get('user');
+  if (!user || !isAdminEmail(c.env, user.email)) return fail(c, 404, 'not_found');
+  await next();
+};
+
+const MAX_BODY = 32 * 1024;
+
+adminCore.get('/settings', adminOnly, async (c) => json(c, { settings: await currentSettings(c.env), deploy: null }));
+
+adminCore.put('/settings', adminOnly, async (c) => {
+  const body = await readJsonBody(c.req.raw, MAX_BODY);
+  if (body === TOO_LARGE) return fail(c, 413, 'too_large');
+  const v = validateSettings(body);
+  if (!v.ok) return json(c, { error: 'invalid_settings', fields: v.errors }, 400);
+  const settings = await saveSettings(c.env, v.value, c.get('user')!.email);
+  return json(c, { settings });
+});
