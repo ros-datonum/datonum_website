@@ -59,3 +59,9 @@ export async function saveSettings(env: Env, input: SettingsInput, by: string): 
   publishAdmin({ type: 'admin', change: 'settings' });
   return saved;
 }
+
+/** Who saved the live version (the admin's email); null before the first Save. Admin screens only. */
+export async function currentSavedBy(env: Env): Promise<string | null> {
+  const row = await env.DB.prepare('select saved_by as "savedBy" from settings_versions order by version desc limit 1').first<{ savedBy: string }>();
+  return row ? row.savedBy : null;
+}

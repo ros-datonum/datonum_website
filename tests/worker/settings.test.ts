@@ -52,6 +52,7 @@ describe('settings', () => {
     const a = await adminSession();
     const b = (await (await call('GET', '/api/admin/settings', undefined, a.cookie)).json()) as Body;
     expect(b.deploy).toBeNull();
+    expect(b.savedBy).toBeNull();
     expect(b.settings.version).toBe(0);
     expect(b.settings.marketing.senderEmail).toBe('hello@datonum.com');
   });
@@ -76,6 +77,7 @@ describe('settings', () => {
     expect(r1.status).toBe(200);
     const s1 = ((await r1.json()) as Body).settings;
     expect(s1.version).toBe(1);
+    expect(((await (await call('GET', '/api/admin/settings', undefined, a.cookie)).json()) as Body).savedBy).toBe('hello@datonum.com');
     expect(s1.termsVersion).toBe(0); // price only
     expect(s1.termsUpdatedAt).toBeNull();
     expect(((await (await call('GET', '/api/settings')).json()) as Body).prices.S.USD).toBe(249);

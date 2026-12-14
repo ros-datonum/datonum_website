@@ -1,8 +1,8 @@
 // Admin routes with no feature flag (plan 4): the back office works while FEATURES is empty. Mounted at /api/admin before the
 // flagged admin router (worker/routes/admin.ts); a path this router does not match falls through to it. Same guard: anyone
 // but an admin address gets 404.
-//   GET /settings   -> { settings, deploy }   (deploy: the latest version's rebuild state, null before the first Save)
-//   PUT /settings   SettingsInput -> 200 { settings, deploy } | 400 { error: 'invalid_settings', fields } | 413 too_large
+//   GET /settings   -> { settings, savedBy, deploy }   (savedBy: who saved the live version, null before the first Save; deploy: the latest version's rebuild state, null before the first Save)
+//   PUT /settings   SettingsInput -> 200 { settings, savedBy, deploy } | 400 { error: 'invalid_settings', fields } | 413 too_large
 //   POST /settings/deploy -> 200 { deploy } (asks for the rebuild again) | 409 no_saved_settings
 //   GET /scans?before= -> { rows, next }   the scans and leads list (worker/routes/adminScans.ts)
 //   GET /clients?filter=&q=&before=, GET|PATCH /clients/:userId, GET /invoices/:orderId.pdf, GET /credit-notes/:refundId.pdf
@@ -18,7 +18,7 @@ import { orderTabSql, type OrderTab } from '../lib/needsMe';
 import { fail, json } from '../lib/http';
 import { readJsonBody, TOO_LARGE } from '../lib/jsonBody';
 import { currentDeployState, requestSiteDeploy } from '../lib/deploy';
-import { currentSettings, saveSettings } from '../lib/settings';
+import { currentSavedBy, currentSettings, saveSettings } from '../lib/settings';
 import { validateSettings } from '../../src/lib/settings';
 import { adminCreditNotePdf, adminInvoicePdf, clientDetail, listClients, saveClientNote } from './adminClients';
 import { leadEmailDraft, listScans, sendLeadEmailRoute } from './adminScans';
@@ -34,7 +34,7 @@ export const adminOnly: MiddlewareHandler<AppEnv> = async (c, next) => {
 
 const MAX_BODY = 32 * 1024;
 
-adminCore.get('/settings', adminOnly, async (c) => json(c, { settings: await currentSettings(c.env), deploy: await currentDeployState(c.env) }));
+adminCore.get('/settings', adminOnly, async (c) => json(c, { settings: await currentSettings(c.env), savedBy: await currentSavedBy(c.env), deploy: await currentDeployState(c.env) }));
 
 adminCore.put('/settings', adminOnly, async (c) => {
   const body = await readJsonBody(c.req.raw, MAX_BODY);
@@ -44,7 +44,7 @@ adminCore.put('/settings', adminOnly, async (c) => {
   const settings = await saveSettings(c.env, v.value, c.get('user')!.email);
   // The save is committed; a rebuild request that fails never undoes it (the answer carries deploy.error).
   const deploy = await requestSiteDeploy(c.env, settings.version);
-  return json(c, { settings, deploy });
+  return json(c, { settings, savedBy: c.get('user')!.email, deploy });
 });
 
 // "Try again": one more dispatch for the latest saved version. Nothing retries on its own.

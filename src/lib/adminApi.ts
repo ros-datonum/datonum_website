@@ -2,15 +2,17 @@
 // e.g. `missing_deliverables`, which the client-side ApiErrorCode list does not know). The server answers 404 to anyone who is
 // not an admin, so a page only calls these after the shell has learned `isAdmin` from /api/auth/me.
 import { ApiError, call, fail, post } from './api';
+import type { DeployInfo } from './adminSettingsView';
+import type { Settings, SettingsInput } from './settings';
 import type { AdminClientDetail, AdminClientRow, AdminCounts, AdminOrderDetail, AdminOrderRow, AdminOrderTab, AdminScanRow } from './adminView';
 
 const JSON_HEADERS = { accept: 'application/json' };
 
-type Failure = { error?: string; retryAfter?: number; reason?: string; refundId?: string; lastSentAt?: number };
+type Failure = { error?: string; retryAfter?: number; reason?: string; refundId?: string; lastSentAt?: number; fields?: Record<string, string> };
 
 /** A failed admin call: `adminCode` is the server's error code as sent ('network' when the API was not reached). */
 export class AdminApiError extends ApiError {
-  constructor(readonly adminCode: string, base: ApiError, readonly refundId?: string, readonly lastSentAt?: number) {
+  constructor(readonly adminCode: string, base: ApiError, readonly refundId?: string, readonly lastSentAt?: number, readonly fields?: Record<string, string>) {
     super(base.code, base.status, base.retryAfter, base.reason);
     this.name = 'AdminApiError';
   }
@@ -20,7 +22,7 @@ function adminFail(status: number, body: Failure): never {
   try {
     fail(status, body);
   } catch (err) {
-    throw new AdminApiError(typeof body.error === 'string' ? body.error : 'server_error', err as ApiError, typeof body.refundId === 'string' ? body.refundId : undefined, typeof body.lastSentAt === 'number' ? body.lastSentAt : undefined);
+    throw new AdminApiError(typeof body.error === 'string' ? body.error : 'server_error', err as ApiError, typeof body.refundId === 'string' ? body.refundId : undefined, typeof body.lastSentAt === 'number' ? body.lastSentAt : undefined, body.fields && typeof body.fields === 'object' ? body.fields : undefined);
   }
 }
 
@@ -108,5 +110,13 @@ export const getLeadEmailDraft = (userId: string): Promise<LeadEmailDraft> => ad
 /** Sends it. A 409 `sent_recently` (an AdminApiError with that `adminCode`) asks for the same call again with `confirmRepeat: true`. */
 export const sendLeadEmail = (userId: string, body: { subject: string; text: string; confirmRepeat?: true }): Promise<{ ok: true }> =>
   adminPost(`/leads/${enc(userId)}/email`, body);
+
+/** GET and PUT /api/admin/settings: the live settings, who saved them, and the site rebuild state of that version. */
+export type AdminSettingsAnswer = { settings: Settings; savedBy: string | null; deploy: DeployInfo | null };
+export const getAdminSettings = (): Promise<AdminSettingsAnswer> => adminGet('/settings');
+/** Saves a new version. A 400 is an AdminApiError with `adminCode` 'invalid_settings' and `fields` (message per field key). */
+export const saveAdminSettings = (input: SettingsInput): Promise<AdminSettingsAnswer> => adminPut('/settings', input);
+/** "Try again": asks for the site rebuild of the latest saved version once more. */
+export const retrySiteUpdate = (): Promise<{ deploy: DeployInfo }> => adminPost('/settings/deploy');
 
 export { ApiError };

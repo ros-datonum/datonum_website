@@ -153,6 +153,17 @@ test('an account without a paid order has no Email button; an unknown id says so
   await expect(admin.getByRole('heading', { name: 'Client not found' })).toBeVisible();
 });
 
+test('the client page loads on a first `admin` live signal, with no reconnect before it (T13-m1)', async () => {
+  // The stream request is held open, so no `hello` and no `reconnect` comes; the first signal is an `admin` event, which must start the page.
+  const page = await adminCtx.newPage();
+  await page.route('**/api/stream', () => undefined);
+  await page.goto(`/admin/client?id=${client.userId}`);
+  await expect(page.getByText('Loading the client.')).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('datonum:live', { detail: { type: 'admin', change: 'order' } })));
+  await expect(page.getByRole('heading', { name: client.company })).toBeVisible();
+  await page.close();
+});
+
 test('both themes and 390 px: no sideways scroll, no errors', async () => {
   const errors: string[] = [];
   admin.on('pageerror', (e) => errors.push(e.message));

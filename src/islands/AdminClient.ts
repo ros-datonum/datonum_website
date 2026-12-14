@@ -93,9 +93,12 @@ class AdminClient extends HTMLElement {
         this.started = true;
         void this.load();
       } else if (sig.type === 'admin') {
-        // A client or scan change names its account; any other change (an order) may concern this one, so read it again.
+        // The first live signal of either kind starts the page. After that, a client or scan change names its account and any
+        // other change (an order) may concern this one, so read it again.
+        const first = !this.started;
+        this.started = true;
         const named = sig.change === 'client' || sig.change === 'scan';
-        if (this.started && (!named || sig.userId === this.userId)) void this.load();
+        if (first || !named || sig.userId === this.userId) void this.load();
       }
     });
     this.draw();

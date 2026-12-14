@@ -55,7 +55,8 @@ try {
 }
 
 try {
-  stubs = await startStubs({ port: 0 });
+  // E2E_STUB_PORT fixes the stub server's port so a spec can reach its GitHub test control (/github/__calls); 0 = any free port.
+  stubs = await startStubs({ port: Number(process.env.E2E_STUB_PORT) || 0 });
 } catch (err) {
   console.error(`e2e-api: cannot start the stub server (${err instanceof Error ? err.message : 'error'})`);
   await cleanup().catch(() => undefined);
@@ -79,7 +80,7 @@ child = spawn('node', ['dist-api/server.mjs'], {
     MAIL_FROM: 'Datonum <hello@example.test>',
     FEATURES: 'orders,billing,n8n',
     // The admin address of the delivery specs (tests/portal/delivery.spec.ts signs in with it).
-    ADMIN_EMAILS: 'admin@acme-e2e.io,claims-admin@acme-e2e.io,quotes-admin@acme-e2e.io,private-admin@acme-e2e.io,withdraw-admin@acme-e2e.io,shell-admin@acme-e2e.io,live-admin@acme-e2e.io,consent-admin@acme-e2e.io,orders-admin@acme-e2e.io,refund-admin@acme-e2e.io,scans-admin@acme-e2e.io,leademail-admin@acme-e2e.io,clients-admin@acme-e2e.io',
+    ADMIN_EMAILS: 'admin@acme-e2e.io,claims-admin@acme-e2e.io,quotes-admin@acme-e2e.io,private-admin@acme-e2e.io,withdraw-admin@acme-e2e.io,shell-admin@acme-e2e.io,live-admin@acme-e2e.io,consent-admin@acme-e2e.io,orders-admin@acme-e2e.io,refund-admin@acme-e2e.io,scans-admin@acme-e2e.io,leademail-admin@acme-e2e.io,clients-admin@acme-e2e.io,settings-admin@acme-e2e.io',
     // Test-only values for the Stripe stub (tests/portal/stubs.mjs knows txr_e2e_es as 21%); no real key exists here.
     STRIPE_SECRET_KEY: 'sk_test_e2e_stub',
     STRIPE_WEBHOOK_SECRET: 'whsec_e2e_stub',

@@ -1,5 +1,6 @@
 ---
-// Back office, Settings. A host only: the page's island fills [data-region] (later tasks). noindex through the Admin layout.
+// Back office, Settings (board Backoffice, "settings", without the Volume discount block): the form is built by <admin-settings>
+// (src/islands/AdminSettings.ts) once the shell knows the account is an admin. noindex through the Admin layout.
 import Admin from '../../layouts/Admin.astro';
 ---
 
@@ -7,8 +8,12 @@ import Admin from '../../layouts/Admin.astro';
   <div class="ad-head">
     <div class="ad-head-text">
       <h1>Settings</h1>
-      <p>Prices, size limits, delivery, the guarantee and the lead email.</p>
+      <p>Prices and rules the site and the portal read. A change applies to new quotes only.</p>
     </div>
   </div>
-  <div class="ad-region" data-region tabindex="-1"></div>
+  <admin-settings class="ao ast"></admin-settings>
 </Admin>
+
+<script>
+  import '../../islands/AdminSettings';
+</script>

@@ -15,7 +15,7 @@ export default defineConfig({
   use: { baseURL: `http://localhost:${PORT}`, channel: 'chrome' },
   webServer: {
     command: 'npm run build && npm run build:api && node scripts/e2e-api.mjs',
-    env: { E2E_PORT: String(PORT), PUBLIC_FEATURES: 'orders,billing,n8n' },
+    env: { E2E_PORT: String(PORT), E2E_STUB_PORT: '8789', PUBLIC_FEATURES: 'orders,billing,n8n' },
     url: `http://localhost:${PORT}/api/health`,
     reuseExistingServer: false,
     gracefulShutdown: { signal: 'SIGTERM', timeout: 15_000 },

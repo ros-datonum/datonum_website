@@ -14,6 +14,8 @@
 //   /github/repos/:owner/:repo/actions/workflows/:file/dispatches
 //                            GitHub's workflow dispatch (Task 6 of plan 4): answers 204 and records { path, authorization, body }
 //                              in `github.calls`; `github.status` (default 204) sets the answer for a test of a failed request.
+//   /github/__calls          Test control for an e2e process that cannot import this module: GET lists the recorded calls, POST
+//                              { status } sets the answer (204 by default) and clears the list.
 //   /holded/api/v2/...       Holded API v2, the calls worker/lib/holded.ts makes (createHoldedFake below, Task 7): contacts,
 //                              invoices (create as a draft, approve, get, payments, pdf) and credit notes.
 // The worker tests use createStripeFake() and createHoldedFake() directly as the OUTBOUND fetch, so both suites run against
@@ -536,6 +538,14 @@ export function startStubs({ port = 0, host = '127.0.0.1', stripeTaxRates = { tx
     const path = new URL(req.url ?? '/', 'http://stub').pathname;
     if (req.method === 'POST' && path === '/vies/check-vat-number') return void vies(req, res);
     if (fake && path.startsWith('/stripe/')) return void stripePages(fake, req, res, path.slice('/stripe'.length));
+    if (path === '/github/__calls') {
+      if (req.method === 'GET') return send(res, 200, { calls: github.calls });
+      return void readJson(req).then((body) => {
+        github.status = Number(body?.status) || 204;
+        github.calls.length = 0;
+        send(res, 200, { ok: true });
+      });
+    }
     if (req.method === 'POST' && /^\/github\/repos\/[^/]+\/[^/]+\/actions\/workflows\/[^/]+\/dispatches$/.test(path)) {
       return void readJson(req).then((body) => {
         github.calls.push({ path: path.slice('/github'.length), authorization: req.headers.authorization ?? '', body });
