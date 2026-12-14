@@ -49,7 +49,7 @@ describe('GET draft', () => {
     const saving = `$${Math.round(dr.saved).toLocaleString('en-US')}`;
     const d = (await (await draftOf(o.userId)).json()) as Body;
     expect(d.to).toBe(o.email);
-    expect(d.subject).toBe(`Your flow-0.json scan: ${wf.hotspots} places to cut the AI bill`);
+    expect(d.subject).toBe(`Your flow-0.json scan: ${wf.hotspots} ${wf.hotspots === 1 ? "place" : "places"} to cut the AI bill`);
     expect(d.text).toContain('Hi Ana,');
     expect(d.text).toContain(`about ${saving} a month`);
     expect(d.text).toContain('size M, $690 ex. VAT');
@@ -60,14 +60,42 @@ describe('GET draft', () => {
     const o = await lead('US', null, null);
     const d = (await (await draftOf(o.userId)).json()) as Body;
     expect(d.text.startsWith('Hi,\n')).toBe(true);
-    expect(d.text).toContain("that's about a month.");
-    expect(d.text).not.toMatch(/\{\w+\}/);
+    expect(d.text).not.toContain('By our estimate');
+    expect(d.text).not.toContain('a month');
+    expect(d.text).toContain('We fix this kind of workflow for a fixed price: size M');
+    expect(d.text).not.toMatch(/\{\w+\}|  /);
+    expect(d.missing).toEqual(['savingPerMonth']);
   });
 
-  it('the price is in the billing currency', async () => {
+  it('the price is in the billing currency; the USD saving then reads US$', async () => {
     const o = await lead('DE');
     const d = (await (await draftOf(o.userId)).json()) as Body;
     expect(d.text).toContain(`size M, €${DEFAULT_SETTINGS.prices.M.EUR} ex. VAT`);
+    expect(d.text).toMatch(/about US\$[\d,]+ a month/);
+  });
+
+  it('a custom size has no fixed price: that sentence is left out and the draft says so', async () => {
+    const o = await lead();
+    await env.DB.prepare("update workflows set size = 'custom' where user_id = ?").bind(o.userId).run();
+    const d = (await (await draftOf(o.userId)).json()) as Body;
+    expect(d.text).not.toContain('fixed price');
+    expect(d.text).not.toContain('ex. VAT');
+    expect(d.text).toContain('You send a few past inputs');
+    expect(d.missing).toEqual(['size', 'price']);
+  });
+
+  it('1 hotspot reads "1 place"; 0 hotspots leaves that sentence out (and the subject falls back)', async () => {
+    const o = await lead();
+    await env.DB.prepare('update workflows set hotspots = 1 where user_id = ?').bind(o.userId).run();
+    let d = (await (await draftOf(o.userId)).json()) as Body;
+    expect(d.subject).toBe('Your flow-0.json scan: 1 place to cut the AI bill');
+    expect(d.text).toContain('The scan found 1 place where it spends');
+    await env.DB.prepare('update workflows set hotspots = 0 where user_id = ?').bind(o.userId).run();
+    d = (await (await draftOf(o.userId)).json()) as Body;
+    expect(d.text).not.toContain('The scan found');
+    expect(d.text).toContain('You scanned flow-0.json on datonum.com.');
+    expect(d.missing).toContain('hotspots');
+    expect(d.subject).toBe('Your scan on datonum.com');
   });
 
   it('403 not_eligible for an account that has not consented; an opted-out one too', async () => {

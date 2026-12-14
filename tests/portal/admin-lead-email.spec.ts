@@ -51,8 +51,9 @@ test('the admin emails a consenting lead from the Scans row; a repeat asks first
   await row.getByRole('button', { name: `Email ${email}` }).click();
   const dlg = admin.getByRole('dialog', { name: `Email ${email}` });
   await expect(dlg.locator('[data-focus-key=to]')).toHaveValue(email);
-  await expect(dlg.locator('[data-focus-key=subject]')).toHaveValue(/places to cut the AI bill/);
+  await expect(dlg.locator('[data-focus-key=subject]')).toHaveValue(/places? to cut the AI bill/);
   await expect(dlg.locator('[data-focus-key=text]')).not.toHaveValue(/\{\w+\}/);
+  await expect(dlg.getByTestId('lead-missing')).toContainText('no saving estimate for this workflow');
   await expect(dlg.getByText('An unsubscribe link is added at the end.')).toBeVisible();
   await dlg.locator('[data-focus-key=subject]').fill('Your scan, in short');
   await dlg.getByRole('button', { name: 'Send', exact: true }).click();

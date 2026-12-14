@@ -22,16 +22,37 @@ export interface Settings {
 export type PublicSettings = Omit<Settings, 'marketing'>;
 export type SettingsInput = Omit<Settings, 'version' | 'savedAt' | 'termsVersion' | 'termsUpdatedAt'>;
 
-/** `{name}` placeholders the lead email may use. */
+/**
+ * `{name}` placeholders the lead email may use. `{hotspots}` carries its noun ("1 place", "4 places"); `{savingPerMonth}` is the
+ * report's monthly estimate in USD; `{size}` and `{price}` are the fixed-price size and its price.
+ */
 export const TEMPLATE_VARS: readonly string[] = ['firstName', 'workflow', 'hotspots', 'savingPerMonth', 'size', 'price'];
 
 /**
- * Fills the lead email template: `{name}` becomes `vars[name]` for the names in TEMPLATE_VARS. An empty or missing value removes the
- * variable and the one space before it, so "Hi {firstName}," becomes "Hi,". Any other `{...}` is left as typed. Pure: the API's draft
- * and the Settings preview both use it.
+ * Fills the lead email template: `{name}` becomes `vars[name]` for the names in TEMPLATE_VARS. An empty firstName removes the
+ * variable and the one space before it ("Hi {firstName}," becomes "Hi,"). A variable named in `missing` has no truthful value:
+ * every sentence that contains it is removed (a sentence runs from the line start or the last . ! ? to the next one, or the line
+ * end; "ex.", "e.g." and "i.e." do not end one), and leftover double spaces and blank lines are collapsed. Any other `{...}` is left as typed. Pure: the API's draft and
+ * the Settings preview both use it.
  */
-export function fillTemplate(text: string, vars: Record<string, string>): string {
-  return text.replace(/( ?)\{(\w+)\}/g, (whole, space: string, name: string) => {
+export function fillTemplate(text: string, vars: Record<string, string>, missing: readonly string[] = []): string {
+  let src = text;
+  if (missing.length) {
+    const has = (t: string) => missing.some((m) => t.includes(`{${m}}`));
+    src = src
+      .split('\n')
+      .map((line) => {
+        const sentences = line.match(/[\s\S]*?(?:(?<!\b(?:ex|e\.g|i\.e))[.!?]+(?=\s|$)|$)/g) ?? [line];
+        const kept = sentences.filter((x) => x !== '' && !has(x));
+        return kept.length === sentences.filter((x) => x !== '').length ? line : kept.join('').trim();
+      })
+      // A line that held only removed sentences goes; a blank line the template had stays.
+      .filter((l, i, a) => l !== '' || text.split('\n')[i] === '')
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .replace(/(\S) {2,}/g, '$1 ');
+  }
+  return src.replace(/( ?)\{(\w+)\}/g, (whole, space: string, name: string) => {
     if (!TEMPLATE_VARS.includes(name)) return whole;
     const v = vars[name] ?? '';
     return v === '' ? '' : space + v;
@@ -74,11 +95,11 @@ export const DEFAULT_SETTINGS: Settings = deepFreeze({
   marketing: {
     senderName: 'Datonum',
     senderEmail: 'hello@datonum.com',
-    subject: 'Your {workflow} scan: {hotspots} places to cut the AI bill',
+    subject: 'Your {workflow} scan: {hotspots} to cut the AI bill',
     text: [
       'Hi {firstName},',
       '',
-      "You scanned {workflow} on datonum.com. The scan found {hotspots} places where it spends more on AI than it needs to. By our estimate that's about {savingPerMonth} a month.",
+      "You scanned {workflow} on datonum.com. The scan found {hotspots} where it spends more on AI than it needs to. By our estimate that's about {savingPerMonth} a month.",
       '',
       'We fix this kind of workflow for a fixed price: size {size}, {price} ex. VAT. You send a few past inputs, we send back the fixed workflow with a report, and you check the result before it goes live.',
       '',

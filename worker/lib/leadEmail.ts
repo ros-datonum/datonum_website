@@ -22,7 +22,7 @@ export const LEAD_REPEAT_MS = 24 * 3_600_000;
 export const MAX_SUBJECT = 150;
 export const MAX_TEXT = 5000;
 
-export type LeadDraft = { to: string; subject: string; text: string; marketing: MarketingState; lastSentAt: number | null };
+export type LeadDraft = { to: string; subject: string; text: string; marketing: MarketingState; lastSentAt: number | null; missing: string[] };
 
 type Wf = {
   name: string; fileName: string | null; size: string | null; hotspots: number | null; resultJson: string | null; r2Key: string | null;
@@ -46,6 +46,7 @@ async function savingOf(env: Env, w: Wf): Promise<number | null> {
 
 /** The draft for the account `userId`, or null when there is no such account. */
 export async function leadDraft(env: Env, userId: string): Promise<LeadDraft | null> {
+  let priceCurrency: Currency = 'USD';
   const u = await env.DB.prepare('select email, name from users where id = ?').bind(userId).first<{ email: string; name: string | null }>();
   if (!u) return null;
   const [{ state, lastSentAt }, settings, billing, wf] = await Promise.all([
@@ -58,23 +59,29 @@ export async function leadDraft(env: Env, userId: string): Promise<LeadDraft | n
          from workflows where user_id = ? order by hotspots desc nulls last, created_at, id limit 1`,
     ).bind(userId).first<Wf>(),
   ]);
+  // A variable with no truthful value stays empty and is listed in `missing`: fillTemplate drops the sentences that use it.
   const vars: Record<string, string> = { firstName: firstNameOf(u.name), workflow: '', hotspots: '', savingPerMonth: '', size: '', price: '' };
   if (wf) {
     vars.workflow = wf.fileName || wf.name;
-    vars.hotspots = String(wf.hotspots ?? 0);
-    const saving = await savingOf(env, wf);
-    if (saving !== null) vars.savingPerMonth = formatPrice(Math.round(saving), 'USD');
+    const n = wf.hotspots ?? 0;
+    if (n > 0) vars.hotspots = `${n} ${n === 1 ? 'place' : 'places'}`;
     if (wf.size === 'S' || wf.size === 'M' || wf.size === 'L') {
       const size: Size = wf.size;
       vars.size = size;
       const own = billing ? settings.prices[size][billing.currency] : null;
-      const usd = settings.prices[size].USD;
-      vars.price = own !== null && own !== undefined && billing ? formatPrice(own, billing.currency) : formatPrice(usd, 'USD');
+      const inOwn = own !== null && own !== undefined && billing !== null;
+      vars.price = inOwn ? formatPrice(own, billing.currency) : formatPrice(settings.prices[size].USD, 'USD');
+      priceCurrency = inOwn ? billing.currency : 'USD';
     }
+    const saving = await savingOf(env, wf);
+    // The estimate is in USD list prices: next to a price in another currency it reads "US$120" (never converted).
+    if (saving !== null) vars.savingPerMonth = priceCurrency === 'USD' ? formatPrice(Math.round(saving), 'USD') : `US${formatPrice(Math.round(saving), 'USD')}`;
   }
+  const missing = (['workflow', 'hotspots', 'savingPerMonth', 'size', 'price'] as const).filter((k) => vars[k] === '');
+  const subject = fillTemplate(settings.marketing.subject, vars, missing).trim() || 'Your scan on datonum.com';
   return {
-    to: u.email, subject: fillTemplate(settings.marketing.subject, vars), text: fillTemplate(settings.marketing.text, vars),
-    marketing: state, lastSentAt,
+    to: u.email, subject, text: fillTemplate(settings.marketing.text, vars, missing),
+    marketing: state, lastSentAt, missing,
   };
 }
 

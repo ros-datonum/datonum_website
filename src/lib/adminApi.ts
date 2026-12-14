@@ -6,11 +6,11 @@ import type { AdminCounts, AdminOrderDetail, AdminOrderRow, AdminOrderTab, Admin
 
 const JSON_HEADERS = { accept: 'application/json' };
 
-type Failure = { error?: string; retryAfter?: number; reason?: string; refundId?: string };
+type Failure = { error?: string; retryAfter?: number; reason?: string; refundId?: string; lastSentAt?: number };
 
 /** A failed admin call: `adminCode` is the server's error code as sent ('network' when the API was not reached). */
 export class AdminApiError extends ApiError {
-  constructor(readonly adminCode: string, base: ApiError, readonly refundId?: string) {
+  constructor(readonly adminCode: string, base: ApiError, readonly refundId?: string, readonly lastSentAt?: number) {
     super(base.code, base.status, base.retryAfter, base.reason);
     this.name = 'AdminApiError';
   }
@@ -20,7 +20,7 @@ function adminFail(status: number, body: Failure): never {
   try {
     fail(status, body);
   } catch (err) {
-    throw new AdminApiError(typeof body.error === 'string' ? body.error : 'server_error', err as ApiError, typeof body.refundId === 'string' ? body.refundId : undefined);
+    throw new AdminApiError(typeof body.error === 'string' ? body.error : 'server_error', err as ApiError, typeof body.refundId === 'string' ? body.refundId : undefined, typeof body.lastSentAt === 'number' ? body.lastSentAt : undefined);
   }
 }
 
@@ -90,7 +90,7 @@ export function listAdminScans(before?: string | null): Promise<{ rows: AdminSca
 }
 
 /** The lead email draft for an account (GET /api/admin/leads/:userId/email). */
-export type LeadEmailDraft = { to: string; subject: string; text: string; lastSentAt: number | null };
+export type LeadEmailDraft = { to: string; subject: string; text: string; lastSentAt: number | null; missing: string[] };
 export const getLeadEmailDraft = (userId: string): Promise<LeadEmailDraft> => adminGet(`/leads/${enc(userId)}/email`);
 /** Sends it. A 409 `sent_recently` (an AdminApiError with that `adminCode`) asks for the same call again with `confirmRepeat: true`. */
 export const sendLeadEmail = (userId: string, body: { subject: string; text: string; confirmRepeat?: true }): Promise<{ ok: true }> =>

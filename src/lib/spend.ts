@@ -5,6 +5,15 @@ import type { Entry } from './scanView';
 import { estimateCosts } from './scanner/estimate';
 import type { N8nWorkflow, ScanResult } from './scanner/scan';
 
+function dollarsOf(wf: N8nWorkflow, result: ScanResult, runsPerMonth: number | null, agentModel: string | null) {
+  if (runsPerMonth === null || result.hotspots.length === 0) return null;
+  // dollarRows reads only the scan and the hotspot cards from the entry; the name and key do not change the figure.
+  const name = typeof wf.name === 'string' ? wf.name : '';
+  const entry: Entry = { file: name, name, key: '', wf, result };
+  const dr = dollarRows(entry, estimateCosts(wf, withAgentModel(result, agentModel), { runsPerMonth }));
+  return dr.priced > 0 ? dr : null;
+}
+
 /**
  * The estimate's monthly cost of the hotspot nodes before the fix, in major units of the list prices (USD; QA1 compares the
  * same number in the order's currency). A lower bound of total model spend. Null when runs are unknown, there are no
@@ -12,12 +21,7 @@ import type { N8nWorkflow, ScanResult } from './scanner/scan';
  * workflow's own).
  */
 export function estimatedMonthlySpend(wf: N8nWorkflow, result: ScanResult, runsPerMonth: number | null, agentModel: string | null): number | null {
-  if (runsPerMonth === null || result.hotspots.length === 0) return null;
-  // dollarRows reads only the scan and the hotspot cards from the entry; the name and key do not change the figure.
-  const name = typeof wf.name === 'string' ? wf.name : '';
-  const entry: Entry = { file: name, name, key: '', wf, result };
-  const dr = dollarRows(entry, estimateCosts(wf, withAgentModel(result, agentModel), { runsPerMonth }));
-  return dr.priced > 0 ? dr.totalNow : null;
+  return dollarsOf(wf, result, runsPerMonth, agentModel)?.totalNow ?? null;
 }
 
 /**
@@ -25,9 +29,6 @@ export function estimatedMonthlySpend(wf: N8nWorkflow, result: ScanResult, runsP
  * lead email quotes the same number the client sees. Null when runs are unknown, nothing is priced or the fix saves nothing.
  */
 export function estimatedMonthlySaving(wf: N8nWorkflow, result: ScanResult, runsPerMonth: number | null, agentModel: string | null): number | null {
-  if (runsPerMonth === null || result.hotspots.length === 0) return null;
-  const name = typeof wf.name === 'string' ? wf.name : '';
-  const entry: Entry = { file: name, name, key: '', wf, result };
-  const dr = dollarRows(entry, estimateCosts(wf, withAgentModel(result, agentModel), { runsPerMonth }));
-  return dr.priced > 0 && dr.saved > 0 ? dr.saved : null;
+  const dr = dollarsOf(wf, result, runsPerMonth, agentModel);
+  return dr && dr.saved > 0 ? dr.saved : null;
 }

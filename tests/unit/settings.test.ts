@@ -143,6 +143,14 @@ describe('fillTemplate', () => {
   it('an empty firstName turns "Hi {firstName}," into "Hi,"', () => {
     expect(fillTemplate('Hi {firstName},\n\nText', { ...vars, firstName: '' })).toBe('Hi,\n\nText');
   });
+  it('removes every sentence that holds a missing variable, keeps the rest tidy', () => {
+    const t = 'Hi {firstName},\n\nYou scanned {workflow}. By our estimate that is about {savingPerMonth} a month. Reply to us!\n\nSize {size}, {price} ex. VAT.\n\nRos';
+    expect(fillTemplate(t, { ...vars, savingPerMonth: '' }, ['savingPerMonth'])).toBe('Hi Ana,\n\nYou scanned flow.json. Reply to us!\n\nSize M, $690 ex. VAT.\n\nRos');
+    expect(fillTemplate(t, { ...vars, size: '', price: '' }, ['size', 'price'])).toBe('Hi Ana,\n\nYou scanned flow.json. By our estimate that is about $120 a month. Reply to us!\n\nRos');
+  });
+  it('a decimal point does not end a sentence', () => {
+    expect(fillTemplate('It saves {savingPerMonth}. About 1.5x.', vars, ['hotspots'])).toBe('It saves $120. About 1.5x.');
+  });
   it('leaves unknown braces as typed', () => {
     expect(fillTemplate('a {nope} b', vars)).toBe('a {nope} b');
   });

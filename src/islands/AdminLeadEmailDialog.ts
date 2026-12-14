@@ -9,6 +9,16 @@ import { adminDay, adminErrorText, ADMIN_EMAIL_EVENT } from '../lib/adminView';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
+const MISSING: Record<string, string> = {
+  savingPerMonth: 'no saving estimate for this workflow',
+  size: 'no fixed-price size for this workflow',
+  price: 'no price (no fixed-price size)',
+  hotspots: 'no hotspots found',
+  workflow: 'no saved workflow',
+};
+/** "Left out: no saving estimate for this workflow, no price. Sentences that use them were removed." */
+const missingText = (names: string[]): string => `Left out: ${names.map((n) => MISSING[n] ?? n).join('; ')}. The sentences that use them were removed.`;
+
 type Phase = 'loading' | 'draft' | 'confirm' | 'sent' | 'error';
 
 class AdminLeadEmailDialog {
@@ -18,6 +28,7 @@ class AdminLeadEmailDialog {
   private text = '';
   private to: string;
   private lastSentAt: number | null = null;
+  private missing: string[] = [];
   private sending = false;
   private status = '';
   private sent = false;
@@ -66,6 +77,7 @@ class AdminLeadEmailDialog {
       this.subject = d.subject;
       this.text = d.text;
       this.lastSentAt = d.lastSentAt;
+      this.missing = d.missing;
       this.phase = 'draft';
       this.render('subject');
     } catch (err) {
@@ -91,6 +103,7 @@ class AdminLeadEmailDialog {
       this.sending = false;
       const code = err instanceof AdminApiError ? err.adminCode : 'server_error';
       if (code === 'sent_recently') {
+        if (err instanceof AdminApiError && err.lastSentAt !== undefined) this.lastSentAt = err.lastSentAt;
         this.phase = 'confirm';
         this.status = '';
         return this.render('again');
@@ -122,6 +135,7 @@ class AdminLeadEmailDialog {
       body = `<label class="ard-note"><span>To</span><input class="inp" type="text" value="${esc(this.to)}" readonly data-focus-key="to"></label>
         <label class="ard-note"><span>Subject</span><input class="inp" type="text" data-l-subject data-focus-key="subject" maxlength="150" value="${esc(this.subject)}"${off}></label>
         <label class="ard-note"><span>Text</span><textarea class="inp ald-text" data-l-text data-focus-key="text" maxlength="5000"${off}>${esc(this.text)}</textarea></label>
+        ${this.missing.length ? `<p class="odlg-hint" data-testid="lead-missing">${esc(missingText(this.missing))}</p>` : ''}
         <p class="odlg-hint">An unsubscribe link is added at the end.</p>${status}
         <div class="odlg-foot end"><div class="acts"><button type="button" class="btn ghost" data-l-close data-focus-key="cancel"${off}>Cancel</button>
         <button type="submit" class="btn bp" data-focus-key="send"${off}>Send</button></div></div>`;
