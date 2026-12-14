@@ -20,7 +20,7 @@ import { readJsonBody, TOO_LARGE } from '../lib/jsonBody';
 import { currentDeployState, requestSiteDeploy } from '../lib/deploy';
 import { currentSavedBy, currentSettings, saveSettings } from '../lib/settings';
 import { validateSettings } from '../../src/lib/settings';
-import { adminCreditNotePdf, adminInvoicePdf, clientDetail, listClients, saveClientNote } from './adminClients';
+import { adminCreditNotePdf, adminInvoicePdf, clientDetail, listClients, saveClientNote, recordClientOptOut } from './adminClients';
 import { leadEmailDraft, listScans, sendLeadEmailRoute } from './adminScans';
 
 export const adminCore = new Hono<AppEnv>();
@@ -58,6 +58,7 @@ adminCore.get('/scans', adminOnly, listScans);
 adminCore.get('/clients', adminOnly, listClients);
 adminCore.get('/clients/:userId', adminOnly, clientDetail);
 adminCore.patch('/clients/:userId', adminOnly, saveClientNote);
+adminCore.post('/clients/:userId/opt-out', adminOnly, recordClientOptOut);
 adminCore.get('/invoices/:file', adminOnly, adminInvoicePdf);
 adminCore.get('/credit-notes/:file', adminOnly, adminCreditNotePdf);
 adminCore.get('/leads/:userId/email', adminOnly, leadEmailDraft);

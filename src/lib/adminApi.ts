@@ -100,6 +100,8 @@ export function listAdminClients(o: { filter: 'clients' | 'all'; q?: string; bef
 }
 export const getAdminClient = (id: string): Promise<AdminClientDetail> => adminGet(`/clients/${enc(id)}`);
 export const saveClientNote = (id: string, note: string): Promise<{ note: string }> => adminPatch(`/clients/${enc(id)}`, { note });
+/** Records an unsubscribe the person sent by email. */
+export const recordOptOut = (id: string): Promise<{ changed: boolean }> => adminPost(`/clients/${enc(id)}/opt-out`);
 /** The admin download links of an invoice (by order) and a credit note (by refund). */
 export const adminInvoiceHref = (orderId: string): string => `/api/admin/invoices/${enc(orderId)}.pdf`;
 export const adminCreditNoteHref = (refundId: string): string => `/api/admin/credit-notes/${enc(refundId)}.pdf`;

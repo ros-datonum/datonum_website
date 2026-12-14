@@ -136,6 +136,14 @@ test('a client opens from Scans; the note persists; the invoice PDF downloads; O
 
   // Email shows for a client (a paid order is a basis for service email); New quote opens with the email filled in.
   await expect(admin.getByRole('button', { name: `Email ${client.email}` })).toBeVisible();
+  // Record unsubscribe: one confirm step, then the person is no longer emailable.
+  await admin.getByRole('button', { name: 'Record unsubscribe' }).click();
+  await admin.getByRole('button', { name: 'Cancel' }).click();
+  await expect(admin.getByRole('button', { name: `Email ${client.email}` })).toBeVisible();
+  await admin.getByRole('button', { name: 'Record unsubscribe' }).click();
+  await admin.getByRole('button', { name: 'Confirm: record unsubscribe' }).click();
+  await expect(admin.getByRole('button', { name: `Email ${client.email}` })).toHaveCount(0);
+  await expect(admin.getByRole('button', { name: 'Record unsubscribe' })).toHaveCount(0);
   await admin.getByRole('button', { name: 'New quote' }).click();
   await expect(admin.getByLabel('Client email')).toHaveValue(client.email);
   await admin.keyboard.press('Escape');

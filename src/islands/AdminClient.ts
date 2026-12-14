@@ -4,7 +4,7 @@
 // and Quotes. "Emails sent" and an "Opened" column are not built (Ros). The whole account is one GET; it is read again on the
 // shell's first live signal, on a reconnect and on every `admin` event (a client or scan change of this account, an order change),
 // so nothing runs on a timer. The note keeps what is typed across those reloads. Every value goes through esc().
-import { adminCreditNoteHref, adminInvoiceHref, AdminApiError, getAdminClient, saveClientNote } from '../lib/adminApi';
+import { adminCreditNoteHref, adminInvoiceHref, AdminApiError, getAdminClient, recordOptOut, saveClientNote } from '../lib/adminApi';
 import {
   ADMIN_EMAIL_EVENT, ADMIN_STATUS_LABEL, adminDay, adminErrorText, adminOrderHref, clientFacts, clientTitle, holdedContactUrl, madridIsoDay,
   scanReportText, sizesText, sourceLabel, statusTone, totalsText, type AdminClientDetail,
@@ -33,6 +33,7 @@ class AdminClient extends HTMLElement {
   private saved = '';
   private noteState: '' | 'saving' | 'saved' | { err: string } = '';
   private pageNote = '';
+  private confirmingOptOut = false;
   private crumb!: HTMLElement;
   private aside!: HTMLElement;
   private factsEl!: HTMLDivElement;
@@ -153,13 +154,28 @@ class AdminClient extends HTMLElement {
     this.paintNoteState();
   }
 
+  private async optOut(id: string): Promise<void> {
+    this.confirmingOptOut = false;
+    try {
+      await recordOptOut(id);
+      this.pageNote = 'Unsubscribe recorded.';
+    } catch (err) {
+      this.pageNote = adminErrorText(err instanceof AdminApiError ? err.adminCode : '');
+    }
+    void this.load();
+  }
+
   private onClick(e: Event): void {
-    const el = (e.target as HTMLElement).closest<HTMLElement>('[data-tab],[data-email],[data-quote],[data-retry-load]');
+    const el = (e.target as HTMLElement).closest<HTMLElement>('[data-tab],[data-email],[data-quote],[data-retry-load],[data-optout],[data-optout-confirm],[data-optout-cancel]');
     if (!el) return;
     if (el.dataset.tab) {
       this.tab = el.dataset.tab as Tab;
       this.draw();
     } else if (el.hasAttribute('data-retry-load')) void this.load();
+    else if (el.hasAttribute('data-optout') || el.hasAttribute('data-optout-cancel')) {
+      this.confirmingOptOut = el.hasAttribute('data-optout');
+      this.draw();
+    } else if (el.hasAttribute('data-optout-confirm') && this.d) void this.optOut(this.d.user.id);
     else if (el.hasAttribute('data-email') && this.d) window.dispatchEvent(new CustomEvent(ADMIN_EMAIL_EVENT, { detail: { userId: this.d.user.id, email: this.d.user.email } }));
     else if (el.hasAttribute('data-quote') && this.d) {
       const opener = el;
@@ -218,6 +234,9 @@ class AdminClient extends HTMLElement {
     const contacts = d.holdedContacts.map((c, i) =>
       `<a class="lnk ac-holded" href="${esc(holdedContactUrl(c))}" target="_blank" rel="noopener noreferrer" data-focus-key="holded-${i}">Open in Holded${d.holdedContacts.length > 1 ? ` (contact ${i + 1})` : ''}<span class="as-sr"> (opens in a new tab)</span></a>`).join('');
     this.linksEl.innerHTML = `<div class="ao-acts">${d.marketing.canEmail ? `<button type="button" class="btn btnq ao-sm" data-email data-focus-key="email" aria-label="Email ${esc(d.user.email)}">Email</button>` : ''}
+      ${d.marketing.canEmail ? (this.confirmingOptOut
+        ? `<button type="button" class="btn btnq ao-sm" data-optout-confirm data-focus-key="optout-confirm">Confirm: record unsubscribe</button><button type="button" class="btn btnq ao-sm" data-optout-cancel data-focus-key="optout-cancel">Cancel</button>`
+        : `<button type="button" class="btn btnq ao-sm" data-optout data-focus-key="optout">Record unsubscribe</button>`) : ''}
       <button type="button" class="btn btnq ao-sm" data-quote data-focus-key="new-quote">${iconSvg('plus', 18, 1.6)}New quote</button></div>${contacts ? `<div class="ac-holded-list">${contacts}</div>` : ''}`;
     this.tabsEl.innerHTML = TABS.map((t) => {
       const n = { orders: d.orders.length, scans: d.workflows.length, invoices: d.invoices.length + d.creditNotes.length, quotes: d.quotes.length }[t.id];

@@ -42,7 +42,7 @@ const refund = (orderId: string, amount: number, steps: object = {}, extra: { cn
 describe('access', () => {
   it('404 for a client and a signed-out caller, on every route', async () => {
     const u = await signIn();
-    for (const [m, p, b] of [['GET', '/clients'], ['GET', '/clients/x'], ['PATCH', '/clients/x', { note: 'a' }], ['GET', '/invoices/x.pdf'], ['GET', '/credit-notes/x.pdf']] as const) {
+    for (const [m, p, b] of [['GET', '/clients'], ['GET', '/clients/x'], ['PATCH', '/clients/x', { note: 'a' }], ['POST', '/clients/x/opt-out', {}], ['GET', '/invoices/x.pdf'], ['GET', '/credit-notes/x.pdf']] as const) {
       expect((await call(m, `/api/admin${p}`, b, u.cookie)).status, `${m} ${p}`).toBe(404);
       expect((await call(m, `/api/admin${p}`, b)).status, `${m} ${p}`).toBe(404);
     }
@@ -206,6 +206,30 @@ describe('PATCH /api/admin/clients/:userId', () => {
     const id = (await env.DB.prepare('select id from users where email = ?').bind(u.email).first<{ id: string }>())!.id;
     expect((await call('PATCH', `/api/admin/clients/${id}`, { note: 'a' }, u.cookie)).status).toBe(404);
     expect((await env.DB.prepare('select admin_note from users where id = ?').bind(id).first<{ admin_note: string | null }>())!.admin_note).toBeNull();
+  });
+});
+
+describe('POST /api/admin/clients/:userId/opt-out', () => {
+  it('records the unsubscribe, publishes `client`, is idempotent, 404 for an unknown account and for a client', async () => {
+    const o = await withOrder('US', 1);
+    await pay(o.orderId, 19900);
+    expect((await detail(o.userId)).marketing).toMatchObject({ state: 'client', canEmail: true });
+    const a = await admin();
+    const events: LiveEvent[] = [];
+    const off = subscribe({ userId: 'adm', sessionHash: 'a', isAdmin: true }, (e) => events.push(e));
+    const post = (id: string, cookie = a.cookie) => call('POST', `/api/admin/clients/${id}/opt-out`, {}, cookie);
+    const r = await post(o.userId);
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ changed: true });
+    expect(events).toEqual([{ type: 'admin', change: 'client', userId: o.userId }]);
+    off();
+    expect((await detail(o.userId)).marketing).toMatchObject({ state: 'opted_out', canEmail: false });
+    const first = (await detail(o.userId)).marketing.optedOutAt;
+    expect(await (await post(o.userId)).json()).toEqual({ changed: false });
+    expect((await detail(o.userId)).marketing.optedOutAt).toBe(first);
+    expect((await post('nobody')).status).toBe(404);
+    const u = await signIn();
+    expect((await post(o.userId, u.cookie)).status).toBe(404);
   });
 });
 

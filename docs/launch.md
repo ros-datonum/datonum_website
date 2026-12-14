@@ -14,16 +14,14 @@ Decided on 9 Dec 2026 and no longer open: sizes count AI nodes (each AI step, it
 memory, and one for its tool set; the calm result, the `/custom` file line and HubSpot
 `scan_ai_nodes` use the same count); the legal notice shows the NIE; on `/custom` the files stay in
 the browser and only the counts are sent (`/custom`). Also decided that day:
-- **Prices in EUR and GBP** (`src/config/pricing.ts`, near the ECB rate of 9 Dec 2026): S €179 /
-  £149, M €639 / £529, L €1,549 / £1,299. The currency switch on the price card (USD/EUR/GBP;
-  default from `/api/geo`, a pick is kept in localStorage `currency`) moves every price on the
-  page: the quote, the step prices and the scan rows and totals (`src/lib/currencyChoice.ts`).
-  JSON-LD has an offer per size and currency; `/llms.txt` lists all three.
-- **Delivery** (`DELIVERY_DAYS`), in working days from the day we have the client's past
-  inputs: S 5, M 10, L 14–21. L covers up to 15 AI nodes in one workflow.
-- **Payback guarantee** (`GUARANTEE_MIN_SPEND`, Terms §9): S and M only, when model spend is
-  $300+ a month for S or $1,000+ for M; L has none. The price card shows it for S and M and
-  "No payback guarantee on L." for L; the scan marks S and M rows.
+- **Prices, delivery and the payback guarantee** are set in `/admin/settings` (the Settings page) since plan 4; the first
+  start seeds them from `src/config/pricing.ts`. The shipped defaults, decided that day: prices S $199 / €179 / £149,
+  M $690 / €639 / £529, L $1,690 / €1,549 / £1,299 (near the ECB rate of 9 Dec 2026); delivery in working days from the day we
+  have the client's past inputs S 5, M 10, L 14–21 (L covers up to 15 AI nodes in one workflow); a guarantee for S and M
+  only, when model spend is $300+ a month for S or $1,000+ for M (L has none; Terms §9). The currency switch on the price card
+  (USD/EUR/GBP; default from `/api/geo`, a pick is kept in localStorage `currency`) moves every price on the page
+  (`src/lib/currencyChoice.ts`). JSON-LD has an offer per size and currency; `/llms.txt` lists them. A change of any of these
+  in Settings changes the Terms version (section "Settings and site rebuilds").
 - **Session recordings** are kept 30 days (Cookies page; the Umami server deletes them, see
   `deploy/README.md`).
 
@@ -394,7 +392,7 @@ or the dumps.
 
 Run these after the first plan-4 deploy is live, in this order.
 
-1. `GITHUB_DEPLOY_TOKEN` is in `.env.api` and the API was recreated (steps 2 above). In `/admin/settings` make a small Save
+1. `GITHUB_DEPLOY_TOKEN` is in `.env.api` and the API was recreated (step 2 above). In `/admin/settings` make a small Save
    and confirm one `website.yml` run starts (`workflow_dispatch`), logs `Settings changed (...)`, and that
    `node deploy/verify-site.mjs --commit <live commit> --settings <version>` passes. Then save the old value back.
 2. `SETTINGS_URL` is set in the VPS `.env` (step 1 above), and only now, after the first plan-4 deploy.

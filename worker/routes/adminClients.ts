@@ -2,6 +2,7 @@
 //   GET   /clients?filter=clients|all&q=&before=   -> { rows: ClientRow[], next }   50 per page, newest account first
 //   GET   /clients/:userId                          -> ClientDetail (one account: contact, sign-in, billing, n8n, spend, totals, tabs)
 //   PATCH /clients/:userId { note }                 -> { note }   users.admin_note (at most 2000 characters); publishes `client`
+//   POST  /clients/:userId/opt-out                  -> { changed }   records an unsubscribe received by email (idempotent); publishes `client`
 //   GET   /invoices/:orderId.pdf, /credit-notes/:refundId.pdf   the Holded document as the owner downloads it (404 when none)
 // `clients` is an account with at least one paid order (a refunded one counts: it was paid); `all` is every account. `q` is taken
 // literally (LIKE wildcards escaped, bound as a value) against the email, the company and the billing name. A row's company is
@@ -12,7 +13,7 @@ import type { Context } from 'hono';
 import type { AppEnv } from '../env';
 import { fail, HttpError, json } from '../lib/http';
 import { HoldedError, holdedFor } from '../lib/holded';
-import { marketingEligible, marketingState, type MarketingState } from '../lib/marketing';
+import { marketingEligible, marketingState, optOut, type MarketingState } from '../lib/marketing';
 import { publishAdmin } from '../lib/bus';
 import { loadBilling } from '../lib/pricing';
 import { readJsonBody, TOO_LARGE } from '../lib/jsonBody';
@@ -151,6 +152,14 @@ export async function saveClientNote(c: Context<AppEnv>): Promise<Response> {
   if (!r.meta.changes) return fail(c, 404, 'not_found');
   publishAdmin({ type: 'admin', change: 'client', userId: id });
   return json(c, { note: stored ?? '' });
+}
+
+/** POST /clients/:userId/opt-out: records an unsubscribe the person sent by email. 200 { changed } (idempotent) | 404. */
+export async function recordClientOptOut(c: Context<AppEnv>): Promise<Response> {
+  const id = c.req.param('userId')!;
+  const u = await c.env.DB.prepare('select 1 as x from users where id = ?').bind(id).first();
+  if (!u) return fail(c, 404, 'not_found');
+  return json(c, { changed: await optOut(c.env.DB, id, Date.now()) });
 }
 
 const safeName = (s: string) => s.replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 60);
