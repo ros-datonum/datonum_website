@@ -69,15 +69,15 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
   });
 
   it('the schema applies once, even with two servers migrating at the same time', async () => {
-    expect(await count('schema_migrations')).toBe(2);
+    expect(await count('schema_migrations')).toBe(3);
     const [a, b] = [open(names[1]!), open(names[1]!)];
     const results = await Promise.all([migrate(a), migrate(b)]);
-    expect(results.flat()).toEqual(['0001_init.sql', '0002_orders.sql']);
-    expect(await a.prepare('select count(*) as n from schema_migrations').first('n')).toBe(2);
+    expect(results.flat()).toEqual(['0001_init.sql', '0002_orders.sql', '0003_backoffice.sql']);
+    expect(await a.prepare('select count(*) as n from schema_migrations').first('n')).toBe(3);
     expect(await migrate(a)).toEqual([]);
   });
 
-  it('0002 applies on top of a 0001 database with data in it (the previous image\'s schema)', async () => {
+  it('0002 and 0003 apply on top of a 0001 database with data in it (the previous image\'s schema)', async () => {
     const name = `${names[0]}_o`;
     await admin.unsafe(`create database ${name}`);
     names.push(name);
@@ -86,12 +86,15 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
     copyFileSync(join(MIGRATIONS_DIR, '0001_init.sql'), join(only1, '0001_init.sql'));
     expect(await migrate(db, only1)).toEqual(['0001_init.sql']);
     await db.exec("insert into users (id, email, created_at) values ('u', 'u@acme.io', 1); insert into funnel_events (at, user_id, kind) values (1, 'u', 'scan_done')");
-    expect(await migrate(db)).toEqual(['0002_orders.sql']);
+    expect(await migrate(db)).toEqual(['0002_orders.sql', '0003_backoffice.sql']);
     expect(await migrate(db)).toEqual([]);
     // Money and order numbers as numbers; the outcome and funnel links set null with the order; one outcome per order.
     await db.exec(`insert into orders (id, user_id, status, currency, subtotal_minor, net_minor, tax_kind, tax_rate_pct, tax_minor, total_minor, billing_snapshot, created_at)
       values ('o', 'u', 'paid', 'USD', 429900000, 429900000, 'not-subject', 0, 0, 429900000, '{}', 1)`);
     expect(await db.prepare("select number, total_minor from orders where id = 'o'").first()).toEqual({ number: 1001, total_minor: 429_900_000 });
+    // Plan 4: an order written as the previous image writes it gets the 90-day period and Terms version 0; no inputs range frozen.
+    expect(await db.prepare("select guarantee_days, terms_version, inputs_min, inputs_max from orders where id = 'o'").first())
+      .toEqual({ guarantee_days: 90, terms_version: 0, inputs_min: null, inputs_max: null });
     await db.exec("insert into order_outcomes (order_id, at) values ('o', 1); insert into funnel_events (at, order_id, kind) values (1, 'o', 'paid')");
     await expect(db.exec("insert into order_outcomes (order_id, at) values ('o', 2)")).rejects.toMatchObject({ code: '23505' });
     await db.exec("insert into jobs (kind, payload, dedupe_key, status, run_at, created_at) values ('k', '{}', 'd', 'done', 1, 1), ('k', '{}', 'd', 'queued', 1, 1)");

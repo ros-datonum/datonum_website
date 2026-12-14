@@ -64,14 +64,14 @@ To object, write to legal@datonum.com. We then remove the links between your acc
 - Backups: server database backups are kept for up to 7 days (nightly) and pre-deploy backups for up to 30 days. Off-site backups are encrypted before they leave our server and kept for up to 30 days. Deleted data leaves backups when they expire.
 - Past inputs, uploaded or picked from n8n executions: deleted 30 days after the order is done, refunded or canceled.
 - n8n API key: deleted when you disconnect, or when the last order that uses your n8n data ends if that is later. It always goes with your account.
-- Spend proof: deleted 30 days after the guarantee's claim window closes (120 days after go-live), 44 days after delivery if the order didn’t go live by the end of the 14th day after delivery (Madrid time), or 30 days after a refund or cancellation. While a guarantee claim is open we keep it, and delete it within 30 days after the claim is closed.
+- Spend proof: deleted 30 days after the guarantee's claim window closes (the claim window ends 30 days after the guarantee period, which is 90 days unless your order says otherwise), 44 days after delivery if the order didn’t go live by the end of the 14th day after delivery (Madrid time), or 30 days after a refund or cancellation. While a guarantee claim is open we keep it, and delete it within 30 days after the claim is closed.
 - Fixed workflows and their reports: until you delete your account, at most 6 years after payment, or after the last refund if that is later.
 - Custom quotes: an accepted quote is part of its order's records and is kept with them. Other quotes: until you delete your account.
 - Orders never paid: deleted with their files about 30 days after they were created.
 - Order and payment records (the order, the billing details on it, the times you gave your consent to start at once and withdrew, refunds and guarantee claims): 6 years after payment, or after the last refund if that is later, as Spanish commercial law requires. Invoices and credit notes are kept in Holded.
 - Messages: 2 years.
 
-You can delete your account from your profile. You can't delete it while an order is active: wait until the order is done, refunded or canceled. If you delete it during the 120 days after an order went live, or while a guarantee claim is open, you lose the right to claim the payback guarantee, and we ask you to confirm first. When you delete your account, we delete its files: workflows, inputs, spend proofs, fixed workflows and reports. Order and payment records stay for the 6 years above, with no link to an account.
+You can delete your account from your profile. You can't delete it while an order is active: wait until the order is done, refunded or canceled. If you delete it before an order's guarantee claim window closes (30 days after its guarantee period ends), or while a guarantee claim is open, you lose the right to claim the payback guarantee, and we ask you to confirm first. When you delete your account, we delete its files: workflows, inputs, spend proofs, fixed workflows and reports. Order and payment records stay for the 6 years above, with no link to an account.
 
 ## Automated decisions
 

@@ -20,7 +20,7 @@ import {
 import { PICK_COPY, dayTime, executionLabel, executionWarning, n8nErrorText, pickLimits, pickReady, pickTooLarge, recentExecutions, selectedLine, sendOutcomeAll } from '../lib/n8nView';
 import { DEFAULT_SETTINGS } from '../lib/settings';
 
-/** The past-inputs range and the upload cap (plan 4: the build's settings; Task 4 swaps in SITE_SETTINGS). The API checks both again. */
+/** The upload cap (plan 4: the build's settings; Task 4 swaps in SITE_SETTINGS). The past-inputs range is the order's own (as sold). The API checks both again. */
 const SETTINGS = DEFAULT_SETTINGS;
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -138,7 +138,7 @@ class InputsDialog {
   }
 
   private picksOk(): boolean {
-    return [...this.picks.values()].every((s) => pickReady(s.size, SETTINGS));
+    return [...this.picks.values()].every((s) => pickReady(s.size, this.order));
   }
 
   private selectionKey(set: Set<string>): string {
@@ -165,7 +165,7 @@ class InputsDialog {
   private async check(): Promise<void> {
     const wid = this.line().workflowId;
     const set = this.picks.get(wid);
-    if (!set || !pickReady(set.size, SETTINGS) || this.checking) return;
+    if (!set || !pickReady(set.size, this.order) || this.checking) return;
     this.checking = true;
     this.checkError = null;
     this.render('check');
@@ -232,7 +232,7 @@ class InputsDialog {
       const wid = this.line().workflowId;
       const set = this.picks.get(wid) ?? new Set<string>();
       const id = t.getAttribute('data-i-exec')!;
-      if ((t as HTMLInputElement).checked && set.size < pickLimits(SETTINGS).max) set.add(id);
+      if ((t as HTMLInputElement).checked && set.size < pickLimits(this.order).max) set.add(id);
       else set.delete(id);
       if (set.size) this.picks.set(wid, set);
       else this.picks.delete(wid);
@@ -310,7 +310,7 @@ class InputsDialog {
     const line = this.line();
     const list = this.executions.get(line.workflowId);
     const set = this.picks.get(line.workflowId) ?? new Set<string>();
-    const full = set.size >= pickLimits(SETTINGS).max;
+    const full = set.size >= pickLimits(this.order).max;
     const select = this.lines.length > 1
       ? `<label class="idlg-wf">${esc(PICK_COPY.workflow)}<select class="inp" data-i-workflow data-focus-key="workflow"${this.sending ? ' disabled' : ''}>${
         this.lines.map((l, i) => `<option value="${i}"${i === this.current ? ' selected' : ''}>${esc(l.name)}</option>`).join('')}</select></label>`
@@ -329,7 +329,7 @@ class InputsDialog {
           <span class="mono">${esc(executionLabel(x.id))}</span><span class="idlg-when">${x.startedAt === null ? '' : esc(dayTime(x.startedAt))}</span></label>${
           note ? `<p class="idlg-warn idlg-exec-warn" id="idlg-w-${esc(x.id)}" data-testid="n8n-warning">${iconSvg('alert', 15, 1.6)}${esc(note)}</p>` : ''}</li>`;
       }).join('')}</ul>`;
-      const ready = pickReady(set.size, SETTINGS) && set.size > 0;
+      const ready = pickReady(set.size, this.order) && set.size > 0;
       const clean = found && [...set].every((id) => { const c = found.get(id); return c && !c.tooLarge && !c.hints.length; });
       body += this.checkError
         ? `<p class="idlg-err" role="alert">${esc(this.checkError)}</p>`
@@ -338,7 +338,7 @@ class InputsDialog {
     }
     return `<div class="idlg-n8n" role="tabpanel" id="idlg-panel-pick" aria-labelledby="idlg-tab-pick">
       ${select}
-      <div class="idlg-execs-head"><span>${esc(recentExecutions(line.name))}</span><span data-testid="n8n-selected"><b>${set.size}</b> ${esc(selectedLine(set.size, SETTINGS).replace(/^\d+ /, ''))}</span></div>
+      <div class="idlg-execs-head"><span>${esc(recentExecutions(line.name))}</span><span data-testid="n8n-selected"><b>${set.size}</b> ${esc(selectedLine(set.size, this.order).replace(/^\d+ /, ''))}</span></div>
       ${body}
       <p class="odlg-hint">${esc(INPUTS_COPY.mix)}</p>
     </div>`;
@@ -348,7 +348,7 @@ class InputsDialog {
   private render(key?: string): void {
     const had = (this.el.querySelector<HTMLElement>(':focus') ?? null)?.getAttribute('data-focus-key') ?? null;
     const counted = [...this.ready(), ...Array.from({ length: this.pickedCount() }, () => ({ items: 1 }))];
-    const v = inputsDialogView(this.order, counted, SETTINGS);
+    const v = inputsDialogView(this.order, counted);
     const canSend = this.agreed && counted.length > 0 && this.picksOk() && this.picksChecked() && !this.sending;
     const list = this.files.map((f) => `<li class="idlg-file" data-testid="input-file">
         <span class="idlg-ico">${iconSvg('file', 18, 1.5)}</span>

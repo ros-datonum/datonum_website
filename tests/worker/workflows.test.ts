@@ -1,22 +1,20 @@
 import { env } from './env';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { testMailer } from '../../worker/lib/mailer';
 import { sanitizeWorkflow } from '../../src/lib/scanner/parse';
-import { scanWorkflow } from '../../src/lib/scanner/scan';
+import { scanWorkflow, SCANNER_V } from '../../src/lib/scanner/scan';
 import { DEFAULT_SETTINGS } from '../../src/lib/settings';
 import { extractFeatures } from '../../src/lib/scanner/features';
 import { PRICES_V } from '../../src/lib/scanner/prices';
-import { SCANNER_V } from '../../src/lib/scanner/scan';
 import { resetSettingsCache, saveSettings } from '../../worker/lib/settings';
 import { settingsInput } from './orderSetup';
-import { afterEach } from 'vitest';
-
-const PRICES = DEFAULT_SETTINGS.prices;
 import { call, signIn } from './helpers';
 import demo1 from '../fixtures/demo-1-before.json';
 import demo1After from '../fixtures/demo-1-after.json';
 import withSecrets from '../fixtures/with-secrets.json';
 import aiWithSecrets from '../fixtures/ai-with-secrets.json';
+
+const PRICES = DEFAULT_SETTINGS.prices;
 
 type Row = {
   id: string; name: string; fileName: string; source: string; nodes: number; aiNodes: number; size: string | null;

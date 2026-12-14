@@ -179,17 +179,17 @@ export function executionWarning(hints: readonly ('email' | 'phone')[]): string 
 /** "Recent executions · support-inbox" (board). */
 export const recentExecutions = (name: string): string => `Recent executions · ${name}`;
 
-/** "14 selected · 10–20 needed" (board); the range is the settings' past inputs. */
-export const selectedLine = (n: number, s: Pick<PublicSettings, 'inputs'>): string => `${n} selected · ${rangeText(s.inputs)} needed`;
+/** "14 selected · 10–20 needed" (board); the range is the order's past inputs, as sold (or the settings'). */
+export const selectedLine = (n: number, s: { inputs: { min: number; max: number } }): string => `${n} selected · ${rangeText(s.inputs)} needed`;
 
 /** "#48211" (board): an execution id as the dialog shows it. */
 export const executionLabel = (id: string): string => `#${id}`;
 
-/** Executions one "Pick from n8n" send takes per workflow: the settings' past inputs (board: "10–20 needed"; the API refuses other counts). */
-export const pickLimits = (s: Pick<PublicSettings, 'inputs'>): { min: number; max: number } => ({ min: s.inputs.min, max: s.inputs.max });
+/** Executions one "Pick from n8n" send takes per workflow: the order's past inputs, as sold (board: "10–20 needed"; the API refuses other counts). */
+export const pickLimits = (s: { inputs: { min: number; max: number } }): { min: number; max: number } => ({ min: s.inputs.min, max: s.inputs.max });
 
-/** The selection of one workflow can be sent: none picked, or 10 to 20 (the settings' range). */
-export const pickReady = (n: number, s: Pick<PublicSettings, 'inputs'>): boolean => n === 0 || (n >= s.inputs.min && n <= s.inputs.max);
+/** The selection of one workflow can be sent: none picked, or 10 to 20 (the order's range). */
+export const pickReady = (n: number, s: { inputs: { min: number; max: number } }): boolean => n === 0 || (n >= s.inputs.min && n <= s.inputs.max);
 
 
 /* ---------- the report: runs read from n8n executions (board Portal-Report-Dollars) ---------- */

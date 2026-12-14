@@ -20,8 +20,14 @@ alter table users add column if not exists admin_note text;
 
 alter table pending_identities add column if not exists marketing boolean not null default false;
 
+-- The terms an order was sold under, frozen at creation (Task 3, ruling T2-r2). Rows from before take the defaults (90 days,
+-- Terms version 0); a null inputs range or line delivery means "from before": the API reads the live settings for it.
 alter table orders add column if not exists guarantee_days integer not null default 90;
 alter table orders add column if not exists terms_version integer not null default 0;
+alter table orders add column if not exists inputs_min integer;
+alter table orders add column if not exists inputs_max integer;
+alter table order_lines add column if not exists delivery_min integer;
+alter table order_lines add column if not exists delivery_max integer;
 
 alter table workflows add column if not exists settings_v integer;
 alter table scan_facts add column if not exists settings_v integer;

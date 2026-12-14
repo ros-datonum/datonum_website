@@ -48,8 +48,9 @@ const proofCount = async (db: Db, orderId: string) =>
 
 /**
  * The first inputs of an order (an upload or a pick from n8n), inside the transaction that holds the order row lock: the
- * clock for delivery starts (R5, P25) and the reminder and day-60 timers stop. The due date uses the delivery days of the
- * live settings (`delivery`, read by the caller before the transaction). True when these were the first.
+ * clock for delivery starts (R5, P25) and the reminder and day-60 timers stop. The due date uses the delivery days frozen on
+ * each line when the order was created (T2-r2); a line from before takes those of the live settings (`delivery`, read by the
+ * caller before the transaction). True when these were the first.
  */
 export async function firstInputs(
   db: Db, orderId: string, o: { receivedAt: number | null; quoteId: string | null }, now: number, delivery: Settings['delivery'],

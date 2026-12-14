@@ -1,7 +1,7 @@
 // The order dialog's view (board Portal-Dialogs #2), pure: amounts through formatMinor, "[n]" from DELIVERY_DAYS, the guarantee per line.
 import { describe, expect, test } from 'vitest';
 import { DEFAULT_SETTINGS, type PublicSettings } from '../../src/lib/settings';
-import { buyerName, WITHDRAWAL_CONSENT, WITHDRAWAL_DAYS, withdrawalEndDate, CLAIM_COPY, claimEligibility, claimView, dayText, resultFigures, writeToUsHref, orderCardView, pageActions, ORDERS_COPY, savingView, FIX_CODES, MAX_STATED_SPEND, ORDER_COPY, PAYMENT_COPY, orderHref, paymentStateFor, paymentView, readPaymentReturn, type OrderDetail, parseSpend, deliveryDaysText, orderDialogView, orderTitle, quoteErrorText, tooManyText, CANCEL_COPY, type ServerQuote } from '../../src/lib/orderView';
+import { buyerName, WITHDRAWAL_CONSENT, WITHDRAWAL_DAYS, withdrawalEndDate, CLAIM_COPY, claimEligibility, claimView, claimOpensDays, claimClosesDays, claimFullWeeks, coveredLines, dayText, resultFigures, writeToUsHref, orderCardView, pageActions, ORDERS_COPY, savingView, FIX_CODES, MAX_STATED_SPEND, ORDER_COPY, PAYMENT_COPY, orderHref, paymentStateFor, paymentView, readPaymentReturn, type OrderDetail, parseSpend, deliveryDaysText, orderDialogView, orderTitle, quoteErrorText, tooManyText, CANCEL_COPY, type ServerQuote } from '../../src/lib/orderView';
 
 type Line = ServerQuote['lines'][number];
 const line = (o: Partial<Line> & Pick<Line, 'workflowId' | 'size' | 'unitMinor'>): Line => ({
@@ -200,13 +200,13 @@ describe('parseSpend (the stated-spend field)', () => {
 describe('the return from Stripe (board Portal-Payment)', () => {
   const lineOf = (size: 'S' | 'M' | 'L'): OrderDetail['lines'][number] => ({
     id: 1, workflowId: 'w', kind: 'fix', name: 'x', size, unitMinor: 69000, amountMinor: 69000, taxMinor: 0,
-    guarantee: { offered: false, minMinor: null, basis: null, monthlyMinor: null },
+    guarantee: { offered: false, minMinor: null, basis: null, monthlyMinor: null }, delivery: { ...DS.delivery[size] },
   });
   const order = (sizes: ('S' | 'M' | 'L')[], totalMinor: number, currency: 'USD' | 'EUR' | 'GBP' = 'USD'): OrderDetail => ({
     id: 'ord1', number: 1043, status: 'pending_payment', currency, invoiceIssued: false, subtotalMinor: totalMinor, netMinor: totalMinor, taxKind: 'not-subject',
     taxRatePct: 0, taxMinor: 0, totalMinor, buyerKind: 'business', buyerName: 'Acme', withdrawnAt: null, billingEmail: 'ros@acme.io', createdAt: 1, paidAt: null, inputsRequestedAt: null,
     inputsReceivedAt: null, dueDate: null, deliveredAt: null, liveAt: null, measureUntil: null, doneAt: null, refundedAt: null, cancelledAt: null,
-    lines: sizes.map(lineOf), events: [], files: [],
+    lines: sizes.map(lineOf), events: [], files: [], guaranteeDays: 90, termsVersion: 0, inputs: { min: 10, max: 20 },
   });
 
   test('paid: the board text with the order line, the receipt address and "[n]" from DELIVERY_DAYS', () => {
@@ -222,6 +222,18 @@ describe('the return from Stripe (board Portal-Payment)', () => {
     expect(v.actions).toEqual([]);
     expect(paymentView('paid', order(['S', 'L'], 18900, 'GBP'), DS).need!.text).toContain('delivery takes 5–21 working days');
     expect(paymentView('paid', order(['S'], 17910, 'EUR'), DS).text).toBe('Order #1043 · 1 fix · €179.10. The receipt is on its way to ros@acme.io.');
+  });
+
+  test('plan 4 (T2-r2): the order’s own inputs range and delivery days, not the settings passed in', () => {
+    const later = structuredClone(DEFAULT_SETTINGS) as PublicSettings;
+    later.inputs = { min: 5, max: 15, maxFileMb: 8 };
+    later.delivery.M = { min: 30, max: 30 };
+    const o = order(['M'], 69000);
+    expect(paymentView('paid', o, later).need!.text).toBe('Send 10–20 past inputs for each workflow. The work starts when they arrive, and delivery takes 10 working days from then.');
+    const sold = { ...o, inputs: { min: 3, max: 8 }, lines: [{ ...o.lines[0]!, delivery: { min: 7, max: 12 } }] };
+    expect(paymentView('paid', sold, DS).need!.text).toBe('Send 3–8 past inputs for each workflow. The work starts when they arrive, and delivery takes 7–12 working days from then.');
+    // No order read yet: the settings passed in.
+    expect(paymentView('paid', null, later).need!.text).toBe('Send 5–15 past inputs for each workflow. The work starts when they arrive.');
   });
 
   test('paid: "See the invoice" (its entry on Invoices and billing) once the invoice exists, from the event or the order read; never when not paid', () => {
@@ -374,7 +386,7 @@ describe('orderCardView, delivered, measuring and done', () => {
   const D2 = (iso: string) => Date.parse(`${iso}T10:00:00Z`);
   const wf = (name: string, guaranteed = false): OrderDetail['lines'][number] => ({
     id: 1, workflowId: 'w', kind: 'fix', name, size: 'S', unitMinor: 19900, amountMinor: 19900, taxMinor: 0,
-    guarantee: { offered: guaranteed, minMinor: 30000, basis: guaranteed ? 'stated' : null, monthlyMinor: guaranteed ? 40000 : null },
+    guarantee: { offered: guaranteed, minMinor: 30000, basis: guaranteed ? 'stated' : null, monthlyMinor: guaranteed ? 40000 : null }, delivery: { min: 5, max: 5 },
   });
   const file = (id: string, kind: OrderDetail['files'][number]['kind'], name: string): OrderDetail['files'][number] => ({ id, kind, name, size: 10, items: null, createdAt: 1 });
   const base = (o: Partial<OrderDetail> = {}): OrderDetail => ({
@@ -382,9 +394,10 @@ describe('orderCardView, delivered, measuring and done', () => {
     taxRatePct: 0, taxMinor: 0, totalMinor: 19900, buyerKind: 'business', buyerName: 'Acme', withdrawnAt: null, billingEmail: 'ap@acme.io', createdAt: D2('2026-12-01'), paidAt: D2('2026-12-02'),
     inputsRequestedAt: D2('2026-12-02'), inputsReceivedAt: D2('2026-12-03'), dueDate: '2026-12-10', deliveredAt: D2('2026-12-08'), liveAt: null, measureUntil: null,
     doneAt: null, refundedAt: null, cancelledAt: null, lines: [wf('support-inbox.json')], events: [], testedOn: 16,
-    files: [file('f1', 'input', 'in.json'), file('f2', 'fixed', 'support-inbox.fixed.json'), file('f3', 'report', 'report.pdf')], result: null, ...o,
+    files: [file('f1', 'input', 'in.json'), file('f2', 'fixed', 'support-inbox.fixed.json'), file('f3', 'report', 'report.pdf')], result: null,
+    guaranteeDays: 90, termsVersion: 0, inputs: { min: 10, max: 20 }, ...o,
   });
-  const card = (o: Partial<OrderDetail> = {}) => orderCardView(base(o), { settings: DS, n8n: true });
+  const card = (o: Partial<OrderDetail> = {}) => orderCardView(base(o), { n8n: true });
 
   test('delivered (board #1): the files, the testing line, "Put it live" with its four steps verbatim, "It’s live" and "Write to us"', () => {
     const c = card();
@@ -416,8 +429,8 @@ describe('orderCardView, delivered, measuring and done', () => {
 
   test('pageActions: one primary; inputs first, then "It’s live", then payment', () => {
     const live = card();
-    const pay = orderCardView(base({ id: 'p', status: 'pending_payment', deliveredAt: null, files: [] }), { settings: DS, n8n: true });
-    const need = orderCardView(base({ id: 'n', status: 'data_requested', deliveredAt: null, files: [] }), { settings: DS, n8n: true });
+    const pay = orderCardView(base({ id: 'p', status: 'pending_payment', deliveredAt: null, files: [] }), { n8n: true });
+    const need = orderCardView(base({ id: 'n', status: 'data_requested', deliveredAt: null, files: [] }), { n8n: true });
     expect(pageActions([pay, live]).primary).toBe('o1');
     expect(pageActions([pay, live, need]).primary).toBe('n');
     expect(pageActions([pay]).primary).toBe('p');
@@ -447,6 +460,13 @@ describe('orderCardView, delivered, measuring and done', () => {
       scan: { label: 'Scan another workflow', href: '/account' },
     });
     expect(c.result!.tiles.map((t) => t.value)).toEqual(['$84.10', '$31.60', '$54.39']);
+  });
+
+  test('plan 4: "well inside the N days" is the order’s own guarantee period', () => {
+    expect(done({ lines: [wf('content-digest.json', true)], guaranteeDays: 120 }).result!.payback)
+      .toBe('At this rate the fix pays back its $199 in about 4 weeks, well inside the 120 days.');
+    // 4 weeks × 7 × 2 = 56 days: more than half of a 50-day period, so not "well inside".
+    expect(done({ lines: [wf('content-digest.json', true)], guaranteeDays: 50 }).result!.payback).toBe('At this rate the fix pays back its $199 in about 4 weeks.');
   });
 
   test('done without the guarantee: no "well inside the 90 days"; a slow payback never claims it', () => {
@@ -489,13 +509,13 @@ describe('claimEligibility (terms §9, word for word)', () => {
   const DAY = 86_400_000;
   const LIVE = Date.parse('2026-09-09T10:00:00Z');
   type L = Parameters<typeof claimEligibility>[1][number];
-  const S = (o: Partial<L> = {}): L => ({ size: 'S', amountMinor: 19900, taxMinor: 0, guaranteeOffered: true, ...o });
-  const M = (o: Partial<L> = {}): L => ({ size: 'M', amountMinor: 69000, taxMinor: 0, guaranteeOffered: true, ...o });
-  const L_ = (o: Partial<L> = {}): L => ({ size: 'L', amountMinor: 169000, taxMinor: 0, guaranteeOffered: false, ...o });
+  const S = (o: Partial<L> = {}): L => ({ size: 'S', amountMinor: 19900, taxMinor: 0, guaranteeOffered: true, guaranteeMinMinor: 30000, ...o });
+  const M = (o: Partial<L> = {}): L => ({ size: 'M', amountMinor: 69000, taxMinor: 0, guaranteeOffered: true, guaranteeMinMinor: 100000, ...o });
+  const L_ = (o: Partial<L> = {}): L => ({ size: 'L', amountMinor: 169000, taxMinor: 0, guaranteeOffered: false, guaranteeMinMinor: null, ...o });
   type O = Parameters<typeof claimEligibility>[0];
   const ord = (o: Partial<O> = {}): O => ({
     status: 'done', liveAt: LIVE, guaranteeVoid: null, spendProofChecked: true, spendProofMonthlyMinor: 30000, savedMinor: 14280, measuredWeeks: 13,
-    guaranteeRefunded: false, ...o,
+    guaranteeRefunded: false, guaranteeDays: 90, ...o,
   });
   const at = (days: number) => LIVE + days * DAY;
   const check = (o: Partial<O> = {}, lines: L[] = [S()], now = at(91)) => claimEligibility(ord(o), lines, now);
@@ -579,7 +599,7 @@ describe('the claim panel (board Portal-Delivery #3) and cancelling before input
   const LIVE = Date.parse('2026-09-09T10:00:00Z');
   const line = (o: Partial<OrderDetail['lines'][number]> = {}): OrderDetail['lines'][number] => ({
     id: 1, workflowId: 'w', kind: 'fix', name: 'lead-router.json', size: 'S', unitMinor: 19900, amountMinor: 19900, taxMinor: 0,
-    guarantee: { offered: true, minMinor: 30000, basis: 'stated', monthlyMinor: 30000 }, ...o,
+    guarantee: { offered: true, minMinor: 30000, basis: 'stated', monthlyMinor: 30000 }, delivery: { min: 5, max: 5 }, ...o,
   });
   const order = (o: Partial<OrderDetail> = {}): OrderDetail => ({
     id: 'o9', number: 1031, status: 'done', currency: 'USD', invoiceIssued: true, subtotalMinor: 19900, netMinor: 19900, taxKind: 'not-subject',
@@ -588,7 +608,7 @@ describe('the claim panel (board Portal-Delivery #3) and cancelling before input
     deliveredAt: Date.parse('2026-09-08T10:00:00Z'), liveAt: LIVE, measureUntil: LIVE + 7 * DAY, doneAt: LIVE + 8 * DAY, refundedAt: null, cancelledAt: null,
     lines: [line()], events: [], files: [], testedOn: 16, result: null,
     guaranteeVoid: null, spendProofChecked: true, spendProofMonthlyMinor: 30000, savedMinor: 14280, measuredWeeks: 13, guaranteeRefunded: false,
-    refundedMinor: 0, claim: null, ...o,
+    refundedMinor: 0, claim: null, guaranteeDays: 90, termsVersion: 0, inputs: { min: 10, max: 20 }, ...o,
   });
   const at = (days: number) => LIVE + days * DAY;
 
@@ -630,7 +650,7 @@ describe('the claim panel (board Portal-Delivery #3) and cancelling before input
 
   test('QA36: after a guarantee refund (partial, the order still done) the panel never comes back', () => {
     expect(claimView(order({ guaranteeRefunded: true, claim: { status: 'refunded', at: at(92) } }), at(95))).toBeNull();
-    expect(orderCardView(order({ guaranteeRefunded: true }), { settings: DS, n8n: true }, at(95)).claim).toBeNull();
+    expect(orderCardView(order({ guaranteeRefunded: true }), { n8n: true }, at(95)).claim).toBeNull();
   });
 
   test('not shown before day 90, after day 120, when not eligible, or while a claim is open', () => {
@@ -641,29 +661,94 @@ describe('the claim panel (board Portal-Delivery #3) and cancelling before input
     expect(claimView(order({ claim: { status: 'open', at: at(92) } }), at(95))).toBeNull();
   });
 
+  test('plan 4: the panel prints the order’s own period and the line’s frozen minimum spend', () => {
+    const long = order({ guaranteeDays: 120, lines: [line({ guarantee: { offered: true, minMinor: 25000, basis: 'stated', monthlyMinor: 30000 } })], measuredWeeks: 18 });
+    expect(claimView(long, at(119))).toBeNull();
+    const v = claimView(long, at(121))!;
+    expect(v.rows[0]).toEqual({ label: 'Days since it went live', value: '121 of 120' });
+    expect(v.rows[3]).toEqual({ label: 'Your monthly model spend', value: '$250+ · checked' });
+    expect(v.note).toBe('The fix saved less than its price in 120 days, so the guarantee applies. We refund $199 to the card you paid with, within 5 working days.');
+    expect(claimView({ ...long, measuredWeeks: 17 }, at(121))!.note).toBe('Ask for your money back and we’ll check your provider invoices for the 120 days.');
+    expect(claimView(long, at(150))).not.toBeNull();
+    expect(claimView(long, at(151))).toBeNull();
+  });
+
   test('the card: the claim button when eligible, "request sent" while a claim is open', () => {
     const now = at(95);
-    expect(orderCardView(order(), { settings: DS, n8n: true }, now).claim).toEqual({ label: 'Ask for your money back' });
-    expect(orderCardView(order(), { settings: DS, n8n: true }, at(80)).claim).toBeNull();
-    const open = orderCardView(order({ claim: { status: 'open', at: at(92) } }), { settings: DS, n8n: true }, now);
+    expect(orderCardView(order(), { n8n: true }, now).claim).toEqual({ label: 'Ask for your money back' });
+    expect(orderCardView(order(), { n8n: true }, at(80)).claim).toBeNull();
+    const open = orderCardView(order({ claim: { status: 'open', at: at(92) } }), { n8n: true }, now);
     expect(open.claim).toBeNull();
     expect(open.claimSent).toBe('We got your refund request on 10 Dec. We’ll email you when the refund is on its way.');
   });
 
   test('cancel before inputs: offered while paid or data requested with no inputs, with the amount and REFUND_DAYS', () => {
     const req = order({ status: 'data_requested', deliveredAt: null, liveAt: null, measureUntil: null, doneAt: null, inputsReceivedAt: null, files: [] });
-    const c = orderCardView(req, { settings: DS, n8n: true });
+    const c = orderCardView(req, { n8n: true });
     expect(c.cancel).toEqual({
       label: 'Cancel order',
       confirm: 'Cancel order #1031? We refund $199 to the card you paid with, within 5 working days.',
       yes: 'Cancel and refund',
       no: 'Keep the order',
     });
-    expect(orderCardView({ ...req, status: 'paid' }, { settings: DS, n8n: true }).cancel).not.toBeNull();
+    expect(orderCardView({ ...req, status: 'paid' }, { n8n: true }).cancel).not.toBeNull();
     const withInput = { ...req, files: [{ id: 'f', kind: 'input' as const, name: 'in.json', size: 1, items: 3, createdAt: 1 }] };
-    expect(orderCardView(withInput, { settings: DS, n8n: true }).cancel).toBeNull();
-    expect(orderCardView({ ...req, inputsReceivedAt: 1 }, { settings: DS, n8n: true }).cancel).toBeNull();
-    for (const status of ['pending_payment', 'in_progress', 'cancelled', 'refunded'] as const) expect(orderCardView({ ...req, status }, { settings: DS, n8n: true }).cancel).toBeNull();
+    expect(orderCardView(withInput, { n8n: true }).cancel).toBeNull();
+    expect(orderCardView({ ...req, inputsReceivedAt: 1 }, { n8n: true }).cancel).toBeNull();
+    for (const status of ['pending_payment', 'in_progress', 'cancelled', 'refunded'] as const) expect(orderCardView({ ...req, status }, { n8n: true }).cancel).toBeNull();
+  });
+});
+
+describe('plan 4, Task 3: the guarantee period frozen on each order', () => {
+  const DAY = 86_400_000;
+  const LIVE = Date.parse('2026-09-09T10:00:00Z');
+  const at = (days: number) => LIVE + days * DAY;
+  type L = Parameters<typeof claimEligibility>[1][number];
+  type O = Parameters<typeof claimEligibility>[0];
+  const S = (o: Partial<L> = {}): L => ({ size: 'S', amountMinor: 19900, taxMinor: 0, guaranteeOffered: true, guaranteeMinMinor: 30000, ...o });
+  // An order paid at 90 days; the settings were then saved with 60 days (or 120 for the other order). claimEligibility reads
+  // only the order's own period, so the Save cannot move the window of an order already sold.
+  const ord = (o: Partial<O> = {}): O => ({
+    status: 'done', liveAt: LIVE, guaranteeVoid: null, spendProofChecked: true, spendProofMonthlyMinor: 30000, savedMinor: 14280, measuredWeeks: 20,
+    guaranteeRefunded: false, guaranteeDays: 90, ...o,
+  });
+  const check = (o: Partial<O>, now: number) => claimEligibility(ord(o), [S()], now);
+
+  test('claimOpensDays is the period, claimClosesDays 30 days after it, claimFullWeeks ceil(days / 7)', () => {
+    expect([90, 120, 60, 365].map((d) => [claimOpensDays({ guaranteeDays: d }), claimClosesDays({ guaranteeDays: d }), claimFullWeeks({ guaranteeDays: d })]))
+      .toEqual([[90, 120, 13], [120, 150, 18], [60, 90, 9], [365, 395, 53]]);
+  });
+
+  test('a 90-day order after a Save to 60: too early on day 60 and day 89, eligible on day 90, closed after day 120', () => {
+    expect(check({}, at(60)).reasons).toEqual(['too-early']);
+    expect(check({}, at(90) - 1).reasons).toEqual(['too-early']);
+    expect(check({}, at(90)).eligible).toBe(true);
+    expect(check({}, at(120)).eligible).toBe(true);
+    expect(check({}, at(120) + 1).reasons).toEqual(['window-closed']);
+  });
+
+  test('a 120-day order: too early on day 119, eligible from day 120 to day 150, closed after day 150', () => {
+    expect(check({ guaranteeDays: 120 }, at(120) - 1).reasons).toEqual(['too-early']);
+    expect(check({ guaranteeDays: 120 }, at(120)).eligible).toBe(true);
+    expect(check({ guaranteeDays: 120 }, at(150)).eligible).toBe(true);
+    expect(check({ guaranteeDays: 120 }, at(150) + 1).reasons).toEqual(['window-closed']);
+  });
+
+  test('the saving is judged once the weeks cover the period: 13 weeks for 90 days, 18 for 120', () => {
+    expect(check({ measuredWeeks: 12 }, at(91)).savingChecked).toBe(false);
+    expect(check({ measuredWeeks: 13 }, at(91)).savingChecked).toBe(true);
+    expect(check({ guaranteeDays: 120, measuredWeeks: 17 }, at(121)).savingChecked).toBe(false);
+    expect(check({ guaranteeDays: 120, measuredWeeks: 18 }, at(121)).savingChecked).toBe(true);
+  });
+
+  test('coveredLines reads each line’s frozen minimum (W3): $300 frozen stays covered at $300 after a Save raising S to $500', () => {
+    const proof = { spendProofChecked: true, spendProofMonthlyMinor: 30000 };
+    expect(coveredLines(proof, [S()])).toHaveLength(1);
+    // A line sold at a $500 minimum is not covered by $300, whatever the settings say now.
+    expect(coveredLines(proof, [S({ guaranteeMinMinor: 50000 })])).toHaveLength(0);
+    // A line with no minimum (its size had no guarantee) is never covered.
+    expect(coveredLines(proof, [S({ guaranteeMinMinor: null })])).toHaveLength(0);
+    expect(coveredLines({ spendProofChecked: true, spendProofMonthlyMinor: 29_900 }, [S()])).toHaveLength(0);
   });
 });
 

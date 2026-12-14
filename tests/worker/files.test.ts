@@ -182,6 +182,25 @@ describe('POST /api/orders/:id/inputs', () => {
     expect(row.due_date).toBe(addWorkdays(madridDate(row.inputs_received_at), 7));
   });
 
+  it('T2-r2: delivery.S lengthened after payment and before the inputs keeps the order\'s own due date (frozen at creation)', async () => {
+    const o = await requested('US', 1, 'demo-3-before');
+    expect(await env.DB.prepare('select size, delivery_min as min, delivery_max as max from order_lines where order_id = ?').bind(o.orderId).first())
+      .toEqual({ size: 'S', min: 5, max: 5 });
+    await putSettings((s) => (s.delivery.S = { min: 12, max: 15 }));
+    expect((await inputs(o.cookie, o.orderId)).status).toBe(200);
+    const row = (await orderRow(o.orderId))!;
+    expect(row.due_date).toBe(addWorkdays(madridDate(row.inputs_received_at), 5));
+  });
+
+  it('T2-r2: a line from before the freeze (delivery null) takes the live settings\' days', async () => {
+    const o = await requested('US', 1, 'demo-3-before');
+    await env.DB.prepare('update order_lines set delivery_min = null, delivery_max = null where order_id = ?').bind(o.orderId).run();
+    await putSettings((s) => (s.delivery.S = { min: 12, max: 15 }));
+    expect((await inputs(o.cookie, o.orderId)).status).toBe(200);
+    const row = (await orderRow(o.orderId))!;
+    expect(row.due_date).toBe(addWorkdays(madridDate(row.inputs_received_at), 15));
+  });
+
   it('the cap holds without Content-Length: a streamed body is cut off once it passes the cap, and nothing is stored', async () => {
     const o = await requested();
     let pulled = 0;
@@ -285,8 +304,9 @@ describe('POST /api/orders/:id/inputs', () => {
   it('an S + L order is due in 21 working days', async () => {
     const o = await paidOrder('US', 2);
     const ids = (await env.DB.prepare('select id from order_lines where order_id = ? order by id').bind(o.orderId).all<{ id: number }>()).results;
-    await env.DB.prepare("update order_lines set size = 'S' where id = ?").bind(ids[0]!.id).run();
-    await env.DB.prepare("update order_lines set size = 'L' where id = ?").bind(ids[1]!.id).run();
+    // The days frozen with each size at creation (plan 4) change with it.
+    await env.DB.prepare("update order_lines set size = 'S', delivery_min = 5, delivery_max = 5 where id = ?").bind(ids[0]!.id).run();
+    await env.DB.prepare("update order_lines set size = 'L', delivery_min = 14, delivery_max = 21 where id = ?").bind(ids[1]!.id).run();
     expect(await markPaid(env, { orderId: o.orderId, sessionId: o.sid, paymentIntent: 'pi_1', via: 'webhook' })).toBe('paid');
     vi.useFakeTimers({ toFake: ['Date'], now: Date.UTC(2026, 11, 11, 10, 0) }); // Friday 11 Dec
     expect((await inputs(o.cookie, o.orderId)).status).toBe(200);

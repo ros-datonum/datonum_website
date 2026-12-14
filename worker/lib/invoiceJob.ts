@@ -29,7 +29,7 @@ import { closedOrderInvoiceEmail, invoiceAttentionEmail, orderConfirmedEmail, ot
 import { HoldedError, holdedFor } from './holded';
 import { enqueue, FailJobNow, registerJob } from './jobs';
 import type { MailMessage } from './mailer';
-import { ORDER_COLUMNS, orderLines, type BillingSnapshot, type Order } from './orders';
+import { ORDER_COLUMNS, orderInputs, orderLines, type BillingSnapshot, type Order } from './orders';
 import type { Db } from '../platform/pg';
 import { formatMinor } from '../../src/lib/quoteView';
 import { dayText, inputsRange, withdrawalEndDate } from '../../src/lib/orderView';
@@ -198,9 +198,9 @@ registerEmailTemplate('order-confirmed', async (env, p): Promise<MailMessage[]> 
     termsUrl: `${env.SITE_URL}/terms`,
     invoiceNumber: order.holdedInvoiceNumber,
     guarantee: lines.some((l) => l.guaranteeOffered),
-    // From the live settings (plan 4); Task 3 takes the period from the order instead.
-    guaranteeDays: settings.guarantee.days,
-    inputs: inputsRange(settings),
+    // As the order was sold (plan 4: frozen at creation; the live settings' inputs for an order from before).
+    guaranteeDays: order.guaranteeDays,
+    inputs: inputsRange({ inputs: orderInputs(order, settings) }),
   });
   // Finance needs the invoice (QA26): the billing address is copied when it is not the account's own.
   const billing = order.billingSnapshot.billingEmail?.trim();

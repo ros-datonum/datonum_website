@@ -2,7 +2,8 @@
 // passes isAdminEmail; anyone else (signed out, a client, a lookalike address) gets 404, never 401 or 403. No admin screen
 // yet (plan 4): these are one-shot reads and writes; the screens refresh from stream events, never on a timer.
 //   GET   /orders?status=                list, newest first (200 at most)
-//   GET   /orders/:id                    the whole order: lines, events, every file, testing, measurement, outcome rows, refunds, claims
+//   GET   /orders/:id                    the whole order: lines, events, every file, testing, measurement, outcome rows, refunds, claims,
+//                                        and the terms it was sold under (guaranteeDays, termsVersion, termsDate, termsLabel, plan 4)
 //   GET   /orders/:id/files/:fileId      any stored file of the order, streamed
 //   POST  /orders/:id/status             { to: 'in_progress' | 'delivered' | 'done', note? } (refunds and cancels: below and Task 11)
 //                                        (delivered → done: the never-live close, 14+ days after delivery with a note; the fallback for
@@ -50,6 +51,7 @@ import { madridDate } from '../lib/workdays';
 import { normalizeEmail } from '../lib/codes';
 import { findOrCreateUser } from '../lib/users';
 import { availableCurrencies } from '../../src/lib/quoteView';
+import { formatLegalDate, LEGAL_PUBLISHED } from '../../src/config/legal';
 import { currentSettings } from '../lib/settings';
 import { closeNeverLive } from '../lib/neverLive';
 import { withdrawOrderByEmail } from '../lib/withdrawal';
@@ -158,8 +160,14 @@ admin.get('/orders/:id', async (c) => {
        created_at as "createdAt", finished_at as "finishedAt" from refunds where order_id = ? order by created_at, id`,
   ).bind(o.id).all()).results;
   const claims = (await c.env.DB.prepare('select id, at, message, status, closed_at as "closedAt", close_note as "closeNote" from claims where order_id = ? order by at, id').bind(o.id).all()).results;
+  // The Terms the order was sold under (plan 4): version 0 is the built-in defaults, published on LEGAL_PUBLISHED; any other is
+  // the settings save of that number (its values stay in settings_versions, so the Terms can be rebuilt).
+  const saved = o.termsVersion > 0
+    ? await c.env.DB.prepare('select saved_at as "savedAt" from settings_versions where version = ?').bind(o.termsVersion).first<{ savedAt: number | string }>()
+    : null;
+  const termsDate = o.termsVersion > 0 ? (saved ? madridDate(Number(saved.savedAt)) : null) : LEGAL_PUBLISHED;
   return json(c, {
-    ...rest, email: user?.email ?? null, companyName: buyerName(billingSnapshot), billingEmail: billingSnapshot.billingEmail, country: billingSnapshot.country,
+    ...rest, termsDate, termsLabel: `Terms version ${o.termsVersion}${termsDate ? ` of ${formatLegalDate(termsDate)}` : ''}`, email: user?.email ?? null, companyName: buyerName(billingSnapshot), billingEmail: billingSnapshot.billingEmail, country: billingSnapshot.country,
     lines: await orderLines(c.env.DB, o.id), events, files, measurement, saving: m ? savingView(m, o.netMinor) : null, outcome, fixes, refunds, claims,
   });
 });

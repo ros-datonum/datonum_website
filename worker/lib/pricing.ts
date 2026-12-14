@@ -115,12 +115,14 @@ export async function orderableRows(env: Env, userId: string, ids: string[]): Pr
 }
 
 /**
- * The quote for `input` with the given billing row (order creation passes the row it froze in the snapshot, and the rows it
- * has already checked), at the live settings' prices and guarantee thresholds.
+ * The quote for `input` with the given billing row (order creation passes the row it froze in the snapshot, the rows it
+ * has already checked and the settings it read), at the live settings' prices and guarantee thresholds.
  */
-export async function quoteWith(env: Env, userId: string, input: QuoteInput, billing: BillingRow, checked?: OrderableRow[]): Promise<ServerQuote> {
+export async function quoteWith(
+  env: Env, userId: string, input: QuoteInput, billing: BillingRow, checked?: OrderableRow[], live?: Settings,
+): Promise<ServerQuote> {
   checkCurrency(input, billing);
-  const settings = await currentSettings(env);
+  const settings = live ?? (await currentSettings(env));
   // A Save between the request's parse and here may have dropped the currency for a size: refused, never priced at null.
   if (!(availableCurrencies(settings.prices) as string[]).includes(input.currency)) throw new QuoteError(400, 'bad_currency');
   const rows = checked ?? (await orderableRows(env, userId, input.workflowIds));

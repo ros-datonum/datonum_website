@@ -8,6 +8,7 @@ import { recordEvent } from './facts';
 import { HttpError } from './http';
 import { randomId } from './ids';
 import { ensureVies, insertOrder, withdrawalConsentFor } from './orders';
+import { currentSettings } from './settings';
 import { loadBilling, type BillingRow } from './pricing';
 import { taxForLines, taxTreatment } from './tax';
 import { madridDate } from './workdays';
@@ -56,17 +57,21 @@ export async function acceptQuote(env: Env, userId: string, quoteId: string, wit
   billing = await ensureVies(env, userId, billing);
   // The row frozen on the order is the one ensureVies returns (read again after a VIES check): its kind decides the consent.
   const withdrawalConsentVersion = withdrawalConsentFor(billing, withdrawalConsent);
+  // The terms frozen on the order (plan 4): the live settings at acceptance.
+  const settings = await currentSettings(env);
   const orderId = randomId();
   await env.DB.tx(async (db) => {
     const q = check(await db.prepare(`select ${QUOTE_COLUMNS} from quotes where id = ? and user_id = ? for update`).bind(quoteId, userId).first<QuoteRow>(), userId);
     const tax = taxTreatment({ kind: billing!.kind, country: billing!.country, vatId: billing!.vatId, viesValid: billing!.viesValid });
     const { perLine, total: taxMinor } = taxForLines([q.amountMinor], tax.ratePct);
     await insertOrder(db, {
-      orderId, userId, currency: q.currency, billing: billing!, quoteId: q.id, withdrawalConsentVersion,
+      orderId, userId, currency: q.currency, billing: billing!, quoteId: q.id, withdrawalConsentVersion, settings,
       quote: {
         lines: [{
           workflowId: null, kind: 'custom', name: q.title, size: 'custom', unitMinor: q.amountMinor, amountMinor: q.amountMinor, taxMinor: perLine[0]!,
           guarantee: { minMinor: null, offered: false, basis: null, monthlyMinor: null },
+          // The quote's delivery days, as before (T2-r2); none on the quote: dueDays() falls back as it did.
+          delivery: q.deliveryDays ? { min: q.deliveryDays, max: q.deliveryDays } : null,
         }],
         subtotalMinor: q.amountMinor, netMinor: q.amountMinor, tax, taxMinor, totalMinor: q.amountMinor + taxMinor,
       },

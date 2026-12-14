@@ -33,7 +33,7 @@ import { randomId } from '../lib/ids';
 import { cancelJobs, enqueue } from '../lib/jobs';
 import { KeyOpenError, executionInput, failureReason, loadConnection, openKey, recentExecutions, sealKey, testConnection, usable } from '../lib/n8n';
 import { parseN8nUrl } from '../lib/n8nGuard';
-import { loadOwnOrder, type OrderStatus } from '../lib/orders';
+import { loadOwnOrder, orderInputs, type OrderStatus } from '../lib/orders';
 import { ACTIVE_STATUSES } from '../lib/orderStatus';
 import { requireUser } from '../lib/session';
 import { countInputs, firstInputs, UPLOAD_LIMIT } from './files';
@@ -228,10 +228,10 @@ const EXECUTION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 type Pick = { orderId: string; ids: string[]; consent: boolean; baseUrl: string; apiKey: string; allowed: Set<string>; maxBytes: number; delivery: Settings['delivery'] };
 
 /**
- * The validation the check and the send share: owner, the upload status rule, as many distinct execution ids as the live
- * settings' past inputs (10–20 by default, `inputs.min`–`inputs.max`), a usable connection whose key opens, and an order with
+ * The validation the check and the send share: owner, the upload status rule, as many distinct execution ids as the order's
+ * past inputs as sold (10–20 by default; orderInputs()), a usable connection whose key opens, and an order with
  * n8n workflows (their n8n ids are what each execution is checked against). The settings are read once per request; the
- * file cap and the delivery days travel with the pick.
+ * file cap and the delivery days (for lines from before the freeze) travel with the pick.
  */
 async function readPick(c: Context<AppEnv>): Promise<Pick | Response> {
   const user = c.get('user')!;
@@ -249,7 +249,9 @@ async function readPick(c: Context<AppEnv>): Promise<Pick | Response> {
   }
   const ids = b?.executionIds;
   const settings = await currentSettings(c.env);
-  if (!Array.isArray(ids) || ids.length < settings.inputs.min || ids.length > settings.inputs.max || !ids.every((x) => typeof x === 'string' && EXECUTION_ID.test(x))) return fail(c, 400, 'bad_request');
+  // The order's own past-inputs range, as sold (T2-r2; the live settings' for an order from before).
+  const need = orderInputs(order, settings);
+  if (!Array.isArray(ids) || ids.length < need.min || ids.length > need.max || !ids.every((x) => typeof x === 'string' && EXECUTION_ID.test(x))) return fail(c, 400, 'bad_request');
   if (new Set(ids).size !== ids.length) return fail(c, 400, 'bad_request');
   const conn = await loadConnection(c.env.DB, user.id);
   if (!usable(conn)) return fail(c, 409, 'not_connected');

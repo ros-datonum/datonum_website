@@ -38,7 +38,7 @@ import { recordEvent } from '../lib/facts';
 import { readJsonBody, TOO_LARGE } from '../lib/jsonBody';
 import { enqueue } from '../lib/jobs';
 import { loadMeasurement } from '../lib/orderEmails';
-import { createOrder, loadOwnOrder, markPaid, orderLines, ORDER_COLUMNS, sizeCounts, transition, type Order, type OrderStatus } from '../lib/orders';
+import { createOrder, lineDelivery, loadOwnOrder, markPaid, orderInputs, orderLines, ORDER_COLUMNS, sizeCounts, transition, type Order, type OrderStatus } from '../lib/orders';
 import { loadBilling, parseQuoteInput, serverQuote } from '../lib/pricing';
 import { currentSettings } from '../lib/settings';
 import { requireUser } from '../lib/session';
@@ -309,6 +309,8 @@ async function orderDetail(env: Env, userId: string, orderId: string): Promise<O
   // §9 sum so far is there while measuring or done, for the claim panel (Task 11).
   const m = o.status === 'done' || o.status === 'measuring' ? await loadMeasurement(env, o.id) : null;
   const facts = await claimFacts(env.DB, o);
+  // Lines and orders from before the terms were frozen (T2-r2) read the live settings for their delivery days and inputs.
+  const settings = await currentSettings(env);
   const claim = await env.DB.prepare('select status, at from claims where order_id = ? order by at desc, id limit 1').bind(o.id).first<NonNullable<OrderDetail['claim']>>();
   return {
     id: o.id, number: o.number, status: o.status, currency: o.currency, invoiceIssued: o.holdedInvoiceNumber !== null,
@@ -320,6 +322,7 @@ async function orderDetail(env: Env, userId: string, orderId: string): Promise<O
     lines: lines.map((l) => ({
       id: l.id, workflowId: l.workflowId, kind: l.kind, name: l.name, size: l.size, unitMinor: l.unitMinor, amountMinor: l.amountMinor, taxMinor: l.taxMinor,
       guarantee: { offered: l.guaranteeOffered, minMinor: l.guaranteeMinMinor, basis: l.spendBasis, monthlyMinor: l.spendMonthlyMinor },
+      delivery: lineDelivery(l, settings),
       n8n: l.workflowId !== null && synced.has(l.workflowId),
     })),
     events,
@@ -327,12 +330,15 @@ async function orderDetail(env: Env, userId: string, orderId: string): Promise<O
     testedOn: o.deliveredAt !== null ? o.testedOn : null,
     result: o.status === 'done' && m && m.weeks.length ? m : null,
     guaranteeVoid: o.guaranteeVoid, spendProofChecked: o.spendProofChecked, spendProofMonthlyMinor: o.spendProofMonthlyMinor,
-    // The §9 sum over the first 13 weeks (the 90 days), as the server's claim check counts it.
-    savedMinor: m && m.weeks.length ? savingView(claimWindow(m)!, o.netMinor).savedMinor : null,
+    // The §9 sum over the weeks that cover the guarantee period (13 for 90 days), as the server's claim check counts it.
+    savedMinor: m && m.weeks.length ? savingView(claimWindow(m, o)!, o.netMinor).savedMinor : null,
     measuredWeeks: m ? m.weeks.length : 0,
     guaranteeRefunded: facts.guaranteeRefunded,
     refundedMinor: await refundedSoFar(env.DB, o.id),
     claim: claim ?? null,
+    guaranteeDays: o.guaranteeDays,
+    termsVersion: o.termsVersion,
+    inputs: orderInputs(o, settings),
   };
 }
 

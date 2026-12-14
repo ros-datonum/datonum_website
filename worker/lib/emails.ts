@@ -1,4 +1,5 @@
 import type { Size } from '../../src/lib/quoteView';
+import { claimClosesDays } from '../../src/lib/orderView';
 
 export type Email = { subject: string; preheader: string; html: string; text: string };
 
@@ -218,7 +219,7 @@ const workflowName = (name: string) => name.replace(/\.json$/i, '');
  * The guarantee sentence shows only when a line carries the payback guarantee. `private` (a private person's order, plan 3b)
  * adds the withdrawal block after the inputs request, with the last day of the withdrawal period (`until`, already formatted).
  * `vat` (plan 3b, QB5): a row between the lines and a total that includes VAT, so the figures add up. `inputs` ("10–20") and
- * `guaranteeDays` (90) are the values the email job passes from the settings (plan 4).
+ * `guaranteeDays` (90) are the order's own, as sold (plan 4: frozen at creation; the live settings' for an order from before).
  */
 export function orderConfirmedEmail(o: {
   number: number;
@@ -384,8 +385,8 @@ const bold = (names: string[]): string => nameList(names.map((n) => `<b>${esc(n)
 
 /**
  * Email 4, "Inputs reminder" (board Emails #4), three days after the request or when the admin sends it again. `days` is the
- * "[n]" of "Delivery takes [n] working days" (null leaves the sentence out when no figure is known); `inputs` the settings'
- * past-inputs range ("10–20").
+ * "[n]" of "Delivery takes [n] working days" (null leaves the sentence out when no figure is known); `inputs` the order's
+ * past-inputs range ("10–20"), both as sold (plan 4, T2-r2).
  */
 export function inputsReminderEmail(o: { number: number; names: string[]; days: string | null; inputs: string; inputsUrl: string }): Email {
   const many = o.names.length > 1;
@@ -609,9 +610,8 @@ export function withdrawalRefundDueEmail(o: { orderId: string; number: number; a
 
 export type RefundReason = 'guarantee' | 'partial' | 'cancelled' | 'no_inputs' | 'withdrawal' | 'other';
 
-/** Why the refund happened, after "We’ve refunded …" (board Emails #8 for the guarantee; the others are not on the board). */
-const REFUND_WHY: Record<RefundReason, string> = {
-  guarantee: 'The fix saved less than its price within 90 days, so the guarantee applied. You keep the fixed workflow. The corrective invoice is attached.',
+/** Why the refund happened, after "We’ve refunded …" (the guarantee's sentence, board Emails #8, is in refundEmail with the order's period; these are not on the board). */
+const REFUND_WHY: Record<Exclude<RefundReason, 'guarantee'>, string> = {
   cancelled: 'You canceled the order before sending inputs, so we refunded it in full. The corrective invoice is attached.',
   no_inputs: 'We didn’t get your past inputs within 60 days of payment, so we closed the order and refunded it. The corrective invoice is attached.',
   /** Plan 3b, Task 6: a private person withdrew (the whole total before inputs, the admin's share after). */
@@ -623,13 +623,15 @@ const REFUND_WHY: Record<RefundReason, string> = {
 /**
  * Email 8, "Refund" (board Emails #8), once the refund is through Stripe and the Holded credit note exists; the credit note
  * PDF goes with it (the email job adds it). `amount` is already formatted with formatMinor. The board's last line (what
- * changed in how the workflow runs) belongs to a guarantee refund only.
+ * changed in how the workflow runs) belongs to a guarantee refund only; its sentence names the order's period (`guaranteeDays`).
  */
-export function refundEmail(o: { number: number; amount: string; reason: RefundReason }): Email {
+export function refundEmail(o: { number: number; amount: string; reason: RefundReason; guaranteeDays: number }): Email {
   const subject = `Refund for order #${o.number} sent`;
   const preheader = `${o.amount} back to your card.`;
   const banks = 'to the card you paid with. Banks usually show it within 5–10 working days.';
-  const why = REFUND_WHY[o.reason];
+  const why = o.reason === 'guarantee'
+    ? `The fix saved less than its price within ${o.guaranteeDays} days, so the guarantee applied. You keep the fixed workflow. The corrective invoice is attached.`
+    : REFUND_WHY[o.reason];
   const ask = o.reason === 'guarantee' ? 'If you tell us what changed in how the workflow runs, it helps us get the next estimate closer.' : null;
   const html = layout(preheader, [p(`We’ve refunded <b>${esc(o.amount)}</b> ${esc(banks)}`), p(esc(why)), ...(ask ? [small(esc(ask))] : [])]);
   const text = `Datonum
@@ -647,16 +649,19 @@ ${ask ? `\n${ask}\n` : ''}`;
  */
 export function claimFiledEmail(o: {
   orderId: string; number: number; message: string | null; saved: string; price: string; refund: string | null; mixed: boolean; savingChecked: boolean; weeks: number;
+  /** The order's guarantee period (plan 4): the window runs from that day to 30 days later. */
+  guaranteeDays: number;
 }): Email {
-  const checks = `sizes, spend proof, go-live, the 90 to 120 day window${o.savingChecked ? ', the saving below the price' : ''}`;
+  const d = o.guaranteeDays;
+  const checks = `sizes, spend proof, go-live, the ${d} to ${claimClosesDays({ guaranteeDays: d })} day window${o.savingChecked ? ', the saving below the price' : ''}`;
   const lines = [
     `The client of order #${o.number} asked for the payback guarantee refund. The order passed the checks the site can make (${checks}).`,
     `Order: ${o.orderId}`,
     `Saved so far: ${o.saved} over ${o.weeks} ${o.weeks === 1 ? 'week' : 'weeks'} entered. Price of the covered fixes: ${o.price}.`,
     // QA34: the site measures the order, the terms guarantee each fix; with several lines the saving was not checked.
     ...(o.mixed ? ['Mixed order: check the saving per fix.'] : []),
-    // QA36: fewer weeks than the 90 days: the saving was not checked either.
-    ...(!o.savingChecked && !o.mixed ? ['The weeks entered don’t cover the 90 days, so the site didn’t check the saving: check the 90 days of provider invoices.'] : []),
+    // QA36: fewer weeks than the guarantee period: the saving was not checked either.
+    ...(!o.savingChecked && !o.mixed ? [`The weeks entered don’t cover the ${d} days, so the site didn’t check the saving: check the ${d} days of provider invoices.`] : []),
     'Check what the site can’t: the AI nodes, models, prompts and schedule unchanged, and the invoices sent.',
     // No covered line any more (the spend proof changed since): no default, never a $0 figure.
     o.refund !== null

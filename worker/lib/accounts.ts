@@ -1,6 +1,6 @@
 import type { Db, Env } from '../env';
 import type { Stmt } from '../platform/pg';
-import { CLAIM_CLOSES_DAYS } from '../../src/lib/orderView';
+import { CLAIM_AFTER_DAYS } from '../../src/lib/orderView';
 import { endSessions } from './bus';
 import { HttpError } from './http';
 import { enqueue, keyPrefixLike, registerJob } from './jobs';
@@ -9,8 +9,13 @@ import { ACTIVE_STATUSES } from './orderStatus';
 
 /** The order statuses that block account deletion (R17), as an SQL list. */
 export const ACTIVE_SQL = ACTIVE_STATUSES.map((s) => `'${s}'`).join(', ');
-/** The payback guarantee can be claimed up to this long after the order went live (terms §9). */
-export const CLAIM_WINDOW_MS = CLAIM_CLOSES_DAYS * 86_400_000;
+/**
+ * SQL (on an order aliased `o`): the payback guarantee can still be claimed at `now` (a bound parameter, epoch ms): the order
+ * went live no longer ago than its own guarantee period plus CLAIM_AFTER_DAYS (terms §9; 120 days for a 90-day order, plan 4).
+ * bigint arithmetic: a year of days in milliseconds does not fit an integer.
+ */
+export const claimWindowOpenSql = (now: string): string =>
+  `o.live_at + (o.guarantee_days + ${CLAIM_AFTER_DAYS})::bigint * 86400000 >= ${now}`;
 
 /** R17: the account has an active order (paid and not yet done, refunded or cancelled). */
 export async function hasOpenOrder(env: Pick<Env, 'DB'>, userId: string): Promise<boolean> {
@@ -18,15 +23,16 @@ export async function hasOpenOrder(env: Pick<Env, 'DB'>, userId: string): Promis
 }
 
 /**
- * R17: the account may still claim the payback guarantee: a `done` or `measuring` order went live within the claim window
- * (120 days) before `now`, or a claim on one of its orders is still open, however late (QA38).
+ * R17: the account may still claim the payback guarantee: a `done` or `measuring` order is inside its claim window at `now`
+ * (its own guarantee period plus 30 days after going live: 120 days for 90), or a claim on one of its orders is still open,
+ * however late (QA38).
  */
 export async function claimWindowOpen(env: Pick<Env, 'DB'>, userId: string, now: number): Promise<boolean> {
   return !!(await env.DB.prepare(
     `select 1 as x from orders o where o.user_id = ?
-       and ((o.status in ('done', 'measuring') and o.live_at >= ?) or exists (select 1 from claims c where c.order_id = o.id and c.status = 'open'))
+       and ((o.status in ('done', 'measuring') and ${claimWindowOpenSql('?')}) or exists (select 1 from claims c where c.order_id = o.id and c.status = 'open'))
      limit 1`,
-  ).bind(userId, now - CLAIM_WINDOW_MS).first());
+  ).bind(userId, now).first());
 }
 
 /** Deletes every stored file under a prefix, one listing page at a time. */

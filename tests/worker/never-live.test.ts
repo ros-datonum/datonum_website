@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { env } from './env';
 import { call } from './helpers';
 import { goLiveDeadline } from '../../src/lib/orderView';
-import { admin, count, paidOrder, useFakes, type Body } from './orderSetup';
+import { admin, count, paidOrder, putSettings, resetSettings, useFakes, type Body } from './orderSetup';
 import { openBus, subscribe, type LiveEvent } from '../../worker/lib/bus';
 import { goLiveReminderEmail, neverLiveClosedEmail } from '../../worker/lib/emails';
 import { runDueJobs } from '../../worker/lib/jobs';
@@ -33,9 +33,10 @@ beforeEach(async () => {
   // Only this test's jobs run: every earlier queued job of the file is set aside.
   await env.DB.prepare("update jobs set status = 'cancelled' where status = 'queued'").run();
 });
-afterEach(() => {
+afterEach(async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  await resetSettings();
 });
 
 const one = <T = Body>(q: string, ...args: unknown[]) => env.DB.prepare(q).bind(...args).first<T>();
@@ -186,6 +187,18 @@ describe('the go-live timers', () => {
     await runAt(DEADLINE);
     expect(closes(r.email, r.number)).toHaveLength(0);
     expect(reminders(r.email)).toHaveLength(0);
+  });
+});
+
+describe('plan 4: the go-live emails print the order\'s own guarantee period', () => {
+  it('a 120-day order after a Save to 60: the reminder and the close both say 120-day', async () => {
+    const o = await delivered({ guarantee: true });
+    await env.DB.prepare('update orders set guarantee_days = 120 where id = ?').bind(o.orderId).run();
+    await putSettings((s) => (s.guarantee.days = 60));
+    await runAt(DELIVERED + 11 * DAY);
+    expect(reminders(o.email)[0]!.text).toContain('It also keeps your 120-day payback guarantee.');
+    await runAt(DEADLINE + 1000);
+    expect(closes(o.email, o.number)[0]!.text).toContain('The 120-day payback guarantee no longer applies.');
   });
 });
 

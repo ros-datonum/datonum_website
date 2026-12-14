@@ -15,7 +15,9 @@ import { cancelJobs, enqueue } from './jobs';
 import { ACTIVE_STATUSES, type OrderStatus } from './orderStatus';
 import { checkCurrency, loadBilling, orderableRows, quoteWith, QuoteError, type BillingRow, type QuoteInput, type ServerQuote, type ServerQuoteLine } from './pricing';
 import { checkVies, type TaxTreatment } from './tax';
+import { currentSettings } from './settings';
 import { goLiveDeadline, WITHDRAWAL_CONSENT } from '../../src/lib/orderView';
+import type { Settings } from '../../src/lib/settings';
 
 export type { OrderStatus };
 export type Actor = 'client' | 'admin' | 'system' | 'stripe';
@@ -82,6 +84,12 @@ export type Order = {
   spendProofMonthlyMinor: number | null; spendProvider: string | null; testedOn: number | null; equalOn: number | null; adminNote: string | null;
   /** Plan 3b: when a private person asked us to start at once, the wording's version they saw, and when they withdrew. */
   withdrawalConsentAt: number | null; withdrawalConsentVersion: string | null; withdrawnAt: number | null;
+  /**
+   * Plan 4: the terms the order was sold under, frozen at creation from the live settings: the guarantee period in days (90
+   * for rows from before), the Terms version (0 = the built-in defaults) and the past inputs asked for per workflow (null on
+   * rows from before ruling T2-r2: orderInputs() reads the live settings then).
+   */
+  guaranteeDays: number; termsVersion: number; inputsMin: number | null; inputsMax: number | null;
 };
 
 /**
@@ -95,6 +103,11 @@ export type OrderLine = {
   id: number; orderId: string; workflowId: string | null; kind: 'fix' | 'custom'; name: string; size: 'S' | 'M' | 'L' | 'custom';
   unitMinor: number; amountMinor: number; taxMinor: number;
   guaranteeMinMinor: number | null; guaranteeOffered: boolean; spendBasis: 'estimate' | 'n8n' | 'stated' | null; spendMonthlyMinor: number | null;
+  /**
+   * Plan 4 (T2-r2): working days to deliver, frozen at creation (a fix line from its size's settings, a custom line from its
+   * quote). Null on rows from before, and on a custom line whose quote had none: lineDelivery() decides then.
+   */
+  deliveryMin: number | null; deliveryMax: number | null;
 };
 
 // Postgres folds unquoted names to lower case: camelCase aliases are quoted.
@@ -105,12 +118,27 @@ const ORDER_FIELDS = [
   'holded_invoice_number', 'holded_invoice_started_at', 'accepted_terms_at', 'created_at', 'paid_at', 'inputs_requested_at', 'inputs_received_at',
   'due_date', 'delivered_at', 'live_at', 'measure_until', 'done_at', 'refunded_at', 'cancelled_at', 'guarantee_void', 'spend_proof_checked',
   'spend_proof_monthly_minor', 'spend_provider', 'tested_on', 'equal_on', 'admin_note', 'withdrawal_consent_at', 'withdrawal_consent_version', 'withdrawn_at',
+  'guarantee_days', 'terms_version', 'inputs_min', 'inputs_max',
 ];
 export const ORDER_COLUMNS = ORDER_FIELDS.map((c) => (c === camel(c) ? c : `${c} as "${camel(c)}"`)).join(', ');
 const LINE_COLUMNS = [
   'id', 'order_id', 'workflow_id', 'kind', 'name', 'size', 'unit_minor', 'amount_minor', 'tax_minor', 'guarantee_min_minor',
-  'guarantee_offered', 'spend_basis', 'spend_monthly_minor',
+  'guarantee_offered', 'spend_basis', 'spend_monthly_minor', 'delivery_min', 'delivery_max',
 ].map((c) => (c === camel(c) ? c : `${c} as "${camel(c)}"`)).join(', ');
+
+/** The past inputs the order asks for per workflow, as sold (T2-r2); a row from before the freeze takes the live settings'. */
+export function orderInputs(o: Pick<Order, 'inputsMin' | 'inputsMax'>, s: Pick<Settings, 'inputs'>): { min: number; max: number } {
+  return o.inputsMin !== null && o.inputsMax !== null ? { min: o.inputsMin, max: o.inputsMax } : { min: s.inputs.min, max: s.inputs.max };
+}
+
+/**
+ * A line's working days to deliver, as sold (T2-r2). A line from before the freeze takes the live settings' days for its size;
+ * a custom line without days of its own has none here (null: dueDays() reads its quote).
+ */
+export function lineDelivery(l: Pick<OrderLine, 'size' | 'deliveryMin' | 'deliveryMax'>, s: Pick<Settings, 'delivery'>): { min: number; max: number } | null {
+  if (l.deliveryMin !== null && l.deliveryMax !== null) return { min: l.deliveryMin, max: l.deliveryMax };
+  return l.size === 'custom' ? null : { ...s.delivery[l.size] };
+}
 
 /** The order if it belongs to `userId`, else null (the routes answer 404). */
 export async function loadOwnOrder(env: Env, userId: string, orderId: string): Promise<Order | null> {
@@ -147,8 +175,11 @@ export async function transition(db: Db, orderId: string, to: OrderStatus, actor
 /** After payment: the inputs reminder (email 4) and the day-60 notice to the admin (terms §7); handlers in worker/lib/orderTimers.ts. */
 export const INPUTS_REMINDER_MS = 3 * 24 * 60 * 60 * 1000;
 export const INPUTS_60_DAY_MS = 60 * 24 * 60 * 60 * 1000;
-/** A spend proof is kept this long after the order went live: the claim window (open from day 90 to day 120) plus 30 days, so live + 150 days (R18, PF2). */
-export const SPEND_PROOF_KEEP_MS = 150 * 24 * 60 * 60 * 1000;
+/**
+ * A spend proof is kept this long after the order went live: the order's guarantee period plus 60 days (W5), that is the claim
+ * window (30 days after the period) plus 30 days. Live + 150 days for a 90-day order (R18, PF2).
+ */
+export const spendProofKeepMs = (o: Pick<Order, 'guaranteeDays'>): number => (o.guaranteeDays + 60) * 24 * 60 * 60 * 1000;
 /** PF2: a delivered order not live within 14 days loses its spend proof 30 days after that: delivered_at + 44 days. */
 export const SPEND_PROOF_UNLIVE_MS = 44 * 24 * 60 * 60 * 1000;
 /** Past inputs, and the spend proof of a refunded or cancelled order, are deleted this long after the order ends. */
@@ -172,8 +203,8 @@ const ENDED: readonly OrderStatus[] = ['done', 'refunded', 'cancelled'];
  *   goLiveDeadline(delivered_at), the end of the Madrid day 14 days on (plan 3b, Task 8, QB8). `measuring`, `refunded` and
  *   `cancelled` stop both; `done` stops the reminder only, so a close job that ran ends `done` (one left after the admin's
  *   close runs and does nothing).
- * - Entering `measuring` ("It’s live") starts the spend-proof deletion at live_at + 150 days (the claim window closes at
- *   120 days; R18: 30 days after that) (Task 10).
+ * - Entering `measuring` ("It’s live") starts the spend-proof deletion at live_at + the order's guarantee days + 60 (150 days
+ *   for 90: the claim window closes at day 120; R18: 30 days after that) (Task 10; plan 4, W5).
  * - Ending the order (`done`, `refunded`, `cancelled`) starts the input deletion at + 30 days; only the first end does, so a
  *   done order refunded later keeps its first timer (the handler re-checks and finds nothing left either way).
  * - Entering `refunded` or `cancelled` also starts the spend-proof deletion at + 30 days.
@@ -201,7 +232,7 @@ export async function onTransition(db: Db, order: Order, from: OrderStatus, to: 
   if (to === 'done') await cancelJobs(db, `golive:${id}:reminder`);
   if (to === 'measuring') {
     const liveAt = order.liveAt ?? Date.now();
-    await enqueue(db, 'order-timer', { action: 'delete-spend-proof', orderId: id, basis: 'live' }, { runAt: liveAt + SPEND_PROOF_KEEP_MS, dedupeKey: `proof:${id}:live` });
+    await enqueue(db, 'order-timer', { action: 'delete-spend-proof', orderId: id, basis: 'live' }, { runAt: liveAt + spendProofKeepMs(order), dedupeKey: `proof:${id}:live` });
   }
   if (ENDED.includes(to) && !ENDED.includes(from)) {
     const endedAt = (to === 'done' ? order.doneAt : to === 'refunded' ? order.refundedAt : order.cancelledAt) ?? Date.now();
@@ -354,20 +385,27 @@ export function withdrawalConsentFor(billing: Pick<BillingRow, 'kind'>, given: u
   return WITHDRAWAL_CONSENT.version;
 }
 
-/** One priced line to freeze: a server quote line, or a custom one (no workflow, no guarantee). */
-export type FrozenLine = Omit<ServerQuoteLine, 'workflowId' | 'size'> & { workflowId: string | null; kind?: 'fix' | 'custom'; size: ServerQuoteLine['size'] | 'custom' };
+/**
+ * One priced line to freeze: a server quote line, or a custom one (no workflow, no guarantee). `delivery`: a custom line's days
+ * (its quote's); left out, a fix line takes its size's days from the settings the order is created with.
+ */
+export type FrozenLine = Omit<ServerQuoteLine, 'workflowId' | 'size'> & {
+  workflowId: string | null; kind?: 'fix' | 'custom'; size: ServerQuoteLine['size'] | 'custom'; delivery?: { min: number; max: number } | null;
+};
 export type FrozenQuote = Omit<ServerQuote, 'lines'> & { lines: FrozenLine[] };
 
 /**
  * The one place an order is written (createOrder and quote acceptance): the order row with its totals and billing snapshot, its
  * lines, the first order_event and the unpaid-order timer, in the caller's transaction `db`. The caller publishes after commit.
  * `withdrawalConsentVersion` (from withdrawalConsentFor): when not null, the consent is stored with its version and the time now.
+ * `settings` (the live settings the order was priced with): the terms frozen on the order (plan 4: the guarantee period, the
+ * Terms version, the past-inputs range, and each fix line's delivery days; W4, T2-r2), so a later Save changes new orders only.
  */
 export async function insertOrder(
   db: Db,
   o: {
     orderId: string; userId: string; currency: 'USD' | 'EUR' | 'GBP'; quote: FrozenQuote; billing: BillingRow; quoteId?: string | null;
-    withdrawalConsentVersion: string | null;
+    withdrawalConsentVersion: string | null; settings: Settings;
   },
 ): Promise<void> {
   const { orderId, userId, quote: q } = o;
@@ -376,17 +414,20 @@ export async function insertOrder(
   const now = Date.now();
   await db.prepare(
     `insert into orders (id, user_id, status, currency, subtotal_minor, net_minor, tax_kind, tax_rate_pct, tax_minor, total_minor,
-       billing_snapshot, quote_id, accepted_terms_at, created_at, withdrawal_consent_at, withdrawal_consent_version)
-     values (?, ?, 'pending_payment', ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?)`,
+       billing_snapshot, quote_id, accepted_terms_at, created_at, withdrawal_consent_at, withdrawal_consent_version,
+       guarantee_days, terms_version, inputs_min, inputs_max)
+     values (?, ?, 'pending_payment', ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).bind(orderId, userId, o.currency, q.subtotalMinor, q.netMinor, q.tax.kind, q.tax.ratePct, q.taxMinor, q.totalMinor,
-    JSON.stringify(snapshot), o.quoteId ?? null, now, now, o.withdrawalConsentVersion ? now : null, o.withdrawalConsentVersion).run();
+    JSON.stringify(snapshot), o.quoteId ?? null, now, now, o.withdrawalConsentVersion ? now : null, o.withdrawalConsentVersion,
+    o.settings.guarantee.days, o.settings.termsVersion, o.settings.inputs.min, o.settings.inputs.max).run();
   for (const l of q.lines) {
+    const delivery = l.delivery !== undefined ? l.delivery : l.size === 'custom' ? null : o.settings.delivery[l.size];
     await db.prepare(
       `insert into order_lines (order_id, workflow_id, kind, name, size, unit_minor, amount_minor, tax_minor, guarantee_min_minor,
-         guarantee_offered, spend_basis, spend_monthly_minor)
-       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         guarantee_offered, spend_basis, spend_monthly_minor, delivery_min, delivery_max)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).bind(orderId, l.workflowId, l.kind ?? 'fix', l.name, l.size, l.unitMinor, l.amountMinor, l.taxMinor, l.guarantee.minMinor, l.guarantee.offered,
-      l.guarantee.basis, l.guarantee.monthlyMinor).run();
+      l.guarantee.basis, l.guarantee.monthlyMinor, delivery?.min ?? null, delivery?.max ?? null).run();
   }
   await db.prepare("insert into order_events (order_id, at, actor, from_status, to_status) values (?, ?, 'client', null, 'pending_payment')").bind(orderId, now).run();
   await enqueue(db, 'order-timer', { action: 'remove-unpaid', orderId }, { runAt: now + UNPAID_TTL_MS, dedupeKey: `unpaid:${orderId}` });
@@ -408,9 +449,11 @@ export async function createOrder(env: Env, userId: string, input: QuoteInput, w
   billing = await ensureVies(env, userId, billing);
   // The row frozen on the order is the one ensureVies returns (read again after a VIES check): its kind decides the consent.
   const withdrawalConsentVersion = withdrawalConsentFor(billing, withdrawalConsent);
-  const q = await quoteWith(env, userId, input, billing, rows);
+  // One read of the live settings prices the order and gives the terms frozen on it.
+  const settings = await currentSettings(env);
+  const q = await quoteWith(env, userId, input, billing, rows, settings);
   const orderId = randomId();
-  await env.DB.tx((db) => insertOrder(db, { orderId, userId, currency: input.currency, quote: q, billing: billing!, withdrawalConsentVersion }));
+  await env.DB.tx((db) => insertOrder(db, { orderId, userId, currency: input.currency, quote: q, billing: billing!, withdrawalConsentVersion, settings }));
   publish(userId, { type: 'order', orderId, status: 'pending_payment', change: 'status' });
   return { orderId };
 }

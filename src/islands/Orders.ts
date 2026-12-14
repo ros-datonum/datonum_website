@@ -16,7 +16,7 @@ import { iconSvg } from '../lib/icons';
 import { onLive } from '../lib/live';
 import { BILLING_CHANGED, CANCEL_COPY, CLAIM_COPY, ORDERS_COPY, ORDER_COPY, PAYMENT_BANNER_EVENT, PAYMENT_COPY, QUOTE_COPY, VIES_UNAVAILABLE, WITHDRAWAL_CONSENT, WITHDRAW_COPY, liveRefusedText, orderCardView, pageActions, quoteCardView, uploadErrorText, type BuyerKind, type OrderCard, type OrderDetail, type QuoteCard, type QuoteItem } from '../lib/orderView';
 import { DEFAULT_SETTINGS } from '../lib/settings';
-/** Delivery days, the past-inputs range and the upload cap (plan 4: the build's settings; Task 4 swaps in SITE_SETTINGS). */
+/** The upload cap (plan 4: the build's settings; Task 4 swaps in SITE_SETTINGS). Delivery days and the inputs range come with each order. */
 const SETTINGS = DEFAULT_SETTINGS;
 
 import { openClaimDialog } from './ClaimDialog';
@@ -386,7 +386,7 @@ class OrdersList extends HTMLElement {
     } else {
       if (empty) empty.hidden = this.orders.length > 0 || this.quotes.length > 0 || !!document.querySelector('payment-return:not([hidden])');
       // `now` is this draw's time (the load, an event or a click), never a timer: a card past its last withdrawal day loses the control.
-      const cards = this.orders.map((o) => orderCardView(o, { settings: SETTINGS, n8n: this.dataset.n8n === '1', email: this.email }));
+      const cards = this.orders.map((o) => orderCardView(o, { n8n: this.dataset.n8n === '1', email: this.email }));
       const quotes = this.quotes.map((q) => quoteCardView(q, this.buyer));
       // An open withdrawal confirm step holds the page's one primary button ("Confirm withdrawal").
       const asking = this.withdrawing !== null && cards.some((c) => c.id === this.withdrawing && c.withdraw);
