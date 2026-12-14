@@ -36,7 +36,7 @@ Success: Ros can take an order from paid to done, refund it, answer a lead and c
 
 - Email open tracking and a sent-email log (Ros, item 1).
 - Editing transactional email texts (item 5).
-- Runtime prices on the static pages (item 6; can be added on top later).
+- Runtime prices on the static pages (item 7; can be added on top later).
 - The analytics left in the data catalogue for plan 4 (tokens per AI node, error rate, duration, corrections requested, the one-question rating, section G aggregates). They are not on the boards; they move to plan 5 with the classifier.
 - More than one admin, roles or permissions. `ADMIN_EMAILS` stays the access list.
 
