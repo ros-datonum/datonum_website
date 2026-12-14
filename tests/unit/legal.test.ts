@@ -100,7 +100,7 @@ describe('withLegalValues', () => {
   it('with no guarantee at all, §9 says so, lists no conditions and the cross-references drop it', () => {
     const t = render(settings((s) => (s.guarantee.minSpend = { S: null, M: null, L: null })));
     expect(t).toContain('## 9. Payback guarantee');
-    expect(t).toContain('There is no payback guarantee on fixes ordered now.');
+    expect(t).toContain('Fixes ordered now come with no payback guarantee.');
     expect(t).not.toContain('within 30 days after day');
     expect(t).not.toContain('How we measure the saving');
     expect(t).not.toContain('<!--');

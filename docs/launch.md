@@ -390,6 +390,25 @@ or the dumps.
    without that line found the site already at the API's version. To check by hand:
    `node deploy/verify-site.mjs --commit <live commit> --settings <version>` (the version is on the settings page).
 
+### Plan 4 launch checks (back office, settings, marketing)
+
+Run these after the first plan-4 deploy is live, in this order.
+
+1. `GITHUB_DEPLOY_TOKEN` is in `.env.api` and the API was recreated (steps 2 above). In `/admin/settings` make a small Save
+   and confirm one `website.yml` run starts (`workflow_dispatch`), logs `Settings changed (...)`, and that
+   `node deploy/verify-site.mjs --commit <live commit> --settings <version>` passes. Then save the old value back.
+2. `SETTINGS_URL` is set in the VPS `.env` (step 1 above), and only now, after the first plan-4 deploy.
+3. One-click unsubscribe from a real mailbox: send yourself a lead email from `/admin/scans` to a test account that has
+   agreed to marketing, press the mail client's own Unsubscribe button (Gmail and Apple Mail show one for
+   `List-Unsubscribe-Post`), and check the person shows as opted out in the back office and `/unsubscribe` says so.
+4. Unsubscribe requests that come by email (the `mailto:` in the header, or a reply saying stop) are handled by hand: find
+   the person in `/admin/clients` and record the opt-out, or reply that it is done. Nothing processes that mailbox.
+5. Ros approves the plan-4 privacy and Terms text before `LEGAL_PUBLISHED` is set: the marketing row, the retention line
+   for the Tips and offers choice, the rights sentence, the guarantee, delivery and inputs tokens (they print the settings
+   values), the Terms §9 off-state sentence ("Fixes ordered now come with no payback guarantee. If an order you already placed
+   states a guarantee, it still applies as stated."), and the order dialog's "Don't email me tips and offers" opt-out, which
+   is the notice for existing clients.
+
 ## 5. Until you merge
 
 Pushing `main` runs CI and deploys the stack to the VPS (`deploy/github-deploy.sh`), so merging `site-v2`

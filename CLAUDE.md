@@ -78,6 +78,34 @@ copy or UI.
   sections I and J); legal copy states the retention the code enforces (`worker/lib/orderTimers.ts`, `worker/cron.ts`,
   `worker/lib/accounts.ts`).
 
+## Back office and settings (plan 4)
+- Settings are versioned in Postgres (`settings_versions`, highest version is live). `worker/lib/settings.ts`
+  (`currentSettings(env)`) is the API's reader; `src/lib/settings.ts` is the only reader of `src/config/pricing.ts`, the
+  seed and the defaults used when no row or no `SETTINGS_URL` exists. Public `GET /api/settings`; admin `GET` and
+  `PUT /api/admin/settings` and `POST /api/admin/settings/deploy`. Bounds are validated on the server.
+- The site is static, so settings reach it at build time: `scripts/fetch-settings.mjs` (run by the build) reads
+  `SETTINGS_URL` (VPS `.env`, set only after the first plan-4 deploy; unset means the committed defaults) and writes
+  `src/config/siteSettings.ts`. That file is Vite-only and forbidden in the API graph (`tests/worker/api-imports.test.ts`).
+  Legal `{{...}}` tokens (guarantee, delivery, inputs) are filled by `withLegalValues` in `src/config/legal.ts`.
+  `dist/deployment.json` is the marker `{commit, settings}`.
+- A Save stores the version, then dispatches `website.yml` through `GITHUB_DEPLOY_TOKEN` and `GITHUB_REPO`
+  (`worker/lib/deploy.ts`); `deploy/github-deploy.sh` then does a settings-only rebuild of the website container when the
+  API's version is newer than the site's marker. A bad token never fails a Save; the settings page shows the error.
+  `GITHUB_API_URL` is test-only (`TEST_HOOKS=1`). New `.env.api` name: `GITHUB_DEPLOY_TOKEN`.
+- Orders keep the terms they were sold under: `orders.guarantee_days`, `orders.terms_version`, `orders.inputs_min/max`,
+  `order_lines.delivery_min/max` (and the line's frozen guarantee minimum). A Save never moves an open order.
+- `/admin` pages (Orders, Scans and leads, Clients, a client page, Settings; `src/pages/admin/`, islands `Admin*.ts`) are
+  `noindex`, out of the sitemap, and use query strings for deep links (`/admin?order=`, `/admin/client?id=`). Admin status
+  comes on `GET /api/auth/me` (`isAdmin`). `worker/routes/adminCore.ts` is mounted outside the `orders` flag; the orders and
+  refund screens follow `orders`. Admin live events (`type: 'admin'`): `order`, `scan`, `client`, `settings`. A failed job
+  can be retried or marked handled (`jobs.handled_at`, `handled_note`); a handled job leaves "Needs me".
+- Marketing: consent is optional and recorded on the user (`users.marketing_*`; checkbox in the scan email step and its
+  Google and Microsoft links, and on the sign-in page; "Tips and offers" in the profile; "Don't email me tips and offers" in
+  the order and quote dialogs). Eligible: not opted out, and consented or a paying client. `/unsubscribe` page and the
+  one-click `POST /api/marketing/unsubscribe` (exempt from same-origin; a valid token is not rate-limited). Lead email is
+  sent from the back office; sender and template are in Settings, and the server adds the unsubscribe footer and
+  `List-Unsubscribe` headers. Unsubscribe requests that arrive by email (mailto:) are handled by hand.
+
 ## Design tokens
 - Tokens live in `src/styles/tokens.css` (from the design canvas and DESIGN.md: navy, teal,
   brass, light and dark themes, radii 6/10/14/16, spacing) and shared rules in
@@ -94,10 +122,10 @@ copy or UI.
   automation agency, we build workflows, seamless. No "not X, it's Y" hooks.
 - No invented proof: no savings percentages or averages, logos, testimonials or client
   results. Example or demo data is labelled "Example".
-- Prices come from `src/config/pricing.ts` (S $199 / €179 / £149, M $690 / €639 / £529,
-  L $1,690 / €1,549 / £1,299, one-time, ex. VAT), with delivery (`DELIVERY_DAYS`) and the
-  payback guarantee spend thresholds (`GUARANTEE_MIN_SPEND`: S and M only, none on L). Copy
-  that states them comes from `src/lib/quoteView.ts` (`SIZE_COPY`, `GUARANTEE`).
+- Prices, delivery days, size limits, the payback guarantee (days and minimum spends) and the input limits come from the
+  settings (see "Back office and settings (plan 4)"), never from a literal in copy. Components and the API read them
+  through `src/lib/settings.ts`, the only reader of `src/config/pricing.ts` (which is the seed and the committed
+  defaults). Copy that states them is built from the settings view in `src/lib/quoteView.ts` and the legal tokens.
 - Currency: one switch, on the price card. `src/lib/currencyChoice.ts` holds the choice
   (localStorage `currency`, else `/api/geo`, else USD) on `<html data-currency>` and fires
   `datonum:currency`; the quote, the scan and every `[data-price-size]` element

@@ -95,7 +95,7 @@ describe('GET draft', () => {
     expect(d.text).not.toContain('The scan found');
     expect(d.text).toContain('You scanned flow-0.json on datonum.com.');
     expect(d.missing).toContain('hotspots');
-    expect(d.subject).toBe('Your scan on datonum.com');
+    expect(d.subject).toBe('Your Datonum scan');
   });
 
   it('403 not_eligible for an account that has not consented; an opted-out one too', async () => {

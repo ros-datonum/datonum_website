@@ -61,7 +61,7 @@ If you delete your account during the {{claimWindowEndDay}} days after go-live, 
 <!--guarantee:off-->
 ## 9. Payback guarantee
 
-There is no payback guarantee on fixes ordered now. A guarantee stated on an order you already placed still applies as the order states it.
+Fixes ordered now come with no payback guarantee. If an order you already placed states a guarantee, it still applies as stated.
 <!--/guarantee:off-->
 
 ## 10. Canceling

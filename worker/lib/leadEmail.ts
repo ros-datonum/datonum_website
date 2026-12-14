@@ -78,7 +78,7 @@ export async function leadDraft(env: Env, userId: string): Promise<LeadDraft | n
     if (saving !== null) vars.savingPerMonth = priceCurrency === 'USD' ? formatPrice(Math.round(saving), 'USD') : `US${formatPrice(Math.round(saving), 'USD')}`;
   }
   const missing = (['workflow', 'hotspots', 'savingPerMonth', 'size', 'price'] as const).filter((k) => vars[k] === '');
-  const subject = fillTemplate(settings.marketing.subject, vars, missing).trim() || 'Your scan on datonum.com';
+  const subject = fillTemplate(settings.marketing.subject, vars, missing).trim() || 'Your Datonum scan';
   return {
     to: u.email, subject, text: fillTemplate(settings.marketing.text, vars, missing),
     marketing: state, lastSentAt, missing,
