@@ -61,7 +61,7 @@ function madridDayStart(iso: string): number {
 }
 
 /** The last instant (epoch ms) of the Madrid day `iso` (YYYY-MM-DD): one ms before the next Madrid day starts. */
-function madridDayEnd(iso: string): number {
+export function madridDayEnd(iso: string): number {
   return madridDayStart(addDays(iso, 1)) - 1;
 }
 

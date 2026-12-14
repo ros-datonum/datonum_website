@@ -2,15 +2,16 @@
 // account that is not an admin sees "Page not found" in place and nothing else happens (no /api/admin request, no stream). An admin
 // gets the chip, one live stream (src/lib/live.ts) and the nav counts: loaded on the stream's first `hello`, on every `admin`
 // event and once per reconnect. Every event is re-dispatched on `window` (`datonum:live`) for the page's own island, as in
-// <portal-app>. Nothing here polls.
+// <portal-app>. Each counts load is re-dispatched too (ADMIN_COUNTS_EVENT), for the Orders tabs. Nothing here polls.
 import { requireAdminSession, signOut, type SessionUser } from '../lib/api';
 import { getCounts } from '../lib/adminApi';
-import { adminChip, badgeCount, ADMIN_NAV, type AdminCounts } from '../lib/adminView';
+import { adminChip, badgeCount, ADMIN_COUNTS_EVENT, ADMIN_NAV, type AdminCounts } from '../lib/adminView';
 import { connectLive, dispatchLive, expectSignOut } from '../lib/live';
 
 class AdminApp extends HTMLElement {
   private user: SessionUser | null = null;
-  private counts: AdminCounts | null = null;
+  /** The last counts loaded (read by the page's island when it starts after them). */
+  counts: AdminCounts | null = null;
   private stopLive: (() => void) | null = null;
   /** Counts loading now, and whether another load was asked for meanwhile (events during a load coalesce into one more). */
   private loading: Promise<void> | null = null;
@@ -86,6 +87,7 @@ class AdminApp extends HTMLElement {
         try {
           this.counts = await getCounts();
           this.renderCounts();
+          window.dispatchEvent(new CustomEvent<AdminCounts>(ADMIN_COUNTS_EVENT, { detail: this.counts }));
         } catch {
           // Keep the last numbers; the next event or reconnect loads them again.
         }

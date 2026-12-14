@@ -4,12 +4,13 @@
 //   GET /settings   -> { settings, deploy }   (deploy: the latest version's rebuild state, null before the first Save)
 //   PUT /settings   SettingsInput -> 200 { settings, deploy } | 400 { error: 'invalid_settings', fields } | 413 too_large
 //   POST /settings/deploy -> 200 { deploy } (asks for the rebuild again) | 409 no_saved_settings
-//   GET /counts     -> { orders: { active, needsMe, measuring, done, refunded, all } | null, scans, clients }  (the back office nav;
+//   GET /counts     -> { orders: { active, needsMe, measuring, done, refunded, all } | null, scans, clients }  (the back office nav and
+//                      the orders tabs, from the tab fragments in worker/lib/needsMe.ts;
 //                      orders is null while the `orders` feature is off; scans = saved workflows + anonymous scans; clients = accounts)
 import { Hono, type MiddlewareHandler } from 'hono';
 import type { AppEnv } from '../env';
 import { isAdminEmail } from '../lib/admin';
-import { needsMeSql } from '../lib/needsMe';
+import { orderTabSql, type OrderTab } from '../lib/needsMe';
 import { fail, json } from '../lib/http';
 import { readJsonBody, TOO_LARGE } from '../lib/jsonBody';
 import { currentDeployState, requestSiteDeploy } from '../lib/deploy';
@@ -53,13 +54,11 @@ adminCore.get('/counts', adminOnly, async (c) => {
   const n = async (sql: string) => (await c.env.DB.prepare(sql).first<{ n: number }>())?.n ?? 0;
   let orders: Counts | null = null;
   if (c.env.FEATURES.orders) {
+    // The same fragments as the list's tabs (worker/lib/needsMe.ts), so each count equals its tab's length.
+    const now = Date.now();
+    const keys: [keyof Counts, OrderTab][] = [['active', 'active'], ['needsMe', 'needs_me'], ['measuring', 'measuring'], ['done', 'done'], ['refunded', 'refunded'], ['all', 'all']];
     const row = await c.env.DB.prepare(
-      `select count(*) filter (where status in ('paid','data_requested','in_progress','delivered','measuring'))::int as active,
-              count(*) filter (where ${needsMeSql('orders')})::int as "needsMe",
-              count(*) filter (where status = 'measuring')::int as measuring,
-              count(*) filter (where status = 'done')::int as done,
-              count(*) filter (where status = 'refunded')::int as refunded,
-              count(*)::int as "all"
+      `select ${keys.map(([k, tab]) => `count(*) filter (where ${orderTabSql(tab, 'orders', now)})::int as "${k}"`).join(',\n              ')}
          from orders`,
     ).first<Counts>();
     orders = row ?? { active: 0, needsMe: 0, measuring: 0, done: 0, refunded: 0, all: 0 };

@@ -1,6 +1,11 @@
-// Pure view logic for the back office (/admin): the side navigation, the counts it shows and shared date text. No DOM and no
-// import of src/config/features.ts, so it is unit-tested; the <admin-app> island (src/islands/AdminShell.ts) renders it.
+// Pure view logic for the back office (/admin): the side navigation, the counts it shows, shared date text, and the Orders page
+// (Task 8): status labels and tones, the admin's allowed moves, the tabs, the "needs me" reasons, API error text and the list row.
+// No DOM and no import of src/config/features.ts, so it is unit-tested; the islands (src/islands/AdminShell.ts, AdminOrders.ts,
+// AdminQuoteDialog.ts) render it.
 import type { IconName } from './icons';
+import { formatMinor } from './quoteView';
+import { dayText, madridDayEnd, type OrderStatusName } from './orderView';
+import type { Currency } from './currency';
 
 export type AdminPageId = 'orders' | 'scans' | 'clients' | 'settings';
 
@@ -36,7 +41,8 @@ export const adminNavItems = (features: { orders: boolean }): AdminNavItem[] => 
 /** The number a nav badge shows, or null for none (counts not loaded yet, a feature off, or nothing to count). */
 export function badgeCount(item: Pick<AdminNavItem, 'count'>, counts: AdminCounts | null): number | null {
   if (!counts || !item.count) return null;
-  const n = item.count === 'orders' ? (counts.orders?.all ?? null) : counts[item.count];
+  // Ruling T7-r1: the Orders badge is the Active count (paid and not finished), not All.
+  const n = item.count === 'orders' ? (counts.orders?.active ?? null) : counts[item.count];
   return n && n > 0 ? n : null;
 }
 
@@ -56,3 +62,188 @@ const part = (ms: number, o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFor
 export const adminDay = (ms: number): string => part(ms, { day: 'numeric', month: 'short', year: 'numeric' });
 /** "4 Dec 2026, 14:05" in Madrid time. */
 export const adminDateTime = (ms: number): string => `${adminDay(ms)}, ${part(ms, { hour: '2-digit', minute: '2-digit', hour12: false })}`;
+
+/** "2026-12-04" (Madrid) for an instant. */
+export const madridIsoDay = (ms: number): string => new Intl.DateTimeFormat('en-CA', { timeZone: MADRID }).format(new Date(ms));
+
+/* ---------- Orders (Task 8) ---------- */
+
+/** Fired on `window` by the shell after each counts load (detail: AdminCounts); the Orders page shows the tab counts from it. */
+export const ADMIN_COUNTS_EVENT = 'datonum:admin-counts';
+/** Fired on `window` by the order panel's "Refund order" (detail: { orderId }); Task 9's refund dialog listens for it. */
+export const ADMIN_REFUND_EVENT = 'datonum:admin-refund';
+
+/** Back-office status names (the board's status rail). */
+export const ADMIN_STATUS_LABEL: Record<OrderStatusName, string> = {
+  pending_payment: 'Awaiting payment', paid: 'Paid', data_requested: 'Data requested', in_progress: 'In progress', delivered: 'Delivered',
+  measuring: 'Measuring', done: 'Done', refunded: 'Refunded', cancelled: 'Cancelled',
+};
+
+/** The dot and text colour of a status (board): teal while we work, brass while measuring, red for a refund, quiet otherwise. */
+export function statusTone(s: OrderStatusName): 'ac' | 'wn' | 'muted' | 'err' {
+  if (s === 'data_requested' || s === 'in_progress' || s === 'delivered') return 'ac';
+  if (s === 'measuring') return 'wn';
+  if (s === 'refunded') return 'err';
+  return 'muted';
+}
+
+/** The board's status rail, in order. Cancelled joins it only for an order that was cancelled. */
+export const STATUS_RAIL: readonly OrderStatusName[] = ['paid', 'data_requested', 'in_progress', 'delivered', 'measuring', 'done', 'refunded'];
+
+/**
+ * The statuses the admin may move an order into from each status, for display only: the server's `ALLOWED` (worker/lib/orders.ts)
+ * met with its ADMIN_TARGETS (worker/routes/admin.ts), mirrored here because the browser cannot import the API. Refunds and
+ * cancels go through their own controls. tests/unit/adminView.test.ts checks the mirror.
+ */
+export const ADMIN_MOVES: Readonly<Record<OrderStatusName, readonly OrderStatusName[]>> = {
+  pending_payment: [], paid: [], data_requested: ['in_progress'], in_progress: ['delivered'], delivered: ['done'], measuring: ['done'],
+  done: [], refunded: [], cancelled: [],
+};
+
+/** delivered → done is the never-live close: the server needs a note (400 note_required). */
+export const moveNeedsNote = (from: OrderStatusName, to: OrderStatusName): boolean => from === 'delivered' && to === 'done';
+
+/** The button for a move. */
+export function moveLabel(from: OrderStatusName, to: OrderStatusName): string {
+  return moveNeedsNote(from, to) ? 'Close as never live' : `Move to ${ADMIN_STATUS_LABEL[to]}`;
+}
+
+export type AdminOrderTab = 'active' | 'needs_me' | 'measuring' | 'done' | 'refunded' | 'all';
+/** Board order. `count`: the key of GET /api/admin/counts' `orders`. */
+export const ORDER_TABS: readonly { id: AdminOrderTab; label: string; count: keyof NonNullable<AdminCounts['orders']> }[] = [
+  { id: 'active', label: 'Active', count: 'active' },
+  { id: 'needs_me', label: 'Needs me', count: 'needsMe' },
+  { id: 'measuring', label: 'Measuring', count: 'measuring' },
+  { id: 'done', label: 'Done', count: 'done' },
+  { id: 'refunded', label: 'Refunded', count: 'refunded' },
+  { id: 'all', label: 'All', count: 'all' },
+];
+
+export type NeedsMeCode = 'inputs_in' | 'day_60' | 'claim' | 'refund_failed' | 'job_failed' | 'withdrawal' | 'close_failed';
+/** Why an order needs the admin (worker/lib/needsMe.ts). */
+export const NEEDS_ME_LABEL: Record<NeedsMeCode, string> = {
+  inputs_in: 'Inputs in, work not started',
+  day_60: 'No inputs 60 days after payment',
+  claim: 'Guarantee claim open',
+  refund_failed: 'A refund failed',
+  job_failed: 'A background job failed',
+  withdrawal: 'Withdrawal to settle',
+  close_failed: 'Never-live close failed',
+};
+
+/** The scanner's rule ids (src/lib/scanner/features.ts RULES), mirrored so the page does not load the scanner; the unit test checks it. */
+export const FIX_RULES = ['large-model', 'tool-push', 'many-tools', 'long-memory', 'fast-schedule', 'reprocess'] as const;
+
+/** An admin API error code as a sentence; anything unknown gets the generic one. */
+export const ADMIN_ERRORS: Record<string, string> = {
+  bad_request: 'Check the values and try again.',
+  note_required: 'Add a note first.',
+  not_found: 'This order no longer exists.',
+  invalid_transition: 'That status change is not allowed from here.',
+  invalid_status: 'The order is not in a status that takes this.',
+  missing_deliverables: 'Upload the fixed workflow and the report first.',
+  missing_testing: 'Enter the testing result first.',
+  results_differ: 'The fixed copy must give the same results on every input tested.',
+  no_measurement: 'Enter the measurement first.',
+  too_early: 'Too early: an order closes as never live only after its 14 days.',
+  not_accepting_files: 'Deliverables are taken only while the order is in progress, delivered or measuring.',
+  no_account: 'The client’s account was deleted.',
+  bad_file: 'That file does not match: the fixed workflow is a .json export, the report a .pdf.',
+  too_large: 'The file is too large.',
+  not_waiting: 'The order is not waiting for inputs.',
+  no_open_claim: 'There is no open claim.',
+  not_failed: 'This refund did not fail.',
+  already_retried: 'This refund was retried already.',
+  exceeds_remaining: 'That is more than what is left to refund.',
+  not_withdrawable: 'Outside the withdrawal window, or the order cannot be withdrawn.',
+  network: 'Could not reach the server. Try again.',
+};
+export const adminErrorText = (code: string): string => ADMIN_ERRORS[code] ?? 'That did not work. Try again in a minute.';
+
+/** A money field in major units ("84.10", "1,690") → minor units; null when it is not a non-negative amount with at most 2 decimals. */
+export function parseMajor(text: string): number | null {
+  const t = text.trim().replace(/,/g, '');
+  if (!/^\d+(\.\d{1,2})?$/.test(t)) return null;
+  const [whole, frac = ''] = t.split('.');
+  const n = Number(whole) * 100 + Number(frac.padEnd(2, '0'));
+  return Number.isSafeInteger(n) ? n : null;
+}
+/** Minor units → the field text ("84.10"). */
+export const majorText = (minor: number): string => (minor / 100).toFixed(2);
+
+/** A whole number field; null when it is not one in [min, max]. */
+export function parseWhole(text: string, min: number, max: number): number | null {
+  const t = text.trim();
+  if (!/^\d+$/.test(t)) return null;
+  const n = Number(t);
+  return n >= min && n <= max ? n : null;
+}
+
+/** The instant a withdrawal that came by email is recorded at: the end of that Madrid day, or now for today (the server refuses the future). */
+export const withdrawalReceivedAt = (iso: string, now: number): number => Math.min(now, madridDayEnd(iso));
+
+/** One row of GET /api/admin/orders. */
+export interface AdminOrderRow {
+  id: string; number: number; status: OrderStatusName; currency: Currency; netMinor: number; totalMinor: number;
+  createdAt: number; paidAt: number | null; dueDate: string | null; deliveredAt: number | null; inputsReceivedAt: number | null;
+  email: string | null; companyName: string | null; lines: number; sizes: string[]; names: string[];
+  needsMe: boolean; needsMeWhy: NeedsMeCode[]; claimOpen: boolean; failedRefund: boolean; failedJob: boolean; withdrawalToSettle: boolean;
+}
+
+/** The table row (board): order, client and its workflow (or "3 workflows"), sizes, amount, paid, status, due. */
+export function orderRowView(r: AdminOrderRow) {
+  return {
+    number: `#${r.number}`,
+    client: r.companyName || r.email || 'Deleted account',
+    sub: r.names.length === 1 ? r.names[0]! : `${r.names.length} workflows`,
+    sizes: r.sizes.map((x) => (x === 'custom' ? 'Custom' : x)).join(', '),
+    amount: formatMinor(r.totalMinor, r.currency),
+    paid: r.paidAt === null ? '—' : dayText(madridIsoDay(r.paidAt)),
+    status: { label: ADMIN_STATUS_LABEL[r.status], tone: statusTone(r.status) },
+    due: r.dueDate && r.deliveredAt === null && ['paid', 'data_requested', 'in_progress'].includes(r.status) ? dayText(r.dueDate) : '—',
+    needs: r.needsMeWhy.map((c) => NEEDS_ME_LABEL[c] ?? c),
+  };
+}
+
+/** Where a row goes among loaded rows: newest first, the number breaking a tie (as the server pages). */
+export const rowBefore = (a: Pick<AdminOrderRow, 'createdAt' | 'number'>, b: Pick<AdminOrderRow, 'createdAt' | 'number'>): boolean =>
+  a.createdAt > b.createdAt || (a.createdAt === b.createdAt && a.number > b.number);
+
+/** A refund's state line. */
+export function refundState(r: { steps: { failed?: { why: string }; retriedBy?: string; creditNote?: { number?: string } }; finishedAt: number | null }): string {
+  if (r.steps.failed) return r.steps.retriedBy ? `Failed (${r.steps.failed.why}), retried` : `Failed (${r.steps.failed.why})`;
+  if (r.finishedAt !== null) return `Refunded ${adminDay(r.finishedAt)}`;
+  return 'Under way';
+}
+
+/** The quote dialog's default "valid until": 14 days on, Madrid date. */
+export const quoteValidDefault = (now: number): string => madridIsoDay(now + 14 * 86_400_000);
+
+/** GET /api/admin/orders/:id, the fields the panel reads. */
+export interface AdminOrderDetail {
+  id: string; number: number; status: OrderStatusName; currency: Currency; userId: string | null;
+  netMinor: number; taxMinor: number; totalMinor: number; createdAt: number; paidAt: number | null; dueDate: string | null;
+  inputsRequestedAt: number | null; inputsReceivedAt: number | null; deliveredAt: number | null; liveAt: number | null; withdrawnAt: number | null;
+  holdedInvoiceNumber: string | null; testedOn: number | null; equalOn: number | null; adminNote: string | null; guaranteeVoid: string | null;
+  spendProofChecked: boolean | null; spendProofMonthlyMinor: number | null; spendProvider: string | null; usesN8n: boolean;
+  email: string | null; companyName: string; billingEmail: string; country: string; buyerKind: 'business' | 'private';
+  termsLabel: string; guaranteeDays: number; inputs: { min: number; max: number }; needsMe: boolean; needsMeWhy: NeedsMeCode[];
+  lines: { id: number; name: string; size: 'S' | 'M' | 'L' | 'custom'; amountMinor: number; hotspots: number | null; delivery: { min: number; max: number } | null }[];
+  events: { at: number; actor: string; from: OrderStatusName | null; to: OrderStatusName; note: string | null }[];
+  files: { id: string; kind: 'input' | 'fixed' | 'report' | 'spend_proof'; name: string; size: number; items: number | null; createdAt: number; deletedAt: number | null }[];
+  measurement: { weekBeforeMinor: number; runsBefore: number; weeks: { costMinor: number; runs: number }[]; enteredAt: number } | null;
+  saving: { savedMinor: number; savedPerWeekMinor: number; paybackWeeks: number | null; weeksMeasured: number } | null;
+  outcome: { hoursSpent: number | null } | null;
+  fixes: { ruleId: string; fixCode: string; applied: boolean }[];
+  refunds: { id: string; amountMinor: number; reason: string; note: string | null; steps: { failed?: { at: number; why: string }; retriedBy?: string; creditNote?: { number?: string } }; createdAt: number; finishedAt: number | null }[];
+  claims: { id: string; at: number; message: string | null; status: 'open' | 'refunded' | 'rejected'; closedAt: number | null; closeNote: string | null }[];
+}
+
+/** The status rail (board): each status with the day the order first entered it, the current one marked. */
+export function statusRail(d: Pick<AdminOrderDetail, 'status' | 'events'>): { status: OrderStatusName; label: string; date: string | null; current: boolean }[] {
+  const rail = d.status === 'cancelled' || d.events.some((e) => e.to === 'cancelled') ? [...STATUS_RAIL.filter((s) => s !== 'refunded'), 'cancelled' as const] : STATUS_RAIL;
+  return rail.map((s) => {
+    const ev = d.events.find((e) => e.to === s);
+    return { status: s, label: ADMIN_STATUS_LABEL[s], date: ev ? dayText(madridIsoDay(ev.at)) : null, current: d.status === s };
+  });
+}

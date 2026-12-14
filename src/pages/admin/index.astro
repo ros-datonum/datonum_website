@@ -1,7 +1,9 @@
 ---
-// Back office, Orders. A host only: the page's island fills [data-region] (later tasks). noindex through the Admin layout.
+// Back office, Orders (board Backoffice, "orders"): tabs, the table and the order panel, filled by <admin-orders>
+// (src/islands/AdminOrders.ts) once the shell knows the account is an admin. noindex through the Admin layout.
 import Admin from '../../layouts/Admin.astro';
 import { FEATURES } from '../../config/features';
+import '../../styles/order-dialog.css';
 ---
 
 <Admin title="Orders" active="orders">
@@ -11,6 +13,9 @@ import { FEATURES } from '../../config/features';
       <p>Set the status by hand. The client sees it in the portal.</p>
     </div>
   </div>
-  {!FEATURES.orders && <p class="ad-note">Orders are not switched on yet. Scans and clients work as usual.</p>}
-  <div class="ad-region" data-region tabindex="-1"></div>
+  {FEATURES.orders ? <admin-orders class="ao"></admin-orders> : <p class="ad-note">Orders are not switched on yet. Scans and clients work as usual.</p>}
 </Admin>
+
+<script>
+  import '../../islands/AdminOrders';
+</script>

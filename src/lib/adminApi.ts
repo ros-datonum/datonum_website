@@ -1,37 +1,83 @@
-// Browser helpers for /api/admin/*: same origin, JSON, errors as ApiError (src/lib/api.ts). The server answers 404 to anyone who is
+// Browser helpers for /api/admin/*: same origin, JSON, errors as AdminApiError (an ApiError that also keeps the server's own code,
+// e.g. `missing_deliverables`, which the client-side ApiErrorCode list does not know). The server answers 404 to anyone who is
 // not an admin, so a page only calls these after the shell has learned `isAdmin` from /api/auth/me.
 import { ApiError, call, fail, post } from './api';
-import type { AdminCounts } from './adminView';
+import type { AdminCounts, AdminOrderDetail, AdminOrderRow, AdminOrderTab } from './adminView';
 
 const JSON_HEADERS = { accept: 'application/json' };
 
 type Failure = { error?: string; retryAfter?: number; reason?: string };
 
-/** GET /api/admin/<path> (path starts with `/`): the parsed body, or an ApiError. */
-export async function adminGet<T>(path: string): Promise<T> {
-  const { status, body } = await call<T & Failure>(`/api/admin${path}`, { headers: JSON_HEADERS });
-  if (status === 200) return body;
-  return fail(status, body);
+/** A failed admin call: `adminCode` is the server's error code as sent ('network' when the API was not reached). */
+export class AdminApiError extends ApiError {
+  constructor(readonly adminCode: string, base: ApiError) {
+    super(base.code, base.status, base.retryAfter, base.reason);
+    this.name = 'AdminApiError';
+  }
 }
+
+function adminFail(status: number, body: Failure): never {
+  try {
+    fail(status, body);
+  } catch (err) {
+    throw new AdminApiError(typeof body.error === 'string' ? body.error : 'server_error', err as ApiError);
+  }
+}
+
+async function send<T>(path: string, init: RequestInit): Promise<T> {
+  let r: { status: number; body: T & Failure };
+  try {
+    r = await call<T & Failure>(`/api/admin${path}`, init);
+  } catch (err) {
+    if (err instanceof ApiError) throw new AdminApiError(err.code, err);
+    throw err;
+  }
+  if (r.status >= 200 && r.status < 300) return r.body;
+  return adminFail(r.status, r.body);
+}
+
+/** GET /api/admin/<path> (path starts with `/`): the parsed body, or an AdminApiError. */
+export const adminGet = <T>(path: string): Promise<T> => send<T>(path, { headers: JSON_HEADERS });
 
 /** POST /api/admin/<path> with a JSON body. */
 export async function adminPost<T>(path: string, data?: unknown): Promise<T> {
-  const { status, body } = await post<T & Failure>(`/api/admin${path}`, data);
-  if (status >= 200 && status < 300) return body;
-  return fail(status, body);
+  let r: { status: number; body: T & Failure };
+  try {
+    r = await post<T & Failure>(`/api/admin${path}`, data);
+  } catch (err) {
+    if (err instanceof ApiError) throw new AdminApiError(err.code, err);
+    throw err;
+  }
+  if (r.status >= 200 && r.status < 300) return r.body;
+  return adminFail(r.status, r.body);
 }
+
+const withBody = (method: string, data: unknown): RequestInit => ({ method, headers: { 'content-type': 'application/json', ...JSON_HEADERS }, body: JSON.stringify(data) });
 
 /** PUT /api/admin/<path> with a JSON body. */
-export async function adminPut<T>(path: string, data: unknown): Promise<T> {
-  const { status, body } = await call<T & Failure>(`/api/admin${path}`, {
-    method: 'PUT',
-    headers: { 'content-type': 'application/json', ...JSON_HEADERS },
-    body: JSON.stringify(data),
-  });
-  if (status >= 200 && status < 300) return body;
-  return fail(status, body);
-}
+export const adminPut = <T>(path: string, data: unknown): Promise<T> => send<T>(path, withBody('PUT', data));
+
+/** PATCH /api/admin/<path> with a JSON body. */
+export const adminPatch = <T>(path: string, data: unknown): Promise<T> => send<T>(path, withBody('PATCH', data));
+
+/** POST /api/admin/<path> as multipart form data (an upload). */
+export const adminUpload = <T>(path: string, form: FormData): Promise<T> => send<T>(path, { method: 'POST', headers: JSON_HEADERS, body: form });
 
 export const getCounts = (): Promise<AdminCounts> => adminGet<AdminCounts>('/counts');
+
+const enc = encodeURIComponent;
+
+/** One page of a tab; `before` is the previous page's `next`; `id` reads that one order's row in the tab (empty when it is not in it). */
+export function listAdminOrders(tab: AdminOrderTab, o: { before?: string | null; id?: string } = {}): Promise<{ orders: AdminOrderRow[]; next: string | null }> {
+  const q = new URLSearchParams({ tab });
+  if (o.before) q.set('before', o.before);
+  if (o.id) q.set('id', o.id);
+  return adminGet(`/orders?${q}`);
+}
+
+export const getAdminOrder = (id: string): Promise<AdminOrderDetail> => adminGet(`/orders/${enc(id)}`);
+
+/** The admin download link of an order's file. */
+export const adminFileHref = (orderId: string, fileId: string): string => `/api/admin/orders/${enc(orderId)}/files/${enc(fileId)}`;
 
 export { ApiError };

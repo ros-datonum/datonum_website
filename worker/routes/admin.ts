@@ -1,9 +1,15 @@
 // Admin API (plan 3, Task 9), mounted at /api/admin behind requireFeature('orders'). Every route needs a session whose email
 // passes isAdminEmail; anyone else (signed out, a client, a lookalike address) gets 404, never 401 or 403. No admin screen
 // yet (plan 4): these are one-shot reads and writes; the screens refresh from stream events, never on a timer.
-//   GET   /orders?status=                list, newest first (200 at most)
+//   GET   /orders?tab=&status=&before=&id=  list, newest first, 100 a page (plan 4, Task 8): tab active | needs_me | measuring | done |
+//                                        refunded | all (default; worker/lib/needsMe.ts), status one status, before the previous page's
+//                                        `next` ("createdAt,number"), id one order. -> { orders: [{ ...fields, sizes, names, totalMinor,
+//                                        inputsReceivedAt, needsMe, needsMeWhy, claimOpen, failedRefund, failedJob, withdrawalToSettle }], next }
+//   GET   /quotes?userId=                one account's custom quotes, newest first (plan 4)
 //   GET   /orders/:id                    the whole order: lines, events, every file, testing, measurement, outcome rows, refunds, claims,
-//                                        and the terms it was sold under (guaranteeDays, termsVersion, termsDate, termsLabel, plan 4)
+//                                        and the terms it was sold under (guaranteeDays, termsVersion, termsDate, termsLabel, plan 4);
+//                                        inputs and each line's delivery resolved against the live settings for older rows (T3-m3),
+//                                        each line's hotspots, buyerKind, needsMe and needsMeWhy (Task 8)
 //   GET   /orders/:id/files/:fileId      any stored file of the order, streamed
 //   POST  /orders/:id/status             { to: 'in_progress' | 'delivered' | 'done', note? } (refunds and cancels: below and Task 11)
 //                                        (delivered → done: the never-live close, 14+ days after delivery with a note; the fallback for
@@ -40,6 +46,7 @@
 import { Hono, type Context } from 'hono';
 import type { AppEnv, Env } from '../env';
 import { adminOnly } from './adminCore';
+import { needsMeWhySql, orderTabSql, ORDER_TABS, type NeedsMeCode, type OrderTab } from '../lib/needsMe';
 import { publish, publishAdmin } from '../lib/bus';
 import { recordEvent } from '../lib/facts';
 import { readLimited } from '../lib/facts';
@@ -55,7 +62,7 @@ import { formatLegalDate, LEGAL_PUBLISHED } from '../../src/config/legal';
 import { currentSettings } from '../lib/settings';
 import { closeNeverLive } from '../lib/neverLive';
 import { withdrawOrderByEmail } from '../lib/withdrawal';
-import { ALLOWED, ORDER_COLUMNS, OrderNotFoundError, orderLines, sizeCounts, transition, TransitionError, type Order } from '../lib/orders';
+import { ALLOWED, lineDelivery, ORDER_COLUMNS, OrderNotFoundError, orderInputs, orderLines, sizeCounts, transition, TransitionError, type Order } from '../lib/orders';
 import { ORDER_STATUSES, type OrderStatus } from '../lib/orderStatus';
 import { replaceFixes, spendBand, upsertOutcome, type FixEntry } from '../lib/outcomes';
 import { defaultRefund, failedWithCreditNote, loadRefund, queueRefund, queueRetry, refundedSoFar, REFUND_REASONS } from '../lib/refund';
@@ -77,7 +84,7 @@ const MAX_BODY = 16 * 1024;
 const MAX_NOTE = 500;
 const MAX_ADMIN_NOTE = 2000;
 /** The statuses an admin may move an order into here; `measuring` is the client's ("It's live"), refunds and cancels are Task 11's. */
-const ADMIN_TARGETS: readonly OrderStatus[] = ['in_progress', 'delivered', 'done'];
+export const ADMIN_TARGETS: readonly OrderStatus[] = ['in_progress', 'delivered', 'done'];
 /** Entries (testing, measurement, spend proof, hours, fixes) apply to a paid order, whatever its stage. */
 const PAID: readonly OrderStatus[] = ['paid', 'data_requested', 'in_progress', 'delivered', 'measuring', 'done'];
 /** Deliverables are uploaded or replaced from the start of the work until the order is done. */
@@ -120,19 +127,49 @@ async function entryOrder(c: Context<AppEnv>): Promise<Order | Response> {
 
 /* ---------- reads ---------- */
 
+/** Rows per page of the orders list. */
+const PAGE = 100;
+
 admin.get('/orders', async (c) => {
-  const s = c.req.query('status');
+  const q = (k: string) => c.req.query(k);
+  const s = q('status');
   if (s !== undefined && !ORDER_STATUSES.includes(s as OrderStatus)) return fail(c, 400, 'bad_request');
+  const tab = (q('tab') ?? 'all') as OrderTab;
+  if (!ORDER_TABS.includes(tab)) return fail(c, 400, 'bad_request');
+  // The cursor is the last row's "createdAt,number": rows strictly older, the number breaking a tie on created_at.
+  const before = q('before');
+  const cursor = before === undefined ? null : /^(\d{1,16}),(\d{1,16})$/.exec(before);
+  if (before !== undefined && !cursor) return fail(c, 400, 'bad_request');
+  const id = q('id') ?? null;
+  const now = Date.now();
   const rows = (await c.env.DB.prepare(
-    `select o.id, o.number, o.status, o.currency, o.net_minor as "netMinor", o.created_at as "createdAt", o.paid_at as "paidAt", o.due_date as "dueDate",
-       o.delivered_at as "deliveredAt", u.email,
+    `select o.id, o.number, o.status, o.currency, o.net_minor as "netMinor", o.total_minor as "totalMinor", o.created_at as "createdAt", o.paid_at as "paidAt",
+       o.due_date as "dueDate", o.delivered_at as "deliveredAt", o.inputs_received_at as "inputsReceivedAt", u.email,
        coalesce(o.billing_snapshot->>'companyName', o.billing_snapshot->>'fullName') as "companyName",
-       (select count(*) from order_lines l where l.order_id = o.id) as lines
+       array(select l.size from order_lines l where l.order_id = o.id order by l.id) as sizes,
+       array(select l.name from order_lines l where l.order_id = o.id order by l.id) as names,
+       ${needsMeWhySql('o', now)} as "needsMeWhy"
      from orders o left join users u on u.id = o.user_id
-     where (?::text is null or o.status = ?) order by o.created_at desc, o.number desc limit 200`,
-  ).bind(s ?? null, s ?? null).all<Record<string, unknown>>()).results;
-  return json(c, { orders: rows.map((r) => ({ ...r, lines: Number(r.lines) })) });
+     where ${orderTabSql(tab, 'o', now)} and (?::text is null or o.status = ?) and (?::text is null or o.id = ?)
+       and (?::bigint is null or (o.created_at, o.number) < (?::bigint, ?::bigint))
+     order by o.created_at desc, o.number desc limit ${PAGE + 1}`,
+  ).bind(s ?? null, s ?? null, id, id, cursor?.[1] ?? null, cursor?.[1] ?? null, cursor?.[2] ?? null).all<AdminOrderRowDb>()).results;
+  const page = rows.slice(0, PAGE);
+  const last = rows.length > PAGE ? page[page.length - 1]! : null;
+  return json(c, { orders: page.map(listRow), next: last ? `${last.createdAt},${last.number}` : null });
 });
+
+type AdminOrderRowDb = { createdAt: number; number: number; sizes: string[]; names: string[]; needsMeWhy: NeedsMeCode[] } & Record<string, unknown>;
+
+/** One list row: the stored fields, the line count, and the flags the "needs me" codes give. */
+function listRow(r: AdminOrderRowDb) {
+  const why = r.needsMeWhy ?? [];
+  return {
+    ...r, lines: r.sizes.length, needsMe: why.length > 0, needsMeWhy: why,
+    claimOpen: why.includes('claim'), failedRefund: why.includes('refund_failed'),
+    failedJob: why.includes('job_failed') || why.includes('close_failed'), withdrawalToSettle: why.includes('withdrawal'),
+  };
+}
 
 admin.get('/orders/:id', async (c) => {
   const o = await orderOr404(c);
@@ -160,9 +197,17 @@ admin.get('/orders/:id', async (c) => {
     ? await c.env.DB.prepare('select saved_at as "savedAt" from settings_versions where version = ?').bind(o.termsVersion).first<{ savedAt: number | string }>()
     : null;
   const termsDate = o.termsVersion > 0 ? (saved ? madridDate(Number(saved.savedAt)) : null) : LEGAL_PUBLISHED;
+  // T3-m3: lines and orders from before the terms were frozen read the live settings for delivery days and inputs, as the owner's view does.
+  const settings = await currentSettings(c.env);
+  const lines = await orderLines(c.env.DB, o.id);
+  const wfIds = lines.map((l) => l.workflowId).filter((x): x is string => !!x);
+  const hotspots = new Map(wfIds.length
+    ? (await c.env.DB.prepare(`select id, hotspots from workflows where id in (${wfIds.map(() => '?').join(', ')})`).bind(...wfIds).all<{ id: string; hotspots: number }>()).results.map((w) => [w.id, w.hotspots] as const)
+    : []);
+  const why = (await c.env.DB.prepare(`select ${needsMeWhySql('o')} as why from orders o where o.id = ?`).bind(o.id).first<{ why: NeedsMeCode[] }>())?.why ?? [];
   return json(c, {
-    ...rest, termsDate, termsLabel: `Terms version ${o.termsVersion}${termsDate ? ` of ${formatLegalDate(termsDate)}` : ''}`, email: user?.email ?? null, companyName: buyerName(billingSnapshot), billingEmail: billingSnapshot.billingEmail, country: billingSnapshot.country,
-    lines: await orderLines(c.env.DB, o.id), events, files, measurement, saving: m ? savingView(m, o.netMinor) : null, outcome, fixes, refunds, claims,
+    ...rest, termsDate, buyerKind: billingSnapshot.kind === 'private' ? 'private' : 'business', inputs: orderInputs(o, settings), needsMe: why.length > 0, needsMeWhy: why, termsLabel: `Terms version ${o.termsVersion}${termsDate ? ` of ${formatLegalDate(termsDate)}` : ''}`, email: user?.email ?? null, companyName: buyerName(billingSnapshot), billingEmail: billingSnapshot.billingEmail, country: billingSnapshot.country,
+    lines: lines.map((l) => ({ ...l, delivery: lineDelivery(l, settings), hotspots: l.workflowId ? (hotspots.get(l.workflowId) ?? null) : null })), events, files, measurement, saving: m ? savingView(m, o.netMinor) : null, outcome, fixes, refunds, claims,
   });
 });
 
@@ -499,6 +544,18 @@ admin.post('/orders/:id/withdraw', async (c) => {
 });
 
 /* ---------- custom quotes (Task 13) ---------- */
+
+// Plan 4: one account's custom quotes, newest first (the client page and the orders panel). userId is required.
+admin.get('/quotes', async (c) => {
+  const userId = c.req.query('userId');
+  if (!userId) return fail(c, 400, 'bad_request');
+  const quotes = (await c.env.DB.prepare(
+    `select q.id, q.user_id as "userId", q.title, q.workflows, q.ai_nodes as "aiNodes", q.amount_minor as "amountMinor", q.currency,
+       q.delivery_days as "deliveryDays", q.valid_until as "validUntil", q.created_at as "createdAt", q.accepted_order_id as "acceptedOrderId"
+     from quotes q where q.user_id = ? order by q.created_at desc, q.id desc limit 200`,
+  ).bind(userId).all()).results;
+  return json(c, { quotes });
+});
 
 const MAX_TITLE = 120;
 /** Stripe's largest charge: 99,999,999.99 in major units. */

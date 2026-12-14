@@ -1127,3 +1127,172 @@ describe('the owner’s view of delivery and the result', () => {
     expect((await call('GET', `/api/orders/${theirs.orderId}/files/${files[0]!.id}`, undefined, theirs.cookie)).status).toBe(404);
   });
 });
+
+/* ---------- plan 4, Task 8: the orders list (tabs, "needs me", paging), the detail's resolved terms, quotes ---------- */
+
+describe('GET /api/admin/orders: tabs, "needs me" and paging (plan 4)', () => {
+  type Row = Body & { id: string; needsMe: boolean; needsMeWhy: string[] };
+  const page = async (q: string) => (await (await as('GET', `/api/admin/orders${q}`)).json()) as { orders: Row[]; next: string | null };
+  /** Every row of a tab, page by page. */
+  async function walk(tab: string): Promise<Row[]> {
+    const rows: Row[] = [];
+    let next: string | null = null;
+    for (let i = 0; i < 50; i++) {
+      const p = await page(`?tab=${tab}${next ? `&before=${encodeURIComponent(next)}` : ''}`);
+      rows.push(...p.orders);
+      next = p.next;
+      if (!next) break;
+    }
+    return rows;
+  }
+  const failedJob = (kind: string, payload: Body, dedupe: string | null = null) =>
+    env.DB.prepare("insert into jobs (kind, payload, dedupe_key, status, run_at, attempts, last_error, created_at) values (?, ?::jsonb, ?, 'failed', 1, 5, 'Error', 1) returning id")
+      .bind(kind, JSON.stringify(payload), dedupe).first<{ id: number }>();
+  const refund = (orderId: string, steps: Body, reason = 'other', finishedAt: number | null = null) =>
+    env.DB.prepare('insert into refunds (id, order_id, amount_minor, reason, steps, created_at, finished_at) values (?, ?, 100, ?, ?::jsonb, ?, ?)')
+      .bind(`rf-${Math.random().toString(36).slice(2)}`, orderId, reason, JSON.stringify(steps), Date.now(), finishedAt).run();
+
+  it('each "needs me" code appears for an order in that state, and the needs_me tab returns exactly the orders that need me', async () => {
+    const now = Date.now();
+    const inputsIn = await requested();
+    await env.DB.prepare('update orders set inputs_received_at = ? where id = ?').bind(now, inputsIn.orderId).run();
+    const day60 = await requested();
+    await env.DB.prepare('update orders set paid_at = paid_at - ? where id = ?').bind(61 * DAY, day60.orderId).run();
+    const claim = await requested();
+    await env.DB.prepare("insert into claims (id, order_id, at, message, status) values (?, ?, ?, 'please', 'open')").bind(`cl-${claim.orderId}`, claim.orderId, now).run();
+    const refundFailed = await requested();
+    await refund(refundFailed.orderId, { failed: { at: now, why: 'stripe-refused' } });
+    const jobFailed = await requested();
+    await failedJob('email', { template: 'order-delivered', orderId: jobFailed.orderId }, `email:x:${jobFailed.orderId}`);
+    const withdrawal = await requested();
+    await env.DB.prepare("update orders set status = 'cancelled', cancelled_at = ?, withdrawn_at = ?, inputs_received_at = ? where id = ?").bind(now, now, now, withdrawal.orderId).run();
+    const closeFailed = await delivered();
+    await failedJob('order-timer', { action: 'never-live-close', orderId: closeFailed.orderId });
+
+    // Orders that do not need me: waiting for inputs (fresh), a failed refund that was retried, a failed job that later ran,
+    // a withdrawal whose refund is under way, a refund job of a retried refund.
+    const fresh = await requested();
+    const retried = await requested();
+    await refund(retried.orderId, { failed: { at: now, why: 'stripe-refused' }, retriedBy: 'rf-next' });
+    const rerun = await requested();
+    await failedJob('email', { orderId: rerun.orderId }, `email:y:${rerun.orderId}`);
+    await env.DB.prepare("insert into jobs (kind, payload, dedupe_key, status, run_at, created_at) values ('email', ?::jsonb, ?, 'done', 1, 2)").bind(JSON.stringify({ orderId: rerun.orderId }), `email:y:${rerun.orderId}`).run();
+    const settling = await requested();
+    await env.DB.prepare("update orders set status = 'cancelled', cancelled_at = ?, withdrawn_at = ?, inputs_received_at = ? where id = ?").bind(now, now, now, settling.orderId).run();
+    await refund(settling.orderId, {}, 'withdrawal');
+
+    const expected: Record<string, string> = {
+      [inputsIn.orderId]: 'inputs_in', [day60.orderId]: 'day_60', [claim.orderId]: 'claim', [refundFailed.orderId]: 'refund_failed',
+      [jobFailed.orderId]: 'job_failed', [withdrawal.orderId]: 'withdrawal', [closeFailed.orderId]: 'close_failed',
+    };
+    const all = await walk('all');
+    for (const [id, code] of Object.entries(expected)) {
+      const row = all.find((r) => r.id === id)!;
+      expect(row.needsMeWhy, code).toEqual([code]);
+      expect(row.needsMe, code).toBe(true);
+    }
+    for (const o of [fresh, retried, rerun, settling]) {
+      expect(all.find((r) => r.id === o.orderId)).toMatchObject({ needsMe: false, needsMeWhy: [] });
+    }
+    expect(all.find((r) => r.id === claim.orderId)).toMatchObject({ claimOpen: true, failedRefund: false, failedJob: false, withdrawalToSettle: false });
+    expect(all.find((r) => r.id === refundFailed.orderId)).toMatchObject({ failedRefund: true, claimOpen: false });
+    expect(all.find((r) => r.id === jobFailed.orderId)).toMatchObject({ failedJob: true });
+    expect(all.find((r) => r.id === closeFailed.orderId)).toMatchObject({ failedJob: true });
+    expect(all.find((r) => r.id === withdrawal.orderId)).toMatchObject({ withdrawalToSettle: true });
+    expect(all.find((r) => r.id === inputsIn.orderId)).toMatchObject({ inputsReceivedAt: now, sizes: ['M'], totalMinor: expect.any(Number) });
+
+    const needs = await walk('needs_me');
+    expect(new Set(needs.map((r) => r.id))).toEqual(new Set(all.filter((r) => r.needsMe).map((r) => r.id)));
+    for (const id of Object.keys(expected)) expect(needs.map((r) => r.id)).toContain(id);
+    for (const o of [fresh, retried, rerun, settling]) expect(needs.map((r) => r.id)).not.toContain(o.orderId);
+
+    // The detail carries the same answer.
+    expect(await (await as('GET', `/api/admin/orders/${claim.orderId}`)).json()).toMatchObject({ needsMe: true, needsMeWhy: ['claim'] });
+  });
+
+  it('tabs: active, measuring, done, refunded (refunded, or cancelled with a finished refund); ?status= still filters; bad input → 400', async () => {
+    const m = await measuringOrder();
+    const cancelledRefunded = await requested();
+    await env.DB.prepare("update orders set status = 'cancelled', cancelled_at = ? where id = ?").bind(Date.now(), cancelledRefunded.orderId).run();
+    await refund(cancelledRefunded.orderId, { email: { at: 1 } }, 'cancelled', Date.now());
+    const cancelledOnly = await requested();
+    await env.DB.prepare("update orders set status = 'cancelled', cancelled_at = ? where id = ?").bind(Date.now(), cancelledOnly.orderId).run();
+    const refunded = await requested();
+    await env.DB.prepare("update orders set status = 'refunded', refunded_at = ? where id = ?").bind(Date.now(), refunded.orderId).run();
+    const ids = async (tab: string) => (await walk(tab)).map((r) => r.id);
+    expect(await ids('measuring')).toContain(m.orderId);
+    expect((await walk('measuring')).every((r) => r.status === 'measuring')).toBe(true);
+    expect((await walk('active')).every((r) => ['paid', 'data_requested', 'in_progress', 'delivered', 'measuring'].includes(r.status))).toBe(true);
+    expect((await walk('done')).every((r) => r.status === 'done')).toBe(true);
+    const ref = await ids('refunded');
+    expect(ref).toContain(refunded.orderId);
+    expect(ref).toContain(cancelledRefunded.orderId);
+    expect(ref).not.toContain(cancelledOnly.orderId);
+    expect(await ids('all')).toContain(cancelledOnly.orderId);
+    expect((await page('?status=measuring')).orders.map((r) => r.id)).toContain(m.orderId);
+    expect((await page('?status=measuring')).orders.every((r) => r.status === 'measuring')).toBe(true);
+    for (const q of ['?tab=nope', '?before=abc', '?before=1', '?status=nope']) expect((await as('GET', `/api/admin/orders${q}`)).status, q).toBe(400);
+    // ?id= reads one row in the tab (empty when it is not in it).
+    expect((await page(`?tab=measuring&id=${m.orderId}`)).orders.map((r) => r.id)).toEqual([m.orderId]);
+    expect((await page(`?tab=done&id=${m.orderId}`)).orders).toEqual([]);
+  });
+
+  it('pages of 100, newest first, stable when created_at is equal (number breaks the tie); counts equal the tab lengths', async () => {
+    const o = await requested();
+    const at = 1_700_000_000_000;
+    await env.DB.prepare(
+      `insert into orders (id, user_id, status, currency, subtotal_minor, net_minor, tax_kind, tax_rate_pct, tax_minor, total_minor, billing_snapshot, created_at, paid_at)
+       select 'clone-' || g, user_id, 'done', currency, subtotal_minor, net_minor, tax_kind, tax_rate_pct, tax_minor, total_minor, billing_snapshot, ?, ?
+       from orders, generate_series(1, 130) g where id = ?`,
+    ).bind(at, at, o.orderId).run();
+    const first = await page('?tab=done');
+    expect(first.orders).toHaveLength(100);
+    expect(first.next).toMatch(/^\d+,\d+$/);
+    const done = await walk('done');
+    const clones = done.filter((r) => r.id.startsWith('clone-'));
+    expect(clones).toHaveLength(130);
+    expect(new Set(done.map((r) => r.id)).size).toBe(done.length);
+    for (let i = 1; i < done.length; i++) {
+      const a = done[i - 1]!;
+      const b = done[i]!;
+      expect(a.createdAt > b.createdAt || (a.createdAt === b.createdAt && a.number > b.number), `${i}`).toBe(true);
+    }
+    const counts = ((await (await as('GET', '/api/admin/counts')).json()) as Body).orders;
+    for (const [tab, key] of [['active', 'active'], ['needs_me', 'needsMe'], ['measuring', 'measuring'], ['done', 'done'], ['refunded', 'refunded'], ['all', 'all']] as const) {
+      expect((await walk(tab)).length, tab).toBe(counts[key]);
+    }
+  });
+});
+
+describe('GET /api/admin/orders/:id: terms as sold, legacy rows read the live settings (T3-m3)', () => {
+  it('resolves null delivery days and inputs to the current settings and keeps frozen ones; lines carry their hotspots', async () => {
+    const o = await requested();
+    const frozen = (await (await as('GET', `/api/admin/orders/${o.orderId}`)).json()) as Body;
+    expect(frozen.inputs).toEqual({ min: expect.any(Number), max: expect.any(Number) });
+    expect(frozen.lines[0].delivery).toEqual({ min: expect.any(Number), max: expect.any(Number) });
+    expect(frozen.lines[0].hotspots).toBeGreaterThan(0);
+    expect(frozen.termsLabel).toMatch(/^Terms version \d+/);
+    expect(frozen.buyerKind).toBe('business');
+    await env.DB.prepare('update orders set inputs_min = null, inputs_max = null where id = ?').bind(o.orderId).run();
+    await env.DB.prepare('update order_lines set delivery_min = null, delivery_max = null where order_id = ?').bind(o.orderId).run();
+    const legacy = (await (await as('GET', `/api/admin/orders/${o.orderId}`)).json()) as Body;
+    expect(legacy.inputs).toEqual({ min: 10, max: 20 });
+    expect(legacy.lines[0].delivery).toEqual({ min: 10, max: 10 });
+  });
+});
+
+describe('GET /api/admin/quotes', () => {
+  it('lists the quotes of one account, newest first; 400 without a userId; 404 to a client', async () => {
+    const c = await account();
+    for (const [i, title] of ['First', 'Second'].entries()) {
+      const res = await post('/api/admin/quotes', { email: c.email, title, workflows: 2, aiNodes: 20, amountMinor: 250000, currency: 'USD', deliveryDays: 15, validUntil: madridDate(Date.now() + 10 * DAY) });
+      expect(res.status).toBe(201);
+      await env.DB.prepare('update quotes set created_at = ? where id = ?').bind(1_000 + i, ((await res.json()) as Body).quoteId).run();
+    }
+    const r = (await (await as('GET', `/api/admin/quotes?userId=${c.userId}`)).json()) as Body;
+    expect(r.quotes.map((q: Body) => q.title)).toEqual(['Second', 'First']);
+    expect(r.quotes[0]).toMatchObject({ id: expect.any(String), workflows: 2, aiNodes: 20, amountMinor: 250000, currency: 'USD', deliveryDays: 15, acceptedOrderId: null, userId: c.userId });
+    expect((await as('GET', '/api/admin/quotes')).status).toBe(400);
+    expect((await call('GET', `/api/admin/quotes?userId=${c.userId}`, undefined, c.cookie)).status).toBe(404);
+  });
+});
