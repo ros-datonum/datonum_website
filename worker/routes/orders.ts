@@ -1,6 +1,6 @@
 // Orders API (plan 3, Task 5), mounted behind requireFeature('orders'). Owner only; the browser never sends a price.
 //   POST /api/orders/quote { workflowIds, currency, statedMonthlySpend? }               -> ServerQuote (never calls VIES)
-//   POST /api/orders { workflowIds, currency, statedMonthlySpend?, acceptTerms: true, withdrawalConsent? } -> 201 { orderId } in pending_payment
+//   POST /api/orders { workflowIds, currency, statedMonthlySpend?, acceptTerms: true, withdrawalConsent?, marketingOptOut? } -> 201 { orderId } in pending_payment
 //        (plan 3b: a private person's billing row needs withdrawalConsent = WITHDRAWAL_CONSENT.version, checked before VIES and
 //        the quote, and stored on the order; a business's is ignored)
 // `currency` must be the billing row's (QA19). Any other body field (price, amount, guarantee…) is ignored.
@@ -39,6 +39,7 @@ import { readJsonBody, TOO_LARGE } from '../lib/jsonBody';
 import { enqueue } from '../lib/jobs';
 import { loadMeasurement } from '../lib/orderEmails';
 import { createOrder, lineDelivery, loadOwnOrder, markPaid, orderInputs, orderLines, ORDER_COLUMNS, sizeCounts, transition, type Order, type OrderStatus } from '../lib/orders';
+import { optOut } from '../lib/marketing';
 import { loadBilling, parseQuoteInput, serverQuote } from '../lib/pricing';
 import { currentSettings } from '../lib/settings';
 import { requireUser } from '../lib/session';
@@ -92,7 +93,10 @@ orders.post('/', requireUser(), async (c) => {
   const input = parseQuoteInput(b, (await currentSettings(c.env)).prices);
   const refused = await limited(c, 'order', ORDERS_PER_HOUR);
   if (refused) return refused;
-  return json(c, await createOrder(c.env, c.get('user')!.id, input, (b as Record<string, unknown>).withdrawalConsent), 201);
+  const created = await createOrder(c.env, c.get('user')!.id, input, (b as Record<string, unknown>).withdrawalConsent);
+  // The order dialog's "Don't email me tips and offers" (plan 4, Task 11): a client may otherwise get marketing email (LSSI 21.2).
+  if ((b as Record<string, unknown>).marketingOptOut === true) await optOut(c.env.DB, c.get('user')!.id, Date.now());
+  return json(c, created, 201);
 });
 
 orders.post('/:id/checkout', requireUser(), async (c) => {

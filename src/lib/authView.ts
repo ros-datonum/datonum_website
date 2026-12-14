@@ -17,6 +17,9 @@ export const COPY = {
   // Not on the board (expired codes have no state there).
   expired: 'That code has expired. Get a new one to keep going.',
   sendNew: 'Send a new code',
+  // Plan 4 (humanized): the optional, unticked marketing box under the email field, here and on the scan's email step.
+  // A change to this text needs a new CONSENT_VERSION (worker/lib/marketing.ts).
+  marketing: 'Email me tips and offers about my workflows. You can unsubscribe at any time.',
 } as const;
 
 export type Notice = { kind: 'bad_email' | 'too_many' | 'mail_failed' | 'network' };

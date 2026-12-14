@@ -9,6 +9,12 @@ export type MailMessage = {
   text: string;
   tags: string[];
   attachments?: { name: string; contentBase64: string }[];
+  /** The sender for this message (`Name <a@b>` or an address); MAIL_FROM when absent (the marketing sender, plan 4). */
+  from?: string;
+  /** Where replies go (`Name <a@b>` or an address). */
+  replyTo?: string;
+  /** Extra headers, e.g. `List-Unsubscribe` and `List-Unsubscribe-Post` on marketing email. */
+  headers?: Record<string, string>;
 };
 
 export interface Mailer {
@@ -45,7 +51,7 @@ export class BrevoMailer implements Mailer {
 
   async send(m: MailMessage): Promise<{ id: string }> {
     const body: Record<string, unknown> = {
-      sender: parseSender(this.from),
+      sender: parseSender(m.from ?? this.from),
       to: [{ email: m.to }],
       ...(m.cc?.length ? { cc: m.cc.map((email) => ({ email })) } : {}),
       subject: m.subject,
@@ -53,6 +59,11 @@ export class BrevoMailer implements Mailer {
       textContent: m.text,
       tags: m.tags,
     };
+    if (m.replyTo) {
+      const r = parseSender(m.replyTo);
+      body.replyTo = r.name ? { email: r.email, name: r.name } : { email: r.email };
+    }
+    if (m.headers && Object.keys(m.headers).length) body.headers = m.headers;
     if (m.attachments?.length) {
       body.attachment = m.attachments.map((a) => ({ name: a.name, content: a.contentBase64 }));
     }

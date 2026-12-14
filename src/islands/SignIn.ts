@@ -26,6 +26,7 @@ class SignInFlow extends HTMLElement {
       email: must<HTMLInputElement>(this, '#si-email'),
       emailErr: must<HTMLElement>(this, '[data-email-err]'),
       emailCta: must<HTMLButtonElement>(this, '[data-email-cta]'),
+      marketing: must<HTMLInputElement>(this, '[data-marketing]'),
       back: must<HTMLButtonElement>(this, '[data-back]'),
       sent: must<HTMLElement>(this, '[data-sent]'),
       codeForm: must<HTMLFormElement>(this, '[data-code-form]'),
@@ -120,7 +121,8 @@ class SignInFlow extends HTMLElement {
 
   private async confirm(code: string): Promise<void> {
     try {
-      await verifyCode(this.state.email, code);
+      // The tips-and-offers box: the API records it only when this confirmation creates the account.
+      await verifyCode(this.state.email, code, this.$.marketing.checked);
       this.send({ type: 'verified' });
       location.assign(this.returnPath);
     } catch (err) {

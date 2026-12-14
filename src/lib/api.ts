@@ -56,8 +56,9 @@ export async function requestCode(email: string): Promise<{ resendAfter: number 
   return fail(status, body);
 }
 
-export async function verifyCode(email: string, code: string): Promise<{ user: SessionUser; created: boolean }> {
-  const { status, body } = await post<{ user?: SessionUser; created?: boolean; error?: string }>('/api/auth/verify', { email, code });
+/** `marketing`: the "tips and offers" box was ticked; the API records it only if this creates the account. */
+export async function verifyCode(email: string, code: string, marketing = false): Promise<{ user: SessionUser; created: boolean }> {
+  const { status, body } = await post<{ user?: SessionUser; created?: boolean; error?: string }>('/api/auth/verify', { email, code, ...(marketing ? { marketing: true } : {}) });
   if (status === 200 && body.user) return { user: body.user, created: !!body.created };
   return fail(status, body);
 }
@@ -340,9 +341,19 @@ export async function quoteOrder(input: { workflowIds: string[]; currency: 'USD'
  * WITHDRAWAL_CONSENT version a private person agreed to; the API refuses a private order without it (400
  * `withdrawal_consent_required`) and ignores it for a business.
  */
-export async function createOrder(input: { workflowIds: string[]; currency: 'USD' | 'EUR' | 'GBP'; statedMonthlySpend?: number; withdrawalConsent?: string }): Promise<{ orderId: string }> {
+export async function createOrder(input: { workflowIds: string[]; currency: 'USD' | 'EUR' | 'GBP'; statedMonthlySpend?: number; withdrawalConsent?: string; marketingOptOut?: true }): Promise<{ orderId: string }> {
   const { status, body } = await post<{ orderId?: string; error?: string }>('/api/orders', { ...input, acceptTerms: true });
   if (status === 201 && body.orderId) return { orderId: body.orderId };
+  return fail(status, body);
+}
+
+/**
+ * POST /api/marketing/unsubscribe from the /unsubscribe page: `u` and `t` from the link. Resolves when the address is
+ * unsubscribed (also when it already was); ApiError `not_found` for a bad link, `too_many` when rate-limited.
+ */
+export async function unsubscribe(u: string, t: string): Promise<void> {
+  const { status, body } = await post<{ ok?: boolean; error?: string; retryAfter?: number }>('/api/marketing/unsubscribe', { u, t });
+  if (status === 200 && body.ok) return;
   return fail(status, body);
 }
 

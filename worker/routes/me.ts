@@ -7,6 +7,7 @@ import { emailChangedEmail } from '../lib/emails';
 import { mailerFor } from '../lib/mailer';
 import { fail, json } from '../lib/http';
 import { isProvider } from '../lib/oauth';
+import { loadMarketing, marketingEligible, optOut, PROFILE_CONSENT_VERSION, setConsent } from '../lib/marketing';
 import { isUniqueViolation } from '../platform/pg';
 import { clearCookie, readToken, requireUser, sha256Hex } from '../lib/session';
 
@@ -34,15 +35,18 @@ function cleanText(v: string): string | null {
   return t || null;
 }
 
-type ProfileRow = { id: string; email: string; name: string | null; company: string | null; product_updates: boolean; measurement_emails: boolean };
+type ProfileRow = { id: string; email: string; name: string | null; company: string | null; measurement_emails: boolean };
 
+// `productUpdates` is the "Tips and offers" toggle (W12): on when the account may get marketing email (marketingEligible),
+// whether by consent or as a client who did not opt out. `users.product_updates` is no longer read or written.
 async function profileOf(c: { env: AppEnv['Bindings'] }, userId: string) {
-  const u = await c.env.DB.prepare('select id, email, name, company, product_updates, measurement_emails from users where id = ?').bind(userId).first<ProfileRow>();
+  const u = await c.env.DB.prepare('select id, email, name, company, measurement_emails from users where id = ?').bind(userId).first<ProfileRow>();
   if (!u) return null;
   const ids = (await c.env.DB.prepare('select provider, email from identities where user_id = ? order by provider').bind(userId).all<{ provider: string; email: string | null }>()).results;
+  const { state } = await loadMarketing(c.env.DB, userId);
   return {
     id: u.id, email: u.email, name: u.name, company: u.company,
-    productUpdates: u.product_updates, measurementEmails: u.measurement_emails,
+    productUpdates: marketingEligible(state), measurementEmails: u.measurement_emails,
     identities: ids.map((i) => ({ provider: i.provider, email: i.email })),
   };
 }
@@ -53,7 +57,8 @@ me.get('/', requireUser(), async (c) => {
   return json(c, p);
 });
 
-// Only name, company and the two email switches can change here. The address changes through /email.
+// Only name, company and the two email switches can change here. The address changes through /email. Turning "Tips and
+// offers" (productUpdates) on records a consent with the profile wording; off records an opt-out (W12).
 me.patch('/', requireUser(), async (c) => {
   const b = await body(c);
   const sets: string[] = [];
@@ -66,16 +71,26 @@ me.patch('/', requireUser(), async (c) => {
     sets.push(`${k} = ?`);
     vals.push(v);
   }
-  for (const [k, col] of [['productUpdates', 'product_updates'], ['measurementEmails', 'measurement_emails']] as const) {
-    if (!(k in b)) continue;
-    if (typeof b[k] !== 'boolean') return fail(c, 400, 'bad_request');
-    sets.push(`${col} = ?`);
-    vals.push(b[k] as boolean);
+  if ('measurementEmails' in b) {
+    if (typeof b.measurementEmails !== 'boolean') return fail(c, 400, 'bad_request');
+    sets.push('measurement_emails = ?');
+    vals.push(b.measurementEmails);
   }
+  if ('productUpdates' in b && typeof b.productUpdates !== 'boolean') return fail(c, 400, 'bad_request');
   const id = c.get('user')!.id;
-  if (sets.length) {
-    await c.env.DB.prepare(`update users set ${sets.join(', ')} where id = ?`).bind(...vals, id).run();
-    publishAdmin({ type: 'admin', change: 'client', userId: id });
+  const marketing = typeof b.productUpdates === 'boolean' ? b.productUpdates : null;
+  if (sets.length || marketing !== null) {
+    await c.env.DB.tx(async (db) => {
+      if (sets.length) await db.prepare(`update users set ${sets.join(', ')} where id = ?`).bind(...vals, id).run();
+      // One admin event per save: setConsent and an opt-out that changed something publish their own.
+      let published = false;
+      // An "on" from an account that already consented keeps the original consent (time and wording) on record.
+      if (marketing === true && (await loadMarketing(db, id)).state !== 'consented') {
+        await setConsent(db, id, PROFILE_CONSENT_VERSION, Date.now());
+        published = true;
+      } else if (marketing === false) published = await optOut(db, id, Date.now());
+      if (!published && sets.length) db.afterCommit(() => publishAdmin({ type: 'admin', change: 'client', userId: id }));
+    });
   }
   const p = await profileOf(c, id);
   if (!p) return fail(c, 401, 'signed_out');

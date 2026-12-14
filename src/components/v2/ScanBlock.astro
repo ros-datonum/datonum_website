@@ -1017,6 +1017,27 @@ const exampleList = [
   scan-block .mail-row .btn {
     min-height: 50px;
   }
+  scan-block .mail-chk {
+    display: grid;
+    grid-template-columns: 20px 1fr;
+    gap: 10px;
+    align-items: start;
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--tx2);
+    cursor: pointer;
+  }
+  scan-block .mail-chk input {
+    width: 18px;
+    height: 18px;
+    margin: 2px 0 0;
+    accent-color: var(--ac);
+    cursor: pointer;
+  }
+  scan-block .mail-chk input:focus-visible {
+    outline: 2px solid var(--acx);
+    outline-offset: 2px;
+  }
   scan-block .mail-note {
     margin: 0;
     font-size: 13px;

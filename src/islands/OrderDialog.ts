@@ -51,6 +51,8 @@ class OrderDialog {
   /** The dialog was closed: nothing it started goes on. */
   private closed = false;
   private agreed = false;
+  /** "Don't email me tips and offers" (plan 4): unticked; ticked, the order opts the account out of marketing email. */
+  private optOut = false;
   /** An individual's second box (plan 3b): the withdrawal consent. */
   private consented = false;
   private spendText = '';
@@ -218,6 +220,7 @@ class OrderDialog {
       const { orderId } = await createOrder({
         workflowIds: this.rows.map((r) => r.id), currency: this.currency, ...this.spendBody(),
         ...(this.billing?.kind === 'private' ? { withdrawalConsent: WITHDRAWAL_CONSENT.version } : {}),
+        ...(this.optOut ? { marketingOptOut: true as const } : {}),
       });
       this.orderId = orderId;
       // P15/QA28: the provider invoice for the guarantee, offered once, only when an S or M line carries the guarantee.
@@ -328,6 +331,10 @@ class OrderDialog {
     if (t.hasAttribute('data-o-consent')) {
       this.consented = t.checked;
       return this.refresh();
+    }
+    if (t.hasAttribute('data-o-optout')) {
+      this.optOut = t.checked;
+      return;
     }
     if (t.hasAttribute('data-o-spend')) this.commitSpend(t);
   }
@@ -451,6 +458,7 @@ class OrderDialog {
           ? `${esc(t.before)}<a href="/terms" class="lnk" target="_blank" rel="noopener">${esc(t.terms)}</a>${esc(t.mid)}<a href="/dpa" class="lnk" target="_blank" rel="noopener">${esc(t.dpa)}</a>${esc(t.after)}`
           : esc(ORDER_COPY.termsPrivate).replace(t.terms, `<a href="/terms" class="lnk" target="_blank" rel="noopener">${esc(t.terms)}</a>`)}</span></label>
       ${v.consent ? `<label class="odlg-agree"><input type="checkbox" data-o-consent data-focus-key="consent"${this.consented ? ' checked' : ''}><span>${esc(v.consent.text)}</span></label>` : ''}
+      <label class="odlg-agree"><input type="checkbox" data-o-optout data-focus-key="optout"${this.optOut ? ' checked' : ''}><span>${esc(ORDER_COPY.marketingOptOut)}</span></label>
       <p class="odlg-status${this.statusErr ? ' err' : ''}" role="status" aria-live="polite" data-o-status>${esc(this.status)}</p>
       <div class="odlg-foot"><span class="odlg-inv">${esc(v.invoiceTo)} · <a href="/account/billing" class="lnk">${esc(ORDER_COPY.edit)}</a></span>
         <div class="acts">${cancel}<button type="submit" class="btn bp" data-o-continue data-focus-key="continue"${this.canContinue() ? '' : ' disabled'}>${esc(ORDER_COPY.cont)}</button></div></div>

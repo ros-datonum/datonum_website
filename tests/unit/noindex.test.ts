@@ -1,4 +1,4 @@
-// Every portal page, every back-office page and /sign-in is noindex and stays out of the sitemap.
+// Every portal page, every back-office page, /sign-in and /unsubscribe is noindex and stays out of the sitemap.
 // The source checks run in `npm test`. The dist checks need `npm run build` first and are skipped without it.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -9,11 +9,12 @@ const accountPages = readdirSync(join(ROOT, 'src/pages/account')).filter((f) => 
 const adminPages = readdirSync(join(ROOT, 'src/pages/admin')).filter((f) => f.endsWith('.astro'));
 const routes = [
   '/sign-in',
+  '/unsubscribe',
   ...accountPages.map((f) => (f === 'index.astro' ? '/account' : `/account/${f.replace('.astro', '')}`)),
   ...adminPages.map((f) => (f === 'index.astro' ? '/admin' : `/admin/${f.replace('.astro', '')}`)),
 ];
 
-test('the portal and back-office pages use their noindex layouts and sign-in sets noindex', () => {
+test('the portal and back-office pages use their noindex layouts and sign-in and unsubscribe set noindex', () => {
   expect(accountPages.length).toBeGreaterThan(0);
   for (const f of accountPages) expect(readFileSync(join(ROOT, 'src/pages/account', f), 'utf8'), f).toContain('<Portal');
   expect(readFileSync(join(ROOT, 'src/layouts/Portal.astro'), 'utf8')).toMatch(/<Base[^>]*\bnoindex\b/);
@@ -21,6 +22,7 @@ test('the portal and back-office pages use their noindex layouts and sign-in set
   for (const f of adminPages) expect(readFileSync(join(ROOT, 'src/pages/admin', f), 'utf8'), f).toContain('<Admin');
   expect(readFileSync(join(ROOT, 'src/layouts/Admin.astro'), 'utf8')).toMatch(/<Base[^>]*\bnoindex\b/);
   expect(readFileSync(join(ROOT, 'src/pages/sign-in.astro'), 'utf8')).toMatch(/<Base[^>]*\bnoindex\b/);
+  expect(readFileSync(join(ROOT, 'src/pages/unsubscribe.astro'), 'utf8')).toMatch(/<Base[^>]*\bnoindex\b/);
 });
 
 describe.skipIf(!existsSync(join(DIST, 'sign-in.html')))('built output (run npm run build first)', () => {

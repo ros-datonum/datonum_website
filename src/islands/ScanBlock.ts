@@ -56,6 +56,8 @@ class ScanBlock extends HTMLElement {
   private sending = false;
   /** The email step of the report: the field, or the code step once a code was sent. */
   private mail: 'email' | 'code' = 'email';
+  /** The tips-and-offers box on the email step (unticked): sent with the code, or as `mc=1` on the provider links. */
+  private marketing = false;
   /** The signed-in visitor: undefined until checked, null when signed out. */
   private user: SessionUser | null | undefined;
   /** Keys of the rows already saved to the account. */
@@ -124,6 +126,10 @@ class ScanBlock extends HTMLElement {
 
     this.addEventListener('click', (e) => this.onClick(e));
     this.addEventListener('submit', (e) => this.onSubmit(e));
+    this.addEventListener('change', (e) => {
+      const t = e.target as HTMLElement;
+      if (t instanceof HTMLInputElement && t.hasAttribute('data-marketing')) this.marketing = t.checked;
+    });
     window.addEventListener('resize', () => {
       clearTimeout(this.resizeTimer);
       this.resizeTimer = window.setTimeout(() => this.renderMap(), 150); // timer-ok: resize debounce, redraws the map
@@ -335,6 +341,7 @@ class ScanBlock extends HTMLElement {
           <label class="mail-l"><span class="sr">Work email</span><input class="inp" type="email" name="email" autocomplete="email" placeholder="you@company.com" value="${esc(this.lastEmail)}" /></label>
           <button type="submit" class="btn bp">Send me the full report</button>
         </div>
+        <label class="mail-chk"><input type="checkbox" name="marketing" data-marketing${this.marketing ? ' checked' : ''} /><span>${esc(AUTH_COPY.marketing)}</span></label>
         <p class="mail-note">${esc(reportNote(withHotspots))}</p>
         <p class="msg err" role="alert" data-mail-err hidden></p>
       </form>`;
@@ -342,7 +349,8 @@ class ScanBlock extends HTMLElement {
 
   /** Board Auth state 4: the field turns into the code step in the same place. */
   private codeHtml(withHotspots: number): string {
-    const ret = encodeURIComponent(SCAN_RETURN);
+    // The box ticked on the email step goes with a provider sign-in too: the API applies it if the account is new.
+    const ret = encodeURIComponent(SCAN_RETURN) + (this.marketing ? '&mc=1' : '');
     const wrong = !!this.codeNotice;
     return `
       <form class="mail code" data-form="code" novalidate>
@@ -554,6 +562,7 @@ class ScanBlock extends HTMLElement {
     this.unlockedUpTo = 0;
     this.savedKeys.clear();
     this.mail = 'email';
+    this.marketing = false;
     this.codeNotice = '';
     this.saveFailed = false;
     this.sel = 0;
@@ -639,7 +648,7 @@ class ScanBlock extends HTMLElement {
     let user: SessionUser | null = null;
     let problem = '';
     try {
-      user = (await verifyCode(this.lastEmail, code)).user;
+      user = (await verifyCode(this.lastEmail, code, this.marketing)).user;
     } catch (err) {
       const c = err instanceof ApiError ? err.code : 'network';
       problem = c === 'wrong_code' ? AUTH_COPY.wrong : c === 'expired' ? AUTH_COPY.expired : noticeCopy({ kind: 'network' }, 0);

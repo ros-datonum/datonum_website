@@ -8,6 +8,7 @@ import { billing } from './routes/billing';
 import { runRetention } from './cron';
 import { events } from './routes/events';
 import { geo } from './routes/geo';
+import { marketing } from './routes/marketing';
 import { me } from './routes/me';
 import { invoices, orders } from './routes/orders';
 import { files } from './routes/files';
@@ -41,7 +42,8 @@ app.use('/api/*', async (c, next) => {
   await next();
   c.res.headers.set('Cache-Control', 'no-store');
 });
-app.use('/api/*', sameOrigin({ exempt: ['/api/stripe/webhook'] }));
+// The unsubscribe POST comes from mail providers (one-click, RFC 8058) without an Origin; its token authenticates it.
+app.use('/api/*', sameOrigin({ exempt: ['/api/stripe/webhook', '/api/marketing/unsubscribe'] }));
 // Stripe's webhook before loadUser: no session is read for it (its signature is the authentication).
 app.route('/api/stripe', stripeRoutes);
 app.use('/api/*', loadUser());
@@ -62,6 +64,7 @@ app.route('/api/me', me);
 app.route('/api/scans', scans);
 app.route('/api/events', events);
 app.route('/api/workflows', workflows);
+app.route('/api/marketing', marketing);
 app.use('/api/billing', requireFeature('billing'));
 app.route('/api/billing', billing);
 app.use('/api/orders', requireFeature('orders'));

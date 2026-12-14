@@ -99,6 +99,8 @@ export const ORDER_COPY = {
   terms: { before: 'I agree to the ', terms: 'Terms', mid: ' and the ', dpa: 'Data Processing Agreement', after: '.' },
   /** An individual agrees to the Terms only (no DPA: they have no personal-data processor role for a business). */
   termsPrivate: 'I agree to the Terms.',
+  /** Plan 4 (humanized): one unticked box next to the terms; ticked, the order opts the account out of marketing email. */
+  marketingOptOut: "Don't email me tips and offers.",
   edit: 'Edit',
   cancel: 'Cancel',
   cont: 'Continue to payment',
