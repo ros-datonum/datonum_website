@@ -59,6 +59,7 @@ describe('GET /api/admin/scans', () => {
 
   it('an account with two workflows and an order: summed hotspots, both sizes, the order number, days since the first scan', async () => {
     const o = await withOrder('US', 1);
+    await env.DB.prepare('update orders set paid_at = ?, status = ? where id = ?').bind(Date.now(), 'paid', o.orderId).run();
     expect((await save(o.cookie, threeAgents, 'big.json')).status).toBe(200);
     const mine = await env.DB.prepare('select size, hotspots from workflows where user_id = ? order by created_at, id').bind(o.userId).all<{ size: string; hotspots: number }>();
     const number = (await env.DB.prepare('select number from orders where id = ?').bind(o.orderId).first<{ number: number }>())!.number;
@@ -67,10 +68,18 @@ describe('GET /api/admin/scans', () => {
     const row = await rowOf(o.email);
     expect(row).toMatchObject({
       kind: 'account', userId: o.userId, email: o.email, workflows: 2, hotspots: mine.results.reduce((n, w) => n + w.hotspots, 0),
-      orderNumbers: [Number(number)], daysSinceFirstScan: 3, reportOpened: false, marketing: 'none', canEmail: false, lastEmailedAt: null,
+      orderNumbers: [Number(number)], daysSinceFirstScan: 3, reportOpened: false, marketing: 'client', canEmail: true, lastEmailedAt: null,
     });
     expect([...row.sizes].sort()).toEqual(mine.results.map((w) => w.size).sort());
     expect(row.sizes).toHaveLength(2);
+  });
+
+  it('a pending_payment order does not count as ordered; a paid one that was refunded still does', async () => {
+    const o = await withOrder('US', 1);
+    expect(await rowOf(o.email)).toMatchObject({ orderNumbers: [], daysSinceFirstScan: 0 });
+    const number = Number((await env.DB.prepare('select number from orders where id = ?').bind(o.orderId).first<{ number: number }>())!.number);
+    await env.DB.prepare("update orders set paid_at = ?, status = 'refunded' where id = ?").bind(Date.now(), o.orderId).run();
+    expect((await rowOf(o.email)).orderNumbers).toEqual([number]);
   });
 
   it('reportOpened follows the report_opened event; an account that objected to analytics shows null', async () => {
@@ -97,25 +106,28 @@ describe('GET /api/admin/scans', () => {
 
   it('cursor paging over equal timestamps has no duplicates and no gaps across the page boundary', async () => {
     const t = 4_000_000_000_000;
-    await env.DB.prepare(
-      `insert into scan_facts (created_at, source, features_v, scanner_v, prices_v, facts)
-       select ?, 'anonymous', 1, 'x', 'x', '{"outcome":{"hotspots":[]},"workflow":{"size":"S"}}'::jsonb from generate_series(1, 120)`,
-    ).bind(t).run();
-    const u = await signIn();
-    expect((await save(u.cookie, demo1, 'tie.json')).status).toBe(200);
-    await env.DB.prepare('update workflows set created_at = ? where user_id = (select id from users where email = ?)').bind(t, u.email).run();
-    const first = await list();
-    expect(first.rows).toHaveLength(50);
-    expect(first.next).toMatch(/^4000000000000,/);
-    const rows = await allRows();
-    const keys = rows.map((r) => (r.kind === 'account' ? r.userId : r.id));
-    expect(new Set(keys).size).toBe(keys.length);
-    const total = Number((await env.DB.prepare("select count(*) as n from scan_facts where source = 'anonymous'").first<{ n: number }>())!.n)
-      + Number((await env.DB.prepare('select count(distinct user_id) as n from workflows').first<{ n: number }>())!.n);
-    expect(rows).toHaveLength(total);
-    const times = rows.map((r) => (r.kind === 'account' ? r.firstScanAt : r.at));
-    expect(times).toEqual([...times].sort((a, b) => b - a));
-    await env.DB.prepare("delete from scan_facts where created_at = ? and source = 'anonymous'").bind(t).run();
+    try {
+      await env.DB.prepare(
+        `insert into scan_facts (created_at, source, features_v, scanner_v, prices_v, facts)
+         select ?, 'anonymous', 1, 'x', 'x', '{"outcome":{"hotspots":[]},"workflow":{"size":"S"}}'::jsonb from generate_series(1, 120)`,
+      ).bind(t).run();
+      const u = await signIn();
+      expect((await save(u.cookie, demo1, 'tie.json')).status).toBe(200);
+      await env.DB.prepare('update workflows set created_at = ? where user_id = (select id from users where email = ?)').bind(t, u.email).run();
+      const first = await list();
+      expect(first.rows).toHaveLength(50);
+      expect(first.next).toMatch(/^4000000000000,/);
+      const rows = await allRows();
+      const keys = rows.map((r) => (r.kind === 'account' ? r.userId : r.id));
+      expect(new Set(keys).size).toBe(keys.length);
+      const total = Number((await env.DB.prepare("select count(*) as n from scan_facts where source = 'anonymous'").first<{ n: number }>())!.n)
+        + Number((await env.DB.prepare('select count(distinct user_id) as n from workflows').first<{ n: number }>())!.n);
+      expect(rows).toHaveLength(total);
+      const times = rows.map((r) => (r.kind === 'account' ? r.firstScanAt : r.at));
+      expect(times).toEqual([...times].sort((a, b) => b - a));
+    } finally {
+      await env.DB.prepare("delete from scan_facts where created_at = ? and source = 'anonymous'").bind(t).run();
+    }
   });
 });
 

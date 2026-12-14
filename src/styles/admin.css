@@ -228,5 +228,4 @@ dialog.ard{width:min(560px,calc(100vw - 32px))}
 .as-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .as-row .td:first-child{min-width:220px}
 .as-row .td:last-child{white-space:nowrap}
-.as-mail{overflow-wrap:anywhere}
 admin-scans{display:block;min-width:0;max-width:100%}

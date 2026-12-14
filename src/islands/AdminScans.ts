@@ -62,7 +62,7 @@ class AdminScans extends HTMLElement {
       this.next = r.next;
       this.state = 'ready';
     } catch {
-      if (this.state !== 'ready') this.state = 'error';
+      this.state = 'error';
     }
     this.draw();
   }

@@ -1,7 +1,7 @@
 // Scans and leads (plan 4, Task 10): GET /api/admin/scans, mounted in adminCore (admin only, no feature flag).
 //   GET /scans?before=<cursor> -> { rows: ScanRow[], next: string | null }   50 per page, newest first by first-scan time
 // Two kinds of row share one list: an account row (an account's saved workflows grouped: counts, sizes, whether the report was
-// opened, its orders, its marketing state) and an anonymous row (one scan_facts row of source 'anonymous': no email, no visitor
+// opened, its paid orders (a pending checkout is not an order here), its marketing state) and an anonymous row (one scan_facts row of source 'anonymous': no email, no visitor
 // id, so never grouped). Account rows are keyed by the account's first workflow time, anonymous rows by the scan time. The cursor
 // is "ts,key" (key: the account id, or `anon-<fact id>` zero-padded) so equal times never repeat or skip a row at a page edge.
 // One query per page; `marketing` is marketingState() applied to the columns it reads, so there is one definition of it.
@@ -57,7 +57,7 @@ export async function listScans(c: Context<AppEnv>): Promise<Response> {
        case when p.kind = 'account' then exists (select 1 from funnel_events e where e.user_id = p.key and e.kind = 'report_opened') end as "reportOpened",
        case when p.kind = 'account' then array(
          select distinct o.number from order_lines l join orders o on o.id = l.order_id join workflows w on w.id = l.workflow_id
-          where w.user_id = p.key order by o.number) end as "orderNumbers"
+          where w.user_id = p.key and o.paid_at is not null order by o.number) end as "orderNumbers"
      from page p left join users u on p.kind = 'account' and u.id = p.key left join scan_facts f on f.id = p.fid
      order by p.ts desc, p.key collate "C" desc`,
   ).bind(cursor?.[1] ?? null, cursor?.[1] ?? null, cursor?.[1] ?? null, cursor?.[2] ?? null).all<Db>()).results;
