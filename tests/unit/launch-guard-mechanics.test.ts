@@ -30,7 +30,7 @@ test('a placeholder after a fenced block is still caught', () => {
 });
 
 test('the legal value tokens are not open items; an unknown token is', () => {
-  expect(legalOpenItems('Within {{guaranteeDays}} days, {{minSpendS}}, {{deliveryL}} and {{inputsRange}}.')).toEqual([]);
+  expect(legalOpenItems('Within {{guaranteeDays}} days, {{spendCondition}}, {{deliveryL}} and {{inputsRange}}.')).toEqual([]);
   expect(legalOpenItems('Within {{guaranteeDay}} days.')).toEqual(['{{guaranteeDay}}']);
   expect(legalOpenItems('Over {{ guaranteeDays }}.')).toEqual(['{{ guaranteeDays }}']);
 });

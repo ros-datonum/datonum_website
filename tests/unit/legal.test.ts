@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { formatLegalDate, legalDate, withLegalValues } from '../../src/config/legal';
+import { formatLegalDate, legalDate, legalValues, withLegalValues } from '../../src/config/legal';
 import { DEFAULT_SETTINGS, publicSettings, type PublicSettings } from '../../src/lib/settings';
 
 test('formats the publication day like "9 December 2026"', () => {
@@ -78,10 +78,34 @@ describe('withLegalValues', () => {
         s.inputs = { ...s.inputs, min: 5, max: 5 };
       }),
     );
-    expect(t).toContain('was $250 or more a month for an S fix, or $1,200 or more a month for an M fix');
-    expect(t).toContain('If an S or M or L fix');
+    expect(t).toContain('was $250 or more a month for an S fix, or $1,200 or more a month for an M fix, or $5,000 or more a month for an L fix (or the same in EUR or GBP).');
+    expect(t).toContain('If an S, M or L fix does not save');
+    expect(t).toContain('Fixes under a custom quote have no payback guarantee.');
+    expect(t).not.toContain('L fixes and fixes under');
     expect(t).toContain('Delivery takes 3–4 working days for S, 10 for M and 20 for L');
     expect(t).toContain('Test the copy on 5 past inputs');
+  });
+  it('with no minimum for M, §9 names only S: no empty amount and M is listed as without a guarantee', () => {
+    const t = render(settings((s) => (s.guarantee.minSpend = { S: 300, M: null, L: null })));
+    expect(t).toContain('If an S fix does not save its price');
+    expect(t).toContain('was $300 or more a month for an S fix (or the same in EUR or GBP).');
+    expect(t).toContain('M and L fixes and fixes under a custom quote have no payback guarantee.');
+  });
+  it('with no minimum for S, §9 names only M', () => {
+    const t = render(settings((s) => (s.guarantee.minSpend = { S: null, M: 1000, L: null })));
+    expect(t).toContain('If an M fix does not save');
+    expect(t).toContain('was $1,000 or more a month for an M fix (or the same in EUR or GBP).');
+    expect(t).toContain('S and L fixes and fixes under');
+  });
+  it('with no guarantee at all, §9 says so, lists no conditions and the cross-references drop it', () => {
+    const t = render(settings((s) => (s.guarantee.minSpend = { S: null, M: null, L: null })));
+    expect(t).toContain('## 9. Payback guarantee');
+    expect(t).toContain('There is no payback guarantee on fixes ordered now.');
+    expect(t).not.toContain('within 30 days after day');
+    expect(t).not.toContain('How we measure the saving');
+    expect(t).not.toContain('<!--');
+    expect(t).toContain('refunds are only given under section 8. If you buy');
+    expect(t).toContain('Corrections (section 8), and the rest');
   });
   it('fills the same tokens in the Privacy Policy and the data terms', () => {
     const s = settings((x) => (x.guarantee.days = 45));
@@ -108,6 +132,46 @@ describe('withLegalValues', () => {
   it('a save just after midnight in Madrid counts as the Madrid day', () => {
     expect(legalDate(null, Date.UTC(2026, 11, 19, 23, 30))).toBe('2026-12-20');
   });
+});
+
+describe('no token renders empty', () => {
+  const shapes: Array<[string, (s: PublicSettings) => void]> = [
+    ['defaults', () => {}],
+    ['M without a guarantee', (s) => (s.guarantee.minSpend.M = null)],
+    ['S without a guarantee', (s) => (s.guarantee.minSpend.S = null)],
+    ['L with a guarantee', (s) => (s.guarantee.minSpend.L = 800)],
+    ['no guarantee', (s) => (s.guarantee.minSpend = { S: null, M: null, L: null })],
+    ['all changed', (s) => {
+      s.guarantee.days = 365;
+      s.delivery.M = { min: 7, max: 9 };
+      s.inputs = { min: 3, max: 8, maxFileMb: 2 };
+    }],
+  ];
+  for (const [name, change] of shapes) {
+    it(`every legal page renders every token filled and no marker left: ${name}`, () => {
+      const s = structuredClone(publicSettings(DEFAULT_SETTINGS)) as PublicSettings;
+      change(s);
+      const values = legalValues(s);
+      const covered = Object.values(s.guarantee.minSpend).some((v) => v !== null);
+      for (const [key, value] of Object.entries(values)) {
+        if (key === 'guaranteedSizes' || key === 'spendCondition') expect(value === '', `${key} for ${name}`).toBe(!covered);
+        else expect(value, key).not.toBe('');
+      }
+      for (const f of readdirSync(LEGAL)) {
+        const out = withLegalValues(legal(f), s, '2026-12-09');
+        expect(out, `${f} (${name})`).not.toContain('{{');
+        expect(out, `${f} (${name})`).not.toContain('<!--');
+        expect(out, `${f} (${name})`).not.toMatch(/\bor\s+or\b|\S {2,}\S|\bwas\s*\.|\ban\s+fix|\bfor\s+fix/);
+        expect(out, `${f} (${name})`).not.toContain('an  fix');
+      }
+    });
+  }
+});
+
+test('§9 hard-codes no size structure: sizes, spends and the no-guarantee sentence are tokens', () => {
+  const t = legal('terms.md');
+  expect(t).not.toMatch(/\bL fixes and fixes under a custom quote\b|an S or M fix|an S fix, or|an M fix/);
+  expect(t).not.toMatch(/\bS or M\b|\bS and M\b/);
 });
 
 test('every number the Terms print from the settings is a token: no literal 90, 120, $300, $1,000, 10–20 or delivery days', () => {

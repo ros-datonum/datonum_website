@@ -1,4 +1,4 @@
-import { formatPrice, guaranteedSizes } from '../lib/quoteView';
+import { formatPrice, guaranteedSizes, sizeList, unguaranteedSizes } from '../lib/quoteView';
 import { rangeText, type PublicSettings } from '../lib/settings';
 
 // The day the legal pages are published, as an ISO date ('2026-12-15'). Set it on launch day:
@@ -28,13 +28,15 @@ export function legalDate(published: string | null, termsUpdatedAt: number | nul
 
 /** The `{{name}}` tokens the legal Markdown may use, and what each prints for these settings. */
 export function legalValues(s: Pick<PublicSettings, 'delivery' | 'guarantee' | 'inputs'>): Record<string, string> {
-  const spend = (size: 'S' | 'M' | 'L') => (s.guarantee.minSpend[size] === null ? '' : formatPrice(s.guarantee.minSpend[size], 'USD'));
+  const covered = guaranteedSizes(s);
+  const uncovered = unguaranteedSizes(s);
+  const spend = covered.map((size, i) => `${formatPrice(s.guarantee.minSpend[size] ?? 0, 'USD')} or more a month for an ${size} fix`).join(', or ');
   return {
     guaranteeDays: String(s.guarantee.days),
     claimWindowEndDay: String(s.guarantee.days + 30),
-    minSpendS: spend('S'),
-    minSpendM: spend('M'),
-    guaranteedSizes: guaranteedSizes(s).join(' or '),
+    guaranteedSizes: covered.length > 1 ? `${covered.slice(0, -1).join(', ')} or ${covered.at(-1)}` : covered.join(''),
+    spendCondition: covered.length ? `${spend} (or the same in EUR or GBP)` : '',
+    uncoveredSentence: uncovered.length ? `${sizeList(uncovered)} fixes and fixes under a custom quote have no payback guarantee.` : 'Fixes under a custom quote have no payback guarantee.',
     deliveryS: rangeText(s.delivery.S),
     deliveryM: rangeText(s.delivery.M),
     deliveryL: rangeText(s.delivery.L),
@@ -45,7 +47,11 @@ export function legalValues(s: Pick<PublicSettings, 'delivery' | 'guarantee' | '
 /** Rendered legal HTML with the settings' values filled into every `{{name}}` token and "[date]" replaced by the "Last updated" day. */
 export function withLegalValues(html: string, s: PublicSettings, published: string | null = LEGAL_PUBLISHED): string {
   const values = legalValues(s);
-  const filled = html.replace(/\{\{(\w+)\}\}/g, (token, name: string) => values[name] ?? token);
+  const on = guaranteedSizes(s).length > 0;
+  // <!--guarantee:on-->…<!--/guarantee:on--> stays only while some size has a guarantee, <!--guarantee:off-->…<!--/guarantee:off--> only while none has.
+  const gated = html
+    .replace(/<!--guarantee:(on|off)-->\n?([\s\S]*?)<!--\/guarantee:\1-->\n?/g, (_m, kind: string, body: string) => ((kind === 'on') === on ? body : ''));
+  const filled = gated.replace(/\{\{(\w+)\}\}/g, (token, name: string) => values[name] ?? token);
   // A heading id is the slug of its text, so a token in a heading leaves "guaranteedays" in the id: put the value there too.
   const slugged = filled.replace(/ id="([^"]*)"/g, (_m, id: string) => {
     const fixed = Object.entries(values).reduce((acc, [name, v]) => acc.replace(name.toLowerCase(), v.toLowerCase().replace(/[^a-z0-9]+/g, '-')), id);

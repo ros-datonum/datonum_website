@@ -22,7 +22,7 @@ export function files(dir: string, ext: RegExp = EXT): string[] {
 // A fenced block (```) holds the model withdrawal form, whose brackets are blanks for the reader to fill in.
 const ANY_BRACKET = /\[(?!date\])[^\]\n]+\](?!\()/g;
 /** The `{{name}}` value tokens src/config/legal.ts fills from the settings; any other `{{...}}` in legal prose is an open item. */
-export const LEGAL_TOKENS = ['guaranteeDays', 'claimWindowEndDay', 'minSpendS', 'minSpendM', 'guaranteedSizes', 'deliveryS', 'deliveryM', 'deliveryL', 'inputsRange'] as const;
+export const LEGAL_TOKENS = ['guaranteeDays', 'claimWindowEndDay', 'spendCondition', 'uncoveredSentence', 'guaranteedSizes', 'deliveryS', 'deliveryM', 'deliveryL', 'inputsRange'] as const;
 const ANY_TOKEN = /\{\{[^}\n]*\}\}/g;
 const KNOWN_TOKEN = new RegExp(`^\\{\\{(?:${LEGAL_TOKENS.join('|')})\\}\\}$`);
 const FENCED_BLOCK = /^```[^\n]*\n[\s\S]*?^```[^\n]*$/gm;

@@ -43,11 +43,12 @@ You must remove personal and sensitive data from inputs before sending them, as 
 
 An order is delivered when the fixed files are available in your account. You import the workflow into your n8n and add your credentials. If, within 14 days of delivery, the fixed workflow gives different results from the original on the inputs we tested, we correct it at no charge. If you haven’t clicked “It’s live” by the end of the 14th day after delivery (Madrid time), we close the order. We email you a reminder 3 days before.
 
+<!--guarantee:on-->
 ## 9. {{guaranteeDays}}-day payback guarantee
 
-If an {{guaranteedSizes}} fix does not save its price within {{guaranteeDays}} days of going live, we refund the price of that fix. L fixes and fixes under a custom quote have no payback guarantee. These conditions apply:
+If an {{guaranteedSizes}} fix does not save its price within {{guaranteeDays}} days of going live, we refund the price of that fix. {{uncoveredSentence}} These conditions apply:
 
-- Your model spend, shown by a provider invoice when you ordered, was {{minSpendS}} or more a month for an S fix, or {{minSpendM}} or more a month for an M fix (or the same in EUR or GBP).
+- Your model spend, shown by a provider invoice when you ordered, was {{spendCondition}}.
 - You put the fixed workflow live by the end of the 14th day after delivery (Madrid time) and clicked “It’s live” in your account.
 - You did not change the fixed workflow's AI nodes, models, prompts or schedule during the {{guaranteeDays}} days, unless we agreed it in writing.
 - You send the provider invoices or usage exports we ask for.
@@ -56,10 +57,16 @@ If an {{guaranteedSizes}} fix does not save its price within {{guaranteeDays}} d
 How we measure the saving: cost per run in the 7 days before go-live, minus cost per run in each week after, multiplied by the runs in that week, added up over the {{guaranteeDays}} days. Using cost per run keeps the result fair when your volume goes up or down. You keep the fixed workflow after a refund.
 
 If you delete your account during the {{claimWindowEndDay}} days after go-live, or while a claim is open, you can no longer claim the refund.
+<!--/guarantee:on-->
+<!--guarantee:off-->
+## 9. Payback guarantee
+
+There is no payback guarantee on fixes ordered now. A guarantee stated on an order you already placed still applies as the order states it.
+<!--/guarantee:off-->
 
 ## 10. Canceling
 
-You can cancel an order until you send your inputs and get a full refund. After that, refunds are only given under section 8 or the guarantee in section 9. If you buy as an individual, you can also withdraw under section 15.
+You can cancel an order until you send your inputs and get a full refund. After that, refunds are only given under section 8<!--guarantee:on--> or the guarantee in section 9<!--/guarantee:on-->. If you buy as an individual, you can also withdraw under section 15.
 
 ## 11. Ownership
 
@@ -98,6 +105,6 @@ Date: [today’s date].
 
 **Refund.** We refund within 14 days of receiving your withdrawal, to the card you paid with. If you withdraw before sending past inputs, we refund what you paid in full. After that, we keep the share of the price that matches the work done by the day you withdrew, and refund the rest.
 
-**Everything else applies.** Corrections (section 8), the payback guarantee (section 9) and the rest of these terms apply to you too. The Data Processing Agreement applies only to business clients.
+**Everything else applies.** Corrections (section 8), <!--guarantee:on-->the payback guarantee (section 9) <!--/guarantee:on-->and the rest of these terms apply to you too. The Data Processing Agreement applies only to business clients.
 
 Questions: legal@datonum.com.

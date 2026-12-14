@@ -80,6 +80,17 @@ describe('fetch-settings', () => {
     expect(existsSync(generated())).toBe(false);
   });
 
+  it('exits non-zero and leaves no generated file when the server answers 200 with something that is not JSON', async () => {
+    server = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end('<html>maintenance</html>');
+    });
+    await new Promise<void>((ok) => server!.listen(0, '127.0.0.1', ok));
+    const r = await run({ SETTINGS_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/settings` });
+    expect(r.code).not.toBe(0);
+    expect(existsSync(generated())).toBe(false);
+  });
+
   it('exits non-zero and leaves no generated file when the server does not answer in time', async () => {
     const url = await serve(() => ({ hang: true }));
     const r = await run({ SETTINGS_URL: url, SETTINGS_TIMEOUT_MS: '300' });
