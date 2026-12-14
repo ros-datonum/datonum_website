@@ -5,7 +5,7 @@ import { call } from './helpers';
 import { admin as adminSession } from './orderSetup';
 import { signIn } from './helpers';
 import { subscribe } from '../../worker/lib/bus';
-import { resetSettingsCache } from '../../worker/lib/settings';
+import { currentSettings, resetSettingsCache, saveSettings } from '../../worker/lib/settings';
 import { DEFAULT_SETTINGS, type SettingsInput } from '../../src/lib/settings';
 
 type Body = Record<string, any>;
@@ -16,7 +16,7 @@ const base = (): SettingsInput => {
 
 beforeEach(async () => {
   env.FEATURES = { orders: false, billing: false, n8n: false };
-  await env.DB.exec('delete from settings_versions');
+  await env.DB.exec('truncate settings_versions restart identity');
   resetSettingsCache();
 });
 
@@ -120,5 +120,47 @@ describe('settings', () => {
     await call('PUT', '/api/admin/settings', base(), a.cookie);
     off();
     expect(seen).toContainEqual({ type: 'admin', change: 'settings' });
+  });
+
+  it('a first save from version 0 that changes terms makes terms version 1', async () => {
+    const a = await adminSession();
+    const i = base();
+    i.delivery.S = { min: 4, max: 6 };
+    const s1 = ((await (await call('PUT', '/api/admin/settings', i, a.cookie)).json()) as Body).settings;
+    expect(s1.version).toBe(1);
+    expect(s1.termsVersion).toBe(1);
+    expect(s1.termsUpdatedAt).toBe(s1.savedAt);
+    const row = await env.DB.prepare('select terms_changed as t from settings_versions where version = 1').first<Body>();
+    expect(row!.t).toBe(true);
+  });
+
+  it('a cold load that resolves after a save does not replace the newer settings', async () => {
+    resetSettingsCache();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    // The same database, but every read of the loader waits for the gate after its query ran.
+    const slow = { ...env, DB: { ...env.DB, prepare: (sql: string) => ({ first: async <T>() => { const v = await env.DB.prepare(sql).first<T>(); await gate; return v; } }) } } as unknown as typeof env;
+    const cold = currentSettings(slow);
+    await new Promise((r) => setTimeout(r, 20));
+    const i = base();
+    i.prices.S.USD = 249;
+    const saved = await saveSettings(env, i, 'test');
+    expect(saved.version).toBe(1);
+    release();
+    expect((await cold).version).toBe(1);
+    expect((await currentSettings(env)).prices.S.USD).toBe(249);
+  });
+
+  it('the settings handed out are frozen, the defaults included', async () => {
+    const d = await currentSettings(env);
+    expect(d.version).toBe(0);
+    expect(() => ((d.prices.S as { USD: number }).USD = 1)).toThrow(TypeError);
+    expect(DEFAULT_SETTINGS.prices.S.USD).toBe(199);
+    const i = base();
+    i.prices.S.USD = 249;
+    await saveSettings(env, i, 'test');
+    const s = await currentSettings(env);
+    expect(() => ((s.prices.S as { USD: number }).USD = 1)).toThrow(TypeError);
+    expect(() => (s.marketing.subject = 'x')).toThrow(TypeError);
   });
 });

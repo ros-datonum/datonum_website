@@ -2,15 +2,21 @@
 // Pricing quote (board Concept-6-Combined). Server renders size M in USD; <pricing-quote> updates it.
 // The currency switch here is the only one on the site; the step prices and the scan follow it.
 import Ico from './Ico.astro';
-import { PRICES } from '../../config/pricing';
-import { GUARANTEE, SIZES, SIZE_COPY, availableCurrencies, formatPrice, hasGuarantee, privatePriceLine } from '../../lib/quoteView';
+import { SIZES, availableCurrencies, formatPrice, guaranteeCopy, hasGuarantee, privatePriceLine, sizeCopy } from '../../lib/quoteView';
+import { DEFAULT_SETTINGS } from '../../lib/settings';
+
+// The build's settings (plan 4; Task 4 swaps in SITE_SETTINGS).
+const SETTINGS = DEFAULT_SETTINGS;
+const PRICES = SETTINGS.prices;
+const SIZE_COPY = sizeCopy(SETTINGS);
+const GUARANTEE = guaranteeCopy(SETTINGS);
 
 const initial = 'M' as const;
 const price = formatPrice(PRICES[initial].USD, 'USD');
 const zero = formatPrice(0, 'USD');
 const sizeIcon = { S: 'sizeS', M: 'sizeM', L: 'sizeL' } as const;
-const currencies = availableCurrencies();
-const guaranteed = hasGuarantee(initial);
+const currencies = availableCurrencies(PRICES);
+const guaranteed = hasGuarantee(initial, SETTINGS);
 ---
 
 <section id="pricing" class="sec">
@@ -82,7 +88,7 @@ const guaranteed = hasGuarantee(initial);
             <li><Ico name="calendar" size={20} stroke={1.4} class="li-ico" /><span class="ln">Delivery <span class="dim">(from your inputs)</span></span><span class="inc" data-q="delivery">{SIZE_COPY[initial].delivery}</span></li>
           </ul>
           <div class="total">
-            <div><p class="t-h">Total, one-time</p><p class="t-s">ex. VAT</p><p class="t-s" data-q="private" data-price-pending>{privatePriceLine(initial, 'USD')}</p></div>
+            <div><p class="t-h">Total, one-time</p><p class="t-s">ex. VAT</p><p class="t-s" data-q="private" data-price-pending>{privatePriceLine(initial, 'USD', PRICES)}</p></div>
             <span class="mono t-v" data-q="price" data-testid="quote-total" data-price-pending>{price}</span>
           </div>
           <a href="#scan" class="btn bp go">Scan free to get your size</a>

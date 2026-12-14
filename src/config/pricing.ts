@@ -16,7 +16,3 @@ export const DELIVERY_DAYS: Record<'S' | 'M' | 'L', string> = { S: '5', M: '10',
 // time of the order is at least this many USD (or the same in EUR or GBP). L has no guarantee.
 // Terms of Service §9 has the full conditions.
 export const GUARANTEE_MIN_SPEND: Record<'S' | 'M' | 'L', number | null> = { S: 300, M: 1000, L: null };
-
-// Refunds (plan 3, R9): the copy promises the money back "within 5 working days" (board "[5]"). Stripe refunds at once on our
-// side; the rest is the card network.
-export const REFUND_DAYS = 5;

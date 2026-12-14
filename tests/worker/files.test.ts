@@ -4,14 +4,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { call as raw, env } from './env';
 import { call, ORIGIN } from './helpers';
-import { account, count, holded, orderRow, paidOrder, useFakes, withOrder, type Body } from './orderSetup';
+import { account, count, holded, orderRow, paidOrder, putSettings, resetSettings, useFakes, withOrder, type Body } from './orderSetup';
 import { openBus, subscribe, type LiveEvent } from '../../worker/lib/bus';
 import { reserveKeySlot } from '../../worker/lib/codes';
 import { attachment } from '../../worker/routes/files';
 import { markPaid } from '../../worker/lib/orders';
 import { runHoldedInvoice } from '../../worker/lib/invoiceJob';
 import { addWorkdays, madridDate } from '../../worker/lib/workdays';
-import { MAX_UPLOAD_BYTES } from '../../src/lib/orderView';
+import { DEFAULT_SETTINGS } from '../../src/lib/settings';
+import { maxUploadBytes } from '../../src/lib/orderView';
+
+const MAX_UPLOAD_BYTES = maxUploadBytes(DEFAULT_SETTINGS);
 
 const HOUR = 3_600_000;
 const enc = new TextEncoder();
@@ -20,9 +23,10 @@ beforeEach(() => {
   useFakes();
   openBus();
 });
-afterEach(() => {
+afterEach(async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  await resetSettings();
 });
 
 type Part = { name: string; filename?: string; type?: string; data: string | Uint8Array };
@@ -74,8 +78,8 @@ const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2
 const PDF = enc.encode('%PDF-1.4\n% provider invoice\n%%EOF\n');
 
 /** A paid order (data_requested) through markPaid, as the webhook does. */
-async function requested(country = 'US', n = 1) {
-  const o = await paidOrder(country, n);
+async function requested(country = 'US', n = 1, fixture?: string) {
+  const o = await paidOrder(country, n, fixture ? { fixture } : {});
   expect(await markPaid(env, { orderId: o.orderId, sessionId: o.sid, paymentIntent: 'pi_1', via: 'webhook' })).toBe('paid');
   return o;
 }
@@ -154,6 +158,28 @@ describe('POST /api/orders/:id/inputs', () => {
     const max = await inputs(o.cookie, o.orderId, [{ name: 'file', filename: 'max.txt', data: 'a'.repeat(MAX_UPLOAD_BYTES) }, CONFIRM]);
     expect(max.status).toBe(200);
     expect((await files(o.orderId)).map((f) => Number(f.size))).toEqual([MAX_UPLOAD_BYTES]);
+  });
+
+  it('the cap is maxFileMb from the settings (plan 4): above 2 MB → 413 once the setting is 2; 2 MB exactly is accepted', async () => {
+    const o = await requested();
+    await putSettings((s) => (s.inputs.maxFileMb = 2));
+    const mb2 = 2 * 1024 * 1024;
+    const big = await inputs(o.cookie, o.orderId, [{ name: 'file', filename: 'big.txt', data: 'a'.repeat(mb2 + 1) }, CONFIRM]);
+    expect(big.status).toBe(413);
+    expect(await big.json()).toEqual({ error: 'too_large' });
+    expect((await inputs(o.cookie, o.orderId, [{ name: 'file', filename: 'max.txt', data: 'a'.repeat(mb2) }, CONFIRM])).status).toBe(200);
+    // The spend proof is a client upload too.
+    await guaranteed(o.orderId);
+    expect((await proof(o.cookie, o.orderId, { name: 'file', filename: 'p.pdf', type: 'application/pdf', data: new Uint8Array([...PDF, ...new Uint8Array(mb2)]) })).status).toBe(413);
+  });
+
+  it('with delivery.S {min:7,max:7} the due date of a new S order is 7 working days after its first inputs (plan 4)', async () => {
+    await putSettings((s) => (s.delivery.S = { min: 7, max: 7 }));
+    const o = await requested('US', 1, 'demo-3-before');
+    expect((await env.DB.prepare('select size from order_lines where order_id = ?').bind(o.orderId).first<{ size: string }>())!.size).toBe('S');
+    expect((await inputs(o.cookie, o.orderId)).status).toBe(200);
+    const row = (await orderRow(o.orderId))!;
+    expect(row.due_date).toBe(addWorkdays(madridDate(row.inputs_received_at), 7));
   });
 
   it('the cap holds without Content-Length: a streamed body is cut off once it passes the cap, and nothing is stored', async () => {

@@ -40,6 +40,6 @@ scans.post('/anonymous', async (c) => {
   // account that objected must leave nothing behind.
   if (c.get('user')) return c.body(null, 204);
   const now = Date.now();
-  await c.env.DB.batch(facts.map((f) => factStatement(c.env, now, { facts: f, source: 'anonymous', country: hints.country, userId: null, workflowId: null })));
+  await c.env.DB.batch(facts.map((f) => factStatement(c.env, now, { facts: f, source: 'anonymous', country: hints.country, userId: null, workflowId: null, settingsV: null })));
   return c.body(null, 204);
 });

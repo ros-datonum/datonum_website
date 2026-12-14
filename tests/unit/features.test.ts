@@ -1,3 +1,4 @@
+import { DEFAULT_SETTINGS } from '../../src/lib/settings';
 import { createHmac, createHash } from 'node:crypto';
 import { scanWorkflow, SCANNER_V, SCANNER_VERSIONS, FILTERS } from '../../src/lib/scanner/scan';
 import { sanitizeWorkflow } from '../../src/lib/scanner/parse';
@@ -10,7 +11,7 @@ import {
 } from '../../src/lib/scanner/features';
 import { load } from './helpers';
 
-const CTX: FeatureContext = { pricesV: PRICES_V, scannerV: SCANNER_V };
+const CTX: FeatureContext = { pricesV: PRICES_V, scannerV: SCANNER_V, sitePrices: DEFAULT_SETTINGS.prices };
 const facts = (name: string, ctx: Partial<FeatureContext> = {}): ClassAFacts => {
   const wf = load(name);
   return extractFeatures(wf, scanWorkflow(wf), { ...CTX, ...ctx });
@@ -208,6 +209,13 @@ describe('scan outcome (section C) and context', () => {
     expect(f.outcome.nowPerMonth!).toBeGreaterThan(100);
     expect(f.outcome.paybackWeeks).not.toBeNull();
     expect(f.outcome.savings.map((s) => s.rule)).toEqual(['large-model', 'tool-push', 'many-tools']);
+  });
+  test('the payback uses the site prices passed in (plan 4, Task 2)', () => {
+    const base = facts('demo-1-before', { runsPerMonth: 20000 });
+    const dear = structuredClone(DEFAULT_SETTINGS.prices);
+    dear.M.USD = DEFAULT_SETTINGS.prices.M.USD * 2;
+    const f = facts('demo-1-before', { runsPerMonth: 20000, sitePrices: dear });
+    expect(f.outcome.paybackWeeks!).toBeCloseTo(base.outcome.paybackWeeks! * 2, 0);
   });
   test('a country that is not an ISO-like code is dropped', () => {
     expect(facts('demo-3-before', { country: 'Spain' }).outcome.country).toBeNull();

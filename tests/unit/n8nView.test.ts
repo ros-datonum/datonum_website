@@ -3,8 +3,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   CHANGED_COPY, GUARD_COPY, KEY_REFUSED, N8N_COPY, PICK_COPY, SYNC_TOO_MANY, dayTime, executionLabel, executionWarning, lastSyncLine, n8nErrorText, pickReady, sendOutcomeAll,
-  progressLine, readFromN8n, recentExecutions, reportRuns, runsToSave, selectedLine, syncFailedText,
+  progressLine, readFromN8n, recentExecutions, reportRuns, runsToSave, selectedLine, syncFailedText, pickTooLarge,
 } from '../../src/lib/n8nView';
+import { DEFAULT_SETTINGS } from '../../src/lib/settings';
+
+const DS = DEFAULT_SETTINGS;
 import { rowsFor } from '../../src/lib/portalView';
 import { personalDataHints } from '../../src/lib/orderView';
 import type { WorkflowRow } from '../../src/lib/api';
@@ -53,7 +56,8 @@ describe('"Pick from n8n" (board Portal-Dialogs #1)', () => {
   it('board strings', () => {
     expect([PICK_COPY.pickTab, PICK_COPY.uploadTab]).toEqual(['Pick from n8n', 'Upload files']);
     expect(recentExecutions('support-inbox')).toBe('Recent executions · support-inbox');
-    expect(selectedLine(14)).toBe('14 selected · 10–20 needed');
+    expect(selectedLine(14, DS)).toBe('14 selected · 10–20 needed');
+    expect(pickTooLarge(DS)).toBe('This execution is over 8 MB. Untick it and pick another one.');
     expect(executionLabel('48211')).toBe('#48211');
   });
 
@@ -88,7 +92,14 @@ describe('"Pick from n8n" (board Portal-Dialogs #1)', () => {
   });
 
   it('10–20 per workflow, or none', () => {
-    expect([0, 1, 9, 10, 20, 21].map(pickReady)).toEqual([true, false, false, true, true, false]);
+    expect([0, 1, 9, 10, 20, 21].map((n) => pickReady(n, DS))).toEqual([true, false, false, true, true, false]);
+  });
+
+  it('the pick range and the size words follow the input settings (plan 4, Task 2)', () => {
+    const s = { ...structuredClone(DS), inputs: { min: 5, max: 15, maxFileMb: 3 } };
+    expect([0, 4, 5, 15, 16].map((n) => pickReady(n, s))).toEqual([true, false, true, true, false]);
+    expect(selectedLine(7, s)).toBe('7 selected · 5–15 needed');
+    expect(pickTooLarge(s)).toBe('This execution is over 3 MB. Untick it and pick another one.');
   });
 });
 

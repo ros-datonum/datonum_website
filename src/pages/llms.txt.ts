@@ -1,10 +1,14 @@
 // /llms.txt — a plain-Markdown summary of the site for AI assistants (llmstxt.org format):
 // what Datonum does, the offer and prices, then one described link per page. Facts follow
-// PRODUCT.md; prices come from src/config/pricing.ts so the file cannot drift from the site.
+// PRODUCT.md; prices come from the build's settings (src/lib/settings.ts) so the file cannot drift from the site.
 // Insights articles are left out until they are rewritten for v2 (docs/launch.md, section 1).
 import type { APIRoute } from 'astro';
-import { PRICES } from '../config/pricing.ts';
-import { SIZES, SIZE_COPY, availableCurrencies, formatPrice } from '../lib/quoteView.ts';
+import { SIZES, availableCurrencies, formatPrice, sizeCopy } from '../lib/quoteView.ts';
+import { DEFAULT_SETTINGS } from '../lib/settings.ts';
+
+// The build's settings (plan 4; Task 4 swaps in SITE_SETTINGS).
+const PRICES = DEFAULT_SETTINGS.prices;
+const SIZE_COPY = sizeCopy(DEFAULT_SETTINGS);
 import { routes } from '../lib/routes.ts';
 import { vatLlmsClause } from '../lib/vatCopy.ts';
 import { siteIdentity } from '../data/site.ts';
@@ -45,7 +49,7 @@ export const GET: APIRoute = ({ site }) => {
       '',
     ].join('\n');
 
-  const currencies = availableCurrencies();
+  const currencies = availableCurrencies(PRICES);
   const sizes = SIZES.map((size) => {
     const prices = currencies.map((c) => formatPrice(PRICES[size][c] as number, c)).join(' / ');
     return `- ${size}: ${prices} for ${SIZE_COPY[size].range} in one workflow. Delivery in ${SIZE_COPY[size].delivery}.`;

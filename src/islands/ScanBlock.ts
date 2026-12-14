@@ -15,6 +15,7 @@ import { ApiError, type ApiErrorCode, me, requestCode, saveWorkflows, sendAnonym
 import { clearCode, codeValue, wireCodeInput } from '../lib/codeInput';
 import { COPY as AUTH_COPY, noticeCopy, type Notice } from '../lib/authView';
 import { formatPrice, privateTotalLine } from '../lib/quoteView';
+import { DEFAULT_SETTINGS } from '../lib/settings';
 import { currentCurrency, initCurrency, onCurrencyChange } from '../lib/currencyChoice';
 import { iconSvg } from '../lib/icons';
 import { esc, hotspotCardsMarkup, mapMarkup, nodeListMarkup } from '../lib/reportHtml';
@@ -25,6 +26,9 @@ import {
   applyCollected, type BlockEvent, type BlockState, type Entry, type FileStatus, type Replacement,
   NUMBERS_NOTE,
 } from '../lib/scanView';
+
+/** Sizes, prices and the guarantee (plan 4: the build's settings; Task 4 swaps in SITE_SETTINGS). */
+const SETTINGS = DEFAULT_SETTINGS;
 
 const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms)); // timer-ok: scan animation pacing, fetches nothing
@@ -197,7 +201,7 @@ class ScanBlock extends HTMLElement {
         this.setBar((i + 1) / files.length);
         await wait(pause);
       }
-      ({ entries, replaced, files: statuses } = collect(parsed, this.seen, this.entries));
+      ({ entries, replaced, files: statuses } = collect(parsed, this.seen, this.entries, { limits: SETTINGS.sizeLimits }));
     } catch {
       // Anything unexpected: report every file of this batch as unreadable instead of hanging in "scanning".
       entries = [];
@@ -272,7 +276,7 @@ class ScanBlock extends HTMLElement {
   }
 
   private quoteNow(cur: Currency): ReturnType<typeof quote> {
-    return quote(this.entries.map((e) => ({ name: e.name, result: e.result })), cur);
+    return quote(this.entries.map((e) => ({ name: e.name, result: e.result })), cur, SETTINGS.prices);
   }
 
   /** New currency: rewrite the row prices and the totals in place (a typed email stays). */
@@ -280,7 +284,7 @@ class ScanBlock extends HTMLElement {
     if (this.state.base !== 'result' || !this.querySelector('[data-totals]')) return;
     const cur = this.currency();
     const q = this.quoteNow(cur);
-    rowViews(this.entries, q, cur).forEach((r, i) => {
+    rowViews(this.entries, q, cur, SETTINGS).forEach((r, i) => {
       const el = this.querySelector<HTMLElement>(`[data-row="${i}"] [data-row-price]`);
       if (el) el.textContent = r.price;
       const g = this.querySelector<HTMLElement>(`[data-row="${i}"] [data-row-g]`);
@@ -412,16 +416,16 @@ class ScanBlock extends HTMLElement {
   /** The total (or the custom-size path) under the rows, with the guarantee footnote. */
   private totalsHtml(q: ReturnType<typeof quote>, cur: Currency): string {
     const priced = q.lines.filter((l) => l.price !== null).length;
-    if (showsCustom(q)) {
+    if (showsCustom(q, SETTINGS)) {
       return `
         <div class="custom">
           <p class="custom-h">Need a custom size?</p>
-          <p class="custom-p">16+ AI nodes in one workflow, or more than 10 workflows at once. We price it from your scan.</p>
+          <p class="custom-p">${SETTINGS.sizeLimits.L + 1}+ AI nodes in one workflow, or more than ${SETTINGS.sizeLimits.workflows} workflows at once. We price it from your scan.</p>
           <a href="/custom" class="btn btnq">Send request ${iconSvg('arrow', 18)}</a>
         </div>`;
     }
     if (priced === 0) return '';
-    const note = guaranteeNote(q);
+    const note = guaranteeNote(q, SETTINGS);
     return `
         <div class="totals">
           <div class="total-line"><span class="total-l">${esc(totalLabel(priced))}</span><span class="mono total-v" data-testid="scan-total">${esc(formatPrice(q.total, cur))}</span><span class="dim small">one-time · ex. VAT</span></div>
@@ -431,7 +435,7 @@ class ScanBlock extends HTMLElement {
   }
 
   private listHtml(q: ReturnType<typeof quote>, cur: Currency): string {
-    const rows = rowViews(this.entries, q, cur);
+    const rows = rowViews(this.entries, q, cur, SETTINGS);
     return `
       <div class="res-card" data-testid="scan-summary">
         <div class="res-head">
@@ -722,7 +726,7 @@ class ScanBlock extends HTMLElement {
       sessionStorage.removeItem(PENDING_KEY);
     } catch { /* blocked: nothing to restore */ }
     history.replaceState(null, '', location.pathname + location.hash);
-    const rows = unpackPending(text);
+    const rows = unpackPending(text, SETTINGS.sizeLimits);
     if (!rows) return;
     this.entries = rows;
     rows.forEach((e) => this.seen.add(e.key));

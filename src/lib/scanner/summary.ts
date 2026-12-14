@@ -1,17 +1,18 @@
-import { PRICES } from '../../config/pricing';
 import type { ScanResult } from './scan';
+import type { PublicSettings } from '../settings';
 
 export type Currency = 'USD' | 'EUR' | 'GBP';
 export interface QuoteLine { name: string; size: 'S' | 'M' | 'L' | 'custom' | null; hotspots: number; price: number | null }
 export interface Quote { lines: QuoteLine[]; total: number; custom: boolean }
 type Entry = { name: string; result: ScanResult };
 
-export function quote(results: Entry[], currency: Currency): Quote {
+/** The fix prices of a scan in `currency`, from the list prices passed in (the settings' `prices`). */
+export function quote(results: Entry[], currency: Currency, prices: PublicSettings['prices']): Quote {
   const lines: QuoteLine[] = results.map(({ name, result }) => {
     const size = result.size;
     const hotspots = result.hotspots.length;
     // No hotspot means nothing to fix: no price, and the line stays out of the total.
-    const price = hotspots > 0 && (size === 'S' || size === 'M' || size === 'L') ? PRICES[size][currency] : null;
+    const price = hotspots > 0 && (size === 'S' || size === 'M' || size === 'L') ? prices[size][currency] : null;
     return { name, size, hotspots, price };
   });
   const priced = lines.filter((l) => l.price !== null);

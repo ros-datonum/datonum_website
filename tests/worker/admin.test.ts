@@ -10,7 +10,8 @@ import { openBus, subscribe, type LiveEvent } from '../../worker/lib/bus';
 import { runDueJobs } from '../../worker/lib/jobs';
 import { testMailer } from '../../worker/lib/mailer';
 import { markPaid, onTransition, transition, ORDER_COLUMNS, type Order } from '../../worker/lib/orders';
-import { MAX_UPLOAD_BYTES, dayText } from '../../src/lib/orderView';
+import { dayText } from '../../src/lib/orderView';
+import { DELIVERABLE_MAX_BYTES as MAX_UPLOAD_BYTES } from '../../worker/lib/uploads';
 import { madridDate } from '../../worker/lib/workdays';
 
 const DAY = 86_400_000;

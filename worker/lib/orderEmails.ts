@@ -11,7 +11,8 @@ import { quoteDelivery, quoteScope } from '../../src/lib/orderView';
 import { formatMinor } from '../../src/lib/quoteView';
 import { QUOTE_COLUMNS, quoteGross, type QuoteRow } from './quotes';
 import { loadBilling } from './pricing';
-import { dayText, deliveryDaysText, goLiveLastDay, resultFigures, withdrawalEndDate, type MeasurementInput } from '../../src/lib/orderView';
+import { dayText, deliveryDaysText, goLiveLastDay, inputsRange, resultFigures, withdrawalEndDate, type MeasurementInput } from '../../src/lib/orderView';
+import { currentSettings } from './settings';
 import { madridDate } from './workdays';
 
 
@@ -45,12 +46,14 @@ registerEmailTemplate('inputs-reminder', async (env, p): Promise<MailMessage[]> 
   const o = await load(env, p);
   if (!o || o.order.status !== 'data_requested' || o.order.inputsReceivedAt !== null) return [];
   const sizes = o.lines.map((l) => l.size).filter((s): s is 'S' | 'M' | 'L' => s !== 'custom');
-  let days: string | null = sizes.length ? deliveryDaysText(sizes) : null;
+  // Delivery days and the inputs range from the live settings (plan 4): the due date is set from them when the inputs arrive.
+  const settings = await currentSettings(env);
+  let days: string | null = sizes.length ? deliveryDaysText(sizes, settings) : null;
   if (days === null && o.order.quoteId) {
     const q = await env.DB.prepare('select delivery_days as d from quotes where id = ?').bind(o.order.quoteId).first<{ d: number | null }>();
     days = q?.d ? String(q.d) : null;
   }
-  const mail = inputsReminderEmail({ number: o.order.number, names: o.names, days, inputsUrl: orderUrl(env, o.order.id) });
+  const mail = inputsReminderEmail({ number: o.order.number, names: o.names, days, inputs: inputsRange(settings), inputsUrl: orderUrl(env, o.order.id) });
   return [{ to: o.email, subject: mail.subject, html: mail.html, text: mail.text, tags: ['inputs-reminder'] }];
 });
 
@@ -121,7 +124,8 @@ registerEmailTemplate('go-live-reminder', async (env, p): Promise<MailMessage[]>
   if (!o || o.order.status !== 'delivered' || o.order.liveAt !== null || o.order.deliveredAt === null) return [];
   const mail = goLiveReminderEmail({
     names: o.names, delivered: dayText(madridDate(o.order.deliveredAt)), closeOn: dayText(goLiveLastDay(o.order.deliveredAt)),
-    guarantee: o.lines.some((l) => l.guaranteeOffered), orderUrl: orderUrl(env, o.order.id),
+    // From the live settings (plan 4); Task 3 takes the period from the order instead.
+    guarantee: o.lines.some((l) => l.guaranteeOffered), guaranteeDays: (await currentSettings(env)).guarantee.days, orderUrl: orderUrl(env, o.order.id),
   });
   return [{ to: o.email, subject: mail.subject, html: mail.html, text: mail.text, tags: ['go-live-reminder'] }];
 });
@@ -133,7 +137,7 @@ registerEmailTemplate('never-live-closed', async (env, p): Promise<MailMessage[]
   if (!o || o.order.status !== 'done' || o.order.liveAt !== null || o.order.deliveredAt === null) return [];
   const mail = neverLiveClosedEmail({
     number: Number(o.order.number), names: o.names, delivered: dayText(madridDate(o.order.deliveredAt)),
-    guarantee: o.lines.some((l) => l.guaranteeOffered), orderUrl: orderUrl(env, o.order.id),
+    guarantee: o.lines.some((l) => l.guaranteeOffered), guaranteeDays: (await currentSettings(env)).guarantee.days, orderUrl: orderUrl(env, o.order.id),
   });
   return [{ to: o.email, subject: mail.subject, html: mail.html, text: mail.text, tags: ['never-live-closed'] }];
 });

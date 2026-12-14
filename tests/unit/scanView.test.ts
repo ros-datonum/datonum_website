@@ -7,6 +7,14 @@ import {
   applyCollected, CALM_CHECK, guaranteeNote, checkLine, checkNotes, collect, countLine, errorCopy, fileLine, hotspotCards, hotspotLabel, iconFor, initialState, kindOf, layoutMap, nextState,
   nodeList, reportNote, rowViews, showsCustom, skippedLine, totalLabel, workflowsScanned,
 } from '../../src/lib/scanView';
+import { DEFAULT_SETTINGS, type PublicSettings } from '../../src/lib/settings';
+
+const DS = DEFAULT_SETTINGS;
+const custom = (over: (s: PublicSettings) => void): PublicSettings => {
+  const s = structuredClone(DEFAULT_SETTINGS) as PublicSettings;
+  over(s);
+  return s;
+};
 
 const fx = (name: string) => {
   const text = readFileSync(`tests/fixtures/${name}`, 'utf8');
@@ -199,8 +207,8 @@ describe('results', () => {
   });
   test('rows show hotspots, size and price', () => {
     const { entries } = collect(parse('demo-1-before.json', 'demo-3-before.json', 'with-secrets.json', 'demo-1-after.json'), new Set());
-    const q = quote(entries.map((e) => ({ name: e.name, result: e.result })), 'USD');
-    const rows = rowViews(entries, q, 'USD');
+    const q = quote(entries.map((e) => ({ name: e.name, result: e.result })), 'USD', DS.prices);
+    const rows = rowViews(entries, q, 'USD', DS);
     expect(rows[0]).toMatchObject({ name: 'demo-1-before.json', nodes: '11 nodes', hotspots: '3 cost hotspots', size: 'M', price: '$690' });
     expect(rows[1]).toMatchObject({ hotspots: '1 cost hotspot', size: 'S', price: '$199' });
     expect(rows[2]).toMatchObject({ hotspots: 'No AI nodes', size: '—', price: '—', hot: false });
@@ -211,10 +219,10 @@ describe('results', () => {
   test('rows and totals in EUR and GBP', () => {
     const { entries } = collect(parse('demo-1-before.json', 'demo-3-before.json'), new Set());
     const at = (c: 'EUR' | 'GBP') => {
-      const q = quote(entries.map((e) => ({ name: e.name, result: e.result })), c);
-      return { prices: rowViews(entries, q, c).map((r) => r.price), total: q.total };
+      const q = quote(entries.map((e) => ({ name: e.name, result: e.result })), c, DS.prices);
+      return { prices: rowViews(entries, q, c, DS).map((r) => r.price), total: q.total };
     };
-    expect(rowViews(entries, quote(entries.map((e) => ({ name: e.name, result: e.result })), 'EUR'), 'EUR').map((r) => r.guarantee)).toEqual(['90-day guarantee from €1,000/mo', '90-day guarantee from €300/mo']);
+    expect(rowViews(entries, quote(entries.map((e) => ({ name: e.name, result: e.result })), 'EUR', DS.prices), 'EUR', DS).map((r) => r.guarantee)).toEqual(['90-day guarantee from €1,000/mo', '90-day guarantee from €300/mo']);
     expect(at('EUR')).toEqual({ prices: ['€639', '€179'], total: 818 });
     expect(at('GBP')).toEqual({ prices: ['£529', '£149'], total: 678 });
   });
@@ -222,19 +230,31 @@ describe('results', () => {
     const line = (size: 'S' | 'M' | 'L' | 'custom' | null, price: number | null) => ({ name: 'x', size, hotspots: price ? 1 : 0, price });
     const q = (...lines: ReturnType<typeof line>[]) => ({ lines, total: 0, custom: false });
     const cond = 'It applies when you spend $300+ a month on models for S, or $1,000+ for M (or the same in EUR or GBP).';
-    expect(guaranteeNote(q(line('M', 690)))).toBe(`The 90-day payback guarantee covers this fix. ${cond}`);
-    expect(guaranteeNote(q(line('S', 199), line('M', 690)))).toBe(`The 90-day payback guarantee covers these fixes. ${cond}`);
-    expect(guaranteeNote(q(line('S', 199), line('L', 1690)))).toBe(`The 90-day payback guarantee covers the S and M fixes. ${cond}`);
-    expect(guaranteeNote(q(line('L', 1690)))).toBeNull();
-    expect(guaranteeNote(q(line('S', null)))).toBeNull();
+    expect(guaranteeNote(q(line('M', 690)), DS)).toBe(`The 90-day payback guarantee covers this fix. ${cond}`);
+    expect(guaranteeNote(q(line('S', 199), line('M', 690)), DS)).toBe(`The 90-day payback guarantee covers these fixes. ${cond}`);
+    expect(guaranteeNote(q(line('S', 199), line('L', 1690)), DS)).toBe(`The 90-day payback guarantee covers the S and M fixes. ${cond}`);
+    expect(guaranteeNote(q(line('L', 1690)), DS)).toBeNull();
+    expect(guaranteeNote(q(line('S', null)), DS)).toBeNull();
   });
   test('custom path when a workflow is custom size or more than 10 workflows', () => {
-    expect(showsCustom({ lines: [], total: 0, custom: true })).toBe(true);
+    expect(showsCustom({ lines: [], total: 0, custom: true }, DS)).toBe(true);
     const line = { name: 'x', size: 'S' as const, hotspots: 0, price: 199 };
-    expect(showsCustom({ lines: Array(11).fill(line), total: 0, custom: false })).toBe(true);
-    expect(showsCustom({ lines: Array(10).fill(line), total: 0, custom: false })).toBe(false);
+    expect(showsCustom({ lines: Array(11).fill(line), total: 0, custom: false }, DS)).toBe(true);
+    expect(showsCustom({ lines: Array(10).fill(line), total: 0, custom: false }, DS)).toBe(false);
     const unpriced = { ...line, hotspots: 0, price: null };
-    expect(showsCustom({ lines: [...Array(10).fill(line), unpriced, unpriced], total: 0, custom: false })).toBe(false);
+    expect(showsCustom({ lines: [...Array(10).fill(line), unpriced, unpriced], total: 0, custom: false }, DS)).toBe(false);
+  });
+  test('settings: the guarantee days and sizes in the note, the workflow count for the custom path, the size limits in collect', () => {
+    const line = (size: 'S' | 'M' | 'L', price: number) => ({ name: 'x', size, hotspots: 1, price });
+    const s = custom((x) => ((x.guarantee.days = 60), (x.guarantee.minSpend = { S: 300, M: null, L: 5000 }), (x.sizeLimits.workflows = 3)));
+    expect(guaranteeNote({ lines: [line('S', 199), line('M', 690)], total: 0, custom: false }, s)).toBe(
+      'The 60-day payback guarantee covers the S and L fixes. It applies when you spend $300+ a month on models for S, or $5,000+ for L (or the same in EUR or GBP).',
+    );
+    expect(showsCustom({ lines: Array(4).fill(line('S', 199)), total: 0, custom: false }, s)).toBe(true);
+    expect(showsCustom({ lines: Array(3).fill(line('S', 199)), total: 0, custom: false }, s)).toBe(false);
+    const big = custom((x) => (x.sizeLimits = { S: 3, M: 8, L: 20, workflows: 10 }));
+    expect(collect(parse('demo-1-before.json'), new Set(), [], { limits: big.sizeLimits }).entries[0].result.size).toBe('S');
+    expect(collect(parse('demo-1-before.json'), new Set(), [], { limits: DS.sizeLimits }).entries[0].result.size).toBe('M');
   });
   test('node list marks hotspot nodes with their pattern, not the fix', () => {
     const [e] = collect(parse('demo-1-before.json'), new Set()).entries;
@@ -340,13 +360,13 @@ describe('code step and saving (Auth board state 4)', () => {
   test('a pending scan survives a round trip with the same keys, names and results', async () => {
     const v = await import('../../src/lib/scanView');
     const before = rows();
-    const back = v.unpackPending(v.packPending(before))!;
+    const back = v.unpackPending(v.packPending(before), DS.sizeLimits)!;
     expect(back.map((e) => [e.file, e.name, e.key])).toEqual(before.map((e) => [e.file, e.name, e.key]));
     expect(back[0].result.hotspots.length).toBe(before[0].result.hotspots.length);
   });
 
   test('unpackPending refuses anything that is not a pending scan', async () => {
     const v = await import('../../src/lib/scanView');
-    for (const bad of [null, '', 'x', '{}', '{"v":2,"items":[]}', '{"v":1,"items":[]}', '{"v":1,"items":[{"file":1}]}']) expect(v.unpackPending(bad)).toBeNull();
+    for (const bad of [null, '', 'x', '{}', '{"v":2,"items":[]}', '{"v":1,"items":[]}', '{"v":1,"items":[{"file":1}]}']) expect(v.unpackPending(bad, DS.sizeLimits)).toBeNull();
   });
 });

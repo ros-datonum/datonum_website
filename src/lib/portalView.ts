@@ -2,10 +2,10 @@
 // side navigation. No DOM here, so it is unit-tested; the <portal-app> island renders it.
 import type { WorkflowRow } from './api';
 import { hotspotLabel } from './scanView';
-import { quote, type Currency, type Quote } from './scanner/summary';
-import type { ScanResult } from './scanner/scan';
+import type { Currency, Quote, QuoteLine } from './scanner/summary';
 import { FEATURES } from '../config/features';
-import { GUARANTEE, formatPrice } from './quoteView';
+import { formatPrice, guaranteeCopy } from './quoteView';
+import { rangeText, type PublicSettings } from './settings';
 
 export interface RowView {
   id: string; name: string; nodes: string; source: string; found: string; hasHotspots: boolean; size: string | null; price: string;
@@ -62,12 +62,18 @@ export function rowsFor(rows: readonly WorkflowRow[], currency: Currency): { sho
   return { shown, noAi };
 }
 
-/** The quote of the selected rows (list prices). */
+/**
+ * The quote of the selected rows: each row's own list price from GET /api/workflows (the API's live settings), so the total
+ * matches the server quote. No hotspot or no fixed size: no price, and the line stays out of the total (as summary.quote).
+ */
 export function quoteFor(selected: readonly WorkflowRow[], currency: Currency): Quote {
-  return quote(
-    selected.map((r) => ({ name: label(r), result: { size: r.size, hotspots: Array(r.hotspots).fill(null) } as unknown as ScanResult })),
-    currency,
-  );
+  const lines: QuoteLine[] = selected.map((r) => {
+    const size = r.size as QuoteLine['size'];
+    const fixed = r.hotspots > 0 && (size === 'S' || size === 'M' || size === 'L');
+    return { name: label(r), size, hotspots: r.hotspots, price: fixed ? r.price[currency] : null };
+  });
+  const total = lines.reduce((sum, l) => sum + (l.price ?? 0), 0);
+  return { lines, total, custom: lines.some((l) => l.size === 'custom' && l.hotspots > 0) };
 }
 
 /** "2 selected · $1,380". */
@@ -207,15 +213,15 @@ export function parseRuns(text: string): number | null {
   return n >= 1 && n <= 10_000_000 ? n : null;
 }
 
-/** Board Portal (Report page), verbatim; the delivery days come from DELIVERY_DAYS. */
+/** Board Portal (Report page), verbatim; the delivery days, the inputs range and the guarantee period come from the settings. */
 export const REPORT = {
   fixTitle: 'Fix this workflow',
-  includes: (hotspots: number) => [
+  includes: (hotspots: number, s: Pick<PublicSettings, 'inputs'>) => [
     `${hotspots === 1 ? 'The hotspot' : `All ${hotspots} hotspots`} fixed in a copy`,
-    'Tested on 10–20 of your past inputs',
+    `Tested on ${rangeText(s.inputs)} of your past inputs`,
     'Cost before and after, on your invoice',
   ],
-  guarantee: GUARANTEE.label,
+  guarantee: (s: Pick<PublicSettings, 'guarantee'>) => guaranteeCopy(s).label,
   terms: (days: string | undefined) => (days ? `One-time, ex. VAT. Delivery in ${days} working days.` : 'One-time, ex. VAT.'),
   dollarsTitle: 'Want numbers in dollars?',
   dollarsText: 'Connect n8n or add your monthly runs, and the report estimates cost per hotspot.',

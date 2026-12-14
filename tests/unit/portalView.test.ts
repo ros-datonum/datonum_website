@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
-import { quote } from '../../src/lib/scanner/summary';
+import { quote as quoteWith } from '../../src/lib/scanner/summary';
+import { DEFAULT_SETTINGS } from '../../src/lib/settings';
 import type { ScanResult } from '../../src/lib/scanner/scan';
 import type { WorkflowRow } from '../../src/lib/api';
 import {
@@ -16,6 +17,7 @@ const row = (o: Partial<WorkflowRow> & { id: string }): WorkflowRow => ({
 });
 const m = (id: string) => row({ id });
 const s = (id: string) => row({ id, size: 'S', hotspots: 1, price: { USD: 199, EUR: 179, GBP: 149 } });
+const quote = (e: Parameters<typeof quoteWith>[0], c: Parameters<typeof quoteWith>[1]) => quoteWith(e, c, DEFAULT_SETTINGS.prices);
 const entries = (rows: WorkflowRow[]) => rows.map((r) => ({ name: r.name, result: { size: r.size, hotspots: Array(r.hotspots).fill({}) } as unknown as ScanResult }));
 
 describe('rowsFor', () => {
@@ -88,6 +90,9 @@ describe('orderLabel and quoteFor', () => {
   });
   test('quoteFor prices the selected rows', () => {
     expect(quoteFor([m('a'), s('b')], 'USD').total).toBe(889);
+    // The rows' own prices (the API's live settings), not the build's.
+    expect(quoteFor([row({ id: 'x', size: 'S', hotspots: 1, price: { USD: 249, EUR: null, GBP: null } })], 'USD').total).toBe(249);
+    expect(quoteFor([row({ id: 'y', hotspots: 0 })], 'USD').lines[0]!.price).toBeNull();
   });
 });
 

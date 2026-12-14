@@ -1,10 +1,12 @@
 // Pure view logic for orders (plan 3): the order dialog (board Portal-Dialogs #2) now; the orders page and the saving view
 // join it in Tasks 8 and 10. No DOM, no import.meta, never config/features or portalView (P10): the API may import it.
-// Every order amount goes through formatMinor (P23); "[n]" comes from DELIVERY_DAYS and "[Exact terms to confirm]" from the
-// guarantee copy in quoteView.ts.
-import { DELIVERY_DAYS, REFUND_DAYS } from '../config/pricing';
+// Every order amount goes through formatMinor (P23); "[n]" comes from the delivery settings and "[Exact terms to confirm]" from
+// the guarantee copy in quoteView.ts. Delivery days, the past-inputs range and the upload cap come from the settings passed in
+// (plan 4): the API passes currentSettings(env), the browser the build's settings.
+import { REFUND_DAYS } from '../config/refunds';
 import { hotspotLabel } from './scanView';
-import { GUARANTEE, formatMinor, formatPrice, guaranteeCovered, guaranteeIfLine, guaranteeMinSpend, type Size } from './quoteView';
+import { formatMinor, formatPrice, guaranteeCopy, guaranteeCovered, guaranteeIfLine, guaranteeMinSpend, type Size } from './quoteView';
+import { DEFAULT_SETTINGS, rangeText, type PublicSettings } from './settings';
 import type { Currency } from './scanner/summary';
 
 export type TaxKind = 'not-subject' | 'reverse-charge' | 'spanish-vat';
@@ -126,11 +128,8 @@ export function parseSpend(text: string): number | undefined | null {
 export const orderTitle = (n: number): string => (n === 1 ? 'Order fix' : `Order ${n} fixes`);
 
 /** "[n]" in "You get each fixed copy in [n] working days": one size's days, or the range over the sizes ordered. */
-export function deliveryDaysText(sizes: readonly Size[]): string {
-  const bounds = sizes.map((s) => DELIVERY_DAYS[s].split(/[–-]/).map(Number));
-  const low = Math.min(...bounds.map((b) => b[0]!));
-  const high = Math.max(...bounds.map((b) => b[b.length - 1]!));
-  return low === high ? String(low) : `${low}–${high}`;
+export function deliveryDaysText(sizes: readonly Size[], s: Pick<PublicSettings, 'delivery'>): string {
+  return rangeText({ min: Math.min(...sizes.map((x) => s.delivery[x].min)), max: Math.max(...sizes.map((x) => s.delivery[x].max)) });
 }
 
 /** What the opener knows about each workflow (the portal row or the report's detail). */
@@ -167,18 +166,19 @@ const VIES_PENDING = 'We couldn’t check your VAT number just now, so this tota
 export const VIES_UNAVAILABLE = 'We couldn’t check your VAT number just now. Try again in a few minutes.';
 const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
 
-export function orderDialogView(q: ServerQuote, rows: readonly DialogRow[], billing: DialogBilling, currency: Currency): OrderDialogView {
+export function orderDialogView(q: ServerQuote, rows: readonly DialogRow[], billing: DialogBilling, currency: Currency, s: PublicSettings): OrderDialogView {
   const byId = new Map(rows.map((r) => [r.id, r]));
+  const guarantee = guaranteeCopy(s);
   const lines = q.lines.map((l) => {
     const r = byId.get(l.workflowId);
-    const ifLine = guaranteeIfLine(l.size, currency);
+    const ifLine = guaranteeIfLine(l.size, currency, s);
     return {
       workflowId: l.workflowId,
       name: r?.name ?? l.name,
       size: l.size,
       meta: r ? `${r.nodes} ${plural(r.nodes, 'node', 'nodes')} · ${hotspotLabel(r.hotspots)}` : '',
       amount: formatMinor(l.unitMinor, currency),
-      guarantee: l.guarantee.offered ? { offered: true, text: GUARANTEE.label } : ifLine ? { offered: false, text: ifLine } : null,
+      guarantee: l.guarantee.offered ? { offered: true, text: guarantee.label } : ifLine ? { offered: false, text: ifLine } : null,
     };
   });
   const vatApplies = q.tax.kind === 'spanish-vat';
@@ -194,11 +194,11 @@ export function orderDialogView(q: ServerQuote, rows: readonly DialogRow[], bill
       title: ORDER_COPY.nextTitle,
       steps: [
         'You pay on the next screen. Card, Apple Pay or Google Pay.',
-        'We ask for 10–20 past inputs for each workflow.',
-        `You get each fixed copy in ${deliveryDaysText(q.lines.map((l) => l.size))} working days, then we measure the saving.`,
+        `We ask for ${inputsRange(s)} past inputs for each workflow.`,
+        `You get each fixed copy in ${deliveryDaysText(q.lines.map((l) => l.size), s)} working days, then we measure the saving.`,
       ],
     },
-    refund: q.lines.some((l) => l.guarantee.offered) ? GUARANTEE.refund : null,
+    refund: q.lines.some((l) => l.guarantee.offered) ? guarantee.refund : null,
     spendField: q.lines.some((l) => l.guarantee.minMinor !== null && !l.guarantee.offered),
     invoiceTo: `Invoice to ${billing.name}`,
     terms: { dpa: billing.kind !== 'private' },
@@ -358,20 +358,20 @@ export const invoiceHref = (orderId: string): string => `/account/billing#invoic
  * The return banner for `state`; `order` fills the order line, the amounts and "[n]" (null while it could not be read).
  * `invoiced`: the invoice exists (the order's `invoice` event arrived, or the read said so) → "See the invoice" when paid.
  */
-export function paymentView(state: PaymentState, order: OrderDetail | null, invoiced = false): PaymentView {
+export function paymentView(state: PaymentState, order: OrderDetail | null, s: PublicSettings, invoiced = false): PaymentView {
   const total = order ? formatMinor(order.totalMinor, order.currency) : '';
   const anchor = order ? `#order-${order.id}` : '#';
   const back = { label: PAYMENT_COPY.back, href: '/account' };
   const base = { need: null, actions: [], link: null, invoice: null, foot: null };
   if (state === 'paid') {
     const sizes = (order?.lines ?? []).map((l) => l.size).filter((s): s is Size => s !== 'custom');
-    const when = sizes.length ? `, and delivery takes ${deliveryDaysText(sizes)} working days from then` : '';
+    const when = sizes.length ? `, and delivery takes ${deliveryDaysText(sizes, s)} working days from then` : '';
     return {
       ...base, state, tone: 'ok', title: PAYMENT_COPY.paid,
       text: order ? `Order #${order.number} · ${fixes(order.lines.length)} · ${total}. The receipt is on its way to ${order.billingEmail}.` : '',
       need: {
         title: PAYMENT_COPY.needTitle,
-        text: `Send 10–20 past inputs for each workflow. The work starts when they arrive${when}.`,
+        text: `Send ${inputsRange(s)} past inputs for each workflow. The work starts when they arrive${when}.`,
         action: { label: PAYMENT_COPY.sendInputs, href: anchor },
       },
       link: { label: PAYMENT_COPY.seeOrder, href: anchor },
@@ -413,8 +413,8 @@ export function readPaymentReturn(search: string): { kind: 'paid'; orderId: stri
 
 /* ---------- uploads: the checks the inputs dialog and the API share (Task 8) ---------- */
 
-/** Largest uploaded file (R13): one file per request, at most this many bytes. */
-export const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
+/** Largest file a client uploads (R13): one file per request, at most the settings' `inputs.maxFileMb` (1–8 MB, W9). */
+export const maxUploadBytes = (s: Pick<PublicSettings, 'inputs'>): number => s.inputs.maxFileMb * 1024 * 1024;
 /** Past inputs: n8n execution exports and plain lists. */
 export const INPUT_EXTS = ['json', 'csv', 'txt'] as const;
 /** The provider invoice for the payback guarantee (spend proof). */
@@ -423,8 +423,10 @@ export type InputExt = (typeof INPUT_EXTS)[number];
 export type ProofExt = (typeof PROOF_EXTS)[number];
 /** Spend-proof files per order at most (QA30). */
 export const MAX_PROOF_FILES = 5;
-/** Past inputs the fix is tested on, per workflow (board: "10–20 needed"). */
-export const INPUTS_NEEDED = { min: 10, max: 20 } as const;
+/** Past inputs the fix is tested on, per workflow (board: "10–20 needed"): the settings' `inputs` range. */
+export const inputsNeeded = (s: Pick<PublicSettings, 'inputs'>): { min: number; max: number } => ({ min: s.inputs.min, max: s.inputs.max });
+/** "10–20": the past-inputs range as the copy prints it. */
+export const inputsRange = (s: Pick<PublicSettings, 'inputs'>): string => rangeText(inputsNeeded(s));
 
 /** The lower-case extension of a file name ("jpeg" is "jpg"), or null when it has none. */
 export function fileExt(name: string): string | null {
@@ -501,9 +503,11 @@ export function personalDataWarning(hints: readonly ('email' | 'phone')[]): stri
   return what ? `This file looks like it has ${what} in it. Remove them or replace them with made-up ones.` : null;
 }
 
-/** Messages for a refused upload (the dialog and the orders page). */
+/** "This file is over 8 MB…": the upload cap in the settings' MB. */
+export const uploadTooLarge = (s: Pick<PublicSettings, 'inputs'>): string => `This file is over ${s.inputs.maxFileMb} MB. Split it into smaller files.`;
+
+/** Messages for a refused upload (the dialog and the orders page); the size refusal is uploadTooLarge(). */
 export const UPLOAD_COPY = {
-  tooLarge: 'This file is over 8 MB. Split it into smaller files.',
   inputType: 'Use a .json, .csv or .txt file.',
   proofType: 'Use a PDF, PNG or JPG file.',
   badJson: 'This file isn’t valid JSON.',
@@ -514,8 +518,8 @@ export const UPLOAD_COPY = {
 } as const;
 
 /** The message for an upload error code from the API. */
-export function uploadErrorText(code: string, kind: 'input' | 'proof' = 'input'): string {
-  if (code === 'too_large') return UPLOAD_COPY.tooLarge;
+export function uploadErrorText(code: string, s: Pick<PublicSettings, 'inputs'>, kind: 'input' | 'proof' = 'input'): string {
+  if (code === 'too_large') return uploadTooLarge(s);
   if (code === 'bad_file') return kind === 'proof' ? UPLOAD_COPY.proofType : UPLOAD_COPY.inputType;
   if (code === 'too_many') return UPLOAD_COPY.tooMany;
   if (code === 'too_many_files') return UPLOAD_COPY.tooManyProofs;
@@ -545,11 +549,12 @@ export const TIMELINE: readonly { status: OrderStatusName; label: string }[] = [
   { status: 'done', label: 'Done' },
 ];
 
+/** The board's "We need 10–20 past inputs for this workflow" (for each workflow, on an order of several), from the settings. */
+export const inputsTitle = (s: Pick<PublicSettings, 'inputs'>, one: boolean): string =>
+  `We need ${inputsRange(s)} past inputs for ${one ? 'this workflow' : 'each workflow'}`;
+
 /** Board Portal, Orders, verbatim where the board has the words. */
 export const ORDERS_COPY = {
-  inputsOne: 'We need 10–20 past inputs for this workflow',
-  /** Not on the board: an order of several workflows. */
-  inputsMany: 'We need 10–20 past inputs for each workflow',
   inputsText: 'Export recent executions from n8n, or connect n8n and pick them. Remove personal data first.',
   /** Not on the board: the same advice while the n8n connection is off. */
   inputsTextNoN8n: 'Export recent executions from n8n. Remove personal data first.',
@@ -645,7 +650,7 @@ function enteredAt(o: OrderDetail, status: OrderStatusName): number | null {
  * One order card. `opts.email`: the account's email, where the withdrawal confirmation goes (GET /api/orders' `email`); the
  * billing email stands in without it. `now`: the time the card is drawn (the page load or a stream event, never a timer).
  */
-export function orderCardView(o: OrderDetail, opts: { n8n: boolean; email?: string | null }, now = Date.now()): OrderCard {
+export function orderCardView(o: OrderDetail, opts: { settings: PublicSettings; n8n: boolean; email?: string | null }, now = Date.now()): OrderCard {
   const one = o.lines.length === 1 ? o.lines[0]! : null;
   const net = formatMinor(o.netMinor, o.currency);
   const reached = new Set(TIMELINE.filter((s) => enteredAt(o, s.status) !== null).map((s) => s.status));
@@ -676,7 +681,7 @@ export function orderCardView(o: OrderDetail, opts: { n8n: boolean; email?: stri
     status,
     timeline,
     inputs: o.status === 'data_requested' && inputFiles.length === 0
-      ? { title: one ? ORDERS_COPY.inputsOne : ORDERS_COPY.inputsMany, text: opts.n8n ? ORDERS_COPY.inputsText : ORDERS_COPY.inputsTextNoN8n, action: ORDERS_COPY.upload }
+      ? { title: inputsTitle(opts.settings, !!one), text: opts.n8n ? ORDERS_COPY.inputsText : ORDERS_COPY.inputsTextNoN8n, action: ORDERS_COPY.upload }
       : null,
     sent: inputFiles.length
       ? {
@@ -941,7 +946,8 @@ export const INPUTS_COPY = {
 export interface InputsDialogView { title: string; sub: string; ready: string; send: string; consent: string; mix: string }
 
 /** The dialog's words for `order` with the files picked so far (their item counts). */
-export function inputsDialogView(o: Pick<OrderDetail, 'number' | 'lines'>, files: readonly { items: number }[]): InputsDialogView {
+export function inputsDialogView(o: Pick<OrderDetail, 'number' | 'lines'>, files: readonly { items: number }[], s: Pick<PublicSettings, 'inputs'>): InputsDialogView {
+  const need = inputsNeeded(s);
   const one = o.lines.length === 1 ? o.lines[0]! : null;
   const n = files.reduce((a, f) => a + f.items, 0);
   return {
@@ -949,7 +955,7 @@ export function inputsDialogView(o: Pick<OrderDetail, 'number' | 'lines'>, files
     sub: one
       ? `Order #${o.number}. We test the fixed copy on these and check it gives the same results.`
       : `Order #${o.number}. We run each fixed copy on these inputs and check it gives the same results.`,
-    ready: `${n} ${n === 1 ? 'input' : 'inputs'} ready${n < INPUTS_NEEDED.min ? ` · ${INPUTS_NEEDED.min}–${INPUTS_NEEDED.max} needed` : ''}`,
+    ready: `${n} ${n === 1 ? 'input' : 'inputs'} ready${n < need.min ? ` · ${rangeText(need)} needed` : ''}`,
     send: files.length ? `Send ${n} ${n === 1 ? 'input' : 'inputs'}` : 'Send inputs',
     consent: INPUTS_COPY.consent,
     mix: INPUTS_COPY.mix,
@@ -1103,7 +1109,8 @@ const isSM = (size: string) => size === 'S' || size === 'M';
  */
 export function coveredLines<L extends ClaimLine>(o: Pick<ClaimOrder, 'spendProofChecked' | 'spendProofMonthlyMinor'>, lines: readonly L[]): L[] {
   if (o.spendProofChecked !== true || o.spendProofMonthlyMinor === null) return [];
-  return lines.filter((l) => isSM(l.size) && l.guaranteeOffered && guaranteeCovered(l.size, o.spendProofMonthlyMinor! / 100));
+  // Plan 4, Task 3 (W3) reads each line's frozen guarantee_min_minor here; until then the built-in thresholds, as before.
+  return lines.filter((l) => isSM(l.size) && l.guaranteeOffered && guaranteeCovered(l.size, o.spendProofMonthlyMinor! / 100, DEFAULT_SETTINGS));
 }
 
 /** The guarantee refund of an order: what was paid for the covered fixes, VAT included (their net plus their tax, P7). */
@@ -1221,7 +1228,7 @@ export function claimView(o: OrderDetail, now: number): ClaimView | null {
   const covered = coveredLines(order, lines);
   const price = covered.reduce((a, l) => a + l.amountMinor, 0);
   const refund = Math.min(coveredGross(covered), refundable(o));
-  const threshold = Math.max(...covered.map((l) => guaranteeMinSpend(l.size) ?? 0));
+  const threshold = Math.max(...covered.map((l) => guaranteeMinSpend(l.size, DEFAULT_SETTINGS) ?? 0)); // Task 3 (W3): the line's frozen minimum
   const one = o.lines.length === 1 ? o.lines[0]! : null;
   const net = formatMinor(o.netMinor, o.currency);
   const what = one ? `${one.name.replace(/\.json$/i, '')} · Size ${one.size} · ${net}` : `${fixes(o.lines.length)} · ${net}`;

@@ -26,6 +26,8 @@ import { sanitizeWorkflow, workflowKey } from '../../src/lib/scanner/parse';
 import { scanWorkflow, type N8nWorkflow, type ScanResult } from '../../src/lib/scanner/scan';
 import { publish } from './bus';
 import { factStatement, isObjected, savedFacts } from './facts';
+import { currentSettings } from './settings';
+import type { Settings } from '../../src/lib/settings';
 import { randomId } from './ids';
 import { registerJob } from './jobs';
 import { N8nGuardError, guardedGet } from './n8nGuard';
@@ -204,8 +206,10 @@ function sanitizedOf(raw: unknown, n8nId: string): N8nWorkflow | null {
 const n8nKey = (origin: string, wf: N8nWorkflow) => `n8n:${sha256Hex(`origin:${origin}`).slice(0, 12)}:${workflowKey(wf)}`;
 const nameOf = (wf: N8nWorkflow, n8nId: string) => (typeof wf.name === 'string' && wf.name.trim().slice(0, 200)) || n8nId;
 
-/** Class-A facts of a stored n8n workflow (none for an account that objected); never fails the caller. */
-async function n8nFacts(env: Env, raw: Record<string, unknown>, wf: N8nWorkflow, result: ScanResult, userId: string, workflowId: string, at: number): Promise<void> {
+/** Class-A facts of a stored n8n workflow (none for an account that objected), stamped with the scan's settings; never fails the caller. */
+async function n8nFacts(
+  env: Env, raw: Record<string, unknown>, wf: N8nWorkflow, result: ScanResult, userId: string, workflowId: string, at: number, scanned: Settings,
+): Promise<void> {
   if (await isObjected(env, userId)) return;
   // Extracted from the sanitized copy and its scan; the two facts that need the raw workflow (errorWorkflowSet, the instance
   // hash) come from what n8n sent, as the browser sends them for an upload.
@@ -214,11 +218,11 @@ async function n8nFacts(env: Env, raw: Record<string, unknown>, wf: N8nWorkflow,
   try {
     const f = savedFacts(wf, result, {
       source: 'n8n', currency: 'USD', page: 'portal', country: null, runsPerMonth: null,
-      errorWorkflowSet: typeof settings.errorWorkflow === 'string' && settings.errorWorkflow.length > 0,
+      errorWorkflowSet: typeof settings.errorWorkflow === 'string' && settings.errorWorkflow.length > 0, sitePrices: scanned.prices,
     });
     await factStatement(env, at, {
       facts: f, source: 'n8n', country: null, userId, workflowId,
-      instanceHash: instanceId ? pepperHash(env.CODE_PEPPER, sha256Hex(`instance:${instanceId}`)) : null,
+      instanceHash: instanceId ? pepperHash(env.CODE_PEPPER, sha256Hex(`instance:${instanceId}`)) : null, settingsV: scanned.version,
     }).run();
   } catch (err) {
     console.error('scan facts not recorded', err instanceof Error ? err.name : 'error');
@@ -245,7 +249,8 @@ async function storeWorkflow(env: Env, userId: string, origin: string, n8nId: st
     return marked.meta.changes ? 'changed' : 'same';
   }
   if (!wf) return 'noAi';
-  const result = scanWorkflow(wf);
+  const live = await currentSettings(env);
+  const result = scanWorkflow(wf, live.sizeLimits);
   if (result.size === null) return 'noAi';
   const key = n8nKey(origin, wf);
   const name = nameOf(wf, n8nId);
@@ -261,9 +266,9 @@ async function storeWorkflow(env: Env, userId: string, origin: string, n8nId: st
       // A sync running beside this one may have inserted it meanwhile (the unique index on (user_id, n8n_origin, n8n_id)): no
       // second row.
       const ins = await db.prepare(
-        `insert into workflows (id, user_id, key, name, source, file_name, nodes, ai_nodes, size, hotspots, result_json, r2_key, scanned_at, created_at, n8n_id, n8n_origin)
-         values (?, ?, ?, ?, 'n8n', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict do nothing returning id`,
-      ).bind(id, userId, key, name, name, wf.nodes.length, result.sizePoints, result.size, result.hotspots.length, JSON.stringify(result), fileKey, now, now, n8nId, origin)
+        `insert into workflows (id, user_id, key, name, source, file_name, nodes, ai_nodes, size, hotspots, result_json, r2_key, scanned_at, created_at, n8n_id, n8n_origin, settings_v)
+         values (?, ?, ?, ?, 'n8n', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict do nothing returning id`,
+      ).bind(id, userId, key, name, name, wf.nodes.length, result.sizePoints, result.size, result.hotspots.length, JSON.stringify(result), fileKey, now, now, n8nId, origin, live.version)
         .first<{ id: string }>();
       return ins ? { kind: 'added' as const, id } : { kind: 'same' as const };
     });
@@ -275,7 +280,7 @@ async function storeWorkflow(env: Env, userId: string, origin: string, n8nId: st
     await env.FILES.delete(fileKey).catch(() => undefined);
     return r.kind;
   }
-  await n8nFacts(env, raw as Record<string, unknown>, wf, result, userId, r.id, now);
+  await n8nFacts(env, raw as Record<string, unknown>, wf, result, userId, r.id, now, live);
   return 'added';
 }
 
@@ -309,7 +314,8 @@ export async function rescanFromN8n(env: Env, userId: string, row: { id: string;
   const raw = await guardedGet(env, c.baseUrl, `/api/v1/workflows/${encodeURIComponent(row.n8nId)}`, apiKey);
   const wf = sanitizedOf(raw, row.n8nId);
   if (!wf) throw new N8nShapeError('not a workflow');
-  const result = scanWorkflow(wf);
+  const live = await currentSettings(env);
+  const result = scanWorkflow(wf, live.sizeLimits);
   const name = nameOf(wf, row.n8nId);
   const fileKey = `u/${userId}/workflows/${randomId()}.json`;
   await env.FILES.put(fileKey, JSON.stringify(wf), { httpMetadata: { contentType: 'application/json' } });
@@ -318,8 +324,8 @@ export async function rescanFromN8n(env: Env, userId: string, row: { id: string;
   try {
     changes = (await env.DB.prepare(
       `update workflows set key = ?, name = ?, file_name = ?, nodes = ?, ai_nodes = ?, size = ?, hotspots = ?, result_json = ?, r2_key = ?,
-         scanned_at = ?, n8n_changed_at = null where id = ? and user_id = ? and r2_key is not distinct from ?`,
-    ).bind(n8nKey(row.n8nOrigin, wf), name, name, wf.nodes.length, result.sizePoints, result.size, result.hotspots.length, JSON.stringify(result), fileKey, now, row.id, userId, row.r2Key)
+         scanned_at = ?, n8n_changed_at = null, settings_v = ? where id = ? and user_id = ? and r2_key is not distinct from ?`,
+    ).bind(n8nKey(row.n8nOrigin, wf), name, name, wf.nodes.length, result.sizePoints, result.size, result.hotspots.length, JSON.stringify(result), fileKey, now, live.version, row.id, userId, row.r2Key)
       .run()).meta.changes;
   } catch (err) {
     await env.FILES.delete(fileKey).catch(() => undefined);
@@ -330,7 +336,7 @@ export async function rescanFromN8n(env: Env, userId: string, row: { id: string;
     throw new RescanError('conflict');
   }
   if (row.r2Key && row.r2Key !== fileKey) await env.FILES.delete(row.r2Key).catch(() => undefined);
-  await n8nFacts(env, raw as Record<string, unknown>, wf, result, userId, row.id, now);
+  await n8nFacts(env, raw as Record<string, unknown>, wf, result, userId, row.id, now, live);
   return result;
 }
 

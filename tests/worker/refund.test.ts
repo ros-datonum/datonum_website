@@ -13,7 +13,7 @@ import { testMailer } from '../../worker/lib/mailer';
 import { requeueSql } from '../../worker/lib/emails';
 import { markPaid } from '../../worker/lib/orders';
 import { refundedSoFar } from '../../worker/lib/refund';
-import { REFUND_DAYS } from '../../src/config/pricing';
+import { REFUND_DAYS } from '../../src/config/refunds';
 
 const DAY = 86_400_000;
 const MIN = 60_000;

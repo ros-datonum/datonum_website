@@ -40,6 +40,7 @@ import { enqueue } from '../lib/jobs';
 import { loadMeasurement } from '../lib/orderEmails';
 import { createOrder, loadOwnOrder, markPaid, orderLines, ORDER_COLUMNS, sizeCounts, transition, type Order, type OrderStatus } from '../lib/orders';
 import { loadBilling, parseQuoteInput, serverQuote } from '../lib/pricing';
+import { currentSettings } from '../lib/settings';
 import { requireUser } from '../lib/session';
 import { HoldedError, holdedFor } from '../lib/holded';
 import { madridDate } from '../lib/workdays';
@@ -78,7 +79,7 @@ async function limited(c: Context<AppEnv>, scope: string, limit: number): Promis
 orders.post('/quote', requireUser(), async (c) => {
   const b = await body(c.req.raw);
   if (b === TOO_LARGE) return fail(c, 413, 'too_large');
-  const input = parseQuoteInput(b);
+  const input = parseQuoteInput(b, (await currentSettings(c.env)).prices);
   const refused = await limited(c, 'quote', QUOTES_PER_HOUR);
   if (refused) return refused;
   return json(c, await serverQuote(c.env, c.get('user')!.id, input));
@@ -88,7 +89,7 @@ orders.post('/', requireUser(), async (c) => {
   const b = await body(c.req.raw);
   if (b === TOO_LARGE) return fail(c, 413, 'too_large');
   if (!b || typeof b !== 'object' || (b as Record<string, unknown>).acceptTerms !== true) return fail(c, 400, 'terms_required');
-  const input = parseQuoteInput(b);
+  const input = parseQuoteInput(b, (await currentSettings(c.env)).prices);
   const refused = await limited(c, 'order', ORDERS_PER_HOUR);
   if (refused) return refused;
   return json(c, await createOrder(c.env, c.get('user')!.id, input, (b as Record<string, unknown>).withdrawalConsent), 201);

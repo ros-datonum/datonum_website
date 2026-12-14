@@ -23,6 +23,10 @@ import {
   BILLING_CHANGED, ORDER_COPY, ORDERS_COPY, PAYMENT_COPY, WITHDRAWAL_CONSENT, buyerName, orderDialogView, orderHref, orderTitle, parseSpend, quoteErrorText, uploadErrorText, type DialogRow, type OrderDialogView,
   type ServerQuote,
 } from '../lib/orderView';
+import { DEFAULT_SETTINGS } from '../lib/settings';
+/** Delivery days, the past-inputs range and the upload cap (plan 4: the build's settings; Task 4 swaps in SITE_SETTINGS). */
+const SETTINGS = DEFAULT_SETTINGS;
+
 import type { Currency } from '../lib/scanner/summary';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -296,7 +300,7 @@ class OrderDialog {
       this.proofs.push(f.name);
       this.setStatus('');
     } catch (err) {
-      this.setStatus(uploadErrorText(err instanceof ApiError ? err.code : 'server_error', 'proof'), true);
+      this.setStatus(uploadErrorText(err instanceof ApiError ? err.code : 'server_error', SETTINGS, 'proof'), true);
     }
     this.uploading = false;
     if (!this.closed) this.render();
@@ -387,7 +391,7 @@ class OrderDialog {
 
   private view(): OrderDialogView {
     const b = this.billing!;
-    return orderDialogView(this.quote!, this.rows, { kind: b.kind, name: buyerName(b), country: b.country, vatId: b.vatId, viesValid: b.viesValid }, this.currency);
+    return orderDialogView(this.quote!, this.rows, { kind: b.kind, name: buyerName(b), country: b.country, vatId: b.vatId, viesValid: b.viesValid }, this.currency, SETTINGS);
   }
 
   /** The spend field stays once the reader has typed a figure, so a typo can be corrected even after the guarantee applies. */

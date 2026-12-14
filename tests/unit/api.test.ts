@@ -1,3 +1,4 @@
+import { DEFAULT_SETTINGS } from '../../src/lib/settings';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { ApiError, acceptQuote, createOrder, deleteAccount, getBilling, listOrders, saveBilling, saveWorkflows, sendAnonymousScan, withdrawOrder } from '../../src/lib/api';
@@ -84,7 +85,7 @@ describe('saveWorkflows chunks the request', () => {
 describe('sendAnonymousScan (BA2)', () => {
   const good = () => {
     const wf = JSON.parse(readFileSync('tests/fixtures/demo-1-before.json', 'utf8'));
-    return extractFeatures(wf, scanWorkflow(wf), { pricesV: PRICES_V, scannerV: SCANNER_V, source: 'anonymous', page: 'home', currency: 'USD' });
+    return extractFeatures(wf, scanWorkflow(wf), { pricesV: PRICES_V, scannerV: SCANNER_V, sitePrices: DEFAULT_SETTINGS.prices, source: 'anonymous', page: 'home', currency: 'USD' });
   };
   it('drops an item that fails the schema and sends the rest in one request', async () => {
     const sent: { facts: unknown[] }[] = [];

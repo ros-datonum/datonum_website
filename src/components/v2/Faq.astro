@@ -2,7 +2,11 @@
 // Questions (board Concept-6-Combined). Native <details>; the first item starts open.
 import Ico from './Ico.astro';
 import { siteIdentity } from '../../data/site';
-import { DELIVERY_LINE } from '../../lib/quoteView';
+import { deliveryLine } from '../../lib/quoteView';
+import { DEFAULT_SETTINGS } from '../../lib/settings';
+
+// The build's settings (plan 4; Task 4 swaps in SITE_SETTINGS).
+const DELIVERY_LINE = deliveryLine(DEFAULT_SETTINGS);
 import { vatFaqAnswer } from '../../lib/vatCopy';
 
 const faqs = [

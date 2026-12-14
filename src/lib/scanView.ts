@@ -5,7 +5,8 @@ import { keyId, parseWorkflowFiles, sanitizeWorkflow, workflowKey, MAX_FILE_BYTE
 import { scanWorkflow, type N8nWorkflow, type Note, type ScanResult, type Size } from './scanner/scan';
 import type { ClassAFacts } from './scanner/features';
 import { leadSummary, type Currency, type Quote } from './scanner/summary';
-import { GUARANTEE, formatPrice, guaranteeFromLabel, hasGuarantee } from './quoteView';
+import { formatPrice, guaranteeCopy, guaranteeFromLabel, guaranteedSizes, hasGuarantee, sizeList } from './quoteView';
+import { DEFAULT_SETTINGS, type PublicSettings } from './settings';
 import { patternFor } from '../data/patterns';
 import type { IconName } from './icons';
 
@@ -74,14 +75,16 @@ export interface Replacement { index: number; entry: Entry }
  * - Same n8n id but different content (an edited re-export): replaces that row in place
  *   (`replaced`, or the batch row) instead of adding a second one.
  * - Anything else is a new row (`entries`).
- * `seen` is updated. A workflow the scanner cannot handle makes its file 'not-workflow'.
+ * `seen` is updated. A workflow the scanner cannot handle makes its file 'not-workflow'. `opts.limits`: the size limits the
+ * sizes are read from (the islands pass their settings').
  */
 export function collect(
   parsed: ParsedFile[],
   seen: Set<string>,
   prior: readonly Entry[] = [],
-  opts: { keepRaw?: boolean } = {},
+  opts: { keepRaw?: boolean; limits?: PublicSettings['sizeLimits'] } = {},
 ): { entries: Entry[]; replaced: Replacement[]; files: FileStatus[] } {
+  const limits = opts.limits ?? DEFAULT_SETTINGS.sizeLimits;
   const entries: Entry[] = [];
   const replaced: Replacement[] = [];
   const files: FileStatus[] = [];
@@ -98,7 +101,7 @@ export function collect(
         if (seen.has(key) || entries.some((e) => e.key === key) || mine.some((e) => e.key === key)) return;
         const wf = sanitizeWorkflow(raw);
         const name = p.workflows.length === 1 ? p.name : (typeof wf.name === 'string' && wf.name.trim()) || `${p.name} · ${i + 1}`;
-        mine.push({ file: p.name, name, key, wf, result: scanWorkflow(wf), ...(opts.keepRaw === false ? {} : { raw }) });
+        mine.push({ file: p.name, name, key, wf, result: scanWorkflow(wf, limits), ...(opts.keepRaw === false ? {} : { raw }) });
       });
     } catch {
       files.push(failed(p.name, 'not-workflow'));
@@ -199,7 +202,7 @@ export function kindOf(r: ScanResult): Kind {
 
 /** `guarantee`: for a priced S or M row, the short guarantee label with its spend condition ("90-day guarantee from $1,000/mo"); else null. */
 export interface RowView { name: string; nodes: string; hotspots: string; hot: boolean; size: string; price: string; guarantee: string | null }
-export function rowViews(entries: Entry[], q: Quote, currency: Currency): RowView[] {
+export function rowViews(entries: Entry[], q: Quote, currency: Currency, s: PublicSettings): RowView[] {
   return entries.map((e, i) => {
     const line = q.lines[i];
     const kind = kindOf(e.result);
@@ -207,7 +210,7 @@ export function rowViews(entries: Entry[], q: Quote, currency: Currency): RowVie
       : kind === 'no-ai' ? 'No AI nodes' : kind === 'sub-workflow' ? 'AI may run in a sub-workflow' : 'No cost hotspots';
     const size = e.result.size === 'custom' ? 'Custom' : e.result.size ?? '—';
     const price = line.price !== null ? formatPrice(line.price, currency) : line.size === 'custom' && line.hotspots > 0 ? 'Custom' : '—';
-    const guarantee = line.price !== null ? guaranteeFromLabel(line.size, currency) : null;
+    const guarantee = line.price !== null ? guaranteeFromLabel(line.size, currency, s) : null;
     return { name: e.name, nodes: `${e.wf.nodes.length} ${plural(e.wf.nodes.length, 'node', 'nodes')}`, hotspots, hot: kind === 'hotspots', size, price, guarantee };
   });
 }
@@ -216,16 +219,16 @@ export function rowViews(entries: Entry[], q: Quote, currency: Currency): RowVie
  * The footnote under the total when at least one priced row is S or M (null otherwise): which rows
  * the guarantee covers and its spend condition.
  */
-export function guaranteeNote(q: Quote): string | null {
-  const covered = q.lines.filter((l) => l.price !== null && hasGuarantee(l.size));
+export function guaranteeNote(q: Quote, s: PublicSettings): string | null {
+  const covered = q.lines.filter((l) => l.price !== null && hasGuarantee(l.size, s));
   if (covered.length === 0) return null;
   const priced = q.lines.filter((l) => l.price !== null).length;
-  const which = covered.length === priced ? (priced === 1 ? 'this fix' : 'these fixes') : 'the S and M fixes';
-  return `The 90-day payback guarantee covers ${which}. ${GUARANTEE.condition}`;
+  const which = covered.length === priced ? (priced === 1 ? 'this fix' : 'these fixes') : `the ${sizeList(guaranteedSizes(s))} fixes`;
+  return `The ${s.guarantee.days}-day payback guarantee covers ${which}. ${guaranteeCopy(s).condition}`;
 }
 
-/** Custom-size path instead of a total: a custom-size workflow to fix, or more than 10 workflows to fix at once. */
-export const showsCustom = (q: Quote) => q.custom || q.lines.filter((l) => l.price !== null).length > 10;
+/** Custom-size path instead of a total: a custom-size workflow to fix, or more workflows to fix at once than the settings' `sizeLimits.workflows` (10). */
+export const showsCustom = (q: Quote, s: Pick<PublicSettings, 'sizeLimits'>) => q.custom || q.lines.filter((l) => l.price !== null).length > s.sizeLimits.workflows;
 
 /* ---------- nodes ---------- */
 
@@ -450,8 +453,8 @@ export function packPending(entries: readonly Entry[]): string {
   return JSON.stringify({ v: 1, items: entries.map((e) => ({ file: e.file, name: e.name, wf: e.wf, ...(e.facts ? { facts: e.facts } : {}) })) });
 }
 
-/** Rebuilds the rows from packPending() text (re-sanitized and re-scanned); null if it is not one. */
-export function unpackPending(text: string | null): Entry[] | null {
+/** Rebuilds the rows from packPending() text (re-sanitized and re-scanned with `limits`); null if it is not one. */
+export function unpackPending(text: string | null, limits: PublicSettings['sizeLimits']): Entry[] | null {
   if (!text) return null;
   try {
     const d = JSON.parse(text) as { v?: number; items?: { file?: unknown; name?: unknown; wf?: unknown; facts?: unknown }[] };
@@ -462,7 +465,7 @@ export function unpackPending(text: string | null): Entry[] | null {
       const [p] = parseWorkflowFiles([{ name: i.file, text, bytes: text.length }]);
       if (!p.ok) throw new Error('bad workflow');
       const wf = sanitizeWorkflow(p.workflows[0]);
-      return { file: i.file, name: i.name, key: workflowKey(wf), wf, result: scanWorkflow(wf), ...(i.facts && typeof i.facts === 'object' ? { facts: i.facts as ClassAFacts } : {}) };
+      return { file: i.file, name: i.name, key: workflowKey(wf), wf, result: scanWorkflow(wf, limits), ...(i.facts && typeof i.facts === 'object' ? { facts: i.facts as ClassAFacts } : {}) };
     });
   } catch {
     return null;

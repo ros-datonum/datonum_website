@@ -1,9 +1,13 @@
 // Shared by the client's uploads (worker/routes/files.ts) and the admin's deliverables (worker/routes/admin.ts): the streamed
 // size cap, the one-file multipart read, content sniffing, and the streamed download response.
 import type { Env } from '../env';
-import { INPUT_EXTS, MAX_UPLOAD_BYTES, cleanFileName, countItems, fileExt, type InputExt } from '../../src/lib/orderView';
+import { INPUT_EXTS, cleanFileName, countItems, fileExt, type InputExt } from '../../src/lib/orderView';
 
-export { MAX_UPLOAD_BYTES };
+/**
+ * The admin's deliverables cap: the technical ceiling of one upload (8 MiB, under nginx's and the server's 9 MiB body limit,
+ * W9). The client's uploads use the settings' `inputs.maxFileMb` instead (maxUploadBytes), which is never above it.
+ */
+export const DELIVERABLE_MAX_BYTES = 8 * 1024 * 1024;
 
 /** Room for the multipart headers and the consent field around the one file. */
 const ENVELOPE = 64 * 1024;
@@ -34,11 +38,11 @@ export async function readBytes(req: Request, max: number): Promise<Uint8Array<A
 export type Upload = { name: string; ext: string; bytes: Uint8Array<ArrayBuffer>; fields: Map<string, string> };
 export type UploadError = { status: 400 | 413; code: 'bad_request' | 'too_large' };
 
-/** The request's one file and its other fields; an error for anything else. */
-export async function readUpload(req: Request): Promise<Upload | UploadError> {
+/** The request's one file (at most `maxBytes`) and its other fields; an error for anything else. */
+export async function readUpload(req: Request, maxBytes: number): Promise<Upload | UploadError> {
   const type = req.headers.get('content-type') ?? '';
   if (!/^multipart\/form-data;/i.test(type)) return { status: 400, code: 'bad_request' };
-  const body = await readBytes(req, MAX_UPLOAD_BYTES + ENVELOPE);
+  const body = await readBytes(req, maxBytes + ENVELOPE);
   if (!body) return { status: 413, code: 'too_large' };
   let form: FormData;
   try {
@@ -54,7 +58,7 @@ export async function readUpload(req: Request): Promise<Upload | UploadError> {
   }
   if (found.length !== 1) return { status: 400, code: 'bad_request' };
   const file = found[0]!;
-  if (file.size > MAX_UPLOAD_BYTES) return { status: 413, code: 'too_large' };
+  if (file.size > maxBytes) return { status: 413, code: 'too_large' };
   const name = cleanFileName(file.name ?? '');
   return { name, ext: fileExt(name) ?? '', bytes: new Uint8Array(await file.arrayBuffer()), fields };
 }

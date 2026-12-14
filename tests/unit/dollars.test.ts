@@ -78,6 +78,7 @@ describe('withAgentModel', () => {
 });
 
 import { REPORT, longDate, parseRuns } from '../../src/lib/portalView';
+import { DEFAULT_SETTINGS } from '../../src/lib/settings';
 describe('report helpers', () => {
   test('parseRuns', () => {
     expect(parseRuns('43,200')).toBe(43200);
@@ -88,6 +89,8 @@ describe('report helpers', () => {
   test('longDate and fix card terms', () => {
     expect(longDate(Date.UTC(2026, 11, 4))).toBe('4 Dec 2026');
     expect(REPORT.terms('10')).toBe('One-time, ex. VAT. Delivery in 10 working days.');
-    expect(REPORT.includes(4)[0]).toBe('All 4 hotspots fixed in a copy');
+    expect(REPORT.includes(4, DEFAULT_SETTINGS)[0]).toBe('All 4 hotspots fixed in a copy');
+    expect(REPORT.includes(4, { inputs: { min: 5, max: 15, maxFileMb: 8 } })[1]).toBe('Tested on 5–15 of your past inputs');
+    expect(REPORT.guarantee({ guarantee: { days: 60, minSpend: { S: 300, M: 1000, L: null } } })).toBe('60-day payback guarantee');
   });
 });

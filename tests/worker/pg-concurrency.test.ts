@@ -1,6 +1,7 @@
 // Real-Postgres tests (V4, V5): what PGlite cannot prove, because it runs one connection and serialises everything.
 // Run with `npm run test:pg` and TEST_DATABASE_URL pointing at a server where the user may create databases; each run
 // works in a database of its own and drops it at the end. Without TEST_DATABASE_URL the suite is skipped.
+import { DEFAULT_SETTINGS } from '../../src/lib/settings';
 import { execFile } from 'node:child_process';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -230,7 +231,7 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
 
   it('V10: 45 parallel anonymous scan posts from one network: exactly 30 are stored', async () => {
     const wf = JSON.parse(readFileSync(join(process.cwd(), 'tests/fixtures/demo-1-before.json'), 'utf8'));
-    const facts = extractFeatures(wf, scanWorkflow(sanitizeWorkflow(wf)), { pricesV: PRICES_V, scannerV: SCANNER_V, currency: 'USD', page: 'home', source: 'anonymous' });
+    const facts = extractFeatures(wf, scanWorkflow(sanitizeWorkflow(wf)), { pricesV: PRICES_V, scannerV: SCANNER_V, sitePrices: DEFAULT_SETTINGS.prices, currency: 'USD', page: 'home', source: 'anonymous' });
     for (let round = 0; round < ROUNDS; round++) {
       await target.DB.exec('delete from scan_facts');
       const ip = `198.51.100.${100 + round}`;

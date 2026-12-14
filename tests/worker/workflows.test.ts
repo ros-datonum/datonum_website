@@ -3,7 +3,15 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { testMailer } from '../../worker/lib/mailer';
 import { sanitizeWorkflow } from '../../src/lib/scanner/parse';
 import { scanWorkflow } from '../../src/lib/scanner/scan';
-import { PRICES } from '../../src/config/pricing';
+import { DEFAULT_SETTINGS } from '../../src/lib/settings';
+import { extractFeatures } from '../../src/lib/scanner/features';
+import { PRICES_V } from '../../src/lib/scanner/prices';
+import { SCANNER_V } from '../../src/lib/scanner/scan';
+import { resetSettingsCache, saveSettings } from '../../worker/lib/settings';
+import { settingsInput } from './orderSetup';
+import { afterEach } from 'vitest';
+
+const PRICES = DEFAULT_SETTINGS.prices;
 import { call, signIn } from './helpers';
 import demo1 from '../fixtures/demo-1-before.json';
 import demo1After from '../fixtures/demo-1-after.json';
@@ -19,7 +27,14 @@ const withId = (wf: unknown, id?: string) => ({ ...(JSON.parse(JSON.stringify(wf
 const upload = (cookie: string, ...items: { fileName: string; workflow: unknown }[]) => call('POST', '/api/workflows', { items, source: 'upload' }, cookie);
 const list = async (cookie: string) => (await (await call('GET', '/api/workflows', undefined, cookie)).json()) as Row[];
 
+const resetSettings = async () => {
+  await env.DB.exec('truncate settings_versions restart identity');
+  resetSettingsCache();
+};
+afterEach(resetSettings);
+
 beforeEach(async () => {
+  await resetSettings();
   testMailer.reset();
   const objs = await env.FILES.list();
   if (objs.objects.length) await env.FILES.delete(objs.objects.map((o) => o.key));
@@ -301,5 +316,50 @@ describe('R2 and D1 stay consistent when a save fails', () => {
     expect(after!.id).toBe(before!.id);
     expect(after!.f).toBe('second.json');
     expect(await objects()).toEqual([after!.r2]);
+  });
+});
+
+describe('settings (plan 4, Task 2)', () => {
+  const rowOf = (id: string) => env.DB.prepare('select size, settings_v as v from workflows where id = ?').bind(id).first<{ size: string; v: number | null }>();
+  const factsOf = (id: string) => env.DB.prepare('select settings_v as v from scan_facts where workflow_id = ? order by id').bind(id).all<{ v: number | null }>();
+
+  it('a save scans with the current size limits and stamps the settings version on the row and its scan_facts', async () => {
+    const { cookie } = await signIn();
+    const first = ((await (await upload(cookie, { fileName: 'old.json', workflow: withId(demo1, 'old') })).json()) as { saved: { id: string }[] }).saved[0]!.id;
+    expect(await rowOf(first)).toEqual({ size: 'M', v: 0 });
+    expect((await factsOf(first)).results).toEqual([{ v: 0 }]);
+
+    const input = settingsInput();
+    input.sizeLimits = { S: 3, M: 8, L: 20, workflows: 10 };
+    input.prices.S.USD = 249;
+    const saved = await saveSettings(env, input, 'test');
+    expect(saved.version).toBe(1);
+
+    const res = await upload(cookie, { fileName: 'new.json', workflow: withId(demo1, 'new') });
+    const row = ((await res.json()) as { saved: Row[] }).saved[0]!;
+    expect(row.size).toBe('S');
+    expect(row.price.USD).toBe(249);
+    expect(await rowOf(row.id)).toEqual({ size: 'S', v: 1 });
+    expect((await factsOf(row.id)).results).toEqual([{ v: 1 }]);
+
+    // The older row keeps the size of its scan (design: stored sizes do not move) until it is scanned again.
+    const listed = await list(cookie);
+    expect(listed.find((r) => r.id === first)).toMatchObject({ size: 'M', price: PRICES.M });
+    const again = (await (await call('POST', `/api/workflows/${first}/rescan`, {}, cookie)).json()) as Row;
+    expect(again).toMatchObject({ size: 'S', price: { ...PRICES.S, USD: 249 } });
+    expect(await rowOf(first)).toEqual({ size: 'S', v: 1 });
+    expect((await factsOf(first)).results).toEqual([{ v: 0 }, { v: 1 }]);
+  });
+
+  it('anonymous facts keep settings_v null (W8)', async () => {
+    const input = settingsInput();
+    input.prices.S.USD = 249;
+    await saveSettings(env, input, 'test');
+    await env.DB.prepare('delete from scan_facts').run();
+    const facts = extractFeatures(demo1 as never, scanWorkflow(clean(demo1)), { pricesV: PRICES_V, scannerV: SCANNER_V, sitePrices: PRICES, source: 'anonymous', page: 'home', currency: 'USD' });
+    const res = await call('POST', '/api/scans/anonymous', { facts: [facts] });
+    expect(res.status).toBe(204);
+    const rows = (await env.DB.prepare('select source, settings_v as v from scan_facts').all<{ source: string; v: number | null }>()).results;
+    expect(rows).toEqual([{ source: 'anonymous', v: null }]);
   });
 });

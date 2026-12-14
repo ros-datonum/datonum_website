@@ -50,6 +50,7 @@ import { madridDate } from '../lib/workdays';
 import { normalizeEmail } from '../lib/codes';
 import { findOrCreateUser } from '../lib/users';
 import { availableCurrencies } from '../../src/lib/quoteView';
+import { currentSettings } from '../lib/settings';
 import { closeNeverLive } from '../lib/neverLive';
 import { withdrawOrderByEmail } from '../lib/withdrawal';
 import { ALLOWED, ORDER_COLUMNS, OrderNotFoundError, orderLines, sizeCounts, transition, TransitionError, type Order } from '../lib/orders';
@@ -57,7 +58,7 @@ import { ORDER_STATUSES, type OrderStatus } from '../lib/orderStatus';
 import { replaceFixes, spendBand, upsertOutcome, type FixEntry } from '../lib/outcomes';
 import { defaultRefund, failedWithCreditNote, loadRefund, queueRefund, queueRetry, refundedSoFar, REFUND_REASONS } from '../lib/refund';
 import type { RefundReason } from '../lib/emails';
-import { downloadFile, readUpload, sniffJson, sniffProof } from '../lib/uploads';
+import { DELIVERABLE_MAX_BYTES, downloadFile, readUpload, sniffJson, sniffProof } from '../lib/uploads';
 import { RULES } from '../../src/lib/scanner/features';
 import { FIX_CODES, SPEND_PROVIDERS, buyerName, goLiveDeadline, savingView, type MeasurementInput, type FixCode, type SpendProvider } from '../../src/lib/orderView';
 
@@ -240,7 +241,7 @@ admin.post('/orders/:id/deliverables', async (c) => {
   if (!order) return notFound(c);
   if (!DELIVERY_STATUSES.includes(order.status)) return fail(c, 409, 'not_accepting_files');
   if (!order.userId) return fail(c, 409, 'no_account');
-  const up = await readUpload(c.req.raw);
+  const up = await readUpload(c.req.raw, DELIVERABLE_MAX_BYTES);
   if ('code' in up) return fail(c, up.status, up.code);
   const kind = up.fields.get('kind');
   if (kind !== 'fixed' && kind !== 'report') return fail(c, 400, 'bad_request');
@@ -509,7 +510,7 @@ admin.post('/quotes', async (c) => {
   if (!email || !title || title.length > MAX_TITLE) return bad();
   if (!wholeNumber(b.workflows, 1, MAX_INT) || !wholeNumber(b.aiNodes, 1, MAX_INT)) return bad();
   if (!wholeNumber(b.amountMinor, 1, MAX_QUOTE_MINOR)) return bad();
-  if (typeof b.currency !== 'string' || !(availableCurrencies() as string[]).includes(b.currency)) return bad();
+  if (typeof b.currency !== 'string' || !(availableCurrencies((await currentSettings(c.env)).prices) as string[]).includes(b.currency)) return bad();
   if (!wholeNumber(b.deliveryDays, 1, 90)) return bad();
   if (typeof b.validUntil !== 'string' || !isMadridDate(b.validUntil) || b.validUntil < madridDate(Date.now())) return bad();
   const found = await findOrCreateUser(c.env, email);

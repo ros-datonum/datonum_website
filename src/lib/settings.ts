@@ -25,9 +25,21 @@ export type SettingsInput = Omit<Settings, 'version' | 'savedAt' | 'termsVersion
 /** `{name}` placeholders the lead email may use. */
 export const TEMPLATE_VARS: readonly string[] = ['firstName', 'workflow', 'hotspots', 'savingPerMonth', 'size', 'price'];
 
-/** "5" or "14–21" from a delivery range (same text the pricing config holds today). */
-export function deliveryText(d: { min: number; max: number }): string {
+/** "5" or "14–21": a range of whole numbers as the copy prints it (delivery days, past inputs). */
+export function rangeText(d: { min: number; max: number }): string {
   return d.min === d.max ? String(d.min) : `${d.min}–${d.max}`;
+}
+
+/** "5" or "14–21" from a delivery range (same text the pricing config holds today). */
+export const deliveryText = rangeText;
+
+/** Freezes `o` and everything in it: settings are shared by every request and never changed in place. */
+export function deepFreeze<T>(o: T): T {
+  if (o && typeof o === 'object' && !Object.isFrozen(o)) {
+    Object.freeze(o);
+    for (const v of Object.values(o)) deepFreeze(v);
+  }
+  return o;
 }
 
 const range = (s: string): { min: number; max: number } => {
@@ -35,7 +47,8 @@ const range = (s: string): { min: number; max: number } => {
   return { min: a!, max: b ?? a! };
 };
 
-export const DEFAULT_SETTINGS: Settings = {
+/** The built-in defaults (version 0), frozen: copy them (`structuredClone`) to change a value. */
+export const DEFAULT_SETTINGS: Settings = deepFreeze({
   version: 0,
   savedAt: null,
   termsVersion: 0,
@@ -62,7 +75,7 @@ export const DEFAULT_SETTINGS: Settings = {
       'Datonum',
     ].join('\n'),
   },
-};
+});
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);

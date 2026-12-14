@@ -10,6 +10,7 @@ import { runDueJobs } from '../../worker/lib/jobs';
 import { testMailer } from '../../worker/lib/mailer';
 import { addWorkdays, madridDate } from '../../worker/lib/workdays';
 import { quoteCardView, type QuoteItem } from '../../src/lib/orderView';
+import { DEFAULT_SETTINGS as DS } from '../../src/lib/settings';
 
 const DAY = 86_400_000;
 const today = () => madridDate(Date.now());
@@ -487,7 +488,7 @@ describe('custom orders elsewhere', () => {
     const d = (await (await call('GET', `/api/orders/${orderId}`, undefined, a.cookie)).json()) as Body;
     expect(d.lines).toMatchObject([{ kind: 'custom', size: 'custom', name: 'Support stack, 14 workflows', amountMinor: 450000, guarantee: { offered: false } }]);
     const { orderCardView } = await import('../../src/lib/orderView');
-    const card = orderCardView(d as never, { n8n: true });
+    const card = orderCardView(d as never, { settings: DS, n8n: true });
     expect(card.title).toBe('Support stack, 14 workflows · $4,500');
     expect(card.title).not.toMatch(/Size custom/);
   });

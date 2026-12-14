@@ -1,10 +1,14 @@
 // schema.org JSON-LD builders. Each returns one node; pages pass the nodes they need to
 // Base.astro, which renders them in <head>. `site` is Astro.site, so every URL is absolute
 // and follows the configured origin.
-import { PRICES } from '../config/pricing.ts';
-import { SIZES, SIZE_COPY, availableCurrencies } from '../lib/quoteView.ts';
+import { SIZES, availableCurrencies, sizeCopy } from '../lib/quoteView.ts';
+import { DEFAULT_SETTINGS } from '../lib/settings.ts';
 import { routes } from '../lib/routes.ts';
 import { siteIdentity, founder, socialProfiles, shareImage, logoPath } from './site.ts';
+
+// The build's settings (plan 4; Task 4 swaps in SITE_SETTINGS).
+const PRICES = DEFAULT_SETTINGS.prices;
+const SIZE_COPY = sizeCopy(DEFAULT_SETTINGS);
 
 export type StructuredDataNode = Record<string, unknown>;
 // Astro.site as Astro types it. It is always set in astro.config.mjs; if it were removed,
@@ -65,7 +69,7 @@ export function webSiteSchema(site: SiteOrigin): StructuredDataNode {
 
 // The one thing Datonum sells: a tested fix of one n8n workflow, priced by its size.
 // One Offer per size and currency (USD, EUR, GBP: every currency whose prices are all set in
-// src/config/pricing.ts).
+// the build's settings, src/lib/settings.ts).
 export function serviceSchema(site: SiteOrigin): StructuredDataNode {
   const url = absoluteUrl(site, routes.home);
   return {
@@ -79,7 +83,7 @@ export function serviceSchema(site: SiteOrigin): StructuredDataNode {
     url,
     provider: organizationReference(site),
     offers: SIZES.flatMap((size) =>
-      availableCurrencies().map((currency) => ({
+      availableCurrencies(PRICES).map((currency) => ({
         '@type': 'Offer',
         name: `Size ${size} (${currency})`,
         description: `${SIZE_COPY[size].range} in one workflow. Delivery in ${SIZE_COPY[size].delivery} from receipt of the client's past inputs. One-time price, excluding VAT.`,

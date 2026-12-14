@@ -3,6 +3,9 @@
 // scanWorkflow(wf) -> { aiRootNodes, sizePoints, size, roots: [...], hotspots: [...], notes: [...] }
 // sizePoints is the AI node count the site shows and prices by; aiRootNodes counts AI steps only.
 import { priceOf, SMALL_ALTERNATIVE, type Provider } from './prices';
+import { DEFAULT_SETTINGS, sizeFor, type Settings } from '../settings';
+
+type SizeLimits = Settings['sizeLimits'];
 
 export interface N8nNode {
   id?: string;
@@ -120,7 +123,8 @@ export function runsPerMonth(n: N8nNode): number {
   return Math.round(best);
 }
 
-export function scanWorkflow(wf: N8nWorkflow): ScanResult {
+/** `limits`: the size limits the size is read from (the settings' `sizeLimits`; the API passes the live ones). */
+export function scanWorkflow(wf: N8nWorkflow, limits: SizeLimits = DEFAULT_SETTINGS.sizeLimits): ScanResult {
   const g = graph(wf), hotspots: Hotspot[] = [], notes: Note[] = [];
   const roots = wf.nodes.filter(isRoot).filter(n => !n.disabled);
   const sub = (n: N8nNode, t: string) => (g.into[n.name]?.[t] || []).map(x => g.byName[x]);
@@ -134,7 +138,7 @@ export function scanWorkflow(wf: N8nWorkflow): ScanResult {
     points += sub(r, 'ai_memory').length;
     if (sub(r, 'ai_tool').length) points += 1;
   }
-  const size: Size | null = points === 0 ? null : points <= 2 ? 'S' : points <= 6 ? 'M' : points <= 15 ? 'L' : 'custom';
+  const size: Size | null = sizeFor(points, limits);
 
   for (const r of roots) {
     const models = sub(r, 'ai_languageModel');

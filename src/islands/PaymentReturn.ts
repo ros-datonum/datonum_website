@@ -16,6 +16,10 @@ import { ApiError, confirmPayment, getOrder, startCheckout } from '../lib/api';
 import { iconSvg } from '../lib/icons';
 import { onLive } from '../lib/live';
 import { PAYMENT_BANNER_EVENT, PAYMENT_COPY, paymentStateFor, paymentView, readPaymentReturn, type OrderDetail, type PaymentState } from '../lib/orderView';
+import { DEFAULT_SETTINGS } from '../lib/settings';
+/** Delivery days, the past-inputs range and the upload cap (plan 4: the build's settings; Task 4 swaps in SITE_SETTINGS). */
+const SETTINGS = DEFAULT_SETTINGS;
+
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
@@ -124,7 +128,7 @@ class PaymentReturn extends HTMLElement {
 
   private draw(): void {
     if (!this.state) return;
-    const v = paymentView(this.state, this.order, this.invoiced);
+    const v = paymentView(this.state, this.order, SETTINGS, this.invoiced);
     const icon = v.tone === 'ok' ? iconSvg('check', 24, 1.5) : v.tone === 'warn' ? iconSvg('alert', 22, 1.5) : iconSvg('doc', 22, 1.5);
     const actions = v.actions.map((a, i) => {
       const cls = i === 0 ? 'btn bp' : 'btn btnq';

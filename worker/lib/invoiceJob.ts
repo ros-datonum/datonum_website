@@ -32,7 +32,8 @@ import type { MailMessage } from './mailer';
 import { ORDER_COLUMNS, orderLines, type BillingSnapshot, type Order } from './orders';
 import type { Db } from '../platform/pg';
 import { formatMinor } from '../../src/lib/quoteView';
-import { dayText, withdrawalEndDate } from '../../src/lib/orderView';
+import { dayText, inputsRange, withdrawalEndDate } from '../../src/lib/orderView';
+import { currentSettings } from './settings';
 
 /** The job stopped because a person must look at the order's invoice in Holded (P8/PF3). */
 export class InvoiceNeedsAttention extends FailJobNow {
@@ -182,6 +183,7 @@ registerEmailTemplate('order-confirmed', async (env, p): Promise<MailMessage[]> 
   const pdf = await holdedFor(env).pdf('invoice', order.holdedInvoiceId);
   const closed = p.closed === 'cancelled' || p.closed === 'refunded' ? p.closed : null;
   const lines = await orderLines(env.DB, order.id);
+  const settings = await currentSettings(env);
   // A private person (plan 3b) sees the total with VAT and the withdrawal period, which ends WITHDRAWAL_DAYS after payment.
   const person = order.billingSnapshot.kind === 'private';
   const mail = closed ? closedOrderInvoiceEmail({ number: order.number, closed }) : orderConfirmedEmail({
@@ -196,6 +198,9 @@ registerEmailTemplate('order-confirmed', async (env, p): Promise<MailMessage[]> 
     termsUrl: `${env.SITE_URL}/terms`,
     invoiceNumber: order.holdedInvoiceNumber,
     guarantee: lines.some((l) => l.guaranteeOffered),
+    // From the live settings (plan 4); Task 3 takes the period from the order instead.
+    guaranteeDays: settings.guarantee.days,
+    inputs: inputsRange(settings),
   });
   // Finance needs the invoice (QA26): the billing address is copied when it is not the account's own.
   const billing = order.billingSnapshot.billingEmail?.trim();

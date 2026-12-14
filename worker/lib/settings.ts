@@ -1,7 +1,7 @@
 // Back-office settings on the API (plan 4, Task 1). The live settings are the highest `settings_versions` row, cached in memory
 // (one API process) and replaced on save; no row = DEFAULT_SETTINGS (version 0).
 import type { Env } from '../env';
-import { DEFAULT_SETTINGS, termsChanged, type Settings, type SettingsInput } from '../../src/lib/settings';
+import { DEFAULT_SETTINGS, deepFreeze, termsChanged, type Settings, type SettingsInput } from '../../src/lib/settings';
 import { publishAdmin } from './bus';
 
 type Row = { version: number; data: unknown; saved_at: number | string };
@@ -22,18 +22,24 @@ async function load(db: Reader): Promise<Settings> {
   const row = await db.prepare('select version, data, saved_at from settings_versions order by version desc limit 1').first<Row>();
   if (!row) return DEFAULT_SETTINGS;
   const terms = await db.prepare('select version, saved_at from settings_versions where terms_changed order by version desc limit 1').first<TermsRow>();
-  return {
+  return deepFreeze({
     ...parse(row.data),
     version: row.version,
     savedAt: Number(row.saved_at),
     termsVersion: terms ? terms.version : 0,
     termsUpdatedAt: terms ? Number(terms.saved_at) : null,
-  };
+  });
 }
 
-/** The live settings. */
+/** Keeps the newer of the cached and the loaded settings: a read that started before a save never replaces it. */
+function remember(s: Settings): Settings {
+  if (!cache || s.version > cache.version) cache = s;
+  return cache;
+}
+
+/** The live settings (frozen; read them on each request path, never keep them in a module constant). */
 export async function currentSettings(env: Env): Promise<Settings> {
-  return (cache ??= await load(env.DB));
+  return cache ?? remember(await load(env.DB));
 }
 
 /** Saves `input` as the next version (one transaction), replaces the cache, then tells the admin screens. */
@@ -49,7 +55,7 @@ export async function saveSettings(env: Env, input: SettingsInput, by: string): 
       .run();
     return load(db);
   });
-  cache = saved;
+  remember(saved);
   publishAdmin({ type: 'admin', change: 'settings' });
   return saved;
 }

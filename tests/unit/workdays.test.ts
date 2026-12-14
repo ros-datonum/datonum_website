@@ -2,7 +2,9 @@
 // per order (P25: the longest line wins; S 5, M 10, L 21 = the upper bound of DELIVERY_DAYS; a custom line its quote's days).
 import { describe, expect, test } from 'vitest';
 import { addWorkdays, dueDays, madridDate } from '../../worker/lib/workdays';
-import { DELIVERY_DAYS } from '../../src/config/pricing';
+import { DEFAULT_SETTINGS } from '../../src/lib/settings';
+
+const DEL = DEFAULT_SETTINGS.delivery;
 
 describe('addWorkdays', () => {
   test("addWorkdays('2026-12-11', 5) → '2026-12-18' (a Friday plus five working days)", () => {
@@ -40,22 +42,27 @@ describe('madridDate', () => {
 
 describe('dueDays (P25)', () => {
   const l = (size: 'S' | 'M' | 'L' | 'custom') => ({ size });
-  test('the upper bound of DELIVERY_DAYS per size', () => {
-    expect(DELIVERY_DAYS.L).toMatch(/21$/);
-    expect(dueDays({ lines: [l('S')] })).toBe(5);
-    expect(dueDays({ lines: [l('M')] })).toBe(10);
-    expect(dueDays({ lines: [l('L')] })).toBe(21);
+  test('the upper bound of the delivery settings per size', () => {
+    expect(DEL.L.max).toBe(21);
+    expect(dueDays({ lines: [l('S')] }, DEL)).toBe(5);
+    expect(dueDays({ lines: [l('M')] }, DEL)).toBe(10);
+    expect(dueDays({ lines: [l('L')] }, DEL)).toBe(21);
   });
   test('the longest line wins: S + L is 21 working days; S + M is 10', () => {
-    expect(dueDays({ lines: [l('S'), l('L')] })).toBe(21);
-    expect(dueDays({ lines: [l('S'), l('M'), l('S')] })).toBe(10);
+    expect(dueDays({ lines: [l('S'), l('L')] }, DEL)).toBe(21);
+    expect(dueDays({ lines: [l('S'), l('M'), l('S')] }, DEL)).toBe(10);
   });
   test("a custom line takes its quote's delivery_days", () => {
-    expect(dueDays({ lines: [l('custom')], quoteDeliveryDays: 30 })).toBe(30);
-    expect(dueDays({ lines: [l('S'), l('custom')], quoteDeliveryDays: 3 })).toBe(5);
+    expect(dueDays({ lines: [l('custom')], quoteDeliveryDays: 30 }, DEL)).toBe(30);
+    expect(dueDays({ lines: [l('S'), l('custom')], quoteDeliveryDays: 3 }, DEL)).toBe(5);
+  });
+  test('the delivery passed in: S 7–7 is 7, L 20–30 is 30 (plan 4, Task 2)', () => {
+    const d = { ...DEL, S: { min: 7, max: 7 }, L: { min: 20, max: 30 } };
+    expect(dueDays({ lines: [l('S')] }, d)).toBe(7);
+    expect(dueDays({ lines: [l('custom')] }, d)).toBe(30);
   });
   test('a custom line without a quote figure falls back to the longest size (L)', () => {
-    expect(dueDays({ lines: [l('custom')] })).toBe(21);
-    expect(dueDays({ lines: [l('custom')], quoteDeliveryDays: null })).toBe(21);
+    expect(dueDays({ lines: [l('custom')] }, DEL)).toBe(21);
+    expect(dueDays({ lines: [l('custom')], quoteDeliveryDays: null }, DEL)).toBe(21);
   });
 });
