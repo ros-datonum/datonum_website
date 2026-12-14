@@ -85,7 +85,7 @@ copy or UI.
   `PUT /api/admin/settings` and `POST /api/admin/settings/deploy`. Bounds are validated on the server.
 - The site is static, so settings reach it at build time: `scripts/fetch-settings.mjs` (run by the build) reads
   `SETTINGS_URL` (VPS `.env`, set only after the first plan-4 deploy; unset means the committed defaults) and writes
-  `src/config/siteSettings.ts`. That file is Vite-only and forbidden in the API graph (`tests/worker/api-imports.test.ts`).
+  `src/generated/settings.json` (git-ignored), which `src/config/siteSettings.ts` (`SITE_SETTINGS`) reads. That module is Vite-only and forbidden in the API graph (`tests/worker/api-imports.test.ts`).
   Legal `{{...}}` tokens (guarantee, delivery, inputs) are filled by `withLegalValues` in `src/config/legal.ts`.
   `dist/deployment.json` is the marker `{commit, settings}`.
 - A Save stores the version, then dispatches `website.yml` through `GITHUB_DEPLOY_TOKEN` and `GITHUB_REPO`
