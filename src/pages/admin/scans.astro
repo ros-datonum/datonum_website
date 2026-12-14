@@ -1,5 +1,6 @@
 ---
-// Back office, Scans and leads. A host only: the page's island fills [data-region] (later tasks). noindex through the Admin layout.
+// Back office, Scans and leads (board Backoffice, "scans"): the table is filled by <admin-scans> (src/islands/AdminScans.ts) once the
+// shell knows the account is an admin. noindex through the Admin layout.
 import Admin from '../../layouts/Admin.astro';
 ---
 
@@ -10,5 +11,9 @@ import Admin from '../../layouts/Admin.astro';
       <p>Every free scan. A scan stays anonymous until the visitor leaves an email. Until then the file stays in their browser.</p>
     </div>
   </div>
-  <div class="ad-region" data-region tabindex="-1"></div>
+  <admin-scans class="ao"></admin-scans>
 </Admin>
+
+<script>
+  import '../../islands/AdminScans';
+</script>

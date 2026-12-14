@@ -261,3 +261,55 @@ export function statusRail(d: Pick<AdminOrderDetail, 'status' | 'events'>): { st
     return { status: s, label: ADMIN_STATUS_LABEL[s], date: ev ? dayText(madridIsoDay(ev.at)) : null, current: d.status === s };
   });
 }
+
+/* ---------- Scans and leads (Task 10) ---------- */
+
+/**
+ * Fired on `window` by "Email" in a Scans row (detail: { userId, email }); Task 12's lead email dialog listens for it. The button
+ * also carries `data-email-lead="<userId>"`.
+ */
+export const ADMIN_EMAIL_EVENT = 'datonum:admin-email';
+
+export type MarketingStateName = 'consented' | 'client' | 'opted_out' | 'none';
+
+/** One row of GET /api/admin/scans (mirrors worker/routes/adminScans.ts). */
+export type AdminScanRow =
+  | {
+      kind: 'account'; userId: string; email: string; firstScanAt: number; workflows: number; hotspots: number; sizes: string[];
+      reportOpened: boolean | null; orderNumbers: number[]; daysSinceFirstScan: number;
+      marketing: MarketingStateName; canEmail: boolean; lastEmailedAt: number | null;
+    }
+  | { kind: 'anonymous'; id: string; at: number; workflows: 1; hotspots: number; size: string | null; country: string | null };
+
+const SIZE_RANK: Record<string, number> = { L: 0, M: 1, S: 2, custom: 3 };
+
+/** "L, M, M, S": every workflow's size, largest first (board). */
+export const sizesText = (sizes: readonly string[]): string =>
+  sizes.length === 0 ? '—' : [...sizes].sort((a, b) => (SIZE_RANK[a] ?? 9) - (SIZE_RANK[b] ?? 9)).map((s) => (s === 'custom' ? 'Custom' : s)).join(', ');
+
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+
+/** The Scans table row (board): email or "No email yet", counts, sizes, report state, order state, and the action (Email, or why not). */
+export function scanRowView(r: AdminScanRow) {
+  if (r.kind === 'anonymous') {
+    return {
+      anonymous: true as const, email: 'No email yet', workflows: '1', hotspots: String(r.hotspots), sizes: sizesText(r.size ? [r.size] : []),
+      report: '—', order: { text: '', tone: 'muted' as const }, action: { kind: 'none' as const, label: '' },
+    };
+  }
+  const ordered = r.orderNumbers.length > 0;
+  return {
+    anonymous: false as const,
+    email: r.email,
+    workflows: String(r.workflows),
+    hotspots: String(r.hotspots),
+    sizes: sizesText(r.sizes),
+    report: r.reportOpened === null ? 'Unknown' : r.reportOpened ? 'Report opened' : 'Not opened',
+    order: ordered
+      ? { text: `Ordered ${r.orderNumbers.map((n) => `#${n}`).join(', ')}`, tone: 'ac' as const }
+      : { text: `Not ordered · ${plural(r.daysSinceFirstScan, 'day')}`, tone: 'wn' as const },
+    action: r.canEmail
+      ? { kind: 'email' as const, label: 'Email' }
+      : { kind: 'none' as const, label: r.marketing === 'opted_out' ? 'Unsubscribed' : 'No consent' },
+  };
+}

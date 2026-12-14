@@ -2,7 +2,7 @@
 // e.g. `missing_deliverables`, which the client-side ApiErrorCode list does not know). The server answers 404 to anyone who is
 // not an admin, so a page only calls these after the shell has learned `isAdmin` from /api/auth/me.
 import { ApiError, call, fail, post } from './api';
-import type { AdminCounts, AdminOrderDetail, AdminOrderRow, AdminOrderTab } from './adminView';
+import type { AdminCounts, AdminOrderDetail, AdminOrderRow, AdminOrderTab, AdminScanRow } from './adminView';
 
 const JSON_HEADERS = { accept: 'application/json' };
 
@@ -83,5 +83,10 @@ export const adminExportHref = (orderId: string, workflowId: string): string => 
 
 /** The admin download link of an order's file. */
 export const adminFileHref = (orderId: string, fileId: string): string => `/api/admin/orders/${enc(orderId)}/files/${enc(fileId)}`;
+
+/** One page of the scans and leads list; `before` is the previous page's `next`. */
+export function listAdminScans(before?: string | null): Promise<{ rows: AdminScanRow[]; next: string | null }> {
+  return adminGet(`/scans${before ? `?before=${enc(before)}` : ''}`);
+}
 
 export { ApiError };

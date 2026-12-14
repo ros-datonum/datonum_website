@@ -4,6 +4,7 @@
 //   GET /settings   -> { settings, deploy }   (deploy: the latest version's rebuild state, null before the first Save)
 //   PUT /settings   SettingsInput -> 200 { settings, deploy } | 400 { error: 'invalid_settings', fields } | 413 too_large
 //   POST /settings/deploy -> 200 { deploy } (asks for the rebuild again) | 409 no_saved_settings
+//   GET /scans?before= -> { rows, next }   the scans and leads list (worker/routes/adminScans.ts)
 //   GET /counts     -> { orders: { active, needsMe, measuring, done, refunded, all } | null, scans, clients }  (the back office nav and
 //                      the orders tabs, from the tab fragments in worker/lib/needsMe.ts;
 //                      orders is null while the `orders` feature is off; scans = saved workflows + anonymous scans; clients = accounts)
@@ -16,6 +17,7 @@ import { readJsonBody, TOO_LARGE } from '../lib/jsonBody';
 import { currentDeployState, requestSiteDeploy } from '../lib/deploy';
 import { currentSettings, saveSettings } from '../lib/settings';
 import { validateSettings } from '../../src/lib/settings';
+import { listScans } from './adminScans';
 
 export const adminCore = new Hono<AppEnv>();
 
@@ -47,6 +49,8 @@ adminCore.post('/settings/deploy', adminOnly, async (c) => {
   if (settings.version === 0) return fail(c, 409, 'no_saved_settings');
   return json(c, { deploy: await requestSiteDeploy(c.env, settings.version) });
 });
+
+adminCore.get('/scans', adminOnly, listScans);
 
 type Counts = { active: number; needsMe: number; measuring: number; done: number; refunded: number; all: number };
 
