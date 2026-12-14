@@ -108,7 +108,10 @@ are equal, the result is `DEPLOY_RESULT=deployed`, as before. If they differ, on
 (`build --no-cache`), started, and probed for the commit and the API's settings version. The API, the database and
 the dumps are not touched. The image that ran just before the rebuild becomes the commit's `previous-image`, and
 `settings-rebuild` in its state directory makes a later rollback of that commit restore the website only. A failed build
-leaves the running site alone. A failed start or probe restores that image. Both fail the run without
+leaves the running site alone. A failed start or probe restores that image, unless the API has a newer version by then
+(a Save during the build) and the site serves exactly that one. A refusal before the build (checkout not at the commit,
+no Compose project, a bad snapshot) has already pointed the rollback at the running site, so the workflow's rollback
+after it changes nothing. Both fail the run without
 `DEPLOY_RESULT=deployed`. If the API's settings version cannot be read, that counts as no change, and one line is logged.
 Manual `docker compose up -d --build` still works, but uses marker `local` unless passed
 the intended `DEPLOY_SHA` build argument. Such a build is not mistaken for a successful

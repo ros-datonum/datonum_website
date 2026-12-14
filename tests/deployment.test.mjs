@@ -564,6 +564,34 @@ test('deploy: a settings rebuild is refused when the checkout is not at the live
     const c=await f.calls();assert.equal(index(c,/ build | up |^tag /),-1);assert.deepEqual(forbidden(c),[]);
   }finally{await f.clean();}
 });
+test('rollback <sha> after a refused settings rebuild keeps the running website and API (the workflow rolls back after any failed deploy)',async()=>{
+  const f=await liveCommitFixture();try{
+    f.git('reset','--hard',f.base);
+    assert.notEqual(f.run('deploy',f.target).status,0);
+    assert.equal(await fs.readFile(`${f.stateDir}/previous-image`,'utf8'),`${f.before.web}\n`,'previous-image is written before any refusal');
+    await fs.writeFile(f.env.FAKE_DOCKER_LOG,'');
+    const r=f.run('rollback',f.target);assert.equal(r.status,0,r.stderr);
+    const c=await f.calls(),w=await f.state();
+    assert.equal(w.web.image,f.before.web);assert.equal(w.web.rev,f.target);assert.equal(w.web.settings,3);
+    assert.equal(w.api.image,f.before.api);assert.equal(w.api.rev,f.target);assert.equal(index(c,/datonum-api/),-1);assert.deepEqual(forbidden(c),[]);
+  }finally{await f.clean();}
+});
+test('deploy: a Save during the settings rebuild is accepted when the site serves the newer version',async()=>{
+  const f=await liveCommitFixture();try{
+    await f.set({apiSettingsAfterBuild:5});
+    const r=f.run('deploy',f.target);assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/^DEPLOY_RESULT=deployed$/m);assert.match(r.stdout,/newer settings 5/);
+    assert.doesNotMatch(r.stdout,/ROLLBACK_RESULT/);
+    const c=await f.calls(),w=await f.state();untouchedApiAndDb(c,f,w);
+    assert.equal(w.web.settings,5);assert.notEqual(w.web.image,f.before.web);
+    assert.equal(await fs.readFile(`${f.stateDir}/status`,'utf8'),'origin_verified\n');
+  }finally{await f.clean();}
+  // a newer API version the site does not serve is still rolled back
+  const g=await liveCommitFixture();try{
+    await g.set({apiSettingsAfterBuild:5,builtSettings:0});
+    const r=g.run('deploy',g.target);assert.notEqual(r.status,0);assert.match(r.stdout,/ROLLBACK_RESULT=restored/);
+    const w=await g.state();assert.equal(w.web.image,g.before.web);assert.equal(w.web.settings,3);
+  }finally{await g.clean();}
+});
 test('deploy: when the API settings read fails, a live commit is reported deployed as before, with one log line',async()=>{
   for(const settings of [undefined,'garbage','-1']){
     const f=await liveCommitFixture();try{

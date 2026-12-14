@@ -7,6 +7,7 @@
 //   tags: image tag -> image id                  revOf: image id -> revision label     settingsOf: website image id -> its settings version
 //   builds: service -> number of builds (the first build is sha256:<service>-new, later ones sha256:<service>-new-<n>)
 //   builtSettings: the settings version a website build bakes in (default: api.settings, as the build fetches it)
+//   apiSettingsAfterBuild: a Save that lands while the website builds: api.settings becomes this before the build fetches it
 //   buildFails: service -> true                  health: image id -> false marks an image whose API never turns healthy
 //   dumpFails, invalidSnapshot: a snapshot file name (e.g. compose.api.yaml) that `compose -f <it> config -q` rejects, composeFlag: false hides --no-env-resolution from `compose config --help`, webProbe: false fails the website probe
 // Anything it does not model exits 99 and is logged as FORBIDDEN, so a stray `down`, `volume rm` or `rm` fails the test.
@@ -88,6 +89,7 @@ if (sub === 'compose') {
     st.builds = st.builds || {}; const n = st.builds[svc] = (st.builds[svc] || 0) + 1;
     const image = `sha256:${svc}-new${n > 1 ? `-${n}` : ''}`;
     st.tags[svc + ':latest'] = image; st.revOf[image] = arg.slice('DEPLOY_SHA='.length);
+    if (svc === 'datonum-website' && st.apiSettingsAfterBuild !== undefined && st.api) st.api.settings = st.apiSettingsAfterBuild;
     if (svc === 'datonum-website') { st.settingsOf = st.settingsOf || {}; st.settingsOf[image] = st.builtSettings ?? (st.api && st.api.settings) ?? 0; }
     save(); process.exit(0);
   }

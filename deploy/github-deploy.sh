@@ -26,12 +26,17 @@ cd "$root"
 container_image() { docker inspect --format '{{.Image}}' "$service"; }
 container_revision() { docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$service" 2>/dev/null || true; }
 site_marker() { docker exec "$service" wget -qO- http://127.0.0.1/deployment.json 2>/dev/null || true; }
-# probe <commit> [settings]: the website serves deployment.json for that commit (and that settings version, when given).
-probe() {
+# marker_matches <commit> [settings]: the website serves deployment.json for that commit (and that settings version, when given), now.
+marker_matches() {
   local expected=$1 settings=${2:-} current
+  current=$(site_marker)
+  [[ "$current" == *"\"commit\":\"$expected\""* ]] && { [[ -z "$settings" ]] || [[ "$current" =~ \"settings\":$settings[,}] ]]; }
+}
+# probe <commit> [settings]: marker_matches, retried for about 40 s.
+probe() {
+  local expected=$1 settings=${2:-}
   for _ in {1..20}; do
-    current=$(site_marker)
-    if [[ "$current" == *"\"commit\":\"$expected\""* ]] && { [[ -z "$settings" ]] || [[ "$current" =~ \"settings\":$settings[,}] ]]; }; then return 0; fi
+    if marker_matches "$expected" "$settings"; then return 0; fi
     sleep 2
   done
   echo "Origin did not serve expected commit $expected${settings:+ with settings $settings}" >&2
@@ -198,20 +203,24 @@ fi
 # (--no-cache, so the build fetches the settings again). The API, the database and the dumps are not touched. W10: the
 # image running just before the rebuild becomes this commit's previous-image, so a rollback restores the pre-settings site.
 settings_rebuild() {
-  local version=$1 snapshot
+  local version=$1 snapshot newer
+  # First, before anything can refuse: point this commit's rollback at the website that runs now and make it website-only.
+  # The workflow runs `rollback <sha>` after any failed deploy step, and without this a refused rebuild would find the
+  # first deploy's backups and put the previous commit's website and API back. The existing compose.yaml snapshot can
+  # restore it.
+  mkdir -p "$state"
+  previous=$(container_image)
+  printf '%s\n' "$previous" > "$state/previous-image"
+  : > "$state/settings-rebuild"
   echo "Settings changed (site ${2:-unknown}, API $version); rebuilding the website only."
   [[ $(git rev-parse HEAD) == "$target" ]] || { echo 'The checkout is not at the deployed commit; refusing a settings rebuild' >&2; exit 1; }
   project=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$service")
   [[ "$project" =~ ^[a-zA-Z0-9_-]+$ ]] || { echo 'Existing Compose project could not be identified' >&2; exit 1; }
-  previous=$(container_image)
-  mkdir -p "$state"
   snapshot="$state/compose.yaml.next"
   docker compose --project-name "$project" config --no-env-resolution > "$snapshot"
   validate_snapshot "$snapshot"
   mv "$snapshot" "$state/compose.yaml"
   printf '%s\n' "$project" > "$state/project"
-  printf '%s\n' "$previous" > "$state/previous-image"
-  : > "$state/settings-rebuild"
   docker tag "$previous" "datonum-website:rollback-$target"
   printf 'building\n' > "$state/status"
   if ! docker compose --project-name "$project" build --no-cache --build-arg "DEPLOY_SHA=$target" "$service"; then
@@ -219,10 +228,21 @@ settings_rebuild() {
     exit 1
   fi
   printf 'activating\n' > "$state/status"
-  if ! docker compose --project-name "$project" up -d --no-deps --no-build "$service" || ! probe "$target" "$version"; then
-    echo "The rebuilt website does not serve settings $version (is SETTINGS_URL set in the VPS .env?); restoring the previous image." >&2
+  if ! docker compose --project-name "$project" up -d --no-deps --no-build "$service"; then
+    echo 'The rebuilt website did not start; restoring the previous image.' >&2
     rollback || echo 'Automatic rollback failed; inspect the running container before retrying.' >&2
     exit 1
+  fi
+  if ! probe "$target" "$version"; then
+    # A Save during the build: the build fetched a newer version than the one this run started for. Accept it once.
+    newer=$(api_settings_version)
+    if [[ -n "$newer" ]] && (( newer > version )) && marker_matches "$target" "$newer"; then
+      echo "Settings were saved again during the rebuild; the website serves the newer settings $newer."
+    else
+      echo "The rebuilt website does not serve settings $version (is SETTINGS_URL set in the VPS .env?); restoring the previous image." >&2
+      rollback || echo 'Automatic rollback failed; inspect the running container before retrying.' >&2
+      exit 1
+    fi
   fi
   printf 'origin_verified\n' > "$state/status"
   echo 'DEPLOY_RESULT=deployed'
