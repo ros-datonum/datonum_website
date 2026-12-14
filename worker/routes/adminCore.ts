@@ -33,7 +33,7 @@ adminCore.put('/settings', adminOnly, async (c) => {
   if (!v.ok) return json(c, { error: 'invalid_settings', fields: v.errors }, 400);
   const settings = await saveSettings(c.env, v.value, c.get('user')!.email);
   // The save is committed; a rebuild request that fails never undoes it (the answer carries deploy.error).
-  const deploy = await requestSiteDeploy(c.env, settings.version).catch(() => null);
+  const deploy = await requestSiteDeploy(c.env, settings.version);
   return json(c, { settings, deploy });
 });
 

@@ -9,7 +9,11 @@ export type DeployState = { version: number; requestedAt: number | null; error: 
 const WORKFLOW = 'website.yml';
 const TIMEOUT_MS = 10_000;
 
-const runsUrl = (env: Env) => `https://github.com/${env.GITHUB_REPO}/actions/workflows/${WORKFLOW}`;
+const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const validRepo = (repo: string) => REPO_RE.test(repo) && !repo.split('/').some((p) => p === '.' || p === '..');
+
+/** Built only from a valid owner/name; '' otherwise. */
+const runsUrl = (env: Env) => (validRepo(env.GITHUB_REPO) ? `https://github.com/${env.GITHUB_REPO}/actions/workflows/${WORKFLOW}` : '');
 
 type DeployRow = { version: number; deploy_requested_at: number | string | null; deploy_error: string | null };
 
@@ -27,7 +31,8 @@ export async function currentDeployState(env: Env): Promise<DeployState | null> 
 
 /** One dispatch attempt: null on success, otherwise the short error code. */
 async function dispatch(env: Env): Promise<string | null> {
-  if (!env.GITHUB_DEPLOY_TOKEN || !env.GITHUB_REPO) return 'no_token';
+  if (!env.GITHUB_DEPLOY_TOKEN) return 'no_token';
+  if (!validRepo(env.GITHUB_REPO)) return 'bad_repo';
   try {
     const res = await env.OUTBOUND.fetch(`${env.OUTBOUND.github}/repos/${env.GITHUB_REPO}/actions/workflows/${WORKFLOW}/dispatches`, {
       method: 'POST',
@@ -52,7 +57,12 @@ async function dispatch(env: Env): Promise<string | null> {
 export async function requestSiteDeploy(env: Env, version: number): Promise<DeployState> {
   const error = await dispatch(env);
   const requestedAt = error ? null : Date.now();
-  await env.DB.prepare('update settings_versions set deploy_requested_at = ?, deploy_error = ? where version = ?').bind(requestedAt, error, version).run();
-  publishAdmin({ type: 'admin', change: 'settings' });
+  try {
+    await env.DB.prepare('update settings_versions set deploy_requested_at = ?, deploy_error = ? where version = ?').bind(requestedAt, error, version).run();
+    publishAdmin({ type: 'admin', change: 'settings' });
+  } catch {
+    // The outcome could not be stored; the caller still gets an answer, with no detail.
+    return { version, requestedAt: null, error: 'internal', runsUrl: runsUrl(env) };
+  }
   return { version, requestedAt, error, runsUrl: runsUrl(env) };
 }

@@ -1,7 +1,6 @@
 // Plan 4, Task 6: Save asks GitHub Actions for a site rebuild; a failed request never fails the Save.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { env } from './env';
-import { NO_NETWORK } from './env';
+import { env, NO_NETWORK } from './env';
 import { call } from './helpers';
 import { admin as adminSession } from './orderSetup';
 import { resetSettingsCache } from '../../worker/lib/settings';
@@ -136,5 +135,30 @@ describe('Save requests a site rebuild', () => {
     expect(all).not.toContain(TOKEN);
     expect(all).not.toContain('secret-body');
     expect(all).not.toContain('Bearer');
+  });
+
+  it.each(['x/../../foo', 'a/b?x=1', 'a/b#c', 'a/b/c', '../b', 'a/..', '', 'a b/c'])('a bad GITHUB_REPO (%j): bad_repo, no request, no runs link', async (repo) => {
+    env.GITHUB_REPO = repo;
+    const { res, body } = await put();
+    expect(res.status).toBe(200);
+    expect(body.deploy).toMatchObject({ error: 'bad_repo', requestedAt: null, runsUrl: '' });
+    expect(seen).toHaveLength(0);
+  });
+
+  it('a failed database write after the dispatch: error internal, no detail, on PUT and on retry', async () => {
+    const a = await adminSession();
+    const real = env.DB.prepare.bind(env.DB);
+    vi.spyOn(env.DB, 'prepare').mockImplementation(((sql: string) => {
+      if (sql.startsWith('update settings_versions set deploy_requested_at')) throw new Error(`db down ${TOKEN}`);
+      return real(sql);
+    }) as never);
+    const put1 = await call('PUT', '/api/admin/settings', base(), a.cookie);
+    expect(put1.status).toBe(200);
+    expect(((await put1.json()) as Body).deploy).toMatchObject({ error: 'internal', requestedAt: null });
+    const retry = await call('POST', '/api/admin/settings/deploy', undefined, a.cookie);
+    expect(retry.status).toBe(200);
+    const text = await retry.text();
+    expect(JSON.parse(text).deploy.error).toBe('internal');
+    expect(text + logs.join('\n')).not.toContain(TOKEN);
   });
 });
