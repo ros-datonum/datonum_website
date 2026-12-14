@@ -10,6 +10,9 @@
 //   /stripe/pay/:id          A stand-in for the Stripe-hosted checkout page: "Pay" marks the session paid and redirects to
 //                              its success_url (the session id filled in), "Cancel" goes to its cancel_url.
 //   /stripe/__expire/:id     Test control: expires an open session without paying (the declined/expired return).
+//   /github/repos/:owner/:repo/actions/workflows/:file/dispatches
+//                            GitHub's workflow dispatch (Task 6 of plan 4): answers 204 and records { path, authorization, body }
+//                              in `github.calls`; `github.status` (default 204) sets the answer for a test of a failed request.
 //   /holded/api/v2/...       Holded API v2, the calls worker/lib/holded.ts makes (createHoldedFake below, Task 7): contacts,
 //                              invoices (create as a draft, approve, get, payments, pdf) and credit notes.
 // The worker tests use createStripeFake() and createHoldedFake() directly as the OUTBOUND fetch, so both suites run against
@@ -519,10 +522,17 @@ async function stripePages(fake, req, res, path) {
 export function startStubs({ port = 0, host = '127.0.0.1', stripeTaxRates = { txr_e2e_es: 21 } } = {}) {
   let fake = null;
   const holded = createHoldedFake();
+  const github = { status: 204, calls: [] };
   const server = http.createServer((req, res) => {
     const path = new URL(req.url ?? '/', 'http://stub').pathname;
     if (req.method === 'POST' && path === '/vies/check-vat-number') return void vies(req, res);
     if (fake && path.startsWith('/stripe/')) return void stripePages(fake, req, res, path.slice('/stripe'.length));
+    if (req.method === 'POST' && /^\/github\/repos\/[^/]+\/[^/]+\/actions\/workflows\/[^/]+\/dispatches$/.test(path)) {
+      return void readJson(req).then((body) => {
+        github.calls.push({ path: path.slice('/github'.length), authorization: req.headers.authorization ?? '', body });
+        res.writeHead(github.status).end();
+      });
+    }
     if (path.startsWith('/holded/')) return void holdedApi(holded, req, res, path.slice('/holded'.length));
     send(res, 404, { error: 'not_found' });
   });
@@ -536,6 +546,7 @@ export function startStubs({ port = 0, host = '127.0.0.1', stripeTaxRates = { tx
         url,
         stripe: fake,
         holded,
+        github,
         close: () => new Promise((r) => server.close(() => r())),
       });
     });

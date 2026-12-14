@@ -377,6 +377,9 @@ or the dumps.
    - Permissions: Repository permissions → Actions: Read and write. Nothing else. GitHub adds Metadata: Read-only by
      itself; leave it.
 
+   The repository name is not secret: `GITHUB_REPO=ros-datonum/datonum_website` is already in `docker-compose.yml`
+   (`environment:`); change it there only if the repository moves.
+
    Put it in `.env.api` as `GITHUB_DEPLOY_TOKEN=…` and in your password manager, then restart the API with the
    `--force-recreate` block in section 6 (or let the next deploy pick it up). An expired or wrong token does not stop a
    Save: the new settings are stored and served, and the settings page shows the failed rebuild request.

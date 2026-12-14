@@ -33,6 +33,8 @@ export const BINDINGS = {
   HOLDED_TREASURY_ID: '',
   N8N_KEY_SECRET: '',
   DATONUM_VAT_ID: '',
+  GITHUB_DEPLOY_TOKEN: '',
+  GITHUB_REPO: 'ros-datonum/datonum_website',
 } as const;
 
 /** Route tests run with every feature on; a test of the off state passes its own FEATURES. */
@@ -43,6 +45,7 @@ export const NO_NETWORK: Env['OUTBOUND'] = {
   stripe: 'https://api.stripe.com',
   holded: 'https://api.holded.com',
   vies: 'https://ec.europa.eu/taxation_customs/vies/rest-api',
+  github: 'https://api.github.com',
   fetch: async (input) => {
     throw new Error(`no network in tests: ${String(input instanceof Request ? input.url : input)}`);
   },

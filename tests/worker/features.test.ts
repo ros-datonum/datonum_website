@@ -44,7 +44,7 @@ describe('requireFeature', () => {
 });
 
 describe('outboundConfig (P43)', () => {
-  const overrides = { STRIPE_API_URL: 'http://127.0.0.1:9/stripe', HOLDED_API_URL: 'http://127.0.0.1:9/holded/', VIES_API_URL: 'http://127.0.0.1:9/vies' };
+  const overrides = { STRIPE_API_URL: 'http://127.0.0.1:9/stripe', HOLDED_API_URL: 'http://127.0.0.1:9/holded/', VIES_API_URL: 'http://127.0.0.1:9/vies', GITHUB_API_URL: 'http://127.0.0.1:9/github' };
   it('uses the real base URLs, and ignores STRIPE_API_URL and the others without TEST_HOOKS=1', () => {
     for (const source of [overrides, { ...overrides, TEST_HOOKS: 'true' }, { ...overrides, TEST_HOOKS: '' }]) {
       const o = outboundConfig(source);
@@ -52,13 +52,14 @@ describe('outboundConfig (P43)', () => {
         stripe: 'https://api.stripe.com',
         holded: 'https://api.holded.com',
         vies: 'https://ec.europa.eu/taxation_customs/vies/rest-api',
+        github: 'https://api.github.com',
       });
       expect(typeof o.fetch).toBe('function');
     }
   });
   it('honours the overrides with TEST_HOOKS=1 (trailing slash dropped)', () => {
     expect(outboundConfig({ ...overrides, TEST_HOOKS: '1' })).toMatchObject({
-      stripe: 'http://127.0.0.1:9/stripe', holded: 'http://127.0.0.1:9/holded', vies: 'http://127.0.0.1:9/vies',
+      stripe: 'http://127.0.0.1:9/stripe', holded: 'http://127.0.0.1:9/holded', vies: 'http://127.0.0.1:9/vies', github: 'http://127.0.0.1:9/github',
     });
   });
 });
@@ -69,18 +70,18 @@ describe('buildEnv: the new names', () => {
     const e = buildEnv(base, env.DB, '/tmp/x');
     expect(e).toMatchObject({
       STRIPE_SECRET_KEY: '', STRIPE_WEBHOOK_SECRET: '', STRIPE_TAX_RATE_ES: '', HOLDED_API_KEY: '', HOLDED_SERIES_ID: '', HOLDED_CREDIT_SERIES_ID: '',
-      HOLDED_TREASURY_ID: '', N8N_KEY_SECRET: '', N8N_DENY_IPS: [], DATONUM_VAT_ID: '', FEATURES: { orders: false, billing: false, n8n: false },
+      HOLDED_TREASURY_ID: '', N8N_KEY_SECRET: '', N8N_DENY_IPS: [], DATONUM_VAT_ID: '', GITHUB_DEPLOY_TOKEN: '', GITHUB_REPO: '', FEATURES: { orders: false, billing: false, n8n: false },
     });
     expect(e.OUTBOUND.stripe).toBe('https://api.stripe.com');
   });
   it('reads the values, splits N8N_DENY_IPS and parses FEATURES', () => {
     const e = buildEnv({
       ...base, STRIPE_SECRET_KEY: 'sk', STRIPE_WEBHOOK_SECRET: 'wh', STRIPE_TAX_RATE_ES: 'txr', HOLDED_API_KEY: 'hk', HOLDED_SERIES_ID: 's', HOLDED_CREDIT_SERIES_ID: 'cs',
-      HOLDED_TREASURY_ID: 't', N8N_KEY_SECRET: 'k', N8N_DENY_IPS: ' 203.0.113.7, 2001:db8::7 ,', DATONUM_VAT_ID: ' ES12345678Z ', FEATURES: 'billing',
+      HOLDED_TREASURY_ID: 't', N8N_KEY_SECRET: 'k', N8N_DENY_IPS: ' 203.0.113.7, 2001:db8::7 ,', DATONUM_VAT_ID: ' ES12345678Z ', GITHUB_DEPLOY_TOKEN: ' ghp_x ', GITHUB_REPO: 'o/r', FEATURES: 'billing',
     }, env.DB, '/tmp/x');
     expect(e).toMatchObject({
       STRIPE_SECRET_KEY: 'sk', STRIPE_WEBHOOK_SECRET: 'wh', STRIPE_TAX_RATE_ES: 'txr', HOLDED_API_KEY: 'hk', HOLDED_SERIES_ID: 's', HOLDED_CREDIT_SERIES_ID: 'cs',
-      HOLDED_TREASURY_ID: 't', N8N_KEY_SECRET: 'k', N8N_DENY_IPS: ['203.0.113.7', '2001:db8::7'], DATONUM_VAT_ID: 'ES12345678Z', FEATURES: { orders: false, billing: true, n8n: false },
+      HOLDED_TREASURY_ID: 't', N8N_KEY_SECRET: 'k', N8N_DENY_IPS: ['203.0.113.7', '2001:db8::7'], DATONUM_VAT_ID: 'ES12345678Z', GITHUB_DEPLOY_TOKEN: 'ghp_x', GITHUB_REPO: 'o/r', FEATURES: { orders: false, billing: true, n8n: false },
     });
   });
 });
@@ -89,12 +90,12 @@ describe('.env.api.example', () => {
   const text = readFileSync('.env.api.example', 'utf8');
   const lines = text.split('\n').filter((l) => l && !l.startsWith('#'));
   it('lists every new name with an empty value', () => {
-    for (const name of ['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'STRIPE_TAX_RATE_ES', 'HOLDED_API_KEY', 'HOLDED_SERIES_ID', 'HOLDED_CREDIT_SERIES_ID', 'HOLDED_TREASURY_ID', 'N8N_KEY_SECRET', 'N8N_DENY_IPS', 'DATONUM_VAT_ID', 'FEATURES'])
+    for (const name of ['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'STRIPE_TAX_RATE_ES', 'HOLDED_API_KEY', 'HOLDED_SERIES_ID', 'HOLDED_CREDIT_SERIES_ID', 'HOLDED_TREASURY_ID', 'N8N_KEY_SECRET', 'N8N_DENY_IPS', 'DATONUM_VAT_ID', 'FEATURES', 'GITHUB_DEPLOY_TOKEN'])
       expect(lines, name).toContain(`${name}=`);
   });
   it('has no jobs safety sweep (P32) and no test-only names', () => {
     expect(text).not.toContain('JOBS_SAFETY_SWEEP_MIN');
-    for (const name of ['STRIPE_API_URL', 'HOLDED_API_URL', 'VIES_API_URL', 'TEST_HOOKS']) expect(text).not.toContain(name);
+    for (const name of ['STRIPE_API_URL', 'HOLDED_API_URL', 'VIES_API_URL', 'GITHUB_API_URL', 'TEST_HOOKS']) expect(text).not.toContain(name);
   });
 });
 

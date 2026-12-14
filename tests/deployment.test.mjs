@@ -144,7 +144,8 @@ test('compose: public values are in environment, secrets are not',()=>{
   assert.match(apiSvc,/SITE_URL: https:\/\/datonum\.com/);
   assert.match(apiSvc,/MAIL_FROM: "?Datonum <hello@datonum\.com>"?/);
   assert.match(apiSvc,/ADMIN_EMAILS: hello@datonum\.com/);
-  for(const s of ['BREVO_API_KEY','CODE_PEPPER','GOOGLE_CLIENT_SECRET','MICROSOFT_CLIENT_SECRET','POSTGRES_PASSWORD'])assert.doesNotMatch(compose,new RegExp(`${s}\\s*[:=]\\s*\\S`),s);
+  assert.match(apiSvc,/GITHUB_REPO: ros-datonum\/datonum_website/);
+  for(const s of ['BREVO_API_KEY','CODE_PEPPER','GOOGLE_CLIENT_SECRET','MICROSOFT_CLIENT_SECRET','POSTGRES_PASSWORD','GITHUB_DEPLOY_TOKEN'])assert.doesNotMatch(compose,new RegExp(`${s}\\s*[:=]\\s*\\S`),s);
 });
 test('compose: the site joins both networks, no service publishes ports, internal network can reach out',()=>{
   assert.match(webSvc,/ai_stack_public_proxy/);assert.match(webSvc,/datonum_internal/);
@@ -229,7 +230,7 @@ test('nginx: v1 redirects and static serving are kept',()=>{
 test('env examples hold names only and secrets are ignored by Git and Docker builds',async()=>{
   const api=await read('.env.api.example'),db=await read('.env.db.example');
   assert.deepEqual(names(api),['DATABASE_URL','CODE_PEPPER','BREVO_API_KEY','GOOGLE_CLIENT_ID','GOOGLE_CLIENT_SECRET','MICROSOFT_CLIENT_ID','MICROSOFT_CLIENT_SECRET',
-    'STRIPE_SECRET_KEY','STRIPE_WEBHOOK_SECRET','STRIPE_TAX_RATE_ES','HOLDED_API_KEY','HOLDED_SERIES_ID','HOLDED_CREDIT_SERIES_ID','HOLDED_TREASURY_ID','N8N_KEY_SECRET','N8N_DENY_IPS','DATONUM_VAT_ID','FEATURES']);
+    'STRIPE_SECRET_KEY','STRIPE_WEBHOOK_SECRET','STRIPE_TAX_RATE_ES','HOLDED_API_KEY','HOLDED_SERIES_ID','HOLDED_CREDIT_SERIES_ID','HOLDED_TREASURY_ID','N8N_KEY_SECRET','N8N_DENY_IPS','DATONUM_VAT_ID','FEATURES','GITHUB_DEPLOY_TOKEN']);
   assert.deepEqual(names(db),['POSTGRES_PASSWORD']);
   for(const text of [api,db])for(const l of text.split('\n').filter(l=>l&&!l.startsWith('#')))assert.match(l,/^[A-Z0-9_]+=\s*$|^DATABASE_URL=postgres:\/\/datonum:CHANGE_ME@datonum-db:5432\/datonum$/,l);
   const ignore=(await read('.gitignore')).split('\n');

@@ -39,6 +39,10 @@ export type Env = {
    * consultation number (worker/lib/tax.ts checkVies). '' when unset: VIES checks still run, without a consultation number.
    */
   DATONUM_VAT_ID: string;
+  /** Plan 4: a fine-grained token with Actions read and write on GITHUB_REPO; starts the website workflow after a settings Save. '' = no rebuild request (error `no_token`). */
+  GITHUB_DEPLOY_TOKEN: string;
+  /** `owner/name` of the repository whose website.yml workflow a Save dispatches (public value, docker-compose.yml). */
+  GITHUB_REPO: string;
   /** From FEATURES (worker/lib/features.ts); a route behind a flag that is off answers 404. */
   FEATURES: { orders: boolean; billing: boolean; n8n: boolean };
   /**
@@ -47,7 +51,7 @@ export type Env = {
    */
   N8N_PICK_DEADLINE_MS?: number;
   /** Outbound HTTP (worker/lib/outbound.ts): base URLs and the fetch every outbound call uses (P43). */
-  OUTBOUND: { stripe: string; holded: string; vies: string; fetch: typeof fetch };
+  OUTBOUND: { stripe: string; holded: string; vies: string; github: string; fetch: typeof fetch };
 };
 
 /** `user` and `session` are set by loadUser() on every /api request (null when signed out). */

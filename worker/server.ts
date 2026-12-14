@@ -97,6 +97,8 @@ export function buildEnv(source: Source, db: Db, dataDir: string): Env {
     N8N_KEY_SECRET: source.N8N_KEY_SECRET ?? '',
     N8N_DENY_IPS: list(source.N8N_DENY_IPS),
     DATONUM_VAT_ID: (source.DATONUM_VAT_ID ?? '').trim(),
+    GITHUB_DEPLOY_TOKEN: (source.GITHUB_DEPLOY_TOKEN ?? '').trim(),
+    GITHUB_REPO: (source.GITHUB_REPO ?? '').trim(),
     FEATURES: apiFeatures(source),
     OUTBOUND: outboundConfig(source),
   };

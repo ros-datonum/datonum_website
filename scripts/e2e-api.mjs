@@ -91,6 +91,10 @@ child = spawn('node', ['dist-api/server.mjs'], {
     STRIPE_API_URL: `${stubs.url}/stripe`,
     HOLDED_API_URL: `${stubs.url}/holded`,
     VIES_API_URL: `${stubs.url}/vies`,
+    // Test-only: the GitHub dispatch stub (tests/portal/stubs.mjs); the token is a stub value, not a real one.
+    GITHUB_API_URL: `${stubs.url}/github`,
+    GITHUB_DEPLOY_TOKEN: 'ghp_e2e_stub',
+    GITHUB_REPO: 'ros-datonum/datonum_website',
   },
 });
 child.on('exit', (code) => stop(code ?? 1));
