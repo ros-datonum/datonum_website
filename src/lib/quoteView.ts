@@ -107,6 +107,30 @@ export function guaranteeCovered(size: string | null | undefined, monthlySpendUs
   return min !== null && monthlySpendUsd !== null && Math.round(monthlySpendUsd) >= min;
 }
 
+/** The sizes without a guarantee (no minimum spend): L by default. */
+export const unguaranteedSizes = (s: GuaranteeSettings): Size[] => SIZES.filter((size) => s.guarantee.minSpend[size] == null);
+
+/** "L has no payback guarantee." ("S and L have no payback guarantee."); empty when every size has one. */
+export function withoutGuaranteeLine(s: GuaranteeSettings): string {
+  const none = unguaranteedSizes(s);
+  return none.length ? `${sizeList(none)} ${none.length === 1 ? 'has' : 'have'} no payback guarantee.` : '';
+}
+
+/**
+ * "$300 or more a month on models for S, or $1,000 or more for M (or the same in EUR or GBP)": the spend each covered size needs.
+ * `label` names a size in the sentence ("S", "an S fix"). Empty when no size has a guarantee.
+ */
+export function guaranteeSpendLine(s: GuaranteeSettings, label: (size: Size) => string = (size) => size): string {
+  const covered = guaranteedSizes(s);
+  if (!covered.length) return '';
+  const parts = covered.map((size, i) => `${formatPrice(s.guarantee.minSpend[size] ?? 0, 'USD')} or more ${i === 0 ? 'a month on models ' : ''}for ${label(size)}`);
+  return `${parts.join(', or ')} (or the same in EUR or GBP)`;
+}
+
+/** "16+ AI nodes in one workflow, or more than 10 workflows at once": where a custom quote starts. */
+export const customSizeLine = (s: Pick<PublicSettings, 'sizeLimits'>): string =>
+  `${s.sizeLimits.L + 1}+ AI nodes in one workflow, or more than ${s.sizeLimits.workflows} workflows at once`;
+
 /** "90-day payback guarantee if you spend $1,000+ a month on models" for a covered size, in the visitor's currency; null otherwise. */
 export function guaranteeIfLine(size: string | null | undefined, currency: Currency, s: GuaranteeSettings): string | null {
   const min = guaranteeMinSpend(size, s);

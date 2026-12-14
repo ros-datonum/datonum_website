@@ -1,10 +1,11 @@
 ---
 // Legal pages (/legal, /terms, /privacy, /dpa, /data-terms, /cookies), one Markdown file each in
 // src/content/legal/. The file name is the route; the first line of each file is the H1.
-// The "Last updated" date placeholder in the Markdown becomes LEGAL_PUBLISHED (src/config/legal.ts)
-// once it is set.
+// The "Last updated" date placeholder becomes the later of LEGAL_PUBLISHED and the last settings save that changed
+// the Terms; `{{name}}` tokens become the build's settings values (src/config/legal.ts).
 import { getCollection } from 'astro:content';
-import { withLegalDate } from '../config/legal';
+import { withLegalValues } from '../config/legal';
+import { SITE_SETTINGS } from '../config/siteSettings';
 import Base from '../layouts/Base.astro';
 import Header from '../components/v2/Header.astro';
 import Footer from '../components/v2/Footer.astro';
@@ -33,7 +34,7 @@ if (!page) throw new Error(`src/content/legal/${entry.id}.md has no title and de
   <Header base="/" />
   <main class="page">
     <article class="wrap prose">
-      <Fragment set:html={withLegalDate(html)} />
+      <Fragment set:html={withLegalValues(html, SITE_SETTINGS)} />
     </article>
   </main>
   <Footer />

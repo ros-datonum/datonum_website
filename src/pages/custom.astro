@@ -7,6 +7,14 @@ import Base from '../layouts/Base.astro';
 import Header from '../components/v2/Header.astro';
 import Footer from '../components/v2/Footer.astro';
 import Ico from '../components/v2/Ico.astro';
+import { SITE_SETTINGS } from '../config/siteSettings';
+import { guaranteedSizes, sizeList, unguaranteedSizes } from '../lib/quoteView';
+
+const covered = guaranteedSizes(SITE_SETTINGS);
+const threshold = `For ${SITE_SETTINGS.sizeLimits.L + 1} or more AI nodes in one workflow, or more than ${SITE_SETTINGS.sizeLimits.workflows} workflows at once.`;
+const guaranteeNote = covered.length
+  ? ` The ${SITE_SETTINGS.guarantee.days}-day payback guarantee covers ${sizeList(covered)}${unguaranteedSizes(SITE_SETTINGS).length ? ' only' : ''}.`
+  : '';
 
 const steps = [
   'You add the files, or tell us what you have.',
@@ -18,18 +26,18 @@ const reply = 'We reply with a fixed quote within 1 working day.';
 
 <Base
   title="Datonum · Custom size request"
-  description="For 16 or more AI nodes in one workflow, or more than 10 workflows at once. Send your files or tell us what you have, and we reply with a fixed quote."
+  description={`${threshold} Send your files or tell us what you have, and we reply with a fixed quote.`}
 >
   <Header base="/" />
   <main class="page">
     <div class="wrap grid">
       <div class="intro">
         <h1 class="disp">A quote for <b>a custom size</b></h1>
-        <p class="lead">For 16 or more AI nodes in one workflow, or more than 10 workflows at once.</p>
+        <p class="lead">{threshold}</p>
         <ol class="steps">
           {steps.map((t, i) => <li><span class="mono n">{i + 1}</span><span>{t}</span></li>)}
         </ol>
-        <p class="terms">Same terms as standard sizes: tested on your past inputs and cost checked on your invoice. The 90-day payback guarantee covers S and M only.</p>
+        <p class="terms">Same terms as standard sizes: tested on your past inputs and cost checked on your invoice.{guaranteeNote}</p>
       </div>
 
       <custom-request class="card box">

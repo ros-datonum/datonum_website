@@ -7,11 +7,11 @@
 // puts a stored choice there before paint, so the first render is already in that currency.
 import { currencyFor } from './currency';
 import { availableCurrencies, pickCurrency as pick } from './quoteView';
-import { DEFAULT_SETTINGS } from './settings';
+import { SITE_SETTINGS } from '../config/siteSettings';
 import type { Currency } from './scanner/summary';
 
-/** The list prices the browser offers currencies from: the build's settings (plan 4, Task 4 swaps in SITE_SETTINGS). */
-const PRICES = DEFAULT_SETTINGS.prices;
+/** The list prices the browser offers currencies from: the build's settings (plan 4). */
+const PRICES = SITE_SETTINGS.prices;
 const pickCurrency = (c: Currency | null | undefined): Currency => pick(c, PRICES);
 
 export const STORE_KEY = 'currency';

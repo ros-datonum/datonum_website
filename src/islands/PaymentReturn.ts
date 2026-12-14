@@ -16,9 +16,9 @@ import { ApiError, confirmPayment, getOrder, startCheckout } from '../lib/api';
 import { iconSvg } from '../lib/icons';
 import { onLive } from '../lib/live';
 import { PAYMENT_BANNER_EVENT, PAYMENT_COPY, paymentStateFor, paymentView, readPaymentReturn, type OrderDetail, type PaymentState } from '../lib/orderView';
-import { DEFAULT_SETTINGS } from '../lib/settings';
-/** Delivery days, the past-inputs range and the upload cap (plan 4: the build's settings; Task 4 swaps in SITE_SETTINGS). */
-const SETTINGS = DEFAULT_SETTINGS;
+import { SITE_SETTINGS } from '../config/siteSettings';
+/** Delivery days, the past-inputs range and the upload cap. */
+const SETTINGS = SITE_SETTINGS;
 
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);

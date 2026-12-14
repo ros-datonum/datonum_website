@@ -5,10 +5,10 @@
 // until this has rewritten it, so the USD amount never flashes.
 import { currentCurrency, initCurrency, onCurrencyChange } from '../lib/currencyChoice';
 import { formatPrice, type Size } from '../lib/quoteView';
-import { DEFAULT_SETTINGS } from '../lib/settings';
+import { SITE_SETTINGS } from '../config/siteSettings';
 
-/** Prices and the guarantee's spends (plan 4: the build's settings; Task 4 swaps in SITE_SETTINGS). */
-const { prices: PRICES, guarantee: { minSpend: GUARANTEE_MIN_SPEND } } = DEFAULT_SETTINGS;
+/** Prices and the guarantee's spends. */
+const { prices: PRICES, guarantee: { minSpend: GUARANTEE_MIN_SPEND } } = SITE_SETTINGS;
 import type { Currency } from '../lib/scanner/summary';
 
 function set(el: HTMLElement, text: string): void {

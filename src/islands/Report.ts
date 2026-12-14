@@ -16,13 +16,14 @@ import { estimatedMonthlySpend } from '../lib/spend';
 import { PRICES, priceOf } from '../lib/scanner/prices';
 import type { N8nWorkflow, ScanResult } from '../lib/scanner/scan';
 import { formatPrice, guaranteeCovered, guaranteeIfLine, privateTotalLine, sizeCopy } from '../lib/quoteView';
-import { DEFAULT_SETTINGS, rangeText } from '../lib/settings';
+import { rangeText } from '../lib/settings';
+import { SITE_SETTINGS } from '../config/siteSettings';
 import type { Currency } from '../lib/scanner/summary';
 import { readFromN8n, reportRuns, runsToSave } from '../lib/n8nView';
 import { ESTIMATE_CAVEAT, REPORT, dollarRows, dollarsText, reportConnectN8n, reportOrderLink, longDate, parseRuns, paybackSentence, usd, withAgentModel } from '../lib/portalView';
 
-/** Sizes, delivery, inputs and the guarantee (plan 4: the build's settings; Task 4 swaps in SITE_SETTINGS). Prices are the row's own, from the API. */
-const SETTINGS = DEFAULT_SETTINGS;
+/** Sizes, delivery, inputs and the guarantee. Prices are the row's own, from the API. */
+const SETTINGS = SITE_SETTINGS;
 
 const LOAD_FAILED = 'We couldn’t load this report. Try again in a minute.';
 const NOT_FOUND = 'We couldn’t find this report. It may have been removed.';

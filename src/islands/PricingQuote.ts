@@ -6,10 +6,10 @@
 import type { Currency } from '../lib/scanner/summary';
 import { chooseCurrency, currentCurrency, initCurrency, onCurrencyChange } from '../lib/currencyChoice';
 import { SIZES, formatPrice, hasGuarantee, privatePriceLine, sizeCopy, type Size } from '../lib/quoteView';
-import { DEFAULT_SETTINGS } from '../lib/settings';
+import { SITE_SETTINGS } from '../config/siteSettings';
 
-/** Prices, sizes and delivery (plan 4: the build's settings; Task 4 swaps in SITE_SETTINGS). */
-const SETTINGS = DEFAULT_SETTINGS;
+/** Prices, sizes and delivery. */
+const SETTINGS = SITE_SETTINGS;
 const SIZE_COPY = sizeCopy(SETTINGS);
 const PRICES = SETTINGS.prices;
 

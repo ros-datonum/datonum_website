@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { formatLegalDate, withLegalDate } from '../../src/config/legal';
+import { formatLegalDate, legalDate, withLegalValues } from '../../src/config/legal';
+import { DEFAULT_SETTINGS, publicSettings, type PublicSettings } from '../../src/lib/settings';
 
 test('formats the publication day like "9 December 2026"', () => {
   expect(formatLegalDate('2026-12-09')).toBe('9 December 2026');
@@ -10,14 +11,6 @@ test('rejects a date that is not ISO or does not exist', () => {
   expect(() => formatLegalDate('09/12/2026')).toThrow();
   expect(() => formatLegalDate('2026-02-30')).toThrow();
 });
-test('replaces every [date] once LEGAL_PUBLISHED is set', () => {
-  const html = '<p>Last updated: [date]. Text.</p><p>[date]</p>';
-  expect(withLegalDate(html, '2026-12-09')).toBe('<p>Last updated: 9 December 2026. Text.</p><p>9 December 2026</p>');
-});
-test('leaves [date] visible while it is unset', () => {
-  expect(withLegalDate('<p>Last updated: [date].</p>', null)).toBe('<p>Last updated: [date].</p>');
-});
-
 const LEGAL = join(__dirname, '..', '..', 'src', 'content', 'legal');
 const legal = (name: string) => readFileSync(join(LEGAL, name), 'utf8');
 
@@ -44,4 +37,93 @@ test('the model withdrawal form is a "form" fence that Shiki leaves unhighlighte
   expect(legal('terms.md')).toContain('```form\nTo Datonum');
   expect(readFileSync(join(__dirname, '..', '..', 'astro.config.mjs'), 'utf8')).toMatch(/excludeLangs: \[[^\]]*'form'/);
   expect(legal('terms.md')).toContain('Data Processing Agreement, which is part of these terms if you buy as a business. If you buy as an individual, the Privacy Policy covers it.');
+});
+
+describe('withLegalValues', () => {
+  const settings = (over: (s: PublicSettings) => void = () => {}): PublicSettings => {
+    const s = structuredClone(publicSettings(DEFAULT_SETTINGS)) as PublicSettings;
+    over(s);
+    return s;
+  };
+  const terms = () => readFileSync(join(LEGAL, 'terms.md'), 'utf8');
+  // The Terms as the site renders them: the Markdown with its tokens (a faithful stand-in for the HTML, which keeps the text).
+  const render = (s: PublicSettings, published: string | null = null) => withLegalValues(terms(), s, published);
+
+  it('with the default settings the Terms say what they said before the tokens', () => {
+    const t = render(settings());
+    expect(t).toContain('Test the copy on 10–20 past inputs');
+    expect(t).toContain('Delivery takes 5 working days for S, 10 for M and 14–21 for L from that day.');
+    expect(t).toContain('## 9. 90-day payback guarantee');
+    expect(t).toContain('If an S or M fix does not save its price within 90 days of going live');
+    expect(t).toContain('was $300 or more a month for an S fix, or $1,000 or more a month for an M fix (or the same in EUR or GBP).');
+    expect(t).toContain('You ask for the refund within 30 days after day 90.');
+    expect(t).toContain('added up over the 90 days.');
+    expect(t).toContain('If you delete your account during the 120 days after go-live');
+    expect(t).not.toMatch(/\{\{/);
+  });
+  it('a guarantee of 60 days prints 60 days and a claim window of 30 days after day 60', () => {
+    const t = render(settings((s) => (s.guarantee.days = 60)));
+    expect(t).toContain('## 9. 60-day payback guarantee');
+    expect(t).toContain('within 60 days of going live');
+    expect(t).toContain('within 30 days after day 60.');
+    expect(t).toContain('during the 90 days after go-live');
+    expect(t).not.toContain('90-day');
+  });
+  it('prints the changed minimum spends, delivery days, covered sizes and inputs range', () => {
+    const t = render(
+      settings((s) => {
+        s.guarantee.minSpend = { S: 250, M: 1200, L: 5000 };
+        s.delivery.S = { min: 3, max: 4 };
+        s.delivery.L = { min: 20, max: 20 };
+        s.inputs = { ...s.inputs, min: 5, max: 5 };
+      }),
+    );
+    expect(t).toContain('was $250 or more a month for an S fix, or $1,200 or more a month for an M fix');
+    expect(t).toContain('If an S or M or L fix');
+    expect(t).toContain('Delivery takes 3–4 working days for S, 10 for M and 20 for L');
+    expect(t).toContain('Test the copy on 5 past inputs');
+  });
+  it('fills the same tokens in the Privacy Policy and the data terms', () => {
+    const s = settings((x) => (x.guarantee.days = 45));
+    expect(withLegalValues(readFileSync(join(LEGAL, 'privacy.md'), 'utf8'), s, null)).toContain('which is 45 days unless your order says otherwise');
+    expect(withLegalValues(readFileSync(join(LEGAL, 'data-terms.md'), 'utf8'), s, null)).toContain('10–20 past inputs per workflow');
+  });
+  it('keeps the heading anchor stable as the number changes', () => {
+    expect(withLegalValues('<h2 id="9-guaranteedays-day-payback-guarantee">9. {{guaranteeDays}}-day payback guarantee</h2>', settings(), null)).toBe('<h2 id="9-90-day-payback-guarantee">9. 90-day payback guarantee</h2>');
+  });
+  it('leaves an unknown token as written (the launch guard fails on it)', () => {
+    expect(withLegalValues('<p>{{nope}}</p>', settings(), null)).toBe('<p>{{nope}}</p>');
+  });
+  it('"Last updated" is the later of LEGAL_PUBLISHED and the last Terms change', () => {
+    const at = Date.UTC(2026, 11, 20, 10); // 20 December 2026
+    expect(withLegalValues('[date]', settings((s) => (s.termsUpdatedAt = at)), '2026-12-09')).toBe('20 December 2026');
+    expect(withLegalValues('[date]', settings((s) => (s.termsUpdatedAt = at)), '2027-01-05')).toBe('5 January 2027');
+    expect(withLegalValues('[date]', settings((s) => (s.termsUpdatedAt = at)), null)).toBe('20 December 2026');
+    expect(withLegalValues('[date]', settings(), '2026-12-09')).toBe('9 December 2026');
+  });
+  it('with no publication day and no Terms change the [date] placeholder stays', () => {
+    expect(withLegalValues('<p>Last updated: [date].</p>', settings(), null)).toBe('<p>Last updated: [date].</p>');
+    expect(legalDate(null, null)).toBeNull();
+  });
+  it('a save just after midnight in Madrid counts as the Madrid day', () => {
+    expect(legalDate(null, Date.UTC(2026, 11, 19, 23, 30))).toBe('2026-12-20');
+  });
+});
+
+test('every number the Terms print from the settings is a token: no literal 90, 120, $300, $1,000, 10–20 or delivery days', () => {
+  const t = legal('terms.md') + legal('data-terms.md') + legal('privacy.md');
+  expect(t).not.toMatch(/\b(90|120)\b[- ]days?|\bday 90\b|\$300|\$1,000|10–20|14–21|5 working days/);
+});
+
+test('no file under src/ other than src/lib/settings.ts imports src/config/pricing.ts', () => {
+  const offenders: string[] = [];
+  const walk = (dir: string) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const p = join(dir, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (/\.(ts|astro|mjs)$/.test(e.name) && !p.endsWith(join('src', 'lib', 'settings.ts')) && /from\s+['"][^'"]*config\/pricing(\.ts)?['"]/.test(readFileSync(p, 'utf8'))) offenders.push(p);
+    }
+  };
+  walk(join(__dirname, '..', '..', 'src'));
+  expect(offenders).toEqual([]);
 });

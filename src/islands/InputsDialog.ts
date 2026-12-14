@@ -18,10 +18,10 @@ import {
   type InputExt, type OrderDetail,
 } from '../lib/orderView';
 import { PICK_COPY, dayTime, executionLabel, executionWarning, n8nErrorText, pickLimits, pickReady, pickTooLarge, recentExecutions, selectedLine, sendOutcomeAll } from '../lib/n8nView';
-import { DEFAULT_SETTINGS } from '../lib/settings';
+import { SITE_SETTINGS } from '../config/siteSettings';
 
-/** The upload cap (plan 4: the build's settings; Task 4 swaps in SITE_SETTINGS). The past-inputs range is the order's own (as sold). The API checks both again. */
-const SETTINGS = DEFAULT_SETTINGS;
+/** The upload cap. The past-inputs range is the order's own (as sold). The API checks both again. */
+const SETTINGS = SITE_SETTINGS;
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 

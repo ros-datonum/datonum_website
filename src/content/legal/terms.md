@@ -19,7 +19,7 @@ You sign in with a one-time code sent to your email, or with Google or Microsoft
 For each workflow you order, we:
 
 1. Change a copy of the workflow to address the cost hotspots listed in its report.
-2. Test the copy on 10–20 past inputs you send, and check it gives the same results.
+2. Test the copy on {{inputsRange}} past inputs you send, and check it gives the same results.
 3. Deliver the fixed workflow file and a short report of what changed and why.
 4. Compare model cost before and after, using your provider's invoice or usage export.
 
@@ -35,7 +35,7 @@ You pay the full price upfront by card through Stripe, and we issue an invoice f
 
 ## 7. Your inputs and timing
 
-Work starts when we have your past inputs. Delivery takes 5 working days for S, 10 for M and 14–21 for L from that day. If we get no inputs within 60 days of payment, we close the order and refund it in full.
+Work starts when we have your past inputs. Delivery takes {{deliveryS}} working days for S, {{deliveryM}} for M and {{deliveryL}} for L from that day. If we get no inputs within 60 days of payment, we close the order and refund it in full.
 
 You must remove personal and sensitive data from inputs before sending them, as set out in the Data terms.
 
@@ -43,19 +43,19 @@ You must remove personal and sensitive data from inputs before sending them, as 
 
 An order is delivered when the fixed files are available in your account. You import the workflow into your n8n and add your credentials. If, within 14 days of delivery, the fixed workflow gives different results from the original on the inputs we tested, we correct it at no charge. If you haven’t clicked “It’s live” by the end of the 14th day after delivery (Madrid time), we close the order. We email you a reminder 3 days before.
 
-## 9. 90-day payback guarantee
+## 9. {{guaranteeDays}}-day payback guarantee
 
-If an S or M fix does not save its price within 90 days of going live, we refund the price of that fix. L fixes and fixes under a custom quote have no payback guarantee. These conditions apply:
+If an {{guaranteedSizes}} fix does not save its price within {{guaranteeDays}} days of going live, we refund the price of that fix. L fixes and fixes under a custom quote have no payback guarantee. These conditions apply:
 
-- Your model spend, shown by a provider invoice when you ordered, was $300 or more a month for an S fix, or $1,000 or more a month for an M fix (or the same in EUR or GBP).
+- Your model spend, shown by a provider invoice when you ordered, was {{minSpendS}} or more a month for an S fix, or {{minSpendM}} or more a month for an M fix (or the same in EUR or GBP).
 - You put the fixed workflow live by the end of the 14th day after delivery (Madrid time) and clicked “It’s live” in your account.
-- You did not change the fixed workflow's AI nodes, models, prompts or schedule during the 90 days, unless we agreed it in writing.
+- You did not change the fixed workflow's AI nodes, models, prompts or schedule during the {{guaranteeDays}} days, unless we agreed it in writing.
 - You send the provider invoices or usage exports we ask for.
-- You ask for the refund within 30 days after day 90.
+- You ask for the refund within 30 days after day {{guaranteeDays}}.
 
-How we measure the saving: cost per run in the 7 days before go-live, minus cost per run in each week after, multiplied by the runs in that week, added up over the 90 days. Using cost per run keeps the result fair when your volume goes up or down. You keep the fixed workflow after a refund.
+How we measure the saving: cost per run in the 7 days before go-live, minus cost per run in each week after, multiplied by the runs in that week, added up over the {{guaranteeDays}} days. Using cost per run keeps the result fair when your volume goes up or down. You keep the fixed workflow after a refund.
 
-If you delete your account during the 120 days after go-live, or while a claim is open, you can no longer claim the refund.
+If you delete your account during the {{claimWindowEndDay}} days after go-live, or while a claim is open, you can no longer claim the refund.
 
 ## 10. Canceling
 

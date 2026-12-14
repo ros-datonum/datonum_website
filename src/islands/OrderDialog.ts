@@ -23,9 +23,9 @@ import {
   BILLING_CHANGED, ORDER_COPY, ORDERS_COPY, PAYMENT_COPY, WITHDRAWAL_CONSENT, buyerName, orderDialogView, orderHref, orderTitle, parseSpend, quoteErrorText, uploadErrorText, type DialogRow, type OrderDialogView,
   type ServerQuote,
 } from '../lib/orderView';
-import { DEFAULT_SETTINGS } from '../lib/settings';
-/** Delivery days, the past-inputs range and the upload cap (plan 4: the build's settings; Task 4 swaps in SITE_SETTINGS). */
-const SETTINGS = DEFAULT_SETTINGS;
+import { SITE_SETTINGS } from '../config/siteSettings';
+/** Delivery days, the past-inputs range and the upload cap. */
+const SETTINGS = SITE_SETTINGS;
 
 import type { Currency } from '../lib/scanner/summary';
 

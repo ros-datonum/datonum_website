@@ -2,13 +2,14 @@
 // Base.astro, which renders them in <head>. `site` is Astro.site, so every URL is absolute
 // and follows the configured origin.
 import { SIZES, availableCurrencies, sizeCopy } from '../lib/quoteView.ts';
-import { DEFAULT_SETTINGS } from '../lib/settings.ts';
+import { SITE_SETTINGS } from '../config/siteSettings';
+import { rangeText } from '../lib/settings.ts';
 import { routes } from '../lib/routes.ts';
 import { siteIdentity, founder, socialProfiles, shareImage, logoPath } from './site.ts';
 
-// The build's settings (plan 4; Task 4 swaps in SITE_SETTINGS).
-const PRICES = DEFAULT_SETTINGS.prices;
-const SIZE_COPY = sizeCopy(DEFAULT_SETTINGS);
+// The build's settings.
+const PRICES = SITE_SETTINGS.prices;
+const SIZE_COPY = sizeCopy(SITE_SETTINGS);
 
 export type StructuredDataNode = Record<string, unknown>;
 // Astro.site as Astro types it. It is always set in astro.config.mjs; if it were removed,
@@ -79,7 +80,7 @@ export function serviceSchema(site: SiteOrigin): StructuredDataNode {
     name: 'n8n AI cost fix',
     serviceType: 'AI cost audit for n8n',
     description:
-      'We find the n8n workflow nodes that drive your AI bill, fix a copy of the workflow, test it on 10–20 of your past inputs and compare a week of cost before and after on your invoice.',
+      `We find the n8n workflow nodes that drive your AI bill, fix a copy of the workflow, test it on ${rangeText(SITE_SETTINGS.inputs)} of your past inputs and compare a week of cost before and after on your invoice.`,
     url,
     provider: organizationReference(site),
     offers: SIZES.flatMap((size) =>

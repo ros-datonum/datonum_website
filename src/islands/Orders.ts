@@ -15,9 +15,9 @@ import { ApiError, acceptQuote, cancelOrder, getOrder, listOrders, markLive, sta
 import { iconSvg } from '../lib/icons';
 import { onLive } from '../lib/live';
 import { BILLING_CHANGED, CANCEL_COPY, CLAIM_COPY, ORDERS_COPY, ORDER_COPY, PAYMENT_BANNER_EVENT, PAYMENT_COPY, QUOTE_COPY, VIES_UNAVAILABLE, WITHDRAWAL_CONSENT, WITHDRAW_COPY, liveRefusedText, orderCardView, pageActions, quoteCardView, uploadErrorText, type BuyerKind, type OrderCard, type OrderDetail, type QuoteCard, type QuoteItem } from '../lib/orderView';
-import { DEFAULT_SETTINGS } from '../lib/settings';
-/** The upload cap (plan 4: the build's settings; Task 4 swaps in SITE_SETTINGS). Delivery days and the inputs range come with each order. */
-const SETTINGS = DEFAULT_SETTINGS;
+import { SITE_SETTINGS } from '../config/siteSettings';
+/** The upload cap. Delivery days and the inputs range come with each order. */
+const SETTINGS = SITE_SETTINGS;
 
 import { openClaimDialog } from './ClaimDialog';
 import { openInputsDialog } from './InputsDialog';

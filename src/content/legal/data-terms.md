@@ -4,7 +4,7 @@ This is what you confirm when you tick the box before sending past inputs.
 
 ## What we need
 
-10–20 past inputs per workflow: the messages, records or payloads the workflow received. We use them only to check that the fixed copy gives the same results as the original.
+{{inputsRange}} past inputs per workflow: the messages, records or payloads the workflow received. We use them only to check that the fixed copy gives the same results as the original.
 
 ## What to remove first
 

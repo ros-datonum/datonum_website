@@ -15,7 +15,7 @@ import { ApiError, type ApiErrorCode, me, requestCode, saveWorkflows, sendAnonym
 import { clearCode, codeValue, wireCodeInput } from '../lib/codeInput';
 import { COPY as AUTH_COPY, noticeCopy, type Notice } from '../lib/authView';
 import { formatPrice, privateTotalLine } from '../lib/quoteView';
-import { DEFAULT_SETTINGS } from '../lib/settings';
+import { SITE_SETTINGS } from '../config/siteSettings';
 import { currentCurrency, initCurrency, onCurrencyChange } from '../lib/currencyChoice';
 import { iconSvg } from '../lib/icons';
 import { esc, hotspotCardsMarkup, mapMarkup, nodeListMarkup } from '../lib/reportHtml';
@@ -27,8 +27,8 @@ import {
   NUMBERS_NOTE,
 } from '../lib/scanView';
 
-/** Sizes, prices and the guarantee (plan 4: the build's settings; Task 4 swaps in SITE_SETTINGS). */
-const SETTINGS = DEFAULT_SETTINGS;
+/** Sizes, prices and the guarantee. */
+const SETTINGS = SITE_SETTINGS;
 
 const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms)); // timer-ok: scan animation pacing, fetches nothing
