@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Request } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
 
 // Plan 4, Task 7 against the Node API bundle: the back-office shell. A non-admin sees "Page not found" in place and makes no
 // /api/admin request and opens no stream; a signed-out visitor goes to sign-in and back to /admin; an admin sees the four nav items
@@ -78,7 +79,7 @@ test('a signed-in account that is not an admin sees "Page not found" and nothing
   expect(w.errors).toEqual([]);
 });
 
-test('an admin: sign-in round trip, four nav items with counts, one stream, the count follows a new account, both themes', async ({ page, playwright }) => {
+test('an admin: sign-in round trip, four nav items with counts, one stream, the Clients count follows a new paying client, both themes', async ({ page, playwright }) => {
   await page.goto('/admin');
   await expect(page).toHaveURL(/\/sign-in\?return=%2Fadmin$/);
   await completeSignIn(page, ADMIN, /\/admin$/);
@@ -95,12 +96,15 @@ test('an admin: sign-in round trip, four nav items with counts, one stream, the 
   const badge = nav.getByRole('link', { name: /^Clients/ }).locator('[data-count]');
   await expect(badge).toBeVisible();
   const before = Number(await badge.textContent());
+  // Paying clients (the accounts /admin/clients opens on), as the counts API gives them; earlier spec files made some.
+  expect(before).toBe(((await (await page.request.get('/api/admin/counts')).json()) as { clients: number }).clients);
   expect(before).toBeGreaterThanOrEqual(1);
   expect(w.paths().filter((p) => p === 'GET /api/admin/counts')).toHaveLength(1);
   expect(w.paths().filter((p) => p === 'GET /api/stream')).toHaveLength(1);
   await page.evaluate(() => ((window as unknown as { __doc: boolean }).__doc = true));
 
-  // A new account is made in another context: the admin event moves the count with one more request, in the same document.
+  // A new account is made in another context: the admin event reads the counts once more, in the same document. It is not a
+  // client yet, so the Clients count stays.
   const base = new URL(page.url()).origin;
   const other = await playwright.request.newContext({ baseURL: base, extraHTTPHeaders: { Origin: base } });
   const email = `newclient${++counter}-${Date.now()}@acme.io`;
@@ -108,10 +112,25 @@ test('an admin: sign-in round trip, four nav items with counts, one stream, the 
   expect((await other.post('/api/auth/code', { headers: { 'cf-connecting-ip': ip }, data: { email, purpose: 'sign-in' } })).status()).toBe(202);
   const { code } = await (await other.get(`/api/test/last-code?email=${encodeURIComponent(email)}`)).json();
   expect((await other.post('/api/auth/verify', { headers: { 'cf-connecting-ip': ip }, data: { email, code } })).status()).toBe(200);
+  await expect.poll(() => w.paths().filter((p) => p === 'GET /api/admin/counts').length).toBe(2);
+  await expect(badge).toHaveText(String(before));
+  expect(await page.evaluate(() => (window as unknown as { __doc?: boolean }).__doc)).toBe(true);
+  // The account pays an order: now it is a client and the count moves, without a reload.
+  expect((await other.put('/api/billing', { data: { companyName: 'Shell Labs', billingEmail: 'ap@shell.example', country: 'US', addressLine1: '1 High Street', city: 'Town', postcode: '1000' } })).status()).toBe(200);
+  const workflow = JSON.parse(await readFile('tests/fixtures/demo-1-before.json', 'utf8'));
+  workflow.id = `wf-shell-${counter}`;
+  const saved = await other.post('/api/workflows', { data: { items: [{ fileName: 'shell.json', workflow }], source: 'upload' } });
+  const wf = ((await saved.json()) as { saved: { id: string }[] }).saved[0]!.id;
+  const made = await other.post('/api/orders', { data: { workflowIds: [wf], currency: 'USD', acceptTerms: true, termsVersion: 0 } });
+  expect(made.status()).toBe(201);
+  const { orderId } = (await made.json()) as { orderId: string };
+  const co = await other.post(`/api/orders/${orderId}/checkout`, { data: {} });
+  const m = /^(.*\/stripe)\/pay\/(cs_test_\w+)$/.exec(((await co.json()) as { url: string }).url)!;
+  expect((await other.get(`${m[1]}/__pay/${m[2]}`, { maxRedirects: 0 })).status()).toBe(303);
+  expect((await other.post('/api/test/stripe-event', { data: { type: 'checkout.session.completed', sessionId: m[2] } })).status()).toBe(200);
   await other.dispose();
   await expect(badge).toHaveText(String(before + 1));
   expect(await page.evaluate(() => (window as unknown as { __doc?: boolean }).__doc)).toBe(true);
-  expect(w.paths().filter((p) => p === 'GET /api/admin/counts')).toHaveLength(2);
 
   for (const v of variants) {
     await applyVariant(page, v, '/admin');

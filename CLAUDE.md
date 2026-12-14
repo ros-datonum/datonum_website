@@ -90,10 +90,15 @@ copy or UI.
   `dist/deployment.json` is the marker `{commit, settings}`.
 - A Save stores the version, then dispatches `website.yml` through `GITHUB_DEPLOY_TOKEN` and `GITHUB_REPO`
   (`worker/lib/deploy.ts`); `deploy/github-deploy.sh` then does a settings-only rebuild of the website container when the
-  API's version is newer than the site's marker. A bad token never fails a Save; the settings page shows the error.
+  API's version is newer than the site's marker. A bad token never fails a Save; the settings page shows the error. A commit
+  deploy fails and rolls back when the new site's marker carries another settings version than the API serves (a build
+  without `SETTINGS_URL`); an unreadable API version skips that check. The Save body carries `baseVersion` (the version the
+  form was loaded from): another version is 409 `settings_changed` and nothing is saved.
   `GITHUB_API_URL` is test-only (`TEST_HOOKS=1`). New `.env.api` name: `GITHUB_DEPLOY_TOKEN`.
 - Orders keep the terms they were sold under: `orders.guarantee_days`, `orders.terms_version`, `orders.inputs_min/max`,
-  `order_lines.delivery_min/max` (and the line's frozen guarantee minimum). A Save never moves an open order.
+  `order_lines.delivery_min/max` (and the line's frozen guarantee minimum). A Save never moves an open order. The order dialog
+  and a quote's accept send `termsVersion` (the build's `SITE_SETTINGS.termsVersion`); in the transaction that freezes the
+  terms the API answers 409 `terms_changed` when it is not the live Terms version (missing counts as 0).
 - `/admin` pages (Orders, Scans and leads, Clients, a client page, Settings; `src/pages/admin/`, islands `Admin*.ts`) are
   `noindex`, out of the sitemap, and use query strings for deep links (`/admin?order=`, `/admin/client?id=`). Admin status
   comes on `GET /api/auth/me` (`isAdmin`). `worker/routes/adminCore.ts` is mounted outside the `orders` flag; the orders and

@@ -16,7 +16,7 @@ import { cancelJobs, enqueue } from './jobs';
 import { ACTIVE_STATUSES, type OrderStatus } from './orderStatus';
 import { checkCurrency, loadBilling, orderableRows, quoteWith, QuoteError, type BillingRow, type QuoteInput, type ServerQuote, type ServerQuoteLine } from './pricing';
 import { checkVies, type TaxTreatment } from './tax';
-import { currentSettings } from './settings';
+import { checkTermsVersion, currentSettings } from './settings';
 import { goLiveDeadline, WITHDRAWAL_CONSENT } from '../../src/lib/orderView';
 import type { Settings } from '../../src/lib/settings';
 
@@ -401,14 +401,16 @@ export type FrozenQuote = Omit<ServerQuote, 'lines'> & { lines: FrozenLine[] };
  * `withdrawalConsentVersion` (from withdrawalConsentFor): when not null, the consent is stored with its version and the time now.
  * `settings` (the live settings the order was priced with): the terms frozen on the order (plan 4: the guarantee period, the
  * Terms version, the past-inputs range, and each fix line's delivery days; W4, T2-r2), so a later Save changes new orders only.
+ * `seenTermsVersion`: the Terms version the client's page showed (checkTermsVersion, F-r2); checked first, in this transaction.
  */
 export async function insertOrder(
   db: Db,
   o: {
     orderId: string; userId: string; currency: 'USD' | 'EUR' | 'GBP'; quote: FrozenQuote; billing: BillingRow; quoteId?: string | null;
-    withdrawalConsentVersion: string | null; settings: Settings;
+    withdrawalConsentVersion: string | null; settings: Settings; seenTermsVersion: unknown;
   },
 ): Promise<void> {
+  await checkTermsVersion(db, o.settings, o.seenTermsVersion);
   const { orderId, userId, quote: q } = o;
   const { currency: _currency, ...details } = o.billing;
   const snapshot: BillingSnapshot = { ...details, tax: q.tax };
@@ -440,8 +442,11 @@ export async function insertOrder(
  * (`withdrawalConsent`, plan 3b) is checked first, then the VIES re-check (ensureVies) runs before the quote (P43). Throws
  * QuoteError (400/404/409). Publishes the new order's id and status after commit.
  */
-/** `marketingOptOut`: the order dialog's "Don't email me tips and offers" box (plan 4); recorded in the order's transaction. */
-export async function createOrder(env: Env, userId: string, input: QuoteInput, withdrawalConsent?: unknown, marketingOptOut = false): Promise<{ orderId: string }> {
+/**
+ * `marketingOptOut`: the order dialog's "Don't email me tips and offers" box (plan 4); recorded in the order's transaction.
+ * `termsVersion`: the Terms version the dialog showed (F-r2); another live version is QuoteError 409 `terms_changed`, no order.
+ */
+export async function createOrder(env: Env, userId: string, input: QuoteInput, withdrawalConsent?: unknown, marketingOptOut = false, termsVersion?: unknown): Promise<{ orderId: string }> {
   let billing = await loadBilling(env.DB, userId);
   if (!billing) throw new QuoteError(409, 'billing_required');
   withdrawalConsentFor(billing, withdrawalConsent);
@@ -456,7 +461,7 @@ export async function createOrder(env: Env, userId: string, input: QuoteInput, w
   const q = await quoteWith(env, userId, input, billing, rows, settings);
   const orderId = randomId();
   await env.DB.tx(async (db) => {
-    await insertOrder(db, { orderId, userId, currency: input.currency, quote: q, billing: billing!, withdrawalConsentVersion, settings });
+    await insertOrder(db, { orderId, userId, currency: input.currency, quote: q, billing: billing!, withdrawalConsentVersion, settings, seenTermsVersion: termsVersion });
     if (marketingOptOut) await optOut(db, userId, Date.now());
   });
   publish(userId, { type: 'order', orderId, status: 'pending_payment', change: 'status' });

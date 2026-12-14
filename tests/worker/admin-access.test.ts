@@ -9,7 +9,7 @@ import { extractFeatures } from '../../src/lib/scanner/features';
 import { openBus, subscribe, type LiveEvent } from '../../worker/lib/bus';
 import { env } from './env';
 import { call, fresh, signIn } from './helpers';
-import { admin } from './orderSetup';
+import { admin, useFakes, withOrder } from './orderSetup';
 import demo1 from '../fixtures/demo-1-before.json';
 
 type Body = Record<string, any>;
@@ -60,7 +60,7 @@ describe('admin routes with FEATURES empty', () => {
     const a = await admin();
     const off = (await (await call('GET', '/api/admin/counts', undefined, a.cookie)).json()) as Body;
     expect(off.orders).toBeNull();
-    expect(off.clients).toBeGreaterThanOrEqual(1);
+    expect(off.clients).toBeTypeOf('number');
     expect(off.scans).toBeTypeOf('number');
     env.FEATURES = { orders: true, billing: false, n8n: false };
     const on = (await (await call('GET', '/api/admin/counts', undefined, a.cookie)).json()) as Body;
@@ -68,16 +68,27 @@ describe('admin routes with FEATURES empty', () => {
     expect(on.orders.needsMe).toBe(0);
   });
 
-  it('counts: scans are saved workflows plus anonymous scans, clients are accounts', async () => {
+  it('counts: scans are saved workflows plus anonymous scans; clients are paying clients, as /admin/clients opens on', async () => {
     const a = await admin();
     const read = async () => (await (await call('GET', '/api/admin/counts', undefined, a.cookie)).json()) as Body;
+    const listed = async () => ((await (await call('GET', '/api/admin/clients', undefined, a.cookie)).json()) as Body).rows.length;
     const before = await read();
     const u = await signIn();
     expect((await call('POST', '/api/scans/anonymous', { facts: [anonFacts()] })).status).toBe(204);
     expect((await call('POST', '/api/workflows', { items: [{ fileName: 'demo.json', workflow: demo1 }], source: 'upload' }, u.cookie)).status).toBe(200);
     const after = await read();
-    expect(after.clients).toBe(before.clients + 1);
     expect(after.scans).toBe(before.scans + 2);
+    // A new account with no paid order is not a client.
+    expect(after.clients).toBe(before.clients);
+    // An unpaid order does not count either; once it is paid the account does.
+    env.FEATURES = { orders: true, billing: false, n8n: false };
+    useFakes();
+    const o = await withOrder();
+    expect((await read()).clients).toBe(before.clients);
+    await env.DB.prepare("update orders set status = 'paid', paid_at = ? where id = ?").bind(Date.now(), o.orderId).run();
+    const paid = await read();
+    expect(paid.clients).toBe(before.clients + 1);
+    expect(paid.clients).toBe(await listed());
   });
 });
 

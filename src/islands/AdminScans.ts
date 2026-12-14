@@ -34,8 +34,9 @@ class AdminScans extends HTMLElement {
         if (row?.kind === 'account') window.dispatchEvent(new CustomEvent(ADMIN_EMAIL_EVENT, { detail: { userId: row.userId, email: row.email } }));
       }
     });
+    // Only what the list shows: a scan (new, deleted, opened) or a person's state (consent, unsubscribe, a paid order).
     onLive((sig) => {
-      if (sig.type === 'reconnect' || sig.type === 'admin') void this.load();
+      if (sig.type === 'reconnect' || (sig.type === 'admin' && (sig.change === 'scan' || sig.change === 'client'))) void this.load();
     });
     this.draw();
   }

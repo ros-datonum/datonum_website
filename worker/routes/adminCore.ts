@@ -2,7 +2,8 @@
 // flagged admin router (worker/routes/admin.ts); a path this router does not match falls through to it. Same guard: anyone
 // but an admin address gets 404.
 //   GET /settings   -> { settings, savedBy, deploy }   (savedBy: who saved the live version, null before the first Save; deploy: the latest version's rebuild state, null before the first Save)
-//   PUT /settings   SettingsInput -> 200 { settings, savedBy, deploy } | 400 { error: 'invalid_settings', fields } | 413 too_large
+//   PUT /settings   SettingsInput & { baseVersion } -> 200 { settings, savedBy, deploy } | 400 { error: 'invalid_settings', fields } |
+//                   409 settings_changed (baseVersion, the version the form was loaded from, is not the live one: nothing saved; T14) | 413 too_large
 //   POST /settings/deploy -> 200 { deploy } (asks for the rebuild again) | 409 no_saved_settings
 //   GET /scans?before= -> { rows, next }   the scans and leads list (worker/routes/adminScans.ts)
 //   GET /clients?filter=&q=&before=, GET|PATCH /clients/:userId, GET /invoices/:orderId.pdf, GET /credit-notes/:refundId.pdf
@@ -10,7 +11,8 @@
 //   GET|POST /leads/:userId/email -> the lead email draft, and its send (worker/lib/leadEmail.ts)
 //   GET /counts     -> { orders: { active, needsMe, measuring, done, refunded, all } | null, scans, clients }  (the back office nav and
 //                      the orders tabs, from the tab fragments in worker/lib/needsMe.ts;
-//                      orders is null while the `orders` feature is off; scans = saved workflows + anonymous scans; clients = accounts)
+//                      orders is null while the `orders` feature is off; scans = saved workflows + anonymous scans; clients = paying
+//                      clients, the accounts /admin/clients opens on)
 import { Hono, type MiddlewareHandler } from 'hono';
 import type { AppEnv } from '../env';
 import { isAdminEmail } from '../lib/admin';
@@ -20,7 +22,7 @@ import { readJsonBody, TOO_LARGE } from '../lib/jsonBody';
 import { currentDeployState, requestSiteDeploy } from '../lib/deploy';
 import { currentSavedBy, currentSettings, saveSettings } from '../lib/settings';
 import { validateSettings } from '../../src/lib/settings';
-import { adminCreditNotePdf, adminInvoicePdf, clientDetail, listClients, saveClientNote, recordClientOptOut } from './adminClients';
+import { adminCreditNotePdf, adminInvoicePdf, clientDetail, listClients, PAYING_CLIENT, saveClientNote, recordClientOptOut } from './adminClients';
 import { leadEmailDraft, listScans, sendLeadEmailRoute } from './adminScans';
 
 export const adminCore = new Hono<AppEnv>();
@@ -41,7 +43,7 @@ adminCore.put('/settings', adminOnly, async (c) => {
   if (body === TOO_LARGE) return fail(c, 413, 'too_large');
   const v = validateSettings(body);
   if (!v.ok) return json(c, { error: 'invalid_settings', fields: v.errors }, 400);
-  const settings = await saveSettings(c.env, v.value, c.get('user')!.email);
+  const settings = await saveSettings(c.env, v.value, c.get('user')!.email, (body as Record<string, unknown>).baseVersion);
   // The save is committed; a rebuild request that fails never undoes it (the answer carries deploy.error).
   const deploy = await requestSiteDeploy(c.env, settings.version);
   return json(c, { settings, savedBy: c.get('user')!.email, deploy });
@@ -80,5 +82,5 @@ adminCore.get('/counts', adminOnly, async (c) => {
     orders = row ?? { active: 0, needsMe: 0, measuring: 0, done: 0, refunded: 0, all: 0 };
   }
   const scans = (await n('select count(*)::int as n from workflows')) + (await n("select count(*)::int as n from scan_facts where source = 'anonymous'"));
-  return json(c, { orders, scans, clients: await n('select count(*)::int as n from users') });
+  return json(c, { orders, scans, clients: await n(`select count(*)::int as n from users u where ${PAYING_CLIENT}`) });
 });

@@ -1,11 +1,12 @@
 // Orders API (plan 3, Task 5), mounted behind requireFeature('orders'). Owner only; the browser never sends a price.
 //   POST /api/orders/quote { workflowIds, currency, statedMonthlySpend? }               -> ServerQuote (never calls VIES)
-//   POST /api/orders { workflowIds, currency, statedMonthlySpend?, acceptTerms: true, withdrawalConsent?, marketingOptOut? } -> 201 { orderId } in pending_payment
+//   POST /api/orders { workflowIds, currency, statedMonthlySpend?, acceptTerms: true, withdrawalConsent?, marketingOptOut?, termsVersion? } -> 201 { orderId } in pending_payment
 //        (plan 3b: a private person's billing row needs withdrawalConsent = WITHDRAWAL_CONSENT.version, checked before VIES and
-//        the quote, and stored on the order; a business's is ignored)
+//        the quote, and stored on the order; a business's is ignored. Plan 4, F-r2: termsVersion is the site build's
+//        SITE_SETTINGS.termsVersion; 409 terms_changed when it is not the live one, worker/lib/settings.ts checkTermsVersion)
 // `currency` must be the billing row's (QA19). Any other body field (price, amount, guarantee…) is ignored.
 // Errors: 400 bad_request | bad_currency | currency_mismatch | not_orderable |
-// terms_required | withdrawal_consent_required, 404 not_found (a workflow that is not the caller's), 409 billing_required, 413 too_large (over 16 KiB),
+// terms_required | withdrawal_consent_required, 404 not_found (a workflow that is not the caller's), 409 billing_required | terms_changed, 413 too_large (over 16 KiB),
 // 429 too_many (per account: QUOTES_PER_HOUR quotes, ORDERS_PER_HOUR orders), 503 vies_unavailable (QA44: an EU business
 // outside Spain with a VAT number VIES has not answered for, and VIES still does not answer: no order is made).
 // Payment (Task 6):
@@ -95,7 +96,7 @@ orders.post('/', requireUser(), async (c) => {
   // `marketingOptOut`: the order dialog's "Don't email me tips and offers" (plan 4, Task 11); a client may otherwise get
   // marketing email (LSSI 21.2). Recorded in the order's transaction.
   const r = b as Record<string, unknown>;
-  return json(c, await createOrder(c.env, c.get('user')!.id, input, r.withdrawalConsent, r.marketingOptOut === true), 201);
+  return json(c, await createOrder(c.env, c.get('user')!.id, input, r.withdrawalConsent, r.marketingOptOut === true, r.termsVersion), 201);
 });
 
 orders.post('/:id/checkout', requireUser(), async (c) => {

@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { expect, test, type Page, type BrowserContext } from '@playwright/test';
+import { expect, test, type Page, type BrowserContext, type Request } from '@playwright/test';
 
 // Plan 4, Task 10 against the Node API bundle: the back office's Scans and leads page (board Backoffice, "scans"). An anonymous
 // scan shows as "No email yet"; a visitor who ticks the consent box and confirms the code shows consented with an Email button,
@@ -121,6 +121,34 @@ test('a consenting visitor shows an Email button live; a visitor without the box
   expect(await admin.evaluate(() => performance.timeOrigin)).toBe(loadedAt);
   await a.close();
   await b.close();
+});
+
+test('the list reloads on scan and client events only: a settings save leaves it alone, a new scan reloads it', async ({ browser }) => {
+  await admin.goto('/admin/scans');
+  await admin.waitForLoadState('networkidle');
+  const seen: string[] = [];
+  const track = (r: Request) => {
+    const u = new URL(r.url());
+    if (u.pathname.startsWith('/api/admin/')) seen.push(`${r.method()} ${u.pathname}`);
+  };
+  admin.on('request', track);
+  // A Save with the live values: an admin `settings` event. The shell reloads its counts on it; the list does not.
+  const { settings } = (await (await admin.request.get('/api/admin/settings')).json()) as { settings: Record<string, unknown> & { version: number } };
+  const { version, savedAt: _s, termsVersion: _t, termsUpdatedAt: _u, ...input } = settings;
+  const counts = admin.waitForRequest((r) => new URL(r.url()).pathname === '/api/admin/counts');
+  expect((await admin.request.put('/api/admin/settings', { headers: { Origin: new URL(admin.url()).origin }, data: { ...input, baseVersion: version } })).status()).toBe(200);
+  await counts;
+  await admin.waitForTimeout(1_000);
+  expect(seen.filter((p) => p === 'GET /api/admin/scans')).toEqual([]);
+  // An anonymous scan: an admin `scan` event, and the list reads again.
+  const visitor = await browser.newContext();
+  const page = await visitor.newPage();
+  const reread = admin.waitForRequest((r) => new URL(r.url()).pathname === '/api/admin/scans');
+  await page.goto('/');
+  await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
+  await reread;
+  admin.off('request', track);
+  await visitor.close();
 });
 
 test('both themes and 390 px: no sideways scroll, no errors', async () => {

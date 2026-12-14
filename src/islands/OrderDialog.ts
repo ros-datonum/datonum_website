@@ -24,7 +24,7 @@ import {
   type ServerQuote,
 } from '../lib/orderView';
 import { SITE_SETTINGS } from '../config/siteSettings';
-/** Delivery days, the past-inputs range and the upload cap. */
+/** Delivery days, the past-inputs range, the upload cap and the Terms version the page shows. */
 const SETTINGS = SITE_SETTINGS;
 
 import type { Currency } from '../lib/scanner/summary';
@@ -221,6 +221,8 @@ class OrderDialog {
         workflowIds: this.rows.map((r) => r.id), currency: this.currency, ...this.spendBody(),
         ...(this.billing?.kind === 'private' ? { withdrawalConsent: WITHDRAWAL_CONSENT.version } : {}),
         ...(this.optOut ? { marketingOptOut: true as const } : {}),
+        // F-r2: the Terms this page shows (the build's); the API refuses the order when the live Terms are another version.
+        termsVersion: SETTINGS.termsVersion,
       });
       this.orderId = orderId;
       // P15/QA28: the provider invoice for the guarantee, offered once, only when an S or M line carries the guarantee.
@@ -233,7 +235,7 @@ class OrderDialog {
       const code = err instanceof ApiError ? err.code : 'server_error';
       if (code === 'withdrawal_consent_required') return void this.billingChanged();
       this.error = quoteErrorText(code, err instanceof ApiError ? err.retryAfter : undefined);
-      if (code === 'billing_required' || code === 'not_found' || code === 'not_orderable' || code === 'currency_mismatch') {
+      if (code === 'billing_required' || code === 'not_found' || code === 'not_orderable' || code === 'currency_mismatch' || code === 'terms_changed') {
         this.phase = code === 'billing_required' ? 'billing' : 'error';
         this.setStatus('');
         this.render();

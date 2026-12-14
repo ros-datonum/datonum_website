@@ -171,6 +171,15 @@ test('inputs in → Needs me without reload; the panel takes it to In progress, 
   await c.ctx.close();
 });
 
+test('/admin?order= with no id: the list, no panel, no page error', async () => {
+  const w = watch(admin);
+  await admin.goto('/admin?order=');
+  await expect(admin.getByRole('heading', { level: 1, name: 'Orders' })).toBeVisible();
+  await expect(admin.getByRole('button', { name: /^Needs me/ })).toBeVisible();
+  await expect(panel(admin)).toBeHidden();
+  expect(w.errors).toEqual([]);
+});
+
 test('the reminder from a deep-linked panel reaches the client; a new quote from the dialog reaches the client too', async ({ browser }) => {
   const c = await paidOrder(browser);
   await admin.goto(`/admin?order=${c.orderId}`);

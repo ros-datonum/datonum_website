@@ -85,7 +85,8 @@ test('a new quote appears from the event, then Accept and pay: billing first, th
   expect((await page.request.put('/api/billing', { headers: hdr, data: { companyName: 'Acme Automation Ltd', billingEmail: 'ap@acme.example', country: 'US', addressLine1: '1 High Street', city: 'Town', postcode: '1000' } })).status()).toBe(200);
   await accept.click();
   await expect(page).toHaveURL(STRIPE_PAGE);
-  expect(sent.filter((s) => s.startsWith(`/api/quotes/${quoteId}/accept`))).toEqual([`/api/quotes/${quoteId}/accept {"acceptTerms":true}`, `/api/quotes/${quoteId}/accept {"acceptTerms":true}`]);
+  // F-r2: each accept carries the build's Terms version (no terms-changing Save in this run).
+  expect(sent.filter((s) => s.startsWith(`/api/quotes/${quoteId}/accept`))).toEqual([`/api/quotes/${quoteId}/accept {"acceptTerms":true,"termsVersion":0}`, `/api/quotes/${quoteId}/accept {"acceptTerms":true,"termsVersion":0}`]);
 
   // Back on the page: the order is there, priced at the quote, and the quote row is gone.
   await page.goto('/account/orders');
@@ -126,4 +127,25 @@ test('final fix 9: a link to #quote-{id} scrolls to that quote; the payment page
   await expect(page.locator('[data-order]')).toHaveCount(1);
   await expect(row).toHaveCount(0);
   await expect(page.locator('[data-order]').getByRole('alert')).toHaveText('We couldn’t start the payment. Try again in a minute.');
+});
+
+test('the Terms changed since the page was built (409 terms_changed): the quote row says to reload and stays', async ({ page, playwright }) => {
+  const email = `quote${++counter}-${Date.now()}@acme.io`;
+  await signIn(page, email);
+  const hdr = { Origin: new URL(page.url()).origin };
+  expect((await page.request.put('/api/billing', { headers: hdr, data: { companyName: 'Acme Automation Ltd', billingEmail: 'ap@acme.example', country: 'US', addressLine1: '1 High Street', city: 'Town', postcode: '1000' } })).status()).toBe(200);
+  const adm = await adminSession(playwright);
+  const made = await adm.post('/api/admin/quotes', {
+    data: { email, title: 'Terms check', workflows: 3, aiNodes: 9, amountMinor: 120000, currency: 'USD', deliveryDays: 10, validUntil: validUntil(14) },
+  });
+  const { quoteId } = (await made.json()) as { quoteId: string };
+  // The server's answer when a Save changed the Terms after this build (worker tests cover the server side).
+  await page.route(`**/api/quotes/${quoteId}/accept`, (route) => route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'terms_changed' }) }));
+  await page.goto('/account/orders');
+  const row = page.locator(`#quote-${quoteId}`);
+  await row.getByRole('checkbox', { name: /I agree to the Terms/ }).check();
+  await row.getByRole('button', { name: 'Accept and pay' }).click();
+  await expect(row.getByRole('alert')).toHaveText('Our terms changed a moment ago. Reload the page to see them, then place your order again.');
+  await expect(page).not.toHaveURL(STRIPE_PAGE);
+  await expect(page.locator('[data-order]')).toHaveCount(0);
 });

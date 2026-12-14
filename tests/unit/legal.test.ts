@@ -191,3 +191,9 @@ test('no file under src/ other than src/lib/settings.ts imports src/config/prici
   walk(join(__dirname, '..', '..', 'src'));
   expect(offenders).toEqual([]);
 });
+
+test('the Privacy Policy lists our notes about a client (users.admin_note, data catalogue K) and how long we keep them', () => {
+  const t = legal('privacy.md');
+  expect(t).toContain('| Notes we write about you as a client, such as what you asked us to keep in mind | We work with you on an order or answer your questions | To run your account and orders well | Contract (b); legitimate interest (f) |');
+  expect(t).toContain('- Our notes about you as a client: kept until you delete your account.');
+});

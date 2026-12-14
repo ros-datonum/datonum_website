@@ -268,7 +268,7 @@ class AdminOrders extends HTMLElement {
     history.replaceState(null, '', location.pathname);
     this.drawPanel();
     this.drawList();
-    (id && this.list.querySelector<HTMLElement>(`[data-focus-key="open-${CSS.escape(id)}"]`))?.focus();
+    if (id) this.list.querySelector<HTMLElement>(`[data-focus-key="open-${CSS.escape(id)}"]`)?.focus();
   }
 
   /* ---------- input ---------- */

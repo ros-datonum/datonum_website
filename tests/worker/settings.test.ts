@@ -9,6 +9,8 @@ import { currentSettings, resetSettingsCache, saveSettings } from '../../worker/
 import { DEFAULT_SETTINGS, type SettingsInput } from '../../src/lib/settings';
 
 type Body = Record<string, any>;
+/** A PUT body as the Settings form sends it: the input and the version it was loaded from (T14). */
+const withBase = async (i: SettingsInput) => ({ ...i, baseVersion: (await currentSettings(env)).version });
 const base = (): SettingsInput => {
   const { version: _v, savedAt: _s, termsVersion: _t, termsUpdatedAt: _u, ...rest } = structuredClone(DEFAULT_SETTINGS);
   return rest;
@@ -61,7 +63,7 @@ describe('settings', () => {
     const a = await adminSession();
     const i = base();
     i.prices.S.USD = 0;
-    const res = await call('PUT', '/api/admin/settings', i, a.cookie);
+    const res = await call('PUT', '/api/admin/settings', await withBase(i), a.cookie);
     expect(res.status).toBe(400);
     const b = (await res.json()) as Body;
     expect(b.error).toBe('invalid_settings');
@@ -73,7 +75,7 @@ describe('settings', () => {
     const a = await adminSession();
     const i = base();
     i.prices.S.USD = 249;
-    const r1 = await call('PUT', '/api/admin/settings', i, a.cookie);
+    const r1 = await call('PUT', '/api/admin/settings', await withBase(i), a.cookie);
     expect(r1.status).toBe(200);
     const s1 = ((await r1.json()) as Body).settings;
     expect(s1.version).toBe(1);
@@ -84,14 +86,14 @@ describe('settings', () => {
 
     // A guarantee change is a terms change.
     const j = { ...i, guarantee: { ...i.guarantee, days: 60 } };
-    const s2 = (((await (await call('PUT', '/api/admin/settings', j, a.cookie)).json()) as Body).settings);
+    const s2 = (((await (await call('PUT', '/api/admin/settings', await withBase(j), a.cookie)).json()) as Body).settings);
     expect(s2.version).toBe(2);
     expect(s2.termsVersion).toBe(2);
     expect(s2.termsUpdatedAt).toBe(s2.savedAt);
 
     // A price-only save after it keeps the terms version.
     const k = { ...j, prices: { ...j.prices, M: { ...j.prices.M, USD: 700 } } };
-    const s3 = (((await (await call('PUT', '/api/admin/settings', k, a.cookie)).json()) as Body).settings);
+    const s3 = (((await (await call('PUT', '/api/admin/settings', await withBase(k), a.cookie)).json()) as Body).settings);
     expect(s3.version).toBe(3);
     expect(s3.termsVersion).toBe(2);
     expect(s3.termsUpdatedAt).toBe(s2.savedAt);
@@ -115,11 +117,40 @@ describe('settings', () => {
     expect(((await (await call('GET', '/api/settings')).json()) as Body).version).toBe(0);
   });
 
+  it('T14: a form loaded from an older version is refused with 409 settings_changed and overwrites nothing; so is a body without baseVersion', async () => {
+    const a = await adminSession();
+    // Two tabs load version 0; the first saves.
+    const first = base();
+    first.prices.S.USD = 249;
+    const r1 = await call('PUT', '/api/admin/settings', { ...first, baseVersion: 0 }, a.cookie);
+    expect(r1.status).toBe(200);
+    expect(((await r1.json()) as Body).settings.version).toBe(1);
+    // The second still carries version 0.
+    const second = base();
+    second.marketing.senderName = 'Datonum Desk';
+    const seen: unknown[] = [];
+    const off = subscribe({ userId: 'x', sessionHash: 'h', isAdmin: true }, (e) => seen.push(e));
+    for (const body of [{ ...second, baseVersion: 0 }, { ...second }, { ...second, baseVersion: '1' }, { ...second, baseVersion: 2 }]) {
+      const res = await call('PUT', '/api/admin/settings', body, a.cookie);
+      expect(res.status).toBe(409);
+      expect(await res.json()).toEqual({ error: 'settings_changed' });
+    }
+    off();
+    expect(seen).toEqual([]);
+    const live = ((await (await call('GET', '/api/admin/settings', undefined, a.cookie)).json()) as Body).settings;
+    expect(live).toMatchObject({ version: 1, prices: { S: { USD: 249 } }, marketing: { senderName: 'Datonum' } });
+    expect((await env.DB.prepare('select count(*)::int as n from settings_versions').first<Body>())!.n).toBe(1);
+    // Reloaded (base version 1), the same edit saves.
+    const r2 = await call('PUT', '/api/admin/settings', { ...second, prices: first.prices, baseVersion: 1 }, a.cookie);
+    expect(r2.status).toBe(200);
+    expect(((await r2.json()) as Body).settings).toMatchObject({ version: 2, marketing: { senderName: 'Datonum Desk' } });
+  });
+
   it('a save publishes an admin settings event', async () => {
     const a = await adminSession();
     const seen: unknown[] = [];
     const off = subscribe({ userId: 'x', sessionHash: 'h', isAdmin: true }, (e) => seen.push(e));
-    await call('PUT', '/api/admin/settings', base(), a.cookie);
+    await call('PUT', '/api/admin/settings', await withBase(base()), a.cookie);
     off();
     expect(seen).toContainEqual({ type: 'admin', change: 'settings' });
   });
@@ -128,7 +159,7 @@ describe('settings', () => {
     const a = await adminSession();
     const i = base();
     i.delivery.S = { min: 4, max: 6 };
-    const s1 = ((await (await call('PUT', '/api/admin/settings', i, a.cookie)).json()) as Body).settings;
+    const s1 = ((await (await call('PUT', '/api/admin/settings', await withBase(i), a.cookie)).json()) as Body).settings;
     expect(s1.version).toBe(1);
     expect(s1.termsVersion).toBe(1);
     expect(s1.termsUpdatedAt).toBe(s1.savedAt);
@@ -146,7 +177,7 @@ describe('settings', () => {
     await new Promise((r) => setTimeout(r, 20));
     const i = base();
     i.prices.S.USD = 249;
-    const saved = await saveSettings(env, i, 'test');
+    const saved = await saveSettings(env, i, 'test', 0);
     expect(saved.version).toBe(1);
     release();
     expect((await cold).version).toBe(1);
@@ -160,7 +191,7 @@ describe('settings', () => {
     expect(DEFAULT_SETTINGS.prices.S.USD).toBe(199);
     const i = base();
     i.prices.S.USD = 249;
-    await saveSettings(env, i, 'test');
+    await saveSettings(env, i, 'test', 0);
     const s = await currentSettings(env);
     expect(() => ((s.prices.S as { USD: number }).USD = 1)).toThrow(TypeError);
     expect(() => (s.marketing.subject = 'x')).toThrow(TypeError);

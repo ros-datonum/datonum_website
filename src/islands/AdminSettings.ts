@@ -1,5 +1,5 @@
 // <admin-settings>: the back office Settings page (board Backoffice, "settings", without the Volume discount block). Prices by size
-// (empty EUR or GBP = not offered), size limits, delivery days, the guarantee, input limits and the lead email (sender, subject,
+// (an empty EUR or GBP price for any size = that currency not offered at all), size limits, delivery days, the guarantee, input limits and the lead email (sender, subject,
 // text with a preview of example values). Above the form: the live version and who saved it, and the site update that Save starts
 // (with "Try again" when GitHub refused). The form is checked with the API's own rules (checkForm) before a Save and the server's
 // field errors are shown under the fields. Loads on the shell's first live signal; an `admin` `settings` event (another tab's
@@ -17,20 +17,29 @@ import { SIZES, termsChanged, type SettingsInput } from '../lib/settings';
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
 const slotMsg = (slot: string) => `<p class="ast-msg" data-msg="${slot}" id="ast-msg-${slot}" hidden></p>`;
-/** A whole-number box. */
-const numBox = (key: string, label: string, placeholder = '') =>
-  `<input class="inp mono" inputmode="numeric" autocomplete="off" data-key="${key}" aria-label="${esc(label)}"${placeholder ? ` placeholder="${esc(placeholder)}"` : ''}>`;
+/** A whole-number box; `describedBy`: the id of a hint that explains it. */
+const numBox = (key: string, label: string, placeholder = '', describedBy = '') =>
+  `<input class="inp mono" inputmode="numeric" autocomplete="off" data-key="${key}" aria-label="${esc(label)}"${placeholder ? ` placeholder="${esc(placeholder)}"` : ''}${describedBy ? ` aria-describedby="${describedBy}" data-hint="${describedBy}"` : ''}>`;
 /** A box with its small caption and the place for its error. */
-const cell = (key: string, caption: string, label: string, placeholder = '') =>
-  `<div class="ast-f"><span class="ast-lab" aria-hidden="true">${caption}</span>${numBox(key, label, placeholder)}${slotMsg(slotOf(key))}</div>`;
+const cell = (key: string, caption: string, label: string, placeholder = '', describedBy = '') =>
+  `<div class="ast-f"><span class="ast-lab" aria-hidden="true">${caption}</span>${numBox(key, label, placeholder, describedBy)}${slotMsg(slotOf(key))}</div>`;
+/** A box's description: its error message (when shown) and its standing hint (`data-hint`), if it has one. */
+function describe(el: HTMLElement, errorId: string | null): void {
+  const ids = [errorId, el.dataset.hint].filter(Boolean).join(' ');
+  if (ids) el.setAttribute('aria-describedby', ids);
+  else el.removeAttribute('aria-describedby');
+}
+/** Under the EUR and GBP prices: an empty price for one size withdraws that currency for every size (Minor 9). */
+const CURRENCY_HINT = 'Leave empty to stop offering this currency. An empty price for any size turns the currency off everywhere.';
 const section = (title: string, hint: string, body: string) =>
   `<section class="ast-sec"><div class="ast-sechead"><h2>${title}</h2>${hint ? `<p>${hint}</p>` : ''}</div><div class="ast-body">${body}</div></section>`;
 
 function formHtml(): string {
   const prices = SIZES.map((z) => `<div class="ast-row"><span class="ast-z">${z}</span><div class="ast-cells">
     ${cell(`prices.${z}.USD`, 'USD', `${z} price in USD`)}
-    ${cell(`prices.${z}.EUR`, 'EUR', `${z} price in EUR`, 'Not offered')}
-    ${cell(`prices.${z}.GBP`, 'GBP', `${z} price in GBP`, 'Not offered')}</div></div>`).join('');
+    ${cell(`prices.${z}.EUR`, 'EUR', `${z} price in EUR`, 'Not offered', 'ast-currency-hint')}
+    ${cell(`prices.${z}.GBP`, 'GBP', `${z} price in GBP`, 'Not offered', 'ast-currency-hint')}</div></div>`).join('')
+    + `<p class="ast-meta" id="ast-currency-hint" data-testid="currency-hint">${esc(CURRENCY_HINT)}</p>`;
   const limits = `<div class="ast-row"><span class="ast-z" aria-hidden="true">AI nodes</span><div class="ast-f ast-f-wide"><div class="ast-cells">
     ${SIZES.map((z) => `<div class="ast-f"><span class="ast-lab" aria-hidden="true">${z} up to</span>${numBox(`sizeLimits.${z}`, `${z}: most AI nodes`)}</div>`).join('')}</div>
     ${slotMsg('sizeLimits')}<p class="ast-meta" data-ranges></p></div></div>
@@ -55,7 +64,7 @@ function formHtml(): string {
     <div class="ast-prev" data-testid="lead-preview"><p class="ast-label">Preview <span class="ast-eg">Example</span></p>
       <p class="ast-meta" data-eg-vars></p><p class="ast-prev-subj" data-prev-subject></p><div class="ast-prev-text" data-prev-text></div></div>`;
   return `<form class="ast-form" novalidate>
-    <div class="card ast-card">${section('Prices by size', 'One-time, ex. VAT, whole amounts. EUR and GBP are set by hand, not converted. Empty means that currency is not offered for that size.', prices)}
+    <div class="card ast-card">${section('Prices by size', 'One-time, ex. VAT, whole amounts. EUR and GBP are set by hand, not converted.', prices)}
       ${section('Size limits', 'The most AI nodes a size covers. Above L, the site offers a custom quote.', limits)}
       ${section('Delivery', 'Working days from when the inputs arrive. Shown as one number when both are the same.', delivery)}</div>
     <div class="card ast-card">${section('Guarantee', 'Shown on the site, in the order dialog and in the Terms.', guarantee)}
@@ -184,6 +193,8 @@ class AdminSettings extends HTMLElement {
       this.paintErrors({});
       this.say('');
       this.paintDerived();
+      // The form is clean now: a newer version another tab saved replaces it, as it does a clean form, and the notice goes.
+      if (this.stale) void this.load(true);
     } else if (el.hasAttribute('data-retry-load')) void this.load(false);
     else if (el.hasAttribute('data-reload')) void this.load(true);
     else void this.retrySite();
@@ -197,14 +208,19 @@ class AdminSettings extends HTMLElement {
     this.say('Saving…');
     this.paintDerived();
     try {
-      const r = await saveAdminSettings(c.value);
+      const r = await saveAdminSettings(c.value, this.version);
       this.saving = false;
       this.apply(r, true);
       this.say(`Saved as version ${r.settings.version}.`);
     } catch (err) {
       this.saving = false;
       if (err instanceof AdminApiError && err.adminCode === 'invalid_settings' && err.fields) this.showErrors(err.fields);
-      else this.say(adminErrorText(err instanceof AdminApiError ? err.adminCode : ''), true);
+      else if (err instanceof AdminApiError && err.adminCode === 'settings_changed') {
+        // T14: another tab saved since this form was loaded and the server kept that save. The edits stay; the notice offers Reload.
+        this.stale = true;
+        this.say('');
+        this.paintTop();
+      } else this.say(adminErrorText(err instanceof AdminApiError ? err.adminCode : ''), true);
       this.paintDerived();
     }
   }
@@ -246,7 +262,7 @@ class AdminSettings extends HTMLElement {
     for (const k of fieldsOfSlot(this.form, slot)) {
       const el = this.querySelector<HTMLElement>(`[data-key="${CSS.escape(k)}"]`);
       el?.removeAttribute('aria-invalid');
-      el?.removeAttribute('aria-describedby');
+      if (el) describe(el, null);
     }
   }
 
@@ -262,10 +278,10 @@ class AdminSettings extends HTMLElement {
         if (!el) continue;
         if (text) {
           el.setAttribute('aria-invalid', 'true');
-          el.setAttribute('aria-describedby', msg.id);
+          describe(el, msg.id);
         } else {
           el.removeAttribute('aria-invalid');
-          el.removeAttribute('aria-describedby');
+          describe(el, null);
         }
       }
     }

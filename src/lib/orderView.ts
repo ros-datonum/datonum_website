@@ -226,6 +226,12 @@ export function tooManyText(retryAfter?: number): string {
  */
 export const BILLING_CHANGED = 'Your billing details changed. Check the boxes below and try again.';
 
+/**
+ * Plan 4, F-r2: POST /api/orders or a quote's accept answered 409 terms_changed: a Save changed the Terms after this page was
+ * built, so the guarantee, delivery days and inputs it shows are not the ones an order would get. No order was made.
+ */
+export const TERMS_CHANGED = 'Our terms changed a moment ago. Reload the page to see them, then place your order again.';
+
 /** The dialog's message for a failed quote or order request (error codes from worker/routes/orders.ts). */
 export function quoteErrorText(code: string, retryAfter?: number): string {
   if (code === 'too_many') return tooManyText(retryAfter);
@@ -234,6 +240,7 @@ export function quoteErrorText(code: string, retryAfter?: number): string {
   if (code === 'not_orderable') return 'One of these workflows has no fix we can offer at a fixed price.';
   if (code === 'currency_mismatch') return 'Prices changed since this page loaded. Reload to see them.';
   if (code === 'vies_unavailable') return VIES_UNAVAILABLE;
+  if (code === 'terms_changed') return TERMS_CHANGED;
   if (code === 'withdrawal_consent_required') return 'Check the box that asks us to start now. We can’t take the order without it.';
   if (code === 'create_failed') return 'We couldn’t create your order just now. Try again in a minute.';
   return 'We couldn’t price this order just now. Try again in a minute.';

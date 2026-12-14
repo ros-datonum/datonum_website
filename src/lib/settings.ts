@@ -187,8 +187,10 @@ export function validateSettings(input: unknown): { ok: true; value: SettingsInp
   const marketing = { senderName: '', senderEmail: '', subject: '', text: '' };
   const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
   const name = str(m.senderName)?.trim() ?? '';
-  if (name.length >= 1 && name.length <= 60) marketing.senderName = name;
-  else errors['marketing.senderName'] = '1 to 60 characters.';
+  // The name goes into the From header as a display name: no quote, angle bracket or line break can break out of it.
+  if (name.length < 1 || name.length > 60) errors['marketing.senderName'] = '1 to 60 characters.';
+  else if (/[<>"\r\n]/.test(name)) errors['marketing.senderName'] = 'No <, > or " and no line breaks.';
+  else marketing.senderName = name;
   const email = str(m.senderEmail)?.trim() ?? '';
   if (/^[^@\s]+@datonum\.com$/i.test(email)) marketing.senderEmail = email;
   else errors['marketing.senderEmail'] = 'An @datonum.com address.';

@@ -234,7 +234,7 @@ class AdminClient extends HTMLElement {
     const contacts = d.holdedContacts.map((c, i) =>
       `<a class="lnk ac-holded" href="${esc(holdedContactUrl(c))}" target="_blank" rel="noopener noreferrer" data-focus-key="holded-${i}">Open in Holded${d.holdedContacts.length > 1 ? ` (contact ${i + 1})` : ''}<span class="as-sr"> (opens in a new tab)</span></a>`).join('');
     this.linksEl.innerHTML = `<div class="ao-acts">${d.marketing.canEmail ? `<button type="button" class="btn btnq ao-sm" data-email data-focus-key="email" aria-label="Email ${esc(d.user.email)}">Email</button>` : ''}
-      ${d.marketing.canEmail ? (this.confirmingOptOut
+      ${d.marketing.state !== 'opted_out' ? (this.confirmingOptOut
         ? `<button type="button" class="btn btnq ao-sm" data-optout-confirm data-focus-key="optout-confirm">Confirm: record unsubscribe</button><button type="button" class="btn btnq ao-sm" data-optout-cancel data-focus-key="optout-cancel">Cancel</button>`
         : `<button type="button" class="btn btnq ao-sm" data-optout data-focus-key="optout">Record unsubscribe</button>`) : ''}
       <button type="button" class="btn btnq ao-sm" data-quote data-focus-key="new-quote">${iconSvg('plus', 18, 1.6)}New quote</button></div>${contacts ? `<div class="ac-holded-list">${contacts}</div>` : ''}`;

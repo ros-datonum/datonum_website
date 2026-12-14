@@ -63,6 +63,11 @@ describe('validateSettings', () => {
     ['inputs.maxFileMb', (i: any) => (i.inputs.maxFileMb = 0)],
     ['marketing.senderName', (i: any) => (i.marketing.senderName = '')],
     ['marketing.senderName', (i: any) => (i.marketing.senderName = 'x'.repeat(61))],
+    ['marketing.senderName', (i: any) => (i.marketing.senderName = 'Datonum <ops@evil.example>')],
+    ['marketing.senderName', (i: any) => (i.marketing.senderName = 'Ros > Datonum')],
+    ['marketing.senderName', (i: any) => (i.marketing.senderName = 'Ros "Datonum"')],
+    ['marketing.senderName', (i: any) => (i.marketing.senderName = 'Ros\nBcc: x@evil.example')],
+    ['marketing.senderName', (i: any) => (i.marketing.senderName = 'Ros\rDatonum')],
     ['marketing.senderEmail', (i: any) => (i.marketing.senderEmail = 'ros@example.com')],
     ['marketing.subject', (i: any) => (i.marketing.subject = 'x'.repeat(151))],
     ['marketing.subject', (i: any) => (i.marketing.subject = 'Hi {name}')],
@@ -71,6 +76,14 @@ describe('validateSettings', () => {
     ['marketing.text', (i: any) => (i.marketing.text = 'x'.repeat(5001))],
   ])('rejects %s', (key, mut) => {
     expect(errorsFor(mut)).toHaveProperty([key as string]);
+  });
+  it('the sender name: the message for a header character, and ordinary names (apostrophe, accent, ampersand) pass', () => {
+    expect(errorsFor((i: any) => (i.marketing.senderName = 'A <b>'))?.['marketing.senderName']).toBe('No <, > or " and no line breaks.');
+    for (const name of ["Ros O'Neill", 'Datonum · Ros', 'Ros & Co', 'José at Datonum']) {
+      const i: any = input();
+      i.marketing.senderName = name;
+      expect(validateSettings(i).ok, name).toBe(true);
+    }
   });
   it('accepts null EUR, GBP and minimum spend, and the edges', () => {
     const i: any = input();

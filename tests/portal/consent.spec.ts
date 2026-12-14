@@ -126,7 +126,7 @@ test('quote accept: the unticked opt-out box, ticked, goes with the accept and t
   await optOut.check();
   const accepted = page.waitForRequest((r) => r.url().endsWith(`/api/quotes/${quoteId}/accept`));
   await row.getByRole('button', { name: 'Accept and pay' }).click();
-  expect(JSON.parse((await accepted).postData()!)).toEqual({ acceptTerms: true, marketingOptOut: true });
+  expect(JSON.parse((await accepted).postData()!)).toEqual({ acceptTerms: true, marketingOptOut: true, termsVersion: 0 });
   await expect(page).toHaveURL(/\/stripe\/pay\/cs_test_/);
   await expect(await tipsToggle(page)).not.toBeChecked();
 });

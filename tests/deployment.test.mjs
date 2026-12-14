@@ -603,6 +603,35 @@ test('deploy: when the API settings read fails, a live commit is reported deploy
     }finally{await f.clean();}
   }
 });
+// --- F-r3: a commit deploy checks that the new site carries the API's settings version ---
+test('deploy: a new commit whose website was built with other settings than the API serves fails and rolls back, naming SETTINGS_URL',async()=>{
+  // e.g. SETTINGS_URL is missing from the VPS .env: the build bakes in the defaults (0) while the API serves version 3
+  const f=await bingFixture({world:{api:{...initialWorld().api,settings:3},builtSettings:0}});try{
+    const r=f.run('deploy',f.target);assert.notEqual(r.status,0);assert.doesNotMatch(r.stdout,/DEPLOY_RESULT=deployed/);
+    const lines=r.stderr.trim().split('\n').filter(l=>/SETTINGS_URL/.test(l));assert.equal(lines.length,1,r.stderr);
+    assert.match(lines[0],/settings 0 but the API serves 3/);
+    assert.match(r.stdout,/ROLLBACK_RESULT=restored/);
+    const w=await f.state();assert.equal(w.web.image,'sha256:web-old');assert.equal(w.api.image,'sha256:api-old');assert.equal(w.tags['datonum-website:latest'],'sha256:web-old');
+    assert.equal(await fs.readFile(`${f.stateDir}/status`,'utf8'),'rolled_back\n');
+    assert.deepEqual(forbidden(await f.calls()),[]);
+  }finally{await f.clean();}
+});
+test('deploy: a new commit whose website carries the API\'s settings version deploys',async()=>{
+  const f=await bingFixture({world:{api:{...initialWorld().api,settings:3}}});try{
+    const r=f.run('deploy',f.target);assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/^DEPLOY_RESULT=deployed$/m);assert.doesNotMatch(r.stderr,/SETTINGS_URL/);
+    const w=await f.state();assert.equal(w.web.settings,3);assert.equal(w.web.rev,f.target);assert.equal(w.api.rev,f.target);
+    assert.equal(await fs.readFile(`${f.stateDir}/status`,'utf8'),'origin_verified\n');
+  }finally{await f.clean();}
+});
+test('deploy: a new commit whose API settings version cannot be read deploys as before',async()=>{
+  for(const settings of [undefined,'garbage','-1']){
+    const f=await bingFixture({world:{api:{...initialWorld().api,settings},builtSettings:0}});try{
+      const r=f.run('deploy',f.target);assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/^DEPLOY_RESULT=deployed$/m);
+      assert.doesNotMatch(r.stderr,/SETTINGS_URL/);assert.doesNotMatch(r.stdout,/ROLLBACK_RESULT/);
+      const w=await f.state();assert.equal(w.web.rev,f.target);assert.equal(w.api.rev,f.target);
+    }finally{await f.clean();}
+  }
+});
 test('the API settings read prints a whole version and exits non-zero on any other answer',async()=>{
   const src=await read('deploy/github-deploy.sh');const js=src.match(/^api_settings_js="([^"$`\\]+)"$/m)?.[1];assert(js,'api_settings_js is a plain double-quoted string');
   assert.match(js,/http:\/\/127\.0\.0\.1:8787\/api\/settings/);

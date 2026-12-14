@@ -392,10 +392,12 @@ or the dumps.
 
 Run these after the first plan-4 deploy is live, in this order.
 
-1. `GITHUB_DEPLOY_TOKEN` is in `.env.api` and the API was recreated (step 2 above). In `/admin/settings` make a small Save
+1. `SETTINGS_URL` is set in the VPS `.env` (step 1 above), and only now, after the first plan-4 deploy. Do this before
+   the Save in check 2: without it the rebuild builds the committed defaults (version 0), the check fails and the
+   deploy rolls back.
+2. `GITHUB_DEPLOY_TOKEN` is in `.env.api` and the API was recreated (step 2 above). In `/admin/settings` make a small Save
    and confirm one `website.yml` run starts (`workflow_dispatch`), logs `Settings changed (...)`, and that
    `node deploy/verify-site.mjs --commit <live commit> --settings <version>` passes. Then save the old value back.
-2. `SETTINGS_URL` is set in the VPS `.env` (step 1 above), and only now, after the first plan-4 deploy.
 3. One-click unsubscribe from a real mailbox: send yourself a lead email from `/admin/scans` to a test account that has
    agreed to marketing, press the mail client's own Unsubscribe button (Gmail and Apple Mail show one for
    `List-Unsubscribe-Post`), and check the person shows as opted out in the back office and `/unsubscribe` says so.

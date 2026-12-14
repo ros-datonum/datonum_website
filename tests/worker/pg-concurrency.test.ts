@@ -27,6 +27,7 @@ import { runOrderTimer } from '../../worker/lib/orderTimers';
 import { deleteAccount } from '../../worker/lib/accounts';
 import { createStripeFake } from '../portal/stubs.mjs';
 import { WITHDRAWAL_CONSENT } from '../../src/lib/orderView';
+import { resetSettingsCache } from '../../worker/lib/settings';
 
 const execFileP = promisify(execFile);
 
@@ -1064,5 +1065,27 @@ describe.skipIf(!BASE)(BASE ? 'bursts on postgres' : 'bursts on postgres: SKIPPE
       expect(await count("jobs where kind = 'order-timer' and payload->>'action' = 'remove-unpaid' and payload->>'orderId' = (select id from orders where quote_id = ?)", quoteId)).toBe(1);
       expect(await target.DB.prepare('select (select id from orders where quote_id = ?) = accepted_order_id as same from quotes where id = ?').bind(quoteId, quoteId).first<boolean>('same')).toBe(true);
     }
+  });
+  it('T14: two Saves at once from the same settings version leave one new version and one 409 settings_changed, round after round', async () => {
+    Object.assign(target, { FEATURES: { orders: false, billing: false, n8n: false }, OUTBOUND: NO_NETWORK, GITHUB_DEPLOY_TOKEN: '' });
+    const ip = '192.0.2.250';
+    await post('/api/auth/code', { email: 'hello@datonum.com', purpose: 'sign-in' }, ip);
+    const m = /(\d{3}) (\d{3})/.exec(testMailer.sent.at(-1)!.text)!;
+    const cookie = (await post('/api/auth/verify', { email: 'hello@datonum.com', code: m[1]! + m[2]! }, ip)).headers.get('set-cookie')!.split(';')[0]!;
+    const put = (body: unknown) => call('/api/admin/settings', { method: 'PUT', headers: { Origin: ORIGIN, 'content-type': 'application/json', 'CF-Connecting-IP': ip, cookie }, body: JSON.stringify(body) });
+    const { version: _v, savedAt: _s, termsVersion: _t, termsUpdatedAt: _u, ...input } = structuredClone(DEFAULT_SETTINGS);
+    for (let round = 0; round < ROUNDS; round++) {
+      const base = Number(await target.DB.prepare('select coalesce(max(version), 0) as v from settings_versions').first<number>('v'));
+      const a = structuredClone(input);
+      a.prices.S.USD = 200 + round;
+      const b = structuredClone(input);
+      b.marketing.senderName = `Datonum ${round}`;
+      const res = await Promise.all([put({ ...a, baseVersion: base }), put({ ...b, baseVersion: base })]);
+      expect(res.map((r) => r.status).sort(), `round ${round}`).toEqual([200, 409]);
+      expect(await count('settings_versions where version > ?', base), `round ${round}`).toBe(1);
+      const lost = res.find((r) => r.status === 409)!;
+      expect(await lost.json()).toEqual({ error: 'settings_changed' });
+    }
+    resetSettingsCache();
   });
 });

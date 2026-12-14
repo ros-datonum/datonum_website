@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { env, NO_NETWORK } from './env';
 import { call } from './helpers';
 import { admin as adminSession } from './orderSetup';
-import { resetSettingsCache } from '../../worker/lib/settings';
+import { currentSettings, resetSettingsCache } from '../../worker/lib/settings';
 import { DEFAULT_SETTINGS, type SettingsInput } from '../../src/lib/settings';
 
 type Body = Record<string, any>;
@@ -12,6 +12,9 @@ const base = (): SettingsInput => {
   const { version: _v, savedAt: _s, termsVersion: _t, termsUpdatedAt: _u, ...rest } = structuredClone(DEFAULT_SETTINGS);
   return rest;
 };
+
+/** A Save body: the defaults and the live version they were loaded from (T14). */
+const saveBody = async () => ({ ...base(), baseVersion: (await currentSettings(env)).version });
 
 type Seen = { url: string; method: string; headers: Record<string, string>; body: string };
 let seen: Seen[] = [];
@@ -47,7 +50,7 @@ afterEach(() => {
 
 const put = async () => {
   const a = await adminSession();
-  const res = await call('PUT', '/api/admin/settings', base(), a.cookie);
+  const res = await call('PUT', '/api/admin/settings', await saveBody(), a.cookie);
   return { a, res, body: (await res.json()) as Body };
 };
 
@@ -126,7 +129,7 @@ describe('Save requests a site rebuild', () => {
     const texts: string[] = [];
     answer = () => new Response(JSON.stringify({ message: 'secret-body', echo: `Bearer ${TOKEN}` }), { status: 500 });
     const a = await adminSession();
-    for (const [m, p, b] of [['PUT', '/api/admin/settings', base()], ['GET', '/api/admin/settings', undefined], ['POST', '/api/admin/settings/deploy', undefined]] as const) {
+    for (const [m, p, b] of [['PUT', '/api/admin/settings', await saveBody()], ['GET', '/api/admin/settings', undefined], ['POST', '/api/admin/settings/deploy', undefined]] as const) {
       texts.push(await (await call(m, p, b, a.cookie)).text());
     }
     answer = () => { throw new Error(`boom ${TOKEN}`); };
@@ -152,7 +155,7 @@ describe('Save requests a site rebuild', () => {
       if (sql.startsWith('update settings_versions set deploy_requested_at')) throw new Error(`db down ${TOKEN}`);
       return real(sql);
     }) as never);
-    const put1 = await call('PUT', '/api/admin/settings', base(), a.cookie);
+    const put1 = await call('PUT', '/api/admin/settings', await saveBody(), a.cookie);
     expect(put1.status).toBe(200);
     expect(((await put1.json()) as Body).deploy).toMatchObject({ error: 'internal', requestedAt: null });
     const retry = await call('POST', '/api/admin/settings/deploy', undefined, a.cookie);

@@ -14,9 +14,9 @@
 import { ApiError, acceptQuote, cancelOrder, getOrder, listOrders, markLive, startCheckout, uploadOrderFile, withdrawOrder } from '../lib/api';
 import { iconSvg } from '../lib/icons';
 import { onLive } from '../lib/live';
-import { BILLING_CHANGED, CANCEL_COPY, CLAIM_COPY, ORDERS_COPY, ORDER_COPY, PAYMENT_BANNER_EVENT, PAYMENT_COPY, QUOTE_COPY, VIES_UNAVAILABLE, WITHDRAWAL_CONSENT, WITHDRAW_COPY, liveRefusedText, orderCardView, pageActions, quoteCardView, uploadErrorText, type BuyerKind, type OrderCard, type OrderDetail, type QuoteCard, type QuoteItem } from '../lib/orderView';
+import { BILLING_CHANGED, CANCEL_COPY, CLAIM_COPY, ORDERS_COPY, ORDER_COPY, PAYMENT_BANNER_EVENT, PAYMENT_COPY, QUOTE_COPY, TERMS_CHANGED, VIES_UNAVAILABLE, WITHDRAWAL_CONSENT, WITHDRAW_COPY, liveRefusedText, orderCardView, pageActions, quoteCardView, uploadErrorText, type BuyerKind, type OrderCard, type OrderDetail, type QuoteCard, type QuoteItem } from '../lib/orderView';
 import { SITE_SETTINGS } from '../config/siteSettings';
-/** The upload cap. Delivery days and the inputs range come with each order. */
+/** The upload cap and the Terms version the page shows (quote accept, F-r2). Delivery days and the inputs range come with each order. */
 const SETTINGS = SITE_SETTINGS;
 
 import { openClaimDialog } from './ClaimDialog';
@@ -329,6 +329,8 @@ class OrdersList extends HTMLElement {
         acceptTerms: true,
         ...(this.buyer === 'private' ? { withdrawalConsent: WITHDRAWAL_CONSENT.version } : {}),
         ...(this.ticks.get(id)?.optout ? { marketingOptOut: true as const } : {}),
+        // F-r2: the Terms this page shows (the build's); the API refuses the accept when the live Terms are another version.
+        termsVersion: SETTINGS.termsVersion,
       });
       try {
         const { url } = await startCheckout(orderId);
@@ -354,7 +356,7 @@ class OrdersList extends HTMLElement {
       }
       this.notes.set(id, {
         text: code === 'withdrawal_consent_required' ? BILLING_CHANGED : code === 'billing_required' ? QUOTE_COPY.billing : code === 'quote_expired' ? QUOTE_COPY.expired : code === 'quote_accepted' ? QUOTE_COPY.accepted
-          : code === 'vies_unavailable' ? VIES_UNAVAILABLE : QUOTE_COPY.failed,
+          : code === 'vies_unavailable' ? VIES_UNAVAILABLE : code === 'terms_changed' ? TERMS_CHANGED : QUOTE_COPY.failed,
         err: true,
       });
     }

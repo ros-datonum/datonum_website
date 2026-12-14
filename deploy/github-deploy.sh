@@ -423,6 +423,20 @@ activation_started=true
 printf 'activating\n' > "$state/status"
 docker compose --project-name "$project" up -d --no-deps --no-build "$service"
 probe "$target"
+# F-r3: the new website must show the settings the API charges. A build without SETTINGS_URL bakes in the committed
+# defaults (version 0) while the API serves the saved ones, so the site would print other prices and Terms than the orders
+# get. When the API's version can be read and the site's marker differs, the deploy fails and the usual rollback runs (website
+# and API). An unreadable API version changes nothing here (as before).
+api_now=$(api_settings_version)
+if [[ -n "$api_now" ]]; then
+  site_now=$(site_settings_version)
+  if [[ "$site_now" != "$api_now" ]]; then
+    echo "The new website has settings ${site_now:-unknown} but the API serves $api_now: is SETTINGS_URL set in the VPS .env? Rolling back." >&2
+    trap - ERR
+    rollback || echo 'Automatic rollback failed; inspect the running container before retrying.' >&2
+    exit 1
+  fi
+fi
 printf 'origin_verified\n' > "$state/status"
 trap - ERR
 prune_state || echo 'Pruning old deploy state failed (ignored).' >&2

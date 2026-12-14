@@ -77,10 +77,19 @@ export async function withOrder(country = 'US', n = 1, o: AccountOpts = {}) {
     expect(res.status).toBe(200);
     ids.push(((await res.json()) as { saved: { id: string }[] }).saved[0]!.id);
   }
-  const res = await call('POST', '/api/orders', { workflowIds: ids, currency: a.currency, acceptTerms: true, ...(o.private ? { withdrawalConsent: WITHDRAWAL_CONSENT.version } : {}) }, a.cookie);
+  // The Terms version a page built from the live settings sends (F-r2).
+  const res = await call('POST', '/api/orders', {
+    workflowIds: ids, currency: a.currency, acceptTerms: true, termsVersion: await liveTermsVersion(),
+    ...(o.private ? { withdrawalConsent: WITHDRAWAL_CONSENT.version } : {}),
+  }, a.cookie);
   expect(res.status).toBe(201);
   const { orderId } = (await res.json()) as { orderId: string };
   return { ...a, orderId };
+}
+
+/** The live Terms version, as GET /api/settings (and so a site build from it) gives it. */
+export async function liveTermsVersion(): Promise<number> {
+  return ((await (await call('GET', '/api/settings')).json()) as { termsVersion: number }).termsVersion;
 }
 
 /** Starts Stripe Checkout for the order through the API and returns the new session's id. */
@@ -167,9 +176,15 @@ export async function putSettings(over: (s: SettingsInput) => void): Promise<Set
   const a = await admin();
   const input = settingsInput();
   over(input);
-  const res = await call('PUT', '/api/admin/settings', input, a.cookie);
+  // T14: the version the form was loaded from.
+  const res = await call('PUT', '/api/admin/settings', { ...input, baseVersion: await liveVersion() }, a.cookie);
   expect(res.status).toBe(200);
   return ((await res.json()) as { settings: Settings }).settings;
+}
+
+/** The live settings version (GET /api/settings), the `baseVersion` of an admin Save made from a freshly loaded form (T14). */
+export async function liveVersion(): Promise<number> {
+  return ((await (await call('GET', '/api/settings')).json()) as { version: number }).version;
 }
 
 /** Back to the built-in defaults: no saved version, the API's cache dropped. */

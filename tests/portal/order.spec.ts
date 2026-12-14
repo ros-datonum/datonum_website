@@ -129,7 +129,9 @@ test('Order 2 fixes: board copy, server amounts, the box gates the button, one q
   const res = await created;
   expect(res.status()).toBe(201);
   const sent = seen.find((s) => s.path === '/api/orders')!.body!;
-  expect(Object.keys(sent).sort()).toEqual(['acceptTerms', 'currency', 'statedMonthlySpend', 'workflowIds']);
+  expect(Object.keys(sent).sort()).toEqual(['acceptTerms', 'currency', 'statedMonthlySpend', 'termsVersion', 'workflowIds']);
+  // F-r2: the Terms version of the build (no terms-changing Save in this run).
+  expect(sent.termsVersion).toBe(0);
   await pastProof(dialog);
   // Task 6: then one checkout request (no body fields, no price) and off to the Stripe page (the stub's stand-in).
   await expect(page).toHaveURL(STRIPE_PAGE);
@@ -155,6 +157,26 @@ test('Spanish VAT, priced in the billing currency (EUR) while the site shows USD
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Order fix · $690' })).toBeFocused();
+});
+
+test('the Terms changed since the page was built (409 terms_changed): the dialog says to reload, no checkout', async ({ page }) => {
+  await signedIn(page);
+  await saveBilling(page, 'US');
+  const id = await seed(page, 'demo-1-before.json', 'lead-qualifier.json', 'wf-terms');
+  const seen = watch(page);
+  // The server's answer when a Save changed the Terms after this build (worker tests cover the server side).
+  await page.route('**/api/orders', (route) => (route.request().method() === 'POST'
+    ? route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'terms_changed' }) })
+    : route.continue()));
+  await page.goto(`/account/report?id=${id}`);
+  await page.getByRole('button', { name: /^Order fix/ }).click();
+  const dialog = page.getByRole('dialog', { name: 'Order fix' });
+  await expect(dialog.getByTestId('order-line')).toBeVisible();
+  await dialog.getByRole('checkbox', { name: /I agree to the Terms/ }).check();
+  await dialog.getByRole('button', { name: 'Continue to payment' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('Our terms changed a moment ago. Reload the page to see them, then place your order again.');
+  expect(seen.filter((s) => /\/checkout$/.test(s.path))).toHaveLength(0);
+  await expect(page).not.toHaveURL(STRIPE_PAGE);
 });
 
 test('without billing details the dialog asks for them first', async ({ page }) => {

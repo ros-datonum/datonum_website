@@ -35,7 +35,7 @@ const noSideways = (page: Page) => page.evaluate(() => document.documentElement.
 const github = async (page: Page) => ((await (await page.request.get(GITHUB)).json()) as { calls: { path: string; body: unknown }[] }).calls;
 const setGithub = (page: Page, status: number) => page.request.post(GITHUB, { data: { status } });
 const publicPrice = async (size: string) => ((await (await admin.request.get('/api/settings')).json()) as { prices: Record<string, { USD: number }> }).prices[size]!.USD;
-const adminSettings = async () => (await (await admin.request.get('/api/admin/settings')).json()) as { settings: { version: number; prices: Record<string, { USD: number }>; marketing: { senderName: string } & Record<string, string> } & Record<string, unknown>; savedBy: string | null };
+const adminSettings = async () => (await (await admin.request.get('/api/admin/settings')).json()) as { settings: { version: number; prices: Record<string, { USD: number; EUR: number | null; GBP: number | null }>; marketing: { senderName: string } & Record<string, string> } & Record<string, unknown>; savedBy: string | null };
 const field = (page: Page, label: string) => page.getByLabel(label, { exact: true });
 
 test.beforeAll(async ({ browser }) => {
@@ -64,7 +64,7 @@ test.afterAll(async () => {
     fix.prices.S.USD = 199;
     fix.prices.M.USD = 690;
     fix.marketing.senderName = 'Datonum';
-    await admin.request.put('/api/admin/settings', { headers: { Origin: new URL(admin.url()).origin }, data: fix });
+    await admin.request.put('/api/admin/settings', { headers: { Origin: new URL(admin.url()).origin }, data: { ...fix, baseVersion: cur.version } });
   }
   await setGithub(admin, 204).catch(() => undefined);
   await adminCtx?.close();
@@ -89,8 +89,12 @@ test('the form loads with the saved values, the sections of the board and no Vol
   await expect(admin.getByText('Volume discount')).toHaveCount(0);
   const s = (await adminSettings()).settings;
   await expect(field(admin, 'S price in USD')).toHaveValue(String(s.prices.S!.USD));
-  await expect(field(admin, 'S price in EUR')).toHaveValue(String((s.prices.S as { EUR: number | null }).EUR ?? ''));
+  await expect(field(admin, 'S price in EUR')).toHaveValue(String(s.prices.S!.EUR ?? ''));
   await expect(field(admin, 'S price in GBP')).toHaveAttribute('placeholder', 'Not offered');
+  // Minor 9: an empty EUR or GBP price withdraws the currency for every size; the hint says so and describes those fields.
+  await expect(admin.getByTestId('currency-hint')).toHaveText('Leave empty to stop offering this currency. An empty price for any size turns the currency off everywhere.');
+  for (const label of ['S price in EUR', 'L price in GBP']) await expect(field(admin, label)).toHaveAccessibleDescription('Leave empty to stop offering this currency. An empty price for any size turns the currency off everywhere.');
+  await expect(field(admin, 'S price in USD')).not.toHaveAttribute('aria-describedby');
   await expect(field(admin, 'Guarantee days to pay back the price')).toHaveValue('90');
   await expect(field(admin, 'Most MB per uploaded file, 1 to 8')).toHaveValue('8');
   await expect(admin.getByRole('button', { name: 'Save settings' })).toHaveAttribute('aria-disabled', 'true');
@@ -229,6 +233,43 @@ test("another tab's save: a clean form updates by itself, a form with edits offe
   await expect(field(admin, 'Lead email subject')).not.toHaveValue('My unsaved subject');
   await expect(field(admin, 'Sender name')).toHaveValue('Datonum Team');
   await other.close();
+});
+
+test("T14: a Save from a form another tab's save left behind is refused: the edits stay, nothing is overwritten, Reload is offered; Discard clears the notice", async () => {
+  const behind = await adminCtx.newPage();
+  // No stream in this tab, so it does not hear of the other tab's save before its own Save.
+  await behind.route('**/api/stream', (route) => route.abort());
+  await behind.goto('/admin/settings');
+  await expect(field(behind, 'Sender name')).toHaveValue('Datonum Team');
+  const before = (await adminSettings()).settings.version;
+
+  await admin.goto('/admin/settings');
+  await field(admin, 'Sender name').fill('Datonum Desk');
+  await admin.getByRole('button', { name: 'Save settings' }).click();
+  await expect(admin.getByRole('status').filter({ hasText: /^Saved as version \d+\.$/ })).toBeVisible();
+
+  await field(behind, 'Lead email subject').fill('A subject from the old form');
+  await behind.getByRole('button', { name: 'Save settings' }).click();
+  await expect(behind.getByTestId('settings-stale')).toContainText('Settings changed in another tab');
+  await expect(behind.getByRole('button', { name: 'Reload' })).toBeVisible();
+  await expect(field(behind, 'Lead email subject')).toHaveValue('A subject from the old form');
+  await expect(behind.getByRole('status').filter({ hasText: /^Saved as version/ })).toHaveCount(0);
+  const live = (await adminSettings()).settings;
+  expect(live.version).toBe(before + 1);
+  expect(live.marketing.senderName).toBe('Datonum Desk');
+  expect(live.marketing.subject).not.toBe('A subject from the old form');
+
+  // Discard drops the edits, loads the newer version and the notice goes.
+  await behind.getByRole('button', { name: 'Discard' }).click();
+  await expect(behind.getByTestId('settings-stale')).toHaveCount(0);
+  await expect(field(behind, 'Sender name')).toHaveValue('Datonum Desk');
+  await expect(field(behind, 'Lead email subject')).not.toHaveValue('A subject from the old form');
+  // Now current, it saves.
+  await field(behind, 'Sender name').fill('Datonum Team');
+  await behind.getByRole('button', { name: 'Save settings' }).click();
+  await expect(behind.getByRole('status').filter({ hasText: /^Saved as version \d+\.$/ })).toBeVisible();
+  expect((await adminSettings()).settings.marketing.senderName).toBe('Datonum Team');
+  await behind.close();
 });
 
 test('the lead email: variables listed, the preview is labelled Example and follows the text', async () => {

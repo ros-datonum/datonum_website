@@ -150,13 +150,18 @@ test('a client opens from Scans; the note persists; the invoice PDF downloads; O
   await expect(admin.locator('dialog.aqd')).toHaveCount(0);
 });
 
-test('an account without a paid order has no Email button; an unknown id says so', async () => {
+test('an account without a paid order has no Email button but can have an unsubscribe recorded; an unknown id says so', async () => {
   const id = (await (await admin.request.get(`/api/admin/clients?filter=all&q=${encodeURIComponent(plain.email)}`)).json()).rows[0].userId as string;
   await admin.goto(`/admin/client?id=${id}`);
   await expect(admin.getByRole('heading', { name: plain.email })).toBeVisible();
   await expect(admin.getByRole('button', { name: /^Email / })).toHaveCount(0);
   await expect(admin.getByText('No consent')).toBeVisible();
   await expect(admin.getByRole('link', { name: /Open in Holded/ })).toHaveCount(0);
+  // An unsubscribe that arrives by email is recorded whatever the state, unless already unsubscribed.
+  await admin.getByRole('button', { name: 'Record unsubscribe' }).click();
+  await admin.getByRole('button', { name: 'Confirm: record unsubscribe' }).click();
+  await expect(admin.getByRole('button', { name: 'Record unsubscribe' })).toHaveCount(0);
+  await expect(admin.getByText('Unsubscribed').first()).toBeVisible();
   await admin.goto('/admin/client?id=nobody');
   await expect(admin.getByRole('heading', { name: 'Client not found' })).toBeVisible();
 });

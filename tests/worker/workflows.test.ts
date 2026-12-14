@@ -6,7 +6,7 @@ import { scanWorkflow, SCANNER_V } from '../../src/lib/scanner/scan';
 import { DEFAULT_SETTINGS } from '../../src/lib/settings';
 import { extractFeatures } from '../../src/lib/scanner/features';
 import { PRICES_V } from '../../src/lib/scanner/prices';
-import { resetSettingsCache, saveSettings } from '../../worker/lib/settings';
+import { currentSettings, resetSettingsCache, saveSettings } from '../../worker/lib/settings';
 import { settingsInput } from './orderSetup';
 import { call, signIn } from './helpers';
 import demo1 from '../fixtures/demo-1-before.json';
@@ -330,7 +330,7 @@ describe('settings (plan 4, Task 2)', () => {
     const input = settingsInput();
     input.sizeLimits = { S: 3, M: 8, L: 20, workflows: 10 };
     input.prices.S.USD = 249;
-    const saved = await saveSettings(env, input, 'test');
+    const saved = await saveSettings(env, input, 'test', (await currentSettings(env)).version);
     expect(saved.version).toBe(1);
 
     const res = await upload(cookie, { fileName: 'new.json', workflow: withId(demo1, 'new') });
@@ -352,7 +352,7 @@ describe('settings (plan 4, Task 2)', () => {
   it('anonymous facts keep settings_v null (W8)', async () => {
     const input = settingsInput();
     input.prices.S.USD = 249;
-    await saveSettings(env, input, 'test');
+    await saveSettings(env, input, 'test', (await currentSettings(env)).version);
     await env.DB.prepare('delete from scan_facts').run();
     const facts = extractFeatures(demo1 as never, scanWorkflow(clean(demo1)), { pricesV: PRICES_V, scannerV: SCANNER_V, sitePrices: PRICES, source: 'anonymous', page: 'home', currency: 'USD' });
     const res = await call('POST', '/api/scans/anonymous', { facts: [facts] });

@@ -171,6 +171,8 @@ describe('fixed copy', () => {
     expect(quoteErrorText('not_orderable')).toBe('One of these workflows has no fix we can offer at a fixed price.');
     expect(quoteErrorText('currency_mismatch')).toBe('Prices changed since this page loaded. Reload to see them.');
     expect(quoteErrorText('vies_unavailable')).toBe('We couldn’t check your VAT number just now. Try again in a few minutes.');
+    // F-r2: the copy file's words, verbatim.
+    expect(quoteErrorText('terms_changed')).toBe('Our terms changed a moment ago. Reload the page to see them, then place your order again.');
   });
   test('the stated-spend hint (QA21)', () => {
     expect(ORDER_COPY.spendLabel).toBe('Your monthly model spend');

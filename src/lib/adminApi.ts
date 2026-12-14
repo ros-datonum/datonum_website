@@ -117,7 +117,11 @@ export const sendLeadEmail = (userId: string, body: { subject: string; text: str
 export type AdminSettingsAnswer = { settings: Settings; savedBy: string | null; deploy: DeployInfo | null };
 export const getAdminSettings = (): Promise<AdminSettingsAnswer> => adminGet('/settings');
 /** Saves a new version. A 400 is an AdminApiError with `adminCode` 'invalid_settings' and `fields` (message per field key). */
-export const saveAdminSettings = (input: SettingsInput): Promise<AdminSettingsAnswer> => adminPut('/settings', input);
+/**
+ * Save. `baseVersion` (T14): the version the form was loaded from; AdminApiError `settings_changed` (409) when another save landed
+ * since, and nothing was saved.
+ */
+export const saveAdminSettings = (input: SettingsInput, baseVersion: number): Promise<AdminSettingsAnswer> => adminPut('/settings', { ...input, baseVersion });
 /** "Try again": asks for the site rebuild of the latest saved version once more. */
 export const retrySiteUpdate = (): Promise<{ deploy: DeployInfo }> => adminPost('/settings/deploy');
 

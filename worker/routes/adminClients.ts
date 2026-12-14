@@ -32,6 +32,8 @@ type RowDb = Omit<ClientRow, 'marketing'> & { consentAt: number | null; optedOut
 
 const likeOf = (q: string) => `%${q.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
 const PAID = 'o.user_id = u.id and o.paid_at is not null';
+/** SQL on `users u`: the account is a client (at least one paid order). The Clients list's default filter and the nav badge. */
+export const PAYING_CLIENT = `exists (select 1 from orders o where ${PAID})`;
 
 export async function listClients(c: Context<AppEnv>): Promise<Response> {
   const filter = c.req.query('filter') ?? 'clients';
@@ -48,7 +50,7 @@ export async function listClients(c: Context<AppEnv>): Promise<Response> {
        (select coalesce(jsonb_object_agg(t.currency, t.total), '{}'::jsonb)
           from (select o.currency, sum(o.total_minor)::bigint as total from orders o where ${PAID} group by o.currency) t) as "paidTotals"
      from users u left join billing b on b.user_id = u.id
-     where (?::text = 'all' or exists (select 1 from orders o where ${PAID}))
+     where (?::text = 'all' or ${PAYING_CLIENT})
        and (?::bigint is null or u.created_at < ?::bigint or (u.created_at = ?::bigint and u.id collate "C" < ?::text collate "C"))
        and (?::text is null or u.email ilike ? escape '\\' or u.company ilike ? escape '\\'
          or b.company_name ilike ? escape '\\' or b.full_name ilike ? escape '\\')
