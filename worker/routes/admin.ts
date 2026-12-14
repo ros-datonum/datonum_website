@@ -5,11 +5,16 @@
 //                                        refunded | all (default; worker/lib/needsMe.ts), status one status, before the previous page's
 //                                        `next` ("createdAt,number"), id one order. -> { orders: [{ ...fields, sizes, names, totalMinor,
 //                                        inputsReceivedAt, needsMe, needsMeWhy, claimOpen, failedRefund, failedJob, withdrawalToSettle }], next }
+//                                        q: search (order number, email, company or name, order file or workflow name)
 //   GET   /quotes?userId=                one account's custom quotes, newest first (plan 4)
+//   GET   /orders/:id/workflows/:wfId    the sanitized workflow export a line was ordered from, streamed (plan 4, Task 8)
+//   POST  /jobs/:id/retry                {} -> { jobId } a failed job queued again (same kind, payload, dedupe key); the failed one
+//                                        marked handled (ruling T8-r1); 409 not_failed
+//   POST  /jobs/:id/handled              { note? } -> { handled: true } a failed job dealt with by hand (T8-r1); 409 not_failed
 //   GET   /orders/:id                    the whole order: lines, events, every file, testing, measurement, outcome rows, refunds, claims,
 //                                        and the terms it was sold under (guaranteeDays, termsVersion, termsDate, termsLabel, plan 4);
 //                                        inputs and each line's delivery resolved against the live settings for older rows (T3-m3),
-//                                        each line's hotspots, buyerKind, needsMe and needsMeWhy (Task 8)
+//                                        each line's hotspots and saved export, the failed jobs, buyerKind, needsMe and needsMeWhy (Task 8)
 //   GET   /orders/:id/files/:fileId      any stored file of the order, streamed
 //   POST  /orders/:id/status             { to: 'in_progress' | 'delivered' | 'done', note? } (refunds and cancels: below and Task 11)
 //                                        (delivered → done: the never-live close, 14+ days after delivery with a note; the fallback for
@@ -46,13 +51,13 @@
 import { Hono, type Context } from 'hono';
 import type { AppEnv, Env } from '../env';
 import { adminOnly } from './adminCore';
-import { needsMeWhySql, orderTabSql, ORDER_TABS, type NeedsMeCode, type OrderTab } from '../lib/needsMe';
+import { needsMeWhySql, orderTabSql, panelFailedJobSql, ORDER_TABS, type NeedsMeCode, type OrderTab } from '../lib/needsMe';
 import { publish, publishAdmin } from '../lib/bus';
 import { recordEvent } from '../lib/facts';
 import { readLimited } from '../lib/facts';
 import { fail, HttpError, json } from '../lib/http';
 import { randomId } from '../lib/ids';
-import { enqueue } from '../lib/jobs';
+import { enqueue, type JobKind } from '../lib/jobs';
 import { loadMeasurement } from '../lib/orderEmails';
 import { madridDate } from '../lib/workdays';
 import { normalizeEmail } from '../lib/codes';
@@ -141,6 +146,11 @@ admin.get('/orders', async (c) => {
   const cursor = before === undefined ? null : /^(\d{1,16}),(\d{1,16})$/.exec(before);
   if (before !== undefined && !cursor) return fail(c, 400, 'bad_request');
   const id = q('id') ?? null;
+  // ?q=: the order number (with or without '#'), the client's email, the buyer's company or name, an order file or workflow
+  // name; case-insensitive, taken literally (LIKE wildcards escaped), bound as a value.
+  const search = (q('q') ?? '').trim().slice(0, 200);
+  const like = search ? `%${search.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%` : null;
+  const num = /^#?\d{1,15}$/.test(search) ? search.replace('#', '') : null;
   const now = Date.now();
   const rows = (await c.env.DB.prepare(
     `select o.id, o.number, o.status, o.currency, o.net_minor as "netMinor", o.total_minor as "totalMinor", o.created_at as "createdAt", o.paid_at as "paidAt",
@@ -152,8 +162,12 @@ admin.get('/orders', async (c) => {
      from orders o left join users u on u.id = o.user_id
      where ${orderTabSql(tab, 'o', now)} and (?::text is null or o.status = ?) and (?::text is null or o.id = ?)
        and (?::bigint is null or (o.created_at, o.number) < (?::bigint, ?::bigint))
+       and (?::text is null or o.number = ?::bigint or u.email ilike ? escape '\\'
+         or o.billing_snapshot->>'companyName' ilike ? escape '\\' or o.billing_snapshot->>'fullName' ilike ? escape '\\'
+         or exists (select 1 from order_files f where f.order_id = o.id and f.name ilike ? escape '\\')
+         or exists (select 1 from order_lines l where l.order_id = o.id and l.name ilike ? escape '\\'))
      order by o.created_at desc, o.number desc limit ${PAGE + 1}`,
-  ).bind(s ?? null, s ?? null, id, id, cursor?.[1] ?? null, cursor?.[1] ?? null, cursor?.[2] ?? null).all<AdminOrderRowDb>()).results;
+  ).bind(s ?? null, s ?? null, id, id, cursor?.[1] ?? null, cursor?.[1] ?? null, cursor?.[2] ?? null, like, num, like, like, like, like, like).all<AdminOrderRowDb>()).results;
   const page = rows.slice(0, PAGE);
   const last = rows.length > PAGE ? page[page.length - 1]! : null;
   return json(c, { orders: page.map(listRow), next: last ? `${last.createdAt},${last.number}` : null });
@@ -205,9 +219,22 @@ admin.get('/orders/:id', async (c) => {
     ? (await c.env.DB.prepare(`select id, hotspots from workflows where id in (${wfIds.map(() => '?').join(', ')})`).bind(...wfIds).all<{ id: string; hotspots: number }>()).results.map((w) => [w.id, w.hotspots] as const)
     : []);
   const why = (await c.env.DB.prepare(`select ${needsMeWhySql('o')} as why from orders o where o.id = ?`).bind(o.id).first<{ why: NeedsMeCode[] }>())?.why ?? [];
+  // The saved (sanitized) workflow export behind each line, while it is kept: its file name and when it was saved.
+  const exports = new Map(wfIds.length
+    ? (await c.env.DB.prepare(`select id, coalesce(file_name, name) as "fileName", coalesce(scanned_at, created_at) as "savedAt", r2_key is not null as "hasFile" from workflows where id in (${wfIds.map(() => '?').join(', ')})`)
+      .bind(...wfIds).all<{ id: string; fileName: string; savedAt: number; hasFile: boolean }>()).results.map((w) => [w.id, w] as const)
+    : []);
+  // T8-r1: the order's failed jobs that still need the admin, with the two actions (retry, mark handled).
+  const jobs = (await c.env.DB.prepare(
+    `select j.id, j.kind, coalesce(j.payload->>'template', j.payload->>'action') as what, j.last_error as "lastError", j.run_at as at
+     from jobs j, orders o where o.id = ? and ${panelFailedJobSql('o')} order by j.id`,
+  ).bind(o.id).all()).results;
   return json(c, {
     ...rest, termsDate, buyerKind: billingSnapshot.kind === 'private' ? 'private' : 'business', inputs: orderInputs(o, settings), needsMe: why.length > 0, needsMeWhy: why, termsLabel: `Terms version ${o.termsVersion}${termsDate ? ` of ${formatLegalDate(termsDate)}` : ''}`, email: user?.email ?? null, companyName: buyerName(billingSnapshot), billingEmail: billingSnapshot.billingEmail, country: billingSnapshot.country,
-    lines: lines.map((l) => ({ ...l, delivery: lineDelivery(l, settings), hotspots: l.workflowId ? (hotspots.get(l.workflowId) ?? null) : null })), events, files, measurement, saving: m ? savingView(m, o.netMinor) : null, outcome, fixes, refunds, claims,
+    lines: lines.map((l) => {
+      const w = l.workflowId ? exports.get(l.workflowId) : undefined;
+      return { ...l, delivery: lineDelivery(l, settings), hotspots: l.workflowId ? (hotspots.get(l.workflowId) ?? null) : null, export: w?.hasFile ? { fileName: w.fileName, savedAt: w.savedAt } : null };
+    }), jobs, events, files, measurement, saving: m ? savingView(m, o.netMinor) : null, outcome, fixes, refunds, claims,
   });
 });
 
@@ -215,6 +242,68 @@ admin.get('/orders/:id/files/:fileId', async (c) => {
   const row = await c.env.DB.prepare('select name, file_key as "fileKey" from order_files where id = ? and order_id = ? and deleted_at is null')
     .bind(c.req.param('fileId'), c.req.param('id')).first<{ name: string; fileKey: string }>();
   return (row && (await downloadFile(c.env, row.name, row.fileKey))) || notFound(c);
+});
+
+// The sanitized workflow export a line was ordered from (keys, webhook URLs and pinned data removed when it was saved), streamed.
+// 404 when the line has no workflow, the workflow was deleted or its file is gone.
+admin.get('/orders/:id/workflows/:workflowId', async (c) => {
+  const row = await c.env.DB.prepare(
+    `select coalesce(w.file_name, w.name) as name, w.r2_key as "fileKey" from order_lines l join workflows w on w.id = l.workflow_id
+     where l.order_id = ? and l.workflow_id = ? and w.r2_key is not null limit 1`,
+  ).bind(c.req.param('id'), c.req.param('workflowId')).first<{ name: string; fileKey: string }>();
+  return (row && (await downloadFile(c.env, row.name.endsWith('.json') ? row.name : `${row.name}.json`, row.fileKey))) || notFound(c);
+});
+
+/* ---------- failed jobs (ruling T8-r1) ---------- */
+
+/** The order a job belongs to: its payload's orderId, or its refundId's order. */
+async function jobOrder(db: Env['DB'], payload: Record<string, unknown>): Promise<string | null> {
+  if (typeof payload.orderId === 'string') return payload.orderId;
+  if (typeof payload.refundId === 'string') return (await db.prepare('select order_id as "orderId" from refunds where id = ?').bind(payload.refundId).first<{ orderId: string }>())?.orderId ?? null;
+  return null;
+}
+
+type FailedJob = { id: number; kind: JobKind; payload: Record<string, unknown>; dedupeKey: string | null; status: string; handledAt: number | null };
+const jobId = (c: Context) => (/^\d{1,15}$/.test(c.req.param('id') ?? '') ? Number(c.req.param('id')) : null);
+
+// Retry: a new job with the same kind, payload and dedupe key, and the failed one marked handled ("retried as job N"), in one
+// transaction. 404 unknown, 409 not_failed (not failed, or handled already).
+admin.post('/jobs/:id/retry', async (c) => {
+  const id = jobId(c);
+  if (id === null) return notFound(c);
+  const r = await c.env.DB.tx(async (db) => {
+    const j = await db.prepare('select id, kind, payload, dedupe_key as "dedupeKey", status, handled_at as "handledAt" from jobs where id = ? for update').bind(id).first<FailedJob>();
+    if (!j) return 'not_found' as const;
+    if (j.status !== 'failed' || j.handledAt !== null) return 'not_failed' as const;
+    const made = await enqueue(db, j.kind, j.payload, j.dedupeKey ? { dedupeKey: j.dedupeKey } : {});
+    await db.prepare('update jobs set handled_at = ?, handled_note = ? where id = ?')
+      .bind(Date.now(), made ? `Retried as job ${made.id}` : 'Retried: the same job was already queued', id).run();
+    return { jobId: made?.id ?? null, orderId: await jobOrder(db, j.payload) };
+  });
+  if (r === 'not_found') return notFound(c);
+  if (typeof r === 'string') return fail(c, 409, r);
+  if (r.orderId) touched(r.orderId);
+  return json(c, { jobId: r.jobId });
+});
+
+// Mark handled: the admin dealt with the failure by hand; the job stays failed, with when and an optional note (≤ 500).
+admin.post('/jobs/:id/handled', async (c) => {
+  const b = await body(c);
+  if (b.note !== undefined && (typeof b.note !== 'string' || b.note.length > MAX_NOTE)) return fail(c, 400, 'bad_request');
+  const id = jobId(c);
+  if (id === null) return notFound(c);
+  const note = typeof b.note === 'string' && b.note.trim() ? b.note.trim() : null;
+  const r = await c.env.DB.tx(async (db) => {
+    const j = await db.prepare('select id, kind, payload, dedupe_key as "dedupeKey", status, handled_at as "handledAt" from jobs where id = ? for update').bind(id).first<FailedJob>();
+    if (!j) return 'not_found' as const;
+    if (j.status !== 'failed' || j.handledAt !== null) return 'not_failed' as const;
+    await db.prepare('update jobs set handled_at = ?, handled_note = ? where id = ?').bind(Date.now(), note, id).run();
+    return { orderId: await jobOrder(db, j.payload) };
+  });
+  if (r === 'not_found') return notFound(c);
+  if (typeof r === 'string') return fail(c, 409, r);
+  if (r.orderId) touched(r.orderId);
+  return json(c, { handled: true });
 });
 
 /* ---------- status ---------- */

@@ -111,6 +111,16 @@ test('inputs in → Needs me without reload; the panel takes it to In progress, 
   await expect(p).toContainText('triage-bot.json');
   await expect(p).toContainText(/Size M · \d+ hotspots/);
   await expect(p.getByTestId('terms')).toHaveText(/^Terms version \d+/);
+  await expect(p).toContainText(/\$690(\.00)? · Stripe/);
+  // The saved export behind the line, with its admin download (board: "Workflow export · Uploaded … · keys removed").
+  const exp = p.getByTestId('workflow-export');
+  await expect(exp).toContainText('Workflow export');
+  await expect(exp).toContainText(/Uploaded \d+ \w+ \d{4} · keys removed/);
+  const href = (await exp.getByRole('link', { name: 'triage-bot.json' }).getAttribute('href'))!;
+  expect(href).toMatch(new RegExp(`/api/admin/orders/${c.orderId}/workflows/`));
+  const dl = await admin.request.get(href);
+  expect(dl.status()).toBe(200);
+  expect(Array.isArray(((await dl.json()) as { nodes?: unknown }).nodes)).toBe(true);
   await expect(p.getByRole('link', { name: 'in.json' })).toHaveAttribute('href', new RegExp(`/api/admin/orders/${c.orderId}/files/`));
   await expect(p.getByRole('button', { name: 'Send a reminder' })).toHaveCount(0);
   await expect(p.getByRole('button', { name: 'Refund order' })).toBeVisible();
@@ -209,6 +219,24 @@ test('an idle Orders page sends nothing but the stream; the tab counts show; bot
   await admin.waitForTimeout(2_500);
   expect(w.paths().slice(before), 'idle requests').toEqual([]);
   expect(w.paths().filter((x) => x.startsWith('GET /api/stream'))).toHaveLength(1);
+
+  // Search (board: "Search client, order or file"): by order number with the tab; clearing the box shows the tab again.
+  await admin.getByRole('button', { name: /^All/ }).click();
+  await expect(admin.getByRole('button', { name: /^All/ })).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(() => admin.getByTestId('order-row').count()).toBeGreaterThan(1);
+  const all = await admin.getByTestId('order-row').count();
+  const first = admin.getByTestId('order-row').first();
+  const num = (await first.getByRole('button', { name: /^Open order/ }).textContent())!.trim();
+  const box = admin.getByRole('searchbox', { name: 'Search client, order or file' });
+  await box.fill(num);
+  await box.press('Enter');
+  await expect(admin.getByTestId('order-row')).toHaveCount(1);
+  await expect(admin.getByTestId('order-row')).toContainText(num);
+  await box.fill('no-such-client-anywhere');
+  await box.press('Enter');
+  await expect(admin.getByText('No orders match the search.')).toBeVisible();
+  await box.fill('');
+  await expect(admin.getByTestId('order-row')).toHaveCount(all);
 
   for (const v of [
     { name: 'light-desktop', theme: 'light', viewport: { width: 1440, height: 1000 } },

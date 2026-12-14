@@ -152,7 +152,7 @@ export const ADMIN_ERRORS: Record<string, string> = {
   too_large: 'The file is too large.',
   not_waiting: 'The order is not waiting for inputs.',
   no_open_claim: 'There is no open claim.',
-  not_failed: 'This refund did not fail.',
+  not_failed: 'It did not fail, or it was dealt with already.',
   already_retried: 'This refund was retried already.',
   exceeds_remaining: 'That is more than what is left to refund.',
   not_withdrawable: 'Outside the withdrawal window, or the order cannot be withdrawn.',
@@ -216,6 +216,10 @@ export function refundState(r: { steps: { failed?: { why: string }; retriedBy?: 
   return 'Under way';
 }
 
+/** A failed job's line in the panel: "email · order-delivered · Error · 4 Dec 2026, 14:05". */
+export const failedJobText = (j: { kind: string; what: string | null; lastError: string | null; at: number }): string =>
+  [j.kind, j.what, j.lastError ?? 'Error', adminDateTime(j.at)].filter(Boolean).join(' · ');
+
 /** The quote dialog's default "valid until": 14 days on, Madrid date. */
 export const quoteValidDefault = (now: number): string => madridIsoDay(now + 14 * 86_400_000);
 
@@ -224,11 +228,17 @@ export interface AdminOrderDetail {
   id: string; number: number; status: OrderStatusName; currency: Currency; userId: string | null;
   netMinor: number; taxMinor: number; totalMinor: number; createdAt: number; paidAt: number | null; dueDate: string | null;
   inputsRequestedAt: number | null; inputsReceivedAt: number | null; deliveredAt: number | null; liveAt: number | null; withdrawnAt: number | null;
-  holdedInvoiceNumber: string | null; testedOn: number | null; equalOn: number | null; adminNote: string | null; guaranteeVoid: string | null;
+  holdedInvoiceNumber: string | null; stripePaymentIntent: string | null; testedOn: number | null; equalOn: number | null; adminNote: string | null; guaranteeVoid: string | null;
   spendProofChecked: boolean | null; spendProofMonthlyMinor: number | null; spendProvider: string | null; usesN8n: boolean;
   email: string | null; companyName: string; billingEmail: string; country: string; buyerKind: 'business' | 'private';
   termsLabel: string; guaranteeDays: number; inputs: { min: number; max: number }; needsMe: boolean; needsMeWhy: NeedsMeCode[];
-  lines: { id: number; name: string; size: 'S' | 'M' | 'L' | 'custom'; amountMinor: number; hotspots: number | null; delivery: { min: number; max: number } | null }[];
+  lines: {
+    id: number; workflowId: string | null; name: string; size: 'S' | 'M' | 'L' | 'custom'; amountMinor: number; hotspots: number | null; delivery: { min: number; max: number } | null;
+    /** The saved, sanitized workflow export the line was ordered from, while it is kept. */
+    export: { fileName: string; savedAt: number } | null;
+  }[];
+  /** Failed jobs of the order that still need the admin (ruling T8-r1): retry or mark handled. */
+  jobs: { id: number; kind: string; what: string | null; lastError: string | null; at: number }[];
   events: { at: number; actor: string; from: OrderStatusName | null; to: OrderStatusName; note: string | null }[];
   files: { id: string; kind: 'input' | 'fixed' | 'report' | 'spend_proof'; name: string; size: number; items: number | null; createdAt: number; deletedAt: number | null }[];
   measurement: { weekBeforeMinor: number; runsBefore: number; weeks: { costMinor: number; runs: number }[]; enteredAt: number } | null;

@@ -8,10 +8,10 @@
 // Every control of the panel shows the API's error inline (adminErrorText), is busy while its request runs, and keeps focus
 // across redraws by `data-focus-key`. Typed values survive a redraw (an event while typing): they are kept per field until saved.
 // "Refund order" only fires ADMIN_REFUND_EVENT (Task 9's dialog). Pure view logic and copy: src/lib/adminView.ts.
-import { AdminApiError, adminFileHref, adminPatch, adminPost, adminUpload, getAdminOrder, listAdminOrders } from '../lib/adminApi';
+import { AdminApiError, adminExportHref, adminFileHref, adminPatch, adminPost, adminUpload, getAdminOrder, listAdminOrders } from '../lib/adminApi';
 import {
   adminDateTime, adminDay, adminErrorText, majorText, moveLabel, moveNeedsNote, orderRowView, parseMajor, parseWhole, refundState, rowBefore, statusRail,
-  withdrawalReceivedAt, ADMIN_COUNTS_EVENT, ADMIN_MOVES, ADMIN_REFUND_EVENT, ADMIN_STATUS_LABEL, FIX_RULES, NEEDS_ME_LABEL, ORDER_TABS, statusTone, madridIsoDay,
+  withdrawalReceivedAt, failedJobText, ADMIN_COUNTS_EVENT, ADMIN_MOVES, ADMIN_REFUND_EVENT, ADMIN_STATUS_LABEL, FIX_RULES, NEEDS_ME_LABEL, ORDER_TABS, statusTone, madridIsoDay,
   type AdminCounts, type AdminOrderDetail, type AdminOrderRow, type AdminOrderTab,
 } from '../lib/adminView';
 import { iconSvg } from '../lib/icons';
@@ -34,6 +34,8 @@ type Fix = { rule: string; code: string; applied: boolean };
 
 class AdminOrders extends HTMLElement {
   private tab: AdminOrderTab = 'active';
+  /** The search the list shows (board: "Search client, order or file"), sent as ?q=; '' for none. */
+  private query = '';
   private rows: AdminOrderRow[] = [];
   private next: string | null = null;
   private state: 'loading' | 'ready' | 'error' = 'loading';
@@ -61,6 +63,7 @@ class AdminOrders extends HTMLElement {
   private pageNote = '';
 
   private bar!: HTMLDivElement;
+  private tabsEl!: HTMLDivElement;
   private list!: HTMLDivElement;
   private side!: HTMLElement;
   private grid!: HTMLDivElement;
@@ -70,6 +73,26 @@ class AdminOrders extends HTMLElement {
   connectedCallback(): void {
     this.bar = document.createElement('div');
     this.bar.className = 'ao-bar';
+    // The search form is drawn once (a redraw would move the caret while typing); the tabs and "New quote" redraw.
+    this.tabsEl = document.createElement('div');
+    this.tabsEl.className = 'ao-bar-in';
+    const search = document.createElement('form');
+    search.className = 'ao-search';
+    search.setAttribute('role', 'search');
+    search.dataset.search = '';
+    search.innerHTML = `<input type="search" class="inp" name="q" maxlength="200" placeholder="Search client, order or file" aria-label="Search client, order or file">`;
+    const q = search.elements.namedItem('q') as HTMLInputElement;
+    search.addEventListener('submit', (e) => {
+      e.preventDefault();
+      this.setQuery(q.value);
+    });
+    // Clearing the box (its × or deleting the text) shows the whole tab again at once; a search runs on Enter.
+    search.addEventListener('input', () => {
+      if (!q.value.trim() && this.query) this.setQuery('');
+    });
+    this.bar.append(this.tabsEl);
+    // The board puts the search box on the page head's right; without that head it sits above the tabs.
+    (document.querySelector('.ad-head') ?? this.bar).append(search);
     this.status = document.createElement('p');
     this.status.className = 'ao-status';
     this.status.setAttribute('role', 'status');
@@ -149,14 +172,15 @@ class AdminOrders extends HTMLElement {
 
   private async loadOnce(): Promise<void> {
     const tab = this.tab;
+    const query = this.query;
     try {
-      const r = await listAdminOrders(tab);
-      if (tab !== this.tab) return;
+      const r = await listAdminOrders(tab, { q: query });
+      if (tab !== this.tab || query !== this.query) return;
       this.rows = r.orders;
       this.next = r.next;
       this.state = 'ready';
     } catch {
-      if (tab !== this.tab) return;
+      if (tab !== this.tab || query !== this.query) return;
       if (this.state !== 'ready') this.state = 'error';
     }
     this.drawList();
@@ -168,7 +192,7 @@ class AdminOrders extends HTMLElement {
     this.drawList();
     const tab = this.tab;
     try {
-      const r = await listAdminOrders(tab, { before: this.next });
+      const r = await listAdminOrders(tab, { before: this.next, q: this.query });
       if (tab === this.tab) {
         const seen = new Set(this.rows.map((x) => x.id));
         this.rows = [...this.rows, ...r.orders.filter((x) => !seen.has(x.id))];
@@ -184,13 +208,14 @@ class AdminOrders extends HTMLElement {
   /** One order's row again, after its event: replaced, added in its place (when inside the loaded range) or removed. */
   private async refreshRow(id: string): Promise<void> {
     const tab = this.tab;
+    const query = this.query;
     let row: AdminOrderRow | null;
     try {
-      row = (await listAdminOrders(tab, { id })).orders[0] ?? null;
+      row = (await listAdminOrders(tab, { id, q: this.query })).orders[0] ?? null;
     } catch {
       return;
     }
-    if (tab !== this.tab) return;
+    if (tab !== this.tab || query !== this.query) return;
     const rest = this.rows.filter((x) => x.id !== id);
     if (row && (!this.next || rest.length === 0 || !rowBefore(rest[rest.length - 1]!, row))) {
       const at = rest.findIndex((x) => rowBefore(row!, x));
@@ -317,6 +342,12 @@ class AdminOrders extends HTMLElement {
       this.fixList().splice(Number(d.fixDel), 1);
       return this.drawPanel('fix-add');
     }
+    if (d.jobRetry) return void this.act(`job-${d.jobRetry}`, () => adminPost(`/jobs/${encodeURIComponent(d.jobRetry!)}/retry`, {}), 'Queued again.');
+    if (d.jobHandled) {
+      const key = `j.note.${d.jobHandled}`;
+      const note = (this.drafts.get(key) ?? '').trim();
+      return void this.act(`job-${d.jobHandled}`, () => adminPost(`/jobs/${encodeURIComponent(d.jobHandled!)}/handled`, note ? { note } : {}), 'Marked handled.', () => this.drafts.delete(key));
+    }
     if (d.retryRefund) return void this.act(`retry-${d.retryRefund}`, () => adminPost(`/refunds/${encodeURIComponent(d.retryRefund!)}/retry`, {}), 'Retry queued.');
     if (d.refund !== undefined && this.selected) {
       window.dispatchEvent(new CustomEvent(ADMIN_REFUND_EVENT, { detail: { orderId: this.selected } }));
@@ -328,6 +359,17 @@ class AdminOrders extends HTMLElement {
     if (!form) return;
     e.preventDefault();
     void this.save(form.dataset.form!);
+  }
+
+  private setQuery(text: string): void {
+    const q = text.trim().slice(0, 200);
+    if (q === this.query) return;
+    this.query = q;
+    this.rows = [];
+    this.next = null;
+    this.state = 'loading';
+    this.drawList();
+    void this.load();
   }
 
   private setTab(tab: AdminOrderTab): void {
@@ -347,7 +389,7 @@ class AdminOrders extends HTMLElement {
         this.pageNote = `Quote sent to ${sent}.`;
         this.status.textContent = this.pageNote;
       }
-      this.bar.querySelector<HTMLElement>('[data-new-quote]')?.focus();
+      this.tabsEl.querySelector<HTMLElement>('[data-new-quote]')?.focus();
     });
   }
 
@@ -515,7 +557,7 @@ class AdminOrders extends HTMLElement {
       const n = this.counts ? this.counts[t.count] : null;
       return `<button type="button" class="ao-tab" data-tab="${t.id}" data-focus-key="tab-${t.id}" aria-pressed="${t.id === this.tab}">${esc(t.label)}${n === null ? '' : ` <span class="mono ao-n">${n}</span>`}</button>`;
     }).join('');
-    this.paint(this.bar, `<div class="ao-tabs" role="group" aria-label="Order tabs">${tabs}</div>
+    this.paint(this.tabsEl, `<div class="ao-tabs" role="group" aria-label="Order tabs">${tabs}</div>
       <button type="button" class="btn btnq ao-new" data-new-quote data-focus-key="new-quote">${iconSvg('plus', 18, 1.6)}New quote</button>`);
   }
 
@@ -523,7 +565,7 @@ class AdminOrders extends HTMLElement {
     let html: string;
     if (this.state === 'loading') html = '<p class="ao-wait" role="status">Loading orders.</p>';
     else if (this.state === 'error') html = '<p class="ao-wait" role="alert">Could not load the orders. <button type="button" class="linkbtn" data-retry-load data-focus-key="retry-load">Try again</button></p>';
-    else if (!this.rows.length) html = `<p class="ao-wait">${this.tab === 'needs_me' ? 'Nothing needs you right now.' : 'No orders here.'}</p>`;
+    else if (!this.rows.length) html = `<p class="ao-wait">${this.query ? 'No orders match the search.' : this.tab === 'needs_me' ? 'Nothing needs you right now.' : 'No orders here.'}</p>`;
     else {
       const body = this.rows.map((r) => {
         const v = orderRowView(r);
@@ -586,7 +628,7 @@ class AdminOrders extends HTMLElement {
     const lines = d.lines.map((l) => `<div class="ao-line"><span class="mono ao-wf">${esc(l.name)}</span>
         <span class="ao-meta">${esc(l.size === 'custom' ? 'Custom quote' : `Size ${l.size}`)}${l.hotspots !== null ? ` · ${l.hotspots} ${l.hotspots === 1 ? 'hotspot' : 'hotspots'}` : ''}${l.delivery ? ` · ${l.delivery.min === l.delivery.max ? l.delivery.min : `${l.delivery.min}–${l.delivery.max}`} working days` : ''}</span></div>`).join('');
     parts.push(`<div class="ao-sec ao-two"><div><p class="ao-label">${d.lines.length === 1 ? 'Workflow' : 'Workflows'}</p>${lines}</div>
-      <div><p class="ao-label">Payment</p><p class="mono ao-v">${esc(money(d.totalMinor))}${d.taxMinor ? ` <span class="ao-meta">incl. ${esc(money(d.taxMinor))} VAT</span>` : ''}</p>
+      <div><p class="ao-label">Payment</p><p class="mono ao-v">${esc(money(d.totalMinor))}${d.paidAt !== null ? ' · Stripe' : ''}${d.taxMinor ? ` <span class="ao-meta">incl. ${esc(money(d.taxMinor))} VAT</span>` : ''}</p>
         <p class="mono ao-meta">${esc(d.holdedInvoiceNumber ?? 'No invoice yet')}</p><p class="ao-meta" data-testid="terms">${esc(d.termsLabel)}</p></div></div>`);
 
     // Status: the rail as read-only history, then the moves the server allows.
@@ -607,7 +649,10 @@ class AdminOrders extends HTMLElement {
     const inputsLine = d.inputsReceivedAt !== null ? `Received ${adminDay(d.inputsReceivedAt)}` : d.inputsRequestedAt !== null ? `Requested ${adminDay(d.inputsRequestedAt)} · not uploaded yet` : 'Not requested yet';
     const reminder = d.status === 'data_requested' && d.inputsReceivedAt === null && d.userId;
     parts.push(`<div class="ao-sec"><p class="ao-label">From the client</p>
-      <div class="ao-item">${iconSvg(d.inputsReceivedAt !== null ? 'check' : 'alert', 18, 1.6)}<div><p class="ao-it">${esc(range)} past inputs</p><p class="ao-meta">${esc(inputsLine)}</p></div></div>
+      ${d.lines.filter((l) => l.export && l.workflowId).map((l) => `<div class="ao-item" data-testid="workflow-export">${iconSvg('check', 18, 1.6)}<div><p class="ao-it">Workflow export</p>
+        <a class="lnk mono ao-small" href="${esc(adminExportHref(d.id, l.workflowId!))}" download data-focus-key="export-${l.id}">${esc(l.export!.fileName)}</a>
+        <p class="ao-meta">Uploaded ${esc(adminDay(l.export!.savedAt))} · keys removed</p></div></div>`).join('')}
+      <div class="ao-item ao-warn-${d.inputsReceivedAt !== null ? 'no' : 'yes'}">${iconSvg(d.inputsReceivedAt !== null ? 'check' : 'alert', 18, 1.6)}<div><p class="ao-it">${esc(range)} past inputs</p><p class="ao-meta">${esc(inputsLine)}</p></div></div>
       ${inputs.map((f) => fileLink(f, `${f.items ?? 0} items · ${adminDay(f.createdAt)}`)).join('')}
       ${d.usesN8n ? '<p class="ao-meta">n8n connected · execution data read via API</p>' : ''}
       ${proofs.length ? `<p class="ao-it">Spend proof</p>${proofs.map((f) => fileLink(f, adminDay(f.createdAt))).join('')}` : ''}
@@ -631,6 +676,14 @@ class AdminOrders extends HTMLElement {
       <label class="ao-field">Due date<input class="inp mono" type="date" data-field="p.due" data-focus-key="p-due" value="${esc(this.drafts.get('p.due') ?? d.dueDate ?? '')}"></label>
       <label class="ao-field">Internal notes<textarea class="inp" data-field="p.note" data-focus-key="p-note" maxlength="2000">${esc(this.drafts.get('p.note') ?? d.adminNote ?? '')}</textarea></label>
       <div class="ao-acts">${this.btn('patch', 'Save', 'type="submit"')}</div>${this.msg('patch')}</form>`);
+
+    // Failed jobs (ruling T8-r1): retry, or mark handled with an optional note.
+    if (d.jobs.length) {
+      const rows = d.jobs.map((j) => `<li class="ao-ref" data-testid="failed-job"><p class="mono ao-meta">${esc(failedJobText(j))}</p>
+          <label class="ao-field">Note (optional)<input class="inp" data-field="j.note.${j.id}" data-focus-key="job-note-${j.id}" maxlength="500" value="${esc(this.drafts.get(`j.note.${j.id}`) ?? '')}"></label>
+          <div class="ao-acts">${this.btn(`job-${j.id}`, 'Retry', `type="button" data-job-retry="${j.id}"`, undefined, `job-retry-${j.id}`)}${this.btn(`job-${j.id}`, 'Mark handled', `type="button" data-job-handled="${j.id}"`, undefined, `job-handled-${j.id}`)}</div>${this.msg(`job-${j.id}`)}</li>`).join('');
+      parts.push(`<div class="ao-sec"><p class="ao-label">Failed jobs</p><ul class="ao-refs">${rows}</ul></div>`);
+    }
 
     // Refunds.
     if (d.refunds.length) {

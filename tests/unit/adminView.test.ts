@@ -1,6 +1,6 @@
 import {
   adminChip, adminDateTime, adminDay, adminErrorText, adminNavItems, badgeCount, majorText, moveLabel, moveNeedsNote, orderRowView, parseMajor, parseWhole,
-  refundState, rowBefore, statusRail, statusTone, withdrawalReceivedAt, ADMIN_MOVES, ADMIN_NAV, ADMIN_STATUS_LABEL, FIX_RULES, NEEDS_ME_LABEL, ORDER_TABS,
+  failedJobText, refundState, rowBefore, statusRail, statusTone, withdrawalReceivedAt, ADMIN_MOVES, ADMIN_NAV, ADMIN_STATUS_LABEL, FIX_RULES, NEEDS_ME_LABEL, ORDER_TABS,
   type AdminCounts, type AdminOrderRow,
 } from '../../src/lib/adminView';
 import { ALLOWED } from '../../worker/lib/orders';
@@ -123,6 +123,11 @@ describe('orders (Task 8)', () => {
     expect(rail[0]!.date).toBe('2 Dec');
     expect(rail[3]!.date).toBeNull();
     expect(statusRail({ status: 'cancelled', events: [] }).at(-1)!.label).toBe('Cancelled');
+  });
+
+  test('a failed job reads kind, what, error class and Madrid time', () => {
+    expect(failedJobText({ kind: 'email', what: 'order-delivered', lastError: 'Error', at: Date.UTC(2026, 11, 4, 13, 5) })).toBe('email · order-delivered · Error · 4 Dec 2026, 14:05');
+    expect(failedJobText({ kind: 'refund', what: null, lastError: null, at: Date.UTC(2026, 11, 4, 13, 5) })).toBe('refund · Error · 4 Dec 2026, 14:05');
   });
 
   test('refund states', () => {

@@ -31,3 +31,11 @@ alter table order_lines add column if not exists delivery_max integer;
 
 alter table workflows add column if not exists settings_v integer;
 alter table scan_facts add column if not exists settings_v integer;
+
+-- A failed job the admin dealt with by hand (Task 8, ruling T8-r1): when and why. A handled job no longer puts its order under
+-- "Needs me". A retry from the back office queues a new job and marks the failed one handled.
+alter table jobs add column if not exists handled_at bigint;
+alter table jobs add column if not exists handled_note text;
+-- The "needs me" counts look up an order's unhandled failed jobs by the order or refund id in the payload.
+create index if not exists jobs_failed_order_idx on jobs ((payload->>'orderId')) where status = 'failed' and handled_at is null;
+create index if not exists jobs_failed_refund_idx on jobs ((payload->>'refundId')) where status = 'failed' and handled_at is null;

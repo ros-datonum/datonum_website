@@ -1296,3 +1296,117 @@ describe('GET /api/admin/quotes', () => {
     expect((await call('GET', `/api/admin/quotes?userId=${c.userId}`, undefined, c.cookie)).status).toBe(404);
   });
 });
+
+describe('failed jobs: the refund link, retry and handled (ruling T8-r1)', () => {
+  const failedJob = (kind: string, payload: Body, dedupe: string | null = null, lastError = 'Error') =>
+    env.DB.prepare("insert into jobs (kind, payload, dedupe_key, status, run_at, attempts, last_error, created_at) values (?, ?::jsonb, ?, 'failed', 1, 5, ?, 1) returning id")
+      .bind(kind, JSON.stringify(payload), dedupe, lastError).first<{ id: number }>().then((r) => r!.id);
+  const refundRow = async (orderId: string, steps: Body) => {
+    const id = `rf-${Math.random().toString(36).slice(2)}`;
+    await env.DB.prepare("insert into refunds (id, order_id, amount_minor, reason, steps, created_at) values (?, ?, 100, 'other', ?::jsonb, ?)").bind(id, orderId, JSON.stringify(steps), Date.now()).run();
+    return id;
+  };
+  const detail = async (id: string) => (await (await as('GET', `/api/admin/orders/${id}`)).json()) as Body;
+
+  it('a refund job stopped for attention (no steps.failed) flags job_failed and is listed; a retried refund\'s job does not; a refund marked failed is refund_failed only', async () => {
+    const att = await requested();
+    const rf = await refundRow(att.orderId, {});
+    const jid = await failedJob('refund', { refundId: rf }, `refund:${rf}`, 'RefundNeedsAttention');
+    const d = await detail(att.orderId);
+    expect(d.needsMeWhy).toEqual(['job_failed']);
+    expect(d.jobs).toEqual([{ id: jid, kind: 'refund', what: null, lastError: 'RefundNeedsAttention', at: 1 }]);
+
+    const retried = await requested();
+    const rf2 = await refundRow(retried.orderId, { retriedBy: 'rf-next' });
+    await failedJob('refund', { refundId: rf2 }, `refund:${rf2}`, 'RefundNeedsAttention');
+    expect(await detail(retried.orderId)).toMatchObject({ needsMe: false, needsMeWhy: [], jobs: [] });
+
+    const marked = await requested();
+    const rf3 = await refundRow(marked.orderId, { failed: { at: 1, why: 'stripe-refused' } });
+    await failedJob('refund', { refundId: rf3 }, `refund:${rf3}`);
+    expect((await detail(marked.orderId)).needsMeWhy).toEqual(['refund_failed']);
+  });
+
+  it('retry queues the same kind, payload and dedupe key, marks the failed one handled, clears the flag and tells the admin sessions; again → 409', async () => {
+    const o = await requested();
+    const jid = await failedJob('email', { template: 'order-delivered', orderId: o.orderId }, `email:order-delivered:${o.orderId}`);
+    expect((await detail(o.orderId)).needsMeWhy).toEqual(['job_failed']);
+    const { admins } = await listen(o.userId, async () => {
+      const res = await post(`/api/admin/jobs/${jid}/retry`, {});
+      expect(res.status).toBe(200);
+      const { jobId } = (await res.json()) as Body;
+      expect(await one('select kind, payload, dedupe_key, status from jobs where id = ?', jobId)).toEqual({
+        kind: 'email', payload: { template: 'order-delivered', orderId: o.orderId }, dedupe_key: `email:order-delivered:${o.orderId}`, status: 'queued',
+      });
+      expect(await one('select status, handled_note from jobs where id = ?', jid)).toEqual({ status: 'failed', handled_note: `Retried as job ${jobId}` });
+    });
+    expect(admins).toContainEqual({ type: 'admin', change: 'order', orderId: o.orderId });
+    expect(await detail(o.orderId)).toMatchObject({ needsMe: false, jobs: [] });
+    const again = await post(`/api/admin/jobs/${jid}/retry`, {});
+    expect(again.status).toBe(409);
+    expect(await again.json()).toEqual({ error: 'not_failed' });
+    // A job that did not fail, an unknown one, and a client.
+    const done = (await one<{ id: number }>("insert into jobs (kind, payload, status, run_at, created_at) values ('email', '{}'::jsonb, 'done', 1, 1) returning id"))!.id;
+    expect((await post(`/api/admin/jobs/${done}/retry`, {})).status).toBe(409);
+    expect((await post('/api/admin/jobs/999999999/retry', {})).status).toBe(404);
+    expect((await post('/api/admin/jobs/abc/retry', {})).status).toBe(404);
+    expect((await call('POST', `/api/admin/jobs/${jid}/retry`, {}, o.cookie)).status).toBe(404);
+  });
+
+  it('handled marks the job with time and note, clears job_failed and close_failed, tells the admin sessions; a long note → 400; twice → 409', async () => {
+    const o = await requested();
+    const jid = await failedJob('order-timer', { action: 'inputs-reminder', orderId: o.orderId });
+    expect((await post(`/api/admin/jobs/${jid}/handled`, { note: 'x'.repeat(501) })).status).toBe(400);
+    const { admins } = await listen(o.userId, async () => {
+      expect((await post(`/api/admin/jobs/${jid}/handled`, { note: ' Sent it by hand. ' })).status).toBe(200);
+    });
+    expect(admins).toContainEqual({ type: 'admin', change: 'order', orderId: o.orderId });
+    expect(await one('select status, handled_note, handled_at is not null as handled from jobs where id = ?', jid)).toEqual({ status: 'failed', handled_note: 'Sent it by hand.', handled: true });
+    expect(await detail(o.orderId)).toMatchObject({ needsMe: false, jobs: [] });
+    expect((await post(`/api/admin/jobs/${jid}/handled`, {})).status).toBe(409);
+
+    const d = await delivered();
+    const close = await failedJob('order-timer', { action: 'never-live-close', orderId: d.orderId });
+    expect(await detail(d.orderId)).toMatchObject({ needsMeWhy: ['close_failed'], jobs: [{ id: close, kind: 'order-timer', what: 'never-live-close' }] });
+    expect((await post(`/api/admin/jobs/${close}/handled`, {})).status).toBe(200);
+    expect(await detail(d.orderId)).toMatchObject({ needsMe: false, jobs: [] });
+  });
+});
+
+describe('search, the saved workflow export and its download (Task 8 review)', () => {
+  it('?q= finds by number, email, company, file and workflow name, case-insensitive and literal, with the tab', async () => {
+    const o = await requested();
+    const number = (await one<{ number: number }>('select number from orders where id = ?', o.orderId))!.number;
+    await env.DB.prepare("update orders set billing_snapshot = billing_snapshot || ?::jsonb where id = ?").bind(JSON.stringify({ companyName: 'Zebra_Search 100%' }), o.orderId).run();
+    await env.DB.prepare("insert into order_files (id, order_id, kind, name, file_key, size, created_at) values (?, ?, 'input', 'Quokka-inputs.json', 'k', 1, 1)").bind(`f-${o.orderId}`, o.orderId).run();
+    const ids = async (q: string, tab = 'all') => ((await (await as('GET', `/api/admin/orders?tab=${tab}&q=${encodeURIComponent(q)}`)).json()) as Body).orders.map((r: Body) => r.id);
+    expect(await ids(`#${number}`)).toEqual([o.orderId]);
+    expect(await ids(o.email.toUpperCase())).toEqual([o.orderId]);
+    expect(await ids('zebra_search 100%')).toEqual([o.orderId]);
+    expect(await ids('quokka')).toEqual([o.orderId]);
+    expect(await ids('flow-0')).toContain(o.orderId);
+    expect(await ids('zebra%search')).toEqual([]);
+    expect(await ids('zebra', 'done')).toEqual([]);
+    expect(await ids('zebra', 'active')).toEqual([o.orderId]);
+  });
+
+  it('each line carries its saved export (name, saved time); the admin downloads it; 404 once the workflow or file is gone; the payment is Stripe', async () => {
+    const o = await requested();
+    const d = (await (await as('GET', `/api/admin/orders/${o.orderId}`)).json()) as Body;
+    const line = d.lines[0];
+    expect(line.export).toEqual({ fileName: 'flow-0.json', savedAt: expect.any(Number) });
+    const res = await as('GET', `/api/admin/orders/${o.orderId}/workflows/${line.workflowId}`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-disposition')).toContain('flow-0.json');
+    const wf = (await res.json()) as Body;
+    expect(Array.isArray(wf.nodes)).toBe(true);
+    expect((await call('GET', `/api/admin/orders/${o.orderId}/workflows/${line.workflowId}`, undefined, o.cookie)).status).toBe(404);
+    expect((await as('GET', `/api/admin/orders/${o.orderId}/workflows/nope`)).status).toBe(404);
+    const other = await requested();
+    expect((await as('GET', `/api/admin/orders/${other.orderId}/workflows/${line.workflowId}`)).status).toBe(404);
+    await env.DB.prepare('update workflows set r2_key = null where id = ?').bind(line.workflowId).run();
+    expect((await as('GET', `/api/admin/orders/${o.orderId}/workflows/${line.workflowId}`)).status).toBe(404);
+    expect(((await (await as('GET', `/api/admin/orders/${o.orderId}`)).json()) as Body).lines[0].export).toBeNull();
+    expect(d.stripePaymentIntent).toBeTruthy();
+  });
+});

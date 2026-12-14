@@ -67,15 +67,19 @@ export const getCounts = (): Promise<AdminCounts> => adminGet<AdminCounts>('/cou
 
 const enc = encodeURIComponent;
 
-/** One page of a tab; `before` is the previous page's `next`; `id` reads that one order's row in the tab (empty when it is not in it). */
-export function listAdminOrders(tab: AdminOrderTab, o: { before?: string | null; id?: string } = {}): Promise<{ orders: AdminOrderRow[]; next: string | null }> {
+/** One page of a tab; `before` is the previous page's `next`; `id` reads that one order's row in the tab (empty when it is not in it); `q` searches. */
+export function listAdminOrders(tab: AdminOrderTab, o: { before?: string | null; id?: string; q?: string } = {}): Promise<{ orders: AdminOrderRow[]; next: string | null }> {
   const q = new URLSearchParams({ tab });
+  if (o.q) q.set('q', o.q);
   if (o.before) q.set('before', o.before);
   if (o.id) q.set('id', o.id);
   return adminGet(`/orders?${q}`);
 }
 
 export const getAdminOrder = (id: string): Promise<AdminOrderDetail> => adminGet(`/orders/${enc(id)}`);
+
+/** The admin download link of the saved workflow export behind an order line. */
+export const adminExportHref = (orderId: string, workflowId: string): string => `/api/admin/orders/${enc(orderId)}/workflows/${enc(workflowId)}`;
 
 /** The admin download link of an order's file. */
 export const adminFileHref = (orderId: string, fileId: string): string => `/api/admin/orders/${enc(orderId)}/files/${enc(fileId)}`;
