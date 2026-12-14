@@ -2,7 +2,7 @@
 // e.g. `missing_deliverables`, which the client-side ApiErrorCode list does not know). The server answers 404 to anyone who is
 // not an admin, so a page only calls these after the shell has learned `isAdmin` from /api/auth/me.
 import { ApiError, call, fail, post } from './api';
-import type { AdminCounts, AdminOrderDetail, AdminOrderRow, AdminOrderTab, AdminScanRow } from './adminView';
+import type { AdminClientDetail, AdminClientRow, AdminCounts, AdminOrderDetail, AdminOrderRow, AdminOrderTab, AdminScanRow } from './adminView';
 
 const JSON_HEADERS = { accept: 'application/json' };
 
@@ -88,6 +88,19 @@ export const adminFileHref = (orderId: string, fileId: string): string => `/api/
 export function listAdminScans(before?: string | null): Promise<{ rows: AdminScanRow[]; next: string | null }> {
   return adminGet(`/scans${before ? `?before=${enc(before)}` : ''}`);
 }
+
+/** One page of the clients list: `filter` 'clients' (a paid order) or 'all'; `q` searches email, company and billing name. */
+export function listAdminClients(o: { filter: 'clients' | 'all'; q?: string; before?: string | null }): Promise<{ rows: AdminClientRow[]; next: string | null }> {
+  const q = new URLSearchParams({ filter: o.filter });
+  if (o.q) q.set('q', o.q);
+  if (o.before) q.set('before', o.before);
+  return adminGet(`/clients?${q}`);
+}
+export const getAdminClient = (id: string): Promise<AdminClientDetail> => adminGet(`/clients/${enc(id)}`);
+export const saveClientNote = (id: string, note: string): Promise<{ note: string }> => adminPatch(`/clients/${enc(id)}`, { note });
+/** The admin download links of an invoice (by order) and a credit note (by refund). */
+export const adminInvoiceHref = (orderId: string): string => `/api/admin/invoices/${enc(orderId)}.pdf`;
+export const adminCreditNoteHref = (refundId: string): string => `/api/admin/credit-notes/${enc(refundId)}.pdf`;
 
 /** The lead email draft for an account (GET /api/admin/leads/:userId/email). */
 export type LeadEmailDraft = { to: string; subject: string; text: string; lastSentAt: number | null; missing: string[] };

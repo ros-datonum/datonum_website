@@ -5,6 +5,8 @@
 //   PUT /settings   SettingsInput -> 200 { settings, deploy } | 400 { error: 'invalid_settings', fields } | 413 too_large
 //   POST /settings/deploy -> 200 { deploy } (asks for the rebuild again) | 409 no_saved_settings
 //   GET /scans?before= -> { rows, next }   the scans and leads list (worker/routes/adminScans.ts)
+//   GET /clients?filter=&q=&before=, GET|PATCH /clients/:userId, GET /invoices/:orderId.pdf, GET /credit-notes/:refundId.pdf
+//                   -> the clients list and client page (worker/routes/adminClients.ts)
 //   GET|POST /leads/:userId/email -> the lead email draft, and its send (worker/lib/leadEmail.ts)
 //   GET /counts     -> { orders: { active, needsMe, measuring, done, refunded, all } | null, scans, clients }  (the back office nav and
 //                      the orders tabs, from the tab fragments in worker/lib/needsMe.ts;
@@ -18,6 +20,7 @@ import { readJsonBody, TOO_LARGE } from '../lib/jsonBody';
 import { currentDeployState, requestSiteDeploy } from '../lib/deploy';
 import { currentSettings, saveSettings } from '../lib/settings';
 import { validateSettings } from '../../src/lib/settings';
+import { adminCreditNotePdf, adminInvoicePdf, clientDetail, listClients, saveClientNote } from './adminClients';
 import { leadEmailDraft, listScans, sendLeadEmailRoute } from './adminScans';
 
 export const adminCore = new Hono<AppEnv>();
@@ -52,6 +55,11 @@ adminCore.post('/settings/deploy', adminOnly, async (c) => {
 });
 
 adminCore.get('/scans', adminOnly, listScans);
+adminCore.get('/clients', adminOnly, listClients);
+adminCore.get('/clients/:userId', adminOnly, clientDetail);
+adminCore.patch('/clients/:userId', adminOnly, saveClientNote);
+adminCore.get('/invoices/:file', adminOnly, adminInvoicePdf);
+adminCore.get('/credit-notes/:file', adminOnly, adminCreditNotePdf);
 adminCore.get('/leads/:userId/email', adminOnly, leadEmailDraft);
 adminCore.post('/leads/:userId/email', adminOnly, sendLeadEmailRoute);
 

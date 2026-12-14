@@ -1,5 +1,6 @@
 ---
-// Back office, Clients. A host only: the page's island fills [data-region] (later tasks). noindex through the Admin layout.
+// Back office, Clients (board Backoffice, "clients"): the table is filled by <admin-clients> (src/islands/AdminClients.ts) once the
+// shell knows the account is an admin. noindex through the Admin layout.
 import Admin from '../../layouts/Admin.astro';
 ---
 
@@ -7,8 +8,12 @@ import Admin from '../../layouts/Admin.astro';
   <div class="ad-head">
     <div class="ad-head-text">
       <h1>Clients</h1>
-      <p>Everyone with an account.</p>
+      <p>Everyone who has paid, and every account.</p>
     </div>
   </div>
-  <div class="ad-region" data-region tabindex="-1"></div>
+  <admin-clients class="ao"></admin-clients>
 </Admin>
+
+<script>
+  import '../../islands/AdminClients';
+</script>

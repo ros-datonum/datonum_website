@@ -315,3 +315,108 @@ export function scanRowView(r: AdminScanRow) {
       : { kind: 'none' as const, label: r.marketing === 'opted_out' ? 'Unsubscribed' : 'No consent' },
   };
 }
+
+/* ---------- Clients (Task 13; board Backoffice, "clients") ---------- */
+
+type Money = Partial<Record<Currency, number>>;
+
+/** One row of GET /api/admin/clients (mirrors worker/routes/adminClients.ts). */
+export interface AdminClientRow {
+  userId: string; email: string; name: string | null; company: string | null; createdAt: number; lastSeenAt: number | null;
+  paidOrders: number; paidTotals: Money; marketing: MarketingStateName;
+}
+
+/** GET /api/admin/clients/:userId. */
+export interface AdminClientDetail {
+  user: { id: string; email: string; name: string | null; company: string | null; createdAt: number; lastSeenAt: number | null; adminNote: string };
+  signIn: { providers: string[]; emailCode: boolean };
+  billing: {
+    kind: 'business' | 'private'; companyName: string | null; fullName: string | null; vatId: string | null; viesValid: boolean | null;
+    city: string | null; country: string;
+  } | null;
+  n8n: { baseUrl: string; connectedAt: number; lastSyncAt: number | null } | null;
+  spend: { monthlyMinor: number; provider: string | null; currency: Currency; orderNumber: number; paidAt: number } | null;
+  totals: { paid: Money; refunded: Money };
+  holdedContacts: string[];
+  marketing: { state: MarketingStateName; canEmail: boolean; consentAt: number | null; consentVersion: string | null; optedOutAt: number | null; lastSentAt: number | null };
+  orders: { id: string; number: number; status: OrderStatusName; currency: Currency; totalMinor: number; paidAt: number; names: string[]; sizes: string[] }[];
+  workflows: { id: string; name: string; source: string; hotspots: number | null; size: string | null; createdAt: number; reportOpened: boolean | null; orderNumber: number | null }[];
+  invoices: { number: string; date: string; status: OrderStatusName; totalMinor: number; currency: Currency; orderId: string; orderNumber: number }[];
+  creditNotes: { number: string; refundId: string; amountMinor: number; at: number; currency: Currency; orderId: string; orderNumber: number }[];
+  quotes: { id: string; title: string; workflows: number; amountMinor: number; currency: Currency; validUntil: string; createdAt: number; acceptedOrderId: string | null }[];
+}
+
+/** "$889", or "$889 · €50" for several currencies, largest currency order USD, EUR, GBP; "—" for none. */
+export function totalsText(m: Money): string {
+  const parts = (['USD', 'EUR', 'GBP'] as const).filter((c) => (m[c] ?? 0) > 0).map((c) => formatMinor(m[c]!, c));
+  return parts.length ? parts.join(' · ') : '—';
+}
+
+/** Name for a person or company: the company, else the name, else the email. */
+export const clientTitle = (u: { company: string | null; name: string | null; email: string }): string => u.company?.trim() || u.name?.trim() || u.email;
+
+export const MARKETING_LABEL: Record<MarketingStateName, string> = {
+  consented: 'Consented to marketing email',
+  client: 'Client: may be emailed',
+  opted_out: 'Unsubscribed',
+  none: 'No consent',
+};
+
+const PROVIDER: Record<string, string> = { google: 'Google', microsoft: 'Microsoft' };
+
+/** The row of the Clients table. */
+export function clientRowView(r: AdminClientRow) {
+  return {
+    title: clientTitle(r),
+    sub: r.company || r.name ? r.email : '',
+    created: adminDay(r.createdAt),
+    lastSeen: r.lastSeenAt === null ? '—' : adminDay(r.lastSeenAt),
+    orders: String(r.paidOrders),
+    paid: totalsText(r.paidTotals),
+    marketing: MARKETING_LABEL[r.marketing],
+  };
+}
+
+const plainHost = (url: string): string => {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+};
+
+/** The aside card's rows (board): label and text. Nothing here is HTML. */
+export function clientFacts(d: AdminClientDetail): { label: string; text: string; key: string }[] {
+  const u = d.user;
+  const methods = [...d.signIn.providers.map((p) => PROVIDER[p] ?? p), ...(d.signIn.emailCode ? ['Email code'] : [])];
+  const b = d.billing;
+  const vies = b?.vatId ? (b.viesValid === true ? 'VIES valid' : b.viesValid === false ? 'VIES not valid' : 'VIES not checked') : null;
+  const billing = !b
+    ? 'No billing details'
+    : b.kind === 'private'
+      ? [b.fullName, 'Individual', [b.city, b.country].filter(Boolean).join(', ')].filter(Boolean).join(' · ')
+      : [b.companyName, b.vatId ? `${b.vatId} (${vies})` : null, [b.city, b.country].filter(Boolean).join(', ')].filter(Boolean).join(' · ');
+  const n8n = !d.n8n ? 'Not connected' : `Connected · ${plainHost(d.n8n.baseUrl)} · ${d.n8n.lastSyncAt === null ? 'not synced yet' : `last sync ${adminDay(d.n8n.lastSyncAt)}`}`;
+  const provider = d.spend?.provider ? ` (${d.spend.provider === 'openai' ? 'OpenAI' : d.spend.provider === 'anthropic' ? 'Anthropic' : d.spend.provider === 'google' ? 'Google' : 'other'})` : '';
+  const m = d.marketing;
+  const marketing = MARKETING_LABEL[m.state] + (m.lastSentAt ? ` · last emailed ${adminDay(m.lastSentAt)}` : '');
+  return [
+    { key: 'contact', label: 'Contact', text: [u.name, u.email].filter(Boolean).join(' · ') },
+    { key: 'signin', label: 'Sign-in', text: `${methods.length ? methods.join(', ') : 'No sign-in yet'} · ${u.lastSeenAt === null ? 'never seen' : `last seen ${adminDay(u.lastSeenAt)}`}` },
+    { key: 'billing', label: 'Billing', text: billing },
+    { key: 'n8n', label: 'n8n', text: n8n },
+    { key: 'spend', label: 'Model spend for the guarantee', text: d.spend ? `${formatMinor(d.spend.monthlyMinor, d.spend.currency)} a month · from order #${d.spend.orderNumber}${provider}` : 'No spend proof checked yet' },
+    { key: 'marketing', label: 'Marketing email', text: marketing },
+  ];
+}
+
+/** The Holded link of a contact id. */
+export const holdedContactUrl = (id: string): string => `https://app.holded.com/contacts/${encodeURIComponent(id)}`;
+export const adminClientHref = (id: string): string => `/admin/client?id=${encodeURIComponent(id)}`;
+export const adminOrderHref = (id: string): string => `/admin?order=${encodeURIComponent(id)}`;
+
+const SOURCE: Record<string, string> = { upload: 'Upload', n8n: 'n8n' };
+export const sourceLabel = (s: string): string => SOURCE[s] ?? s;
+/** The Scans tab's Report column: ordered wins over opened. */
+export const scanReportText = (w: { reportOpened: boolean | null; orderNumber: number | null }): string =>
+  w.orderNumber !== null ? `Ordered #${w.orderNumber}` : w.reportOpened === null ? 'Unknown' : w.reportOpened ? 'Report opened' : 'Not opened';

@@ -30,8 +30,8 @@ class AdminQuoteDialog {
   private readonly currencies = availableCurrencies(SITE_SETTINGS.prices);
   private v: Values;
 
-  constructor(private readonly onClosed: (sentTo: string | null) => void) {
-    this.v = { email: '', title: '', workflows: '', aiNodes: '', amount: '', currency: this.currencies[0] ?? 'USD', deliveryDays: '', validUntil: quoteValidDefault(Date.now()) };
+  constructor(private readonly onClosed: (sentTo: string | null) => void, email = '') {
+    this.v = { email, title: '', workflows: '', aiNodes: '', amount: '', currency: this.currencies[0] ?? 'USD', deliveryDays: '', validUntil: quoteValidDefault(Date.now()) };
     this.el = document.createElement('dialog');
     this.el.className = 'odlg aqd';
     this.el.setAttribute('aria-labelledby', 'aqd-h');
@@ -63,7 +63,7 @@ class AdminQuoteDialog {
     document.body.append(this.el);
     this.render();
     this.el.showModal();
-    this.el.querySelector<HTMLElement>('[data-q="email"]')?.focus();
+    this.el.querySelector<HTMLElement>(this.v.email ? '[data-q="title"]' : '[data-q="email"]')?.focus();
   }
 
   private async send(): Promise<boolean> {
@@ -129,8 +129,8 @@ class AdminQuoteDialog {
   }
 }
 
-/** Opens the "New quote" dialog; `onClosed` gets the email the quote went to, or null when it was closed without sending. */
-export function openAdminQuoteDialog(onClosed: (sentTo: string | null) => void): void {
+/** Opens the "New quote" dialog; `onClosed` gets the email the quote went to, or null when it was closed without sending. `email` prefills the client (the client page). */
+export function openAdminQuoteDialog(onClosed: (sentTo: string | null) => void, email = ''): void {
   if (document.querySelector('dialog.aqd')) return;
-  new AdminQuoteDialog(onClosed);
+  new AdminQuoteDialog(onClosed, email);
 }

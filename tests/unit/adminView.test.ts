@@ -136,3 +136,30 @@ describe('orders (Task 8)', () => {
     expect(refundState({ steps: {}, finishedAt: Date.UTC(2026, 11, 4, 12) })).toBe('Refunded 4 Dec 2026');
   });
 });
+
+import { clientFacts, clientRowView, totalsText, scanReportText } from '../../src/lib/adminView';
+describe('clients view', () => {
+  test('totalsText lists currencies, dash for none', () => {
+    expect(totalsText({})).toBe('—');
+    expect(totalsText({ EUR: 5000, USD: 19900 })).toBe('$199 · €50');
+  });
+  test('row title falls back company, name, email; marketing label', () => {
+    const base = { userId: 'u', email: 'a@b.io', name: null, company: null, createdAt: 0, lastSeenAt: null, paidOrders: 0, paidTotals: {}, marketing: 'none' as const };
+    expect(clientRowView(base)).toMatchObject({ title: 'a@b.io', sub: '', lastSeen: '—', marketing: 'No consent' });
+    expect(clientRowView({ ...base, company: 'Acme' })).toMatchObject({ title: 'Acme', sub: 'a@b.io' });
+  });
+  test('report text: ordered wins, null is unknown', () => {
+    expect(scanReportText({ reportOpened: true, orderNumber: 3 })).toBe('Ordered #3');
+    expect(scanReportText({ reportOpened: null, orderNumber: null })).toBe('Unknown');
+  });
+  test('facts: private billing and no n8n', () => {
+    const d = { user: { id: 'u', email: 'a@b.io', name: 'Ann', company: null, createdAt: 0, lastSeenAt: null, adminNote: '' }, signIn: { providers: ['google'], emailCode: false },
+      billing: { kind: 'private', companyName: null, fullName: 'Ann Lee', vatId: null, viesValid: null, city: 'Madrid', country: 'ES' }, n8n: null, spend: null,
+      marketing: { state: 'opted_out', canEmail: false, consentAt: null, consentVersion: null, optedOutAt: 1, lastSentAt: null } } as never;
+    const f = Object.fromEntries(clientFacts(d).map((x) => [x.key, x.text]));
+    expect(f.billing).toBe('Ann Lee · Individual · Madrid, ES');
+    expect(f.n8n).toBe('Not connected');
+    expect(f.signin).toBe('Google · never seen');
+    expect(f.marketing).toBe('Unsubscribed');
+  });
+});

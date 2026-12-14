@@ -1,14 +1,16 @@
 ---
-// Back office, Client. A host only: the page's island fills [data-region] (later tasks). noindex through the Admin layout.
+// Back office, Client (board Backoffice, "clients"): one account, /admin/client?id=<userId> (W7: a query string, no dynamic segment).
+// <admin-client> (src/islands/AdminClient.ts) draws the breadcrumb, the account card and the tabs once the shell knows the account
+// is an admin. noindex through the Admin layout.
 import Admin from '../../layouts/Admin.astro';
 ---
 
 <Admin title="Client" active="clients">
-  <div class="ad-head">
-    <div class="ad-head-text">
-      <h1>Client</h1>
-      <p>One account: profile, scans, orders and billing.</p>
-    </div>
-  </div>
-  <div class="ad-region" data-region tabindex="-1"></div>
+  <admin-client class="ao"></admin-client>
 </Admin>
+
+<script>
+  import '../../islands/AdminClient';
+  import { listenForLeadEmail } from '../../islands/AdminLeadEmailDialog';
+  listenForLeadEmail();
+</script>
