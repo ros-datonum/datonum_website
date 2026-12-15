@@ -9,6 +9,7 @@
 //   builtSettings: the settings version a website build bakes in (default: api.settings, as the build fetches it)
 //   apiSettingsAfterBuild: a Save that lands while the website builds: api.settings becomes this before the build fetches it
 //   buildFails: service -> true                  health: image id -> false marks an image whose API never turns healthy
+//   otherContainers: names `ps -a` lists besides the modelled ones (web/api/db set to null are not listed)
 //   prefix: container and image name prefix (default 'datonum'); project: the Compose project label (default 'datonum_website')
 //   dumpFails, invalidSnapshot: a snapshot file name (e.g. compose.api.yaml) that `compose -f <it> config -q` rejects, composeFlag: false hides --no-env-resolution from `compose config --help`, webProbe: false fails the website probe
 // Container names are <st.prefix>-website|api|db (st.prefix defaults to 'datonum'); `inspect` reports the Compose project
@@ -40,6 +41,12 @@ if (sub === 'inspect') {
   if (fmt.includes('revision')) out(c.rev ?? '');
   else if (fmt.includes('compose.project')) out(st.project ?? 'datonum_website');
   else out(c.image);
+  process.exit(0);
+}
+// `ps -a --format {{.Names}}` lists every container that exists: web and api when not null, db when not null, plus st.otherContainers.
+if (sub === 'ps' && argv.includes('-a') && argv.includes('{{.Names}}')) {
+  const names = [...(st.otherContainers || []), ...(st.web ? [WEB] : []), ...(st.api ? [API] : []), ...(st.db ? [DB] : [])];
+  if (names.length) out(names.join('\n'));
   process.exit(0);
 }
 if (sub === 'image' && argv[1] === 'inspect') process.exit((st.missingImages || []).includes(argv[2]) ? 1 : 0);
