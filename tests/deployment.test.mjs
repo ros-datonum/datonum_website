@@ -707,7 +707,8 @@ async function refusalFixture(){
   const f=await fixture();
   await fs.writeFile(`${f.dir}/bin/git`,`#!/bin/sh\necho "git $*" >> "${f.dir}/called"\nexit 99\n`,{mode:0o755});
   await fs.writeFile(`${f.dir}/bin/docker`,`#!/bin/sh\necho "docker $*" >> "${f.dir}/called"\nexit 99\n`,{mode:0o755});
-  const run=(env,...args)=>{const e={...f.env};for(const k of Object.keys(stagingEnv))delete e[k];return spawnSync('bash',[script,...args],{env:{...e,...env},encoding:'utf8'});};
+  // env values given as undefined are removed (e.g. {DATONUM_DEPLOY_STATE:undefined} runs without it).
+  const run=(env,...args)=>{const e={...f.env};for(const k of Object.keys(stagingEnv))delete e[k];Object.assign(e,env);for(const k of Object.keys(e))if(e[k]===undefined)delete e[k];return spawnSync('bash',[script,...args],{env:e,encoding:'utf8'});};
   const called=async()=>(await fs.readFile(`${f.dir}/called`,'utf8').catch(()=>''));
   return {...f,run,called};
 }
@@ -732,5 +733,29 @@ test('deploy: unsafe prefix or branch values are refused',async()=>{
       assert.equal(r.status,2,JSON.stringify(branch)+r.stderr);assert.match(r.stderr,/Invalid DATONUM_DEPLOY_BRANCH/);
     }
     assert.equal(await f.called(),'');
+  }finally{await f.clean();}
+});
+test('deploy: production names build only main, and staging needs its own root and state',async()=>{
+  const f=await refusalFixture();try{
+    const home=f.env.HOME||os.homedir(),staging={...stagingEnv};
+    const cases=[
+      {DATONUM_DEPLOY_BRANCH:'site-v2'},
+      {DATONUM_DEPLOY_BRANCH:'site-v2',DATONUM_DEPLOY_PREFIX:'datonum'},
+      {...staging,DATONUM_DEPLOY_STATE:undefined},
+      {...staging,DATONUM_DEPLOY_ROOT:undefined},
+      {...staging,DATONUM_DEPLOY_STATE:''},
+      {...staging,DATONUM_DEPLOY_ROOT:''},
+      {...staging,DATONUM_DEPLOY_ROOT:'/opt/datonum_website'},
+      {...staging,DATONUM_DEPLOY_ROOT:'/opt/datonum_website/'},
+      {...staging,DATONUM_DEPLOY_STATE:`${home}/.local/state/datonum-website-deploy`},
+      {...staging,DATONUM_DEPLOY_STATE:`${home}/.local/state//datonum-website-deploy/`},
+    ];
+    for(const env of cases)for(const op of ['deploy','rollback']){
+      const r=f.run(env,op,commit);assert.equal(r.status,2,op+' '+JSON.stringify(env)+r.stderr);assert.match(r.stderr,/Staging and production settings are mixed/);
+    }
+    assert.equal(await f.called(),'');
+    // the fixture's own root and state with the staging settings get past the guard (to the stub git, which records it)
+    const r=f.run({...staging,DATONUM_DEPLOY_BRANCH:'site-v2'},'deploy',commit);assert.notEqual(r.status,2,r.stderr);assert.doesNotMatch(r.stderr,/mixed/);
+    assert.match(await f.called(),/^git /);
   }finally{await f.clean();}
 });

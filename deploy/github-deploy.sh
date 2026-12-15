@@ -6,8 +6,10 @@ operation=${1:?Expected deploy or rollback}
 target=${2:?Expected commit SHA}
 [[ "$operation" = deploy || "$operation" = rollback ]] || exit 2
 [[ "$target" =~ ^[0-9a-f]{40}$ ]] || { echo 'Invalid commit SHA' >&2; exit 2; }
-root=${DATONUM_DEPLOY_ROOT:-/opt/datonum_website}
-state_root=${DATONUM_DEPLOY_STATE:-$HOME/.local/state/datonum-website-deploy}
+production_root=/opt/datonum_website
+production_state_root=$HOME/.local/state/datonum-website-deploy
+root=${DATONUM_DEPLOY_ROOT:-$production_root}
+state_root=${DATONUM_DEPLOY_STATE:-$production_state_root}
 # Staging (deploy/staging.sh) runs this same script with its own names; production sets none of these.
 # Set but empty counts as a value, and is refused.
 prefix=${DATONUM_DEPLOY_PREFIX-datonum}
@@ -16,12 +18,21 @@ prefix_re='^[a-z][a-z0-9-]{0,30}[a-z0-9]$'
 branch_re='^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$'
 [[ "$prefix" =~ $prefix_re ]] || { echo 'Invalid DATONUM_DEPLOY_PREFIX' >&2; exit 2; }
 [[ "$branch" =~ $branch_re && "$branch" != *..* ]] || { echo 'Invalid DATONUM_DEPLOY_BRANCH' >&2; exit 2; }
-# Docker Compose reads COMPOSE_FILE itself. It belongs to staging only, and staging always sets it, so production's Compose
-# file can never be driven with staging names, nor staging's with production names.
+# Production and staging must not share anything. Docker Compose reads COMPOSE_FILE itself: it belongs to staging only, and
+# staging always sets it. Production names build only main. Staging has its own checkout and its own state root (and so
+# its own lock and pruning), compared after resolving symlinks and trailing slashes.
+mixed() { echo 'Staging and production settings are mixed' >&2; exit 2; }
 if [[ -n "${COMPOSE_FILE+set}" ]]; then
-  [[ "$COMPOSE_FILE" == docker-compose.staging.yml && "$prefix" == datonum-staging ]] || { echo 'Staging and production settings are mixed' >&2; exit 2; }
+  [[ "$COMPOSE_FILE" == docker-compose.staging.yml && "$prefix" == datonum-staging ]] || mixed
 elif [[ "$prefix" != datonum ]]; then
-  echo 'Staging and production settings are mixed' >&2; exit 2
+  mixed
+fi
+if [[ "$prefix" == datonum ]]; then
+  [[ "$branch" == main ]] || mixed
+else
+  [[ -n "${DATONUM_DEPLOY_ROOT:-}" && -n "${DATONUM_DEPLOY_STATE:-}" ]] || mixed
+  [[ $(realpath -m -- "$root") != "$(realpath -m -- "$production_root")" ]] || mixed
+  [[ $(realpath -m -- "$state_root") != "$(realpath -m -- "$production_state_root")" ]] || mixed
 fi
 service=$prefix-website
 image=$prefix-website:latest

@@ -11,9 +11,11 @@
 //   buildFails: service -> true                  health: image id -> false marks an image whose API never turns healthy
 //   prefix: container and image name prefix (default 'datonum'); project: the Compose project label (default 'datonum_website')
 //   dumpFails, invalidSnapshot: a snapshot file name (e.g. compose.api.yaml) that `compose -f <it> config -q` rejects, composeFlag: false hides --no-env-resolution from `compose config --help`, webProbe: false fails the website probe
-// Anything it does not model exits 99 and is logged as FORBIDDEN, so a stray `down`, `volume rm` or `rm` fails the test,
-// and so does a container name other than <prefix>-website|api|db. When COMPOSE_FILE is set, every compose call is
-// followed in the log by `# COMPOSE_FILE=<value>`.
+// Container names are <st.prefix>-website|api|db (st.prefix defaults to 'datonum'); `inspect` reports the Compose project
+// label st.project (default 'datonum_website'). Anything it does not model exits 99 and is logged as FORBIDDEN, so a stray
+// `down`, `volume rm` or `rm` fails the test, and so does `inspect`, `exec`, `compose up` or `compose stop` naming any other
+// container (a production name in a staging world). When COMPOSE_FILE is set, every compose call is followed in the log
+// by `# COMPOSE_FILE=<value>`.
 'use strict';
 const fs = require('node:fs');
 const argv = process.argv.slice(2);
