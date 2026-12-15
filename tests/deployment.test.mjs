@@ -836,6 +836,7 @@ test('staging compose: a production change that is not mirrored fails the drift 
 // recorded and skipped; every other git call goes to real Git. Docker is fake-docker.cjs in a staging world.
 const stagingSh=fileURLToPath(new URL('../deploy/staging.sh',import.meta.url));
 const stagingStub=`#!/usr/bin/env bash
+# carries the staging guard text: Staging and production settings are mixed
 echo "STUB_ARGS=$*"
 for v in DATONUM_DEPLOY_ROOT DATONUM_DEPLOY_STATE DATONUM_DEPLOY_PREFIX DATONUM_DEPLOY_BRANCH COMPOSE_FILE; do echo "$v=\${!v-unset}"; done
 exit "\${STUB_EXIT:-0}"
@@ -879,7 +880,6 @@ test('staging.sh deploy runs the target commit\'s deploy script with the staging
     const fail=f.run(['deploy'],{STUB_EXIT:'5'});assert.equal(fail.status,5);
     // rollback <sha> [branch] runs <sha>'s script with rollback <sha>
     const rb=f.run(['rollback',f.siteV2]);assert.equal(rb.status,0,rb.stderr);assert.equal(rb.stdout,expect('rollback',f.siteV2,'site-v2'));
-    const rbm=f.run(['rollback',f.main]);assert.equal(rbm.status,42,'the rollback runs the given commit\'s own script');assert.match(rbm.stdout,/CHECKOUT_COPY_RAN/);
     const st=f.run(['deploy'],{DATONUM_STAGING_STATE:`${f.dir}/elsewhere`});assert.match(st.stdout,new RegExp(`^DATONUM_DEPLOY_STATE=${f.dir}/elsewhere$`,'m'));
     assert.deepEqual(await f.calls(),[],'staging.sh itself makes no docker call on deploy');
     assert.equal(f.git('rev-parse','HEAD'),f.main,'staging.sh does not move the checkout itself');
@@ -957,10 +957,35 @@ test('staging.sh switch',async()=>{
 test('staging.sh rejects unsafe branch names and unknown commands',async()=>{
   const f=await stagingShFixture();try{
     for(const args of [[],['frobnicate'],['deploy','a..b'],['deploy','-x'],['deploy','x;y'],['deploy',''],['deploy','a b'],['deploy','site-v2','extra'],
-      ['switch'],['switch','main/../x'],['switch','feature','--force'],['switch','feature','--reset','extra'],
+      ['switch'],['switch','main/../x'],['switch','main'],['switch','main','--reset'],['deploy','main'],['rollback',f.siteV2,'main'],['switch','feature','--force'],['switch','feature','--reset','extra'],
       ['rollback'],['rollback','not-a-sha'],['rollback',f.siteV2,'a..b'],['rollback',f.siteV2,'site-v2','extra'],['bootstrap','extra']]){
       const r=f.run(args);assert.equal(r.status,2,JSON.stringify(args)+r.stderr);assert.match(r.stderr,/Usage|Invalid/,JSON.stringify(args));
     }
     assert.deepEqual(await f.gitCalls(),[],'no git call');assert.deepEqual(await f.calls(),[],'no docker call');
+  }finally{await f.clean();}
+});
+test('staging.sh refuses a commit whose deploy script lacks the staging guard, with no docker call and the checkout\'s copy not run',async()=>{
+  const f=await stagingShFixture();try{
+    // origin/old stands for a commit from before staging support (main's script here has no guard).
+    f.git('update-ref','refs/remotes/origin/old',f.diverged);
+    for(const args of [['deploy','old'],['rollback',f.diverged],['rollback',f.main,'old']]){
+      const r=f.run(args);assert.equal(r.status,2,args.join(' ')+r.stderr);assert.match(r.stderr,/predates staging support/);
+      assert.doesNotMatch(r.stdout+r.stderr,/CHECKOUT_COPY_RAN|STUB_ARGS/,args.join(' '));
+    }
+    assert.deepEqual(await f.calls(),[],'no docker call');assert.equal(f.git('rev-parse','HEAD'),f.main);
+  }finally{await f.clean();}
+});
+test('staging.sh refuses main as a staging branch before any git or docker call',async()=>{
+  const f=await stagingShFixture();try{
+    for(const args of [['deploy','main'],['rollback',f.siteV2,'main'],['switch','main'],['switch','main','--reset']]){
+      const r=f.run(args);assert.equal(r.status,2,args.join(' ')+r.stderr);assert.match(r.stderr,/main is the production branch/);
+    }
+    assert.deepEqual(await f.gitCalls(),[]);assert.deepEqual(await f.calls(),[]);assert.equal(f.git('branch','--show-current'),'site-v2');
+  }finally{await f.clean();}
+});
+test('staging.sh rollback of an unknown commit is refused with a clear message',async()=>{
+  const f=await stagingShFixture();try{
+    const r=f.run(['rollback','c'.repeat(40)]);assert.equal(r.status,2,r.stderr);assert.match(r.stderr,/Unknown commit c{40}/);assert.doesNotMatch(r.stderr,/fatal/);
+    assert.deepEqual(await f.calls(),[]);
   }finally{await f.clean();}
 });

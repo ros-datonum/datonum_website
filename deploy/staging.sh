@@ -27,10 +27,12 @@ compose_file=docker-compose.staging.yml
 default_branch=site-v2
 expected_origins=(git@github.com:ros-datonum/datonum_website.git https://github.com/ros-datonum/datonum_website.git)
 
-# The same rule as deploy/github-deploy.sh applies to DATONUM_DEPLOY_BRANCH.
+# The same rule as deploy/github-deploy.sh applies to DATONUM_DEPLOY_BRANCH. main is production's branch and is never a
+# staging branch: it may carry a deploy script from before staging support.
 valid_branch() {
   local branch_re='^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$'
   [[ "$1" =~ $branch_re && "$1" != *..* ]] || { echo "Invalid branch name: $1" >&2; exit 2; }
+  [[ "$1" != main ]] || { echo 'Invalid branch name: main is the production branch; staging never deploys it' >&2; exit 2; }
 }
 
 check_origin() {
@@ -46,14 +48,21 @@ check_clean() {
 }
 
 # Runs <sha>'s own deploy script (never the checkout's copy) with the staging names, and exits with its status.
+# A deploy script from before staging support ignores DATONUM_DEPLOY_PREFIX and acts on the production containers, so
+# the script must carry the staging guard (its "mixed" refusal); the text checked is the text run.
 run_deploy_script() {
-  local operation=$1 sha=$2 branch=$3 status=0
+  local operation=$1 sha=$2 branch=$3 status=0 deploy_script
+  deploy_script=$(git show "$sha:deploy/github-deploy.sh" 2>/dev/null) || deploy_script=
+  if [[ "$deploy_script" != *'Staging and production settings are mixed'* ]]; then
+    echo "Commit $sha predates staging support (its deploy/github-deploy.sh has no staging guard); refusing to run it" >&2
+    exit 2
+  fi
   export DATONUM_DEPLOY_ROOT=$root
   export DATONUM_DEPLOY_STATE=${DATONUM_STAGING_STATE:-${HOME:?}/.local/state/datonum-staging-deploy}
   export DATONUM_DEPLOY_PREFIX=$prefix
   export DATONUM_DEPLOY_BRANCH=$branch
   export COMPOSE_FILE=$compose_file
-  git show "$sha:deploy/github-deploy.sh" | bash -s -- "$operation" "$sha" || status=$?
+  printf '%s\n' "$deploy_script" | bash -s -- "$operation" "$sha" || status=$?
   exit "$status"
 }
 
@@ -139,6 +148,7 @@ main() {
       branch=${3-$default_branch}
       valid_branch "$branch"
       cd "$root"
+      git cat-file -e "$sha^{commit}" 2>/dev/null || { echo "Unknown commit $sha in the staging checkout" >&2; exit 2; }
       run_deploy_script rollback "$sha" "$branch"
       ;;
     switch)
