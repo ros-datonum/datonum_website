@@ -1,6 +1,6 @@
 # Staging for datonum.com v2 — design
 
-Status: draft for Ros's approval (15 Dec 2026); builder check done, its questions answered in this version.
+Status: approved by Ros on 15 Dec 2026 (builder check done; its questions answered in this version).
 
 ## Intent
 
