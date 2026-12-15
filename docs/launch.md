@@ -188,7 +188,7 @@ stopped, and the current site keeps serving unchanged):
   `docker run --rm -v datonum-api-data:/data alpine stat -c '%u' /data` prints `1000`.
 - [ ] After the first 03:47 UTC run, `/data/backups/last-success` holds that day's time (see "Checking the backups" below).
 - [ ] The off-site backup runs (step 4, "Off-site backup after the first deploy"): dry-run, one real run, the cron
-  file installed, and one test restore of the dump.
+  file installed, one test restore of the dump, and the Kuma monitor "Datonum off-site backup" resumed.
 - [ ] The live stream works through Cloudflare and Caddy: signed in, open `/account/orders`, and in the browser's
   network tab `/api/stream` (type `eventsource`) gets its first event at once and stays open for 5 minutes or more (the
   API sends a comment line every 25 s, under Cloudflare's 100 s idle limit). Save your billing details in a second tab:
@@ -296,8 +296,10 @@ stopped, and the current site keeps serving unchanged):
 
    Then the test restore from that repo's `host/README.md` ("Restore a dump"), never into `datonum-db`. After the
    first night, `sudo journalctl -t datonum-offsite-backup --since yesterday` ends with
-   `Datonum off-host backup completed`. Cron does not report a failed run, so set `HEARTBEAT_URL` in the env file to an
-   Uptime Kuma push monitor if you want an alert when a night is missed.
+   `Datonum off-host backup completed`. Cron does not report a failed run, so the script pings `HEARTBEAT_URL` after a
+   good run: the Uptime Kuma push monitor "Datonum off-site backup" (status.datonum.com, monitor 12, goes down after
+   26 hours without a ping). It was created paused on 15 Dec 2026; resume it after the first real run. Kuma has no
+   notification channel yet, so a down monitor shows only on the dashboard until one is set up.
 
    Not in any backup: `.env.api`, `.env.db` and the restic password. Keep all three in your password manager. A restore
    without `CODE_PEPPER` and `N8N_KEY_SECRET` leaves the sign-in code hashes and the sealed n8n keys unusable (every
