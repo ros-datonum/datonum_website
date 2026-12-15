@@ -701,6 +701,264 @@ call behaves like the button: 409 `not_withdrawable` outside the window or after
 acknowledgement, a withdrawal before inputs is refunded in full, and after inputs the day-10 reminder starts from
 `receivedAt` and you set the share (`POST /api/admin/orders/<order id>/refund` with reason `withdrawal`).
 
+## 7. Staging (staging.datonum.com)
+
+### What it is
+
+Staging is a permanent second copy of the v2 stack (website, API and database) on the production VPS, behind the same
+Caddy and Cloudflare, at `staging.datonum.com`. It is deployed by the production deploy script,
+`deploy/github-deploy.sh`, with a staging prefix, so every staging deploy also exercises the production deploy path
+(snapshots, image tags, health probe, pre-migration dump, rollback), and it follows whichever branch you pass
+(`site-v2` by default). It has its own containers (`datonum-staging-website`, `datonum-staging-api`,
+`datonum-staging-db`), images, volumes (`datonum-staging-db-data`, `datonum-staging-api-data`), network
+(`datonum_staging_internal`) and secrets, and shares nothing with production. Design:
+`docs/plans/2026-12-15-site-v2-staging-design.md`.
+
+Do 7.1 to 7.3 first. The `ai_stack_infra` pull request with the staging Caddy blocks must be merged and Caddy
+reloaded before 7.4: until Caddy serves `staging.datonum.com`, nothing there is reachable through Cloudflare.
+
+### 7.1 One-time setup on Cloudflare
+
+1. DNS: add two proxied (orange cloud) A records to the VPS address, the same one `datonum.com` uses:
+   `staging` in the datonum.com zone and `n8n-lab` in the deflateddata.com zone. The second is the n8n lab's other
+   hostname (`n8n-lab.deflateddata.com`): the n8n guard refuses every `*.datonum.com` host, so staging tests the n8n
+   connection through a name outside that domain.
+2. Access (Zero Trust, team `datonum.cloudflareaccess.com`): create a self-hosted application `staging.datonum.com`
+   with the reusable policy "Donna Auth" (Allow).
+3. Three Bypass applications, each with the reusable policy "OAuth" (a Bypass, Everyone policy; if it does not exist,
+   create one the same way):
+   - `staging.datonum.com/api/stripe/webhook` (Stripe's test webhooks cannot sign in);
+   - `staging.datonum.com/api/settings` (the site build on the VPS fetches the settings through Cloudflare);
+   - `staging.datonum.com/api/marketing/unsubscribe` (a mail client's one-click unsubscribe comes from Gmail's or
+     Apple's servers, not your browser; the URL carries a signed token).
+4. Open the `staging.datonum.com` application and copy its Audience (AUD) tag. Put it in
+   `/opt/ai_stack_infra/stacks/core/.env` as `STAGING_CF_ACCESS_AUD=<tag>` **before** the `ai_stack_infra` pull request
+   is merged: Caddy also checks the Access token on staging, and with the variable unset it refuses every request
+   except the three bypass paths. The same file can set `DATONUM_STAGING_DOMAIN` (default `staging.datonum.com`) and
+   `N8N_LAB_ALT_DOMAIN` (default `n8n-lab.deflateddata.com`); leave them unset.
+
+### 7.2 Providers
+
+- Stripe, test mode (the dashboard toggle on): add a webhook endpoint `https://staging.datonum.com/api/stripe/webhook`
+  with the same API version and events as production (section 6, step 1), and copy its signing secret. Create the
+  Spanish 21% exclusive tax rate in test mode too (a test-mode rate has its own `txr_…` id), as in section 6, step 1.
+  Use the test-mode secret key.
+- Google Cloud OAuth client (the production one is fine): add the authorized redirect URI
+  `https://staging.datonum.com/api/auth/google/callback`.
+- Microsoft Entra app registration (the production one is fine): add the Web redirect URI
+  `https://staging.datonum.com/api/auth/microsoft/callback`.
+
+The API builds both from `SITE_URL` (`worker/lib/oauth.ts`), which the staging Compose file sets to
+`https://staging.datonum.com`.
+
+### 7.3 VPS setup
+
+Everything here runs as the deploy user, the one that deploys production. It already has access to the repository.
+
+1. Clone and tell Git to ignore the two secret files (the deploy script refuses a checkout with untracked files).
+   Use a normal clone, not `--single-branch`, so that `git fetch origin <branch>` updates `origin/<branch>`:
+
+   ```sh
+   git clone "$(git -C /opt/datonum_website remote get-url origin)" /opt/datonum-staging
+   cd /opt/datonum-staging
+   git checkout -b site-v2 origin/main
+   printf '/.env.api\n/.env.db\n' >> .git/info/exclude
+   ```
+
+   The checkout is on `main`'s commit under the name `site-v2` on purpose: the first deploy then takes the same step
+   production's first v2 deploy will take.
+2. `.env` (the website build; production's has more). Copy production's `.env` and keep only what staging needs, or write
+   it fresh:
+
+   ```sh
+   cd /opt/datonum-staging
+   umask 077
+   printf 'PUBLIC_FEATURES=orders,billing,n8n\n' > .env
+   ```
+
+   Leave out every `PUBLIC_HUBSPOT_*`, `PUBLIC_UMAMI_*` and `PUBLIC_LINKEDIN_*` value: staging must not send test data
+   to HubSpot, Umami or LinkedIn. `SETTINGS_URL` comes after the first v2 deploy (7.4, step 4).
+3. `.env.db` and `.env.api`, with new secrets (never copy `CODE_PEPPER`, `N8N_KEY_SECRET` or the database password
+   from production). The commands are the ones from section 4, "One-time setup", step 1 and section 6, step 5; take
+   `.env.api.example` from `site-v2`, because the checkout is still on `main`:
+
+   ```sh
+   cd /opt/datonum-staging
+   umask 077
+   DB_PASSWORD=$(openssl rand -hex 24)
+   printf 'POSTGRES_PASSWORD=%s\n' "$DB_PASSWORD" > .env.db
+   git fetch -q origin site-v2
+   git show origin/site-v2:.env.api.example > .env.api
+   sed -i "s#CHANGE_ME#$DB_PASSWORD#" .env.api
+   set_env() { { grep -v "^$2=" "$1" || true; printf '%s=%s\n' "$2" "$3"; } > "$1.new" && mv "$1.new" "$1"; }
+   set_env .env.api CODE_PEPPER "$(openssl rand -base64 32 | tr -d '\n')"
+   set_env .env.api N8N_KEY_SECRET "$(openssl rand -base64 32 | tr -d '\n')"
+   set_env .env.api FEATURES orders,billing,n8n
+   set_env .env.api N8N_DENY_IPS "$(curl -4s ifconfig.co),$(curl -6s ifconfig.co | cut -d: -f1-4)::/64"
+   read -rsp 'STRIPE_SECRET_KEY (test mode, sk_test_…): ' v; echo; set_env .env.api STRIPE_SECRET_KEY "$v"
+   read -rsp 'STRIPE_WEBHOOK_SECRET (the staging endpoint): ' v; echo; set_env .env.api STRIPE_WEBHOOK_SECRET "$v"
+   read -rp 'STRIPE_TAX_RATE_ES (test-mode txr_...): ' v; set_env .env.api STRIPE_TAX_RATE_ES "$v"
+   read -rp 'DATONUM_VAT_ID (ES…, as production): ' v; set_env .env.api DATONUM_VAT_ID "$v"
+   read -rsp 'BREVO_API_KEY (as production): ' v; echo; set_env .env.api BREVO_API_KEY "$v"
+   read -rp 'GOOGLE_CLIENT_ID (as production): ' v; set_env .env.api GOOGLE_CLIENT_ID "$v"
+   read -rsp 'GOOGLE_CLIENT_SECRET: ' v; echo; set_env .env.api GOOGLE_CLIENT_SECRET "$v"
+   read -rp 'MICROSOFT_CLIENT_ID (as production): ' v; set_env .env.api MICROSOFT_CLIENT_ID "$v"
+   read -rsp 'MICROSOFT_CLIENT_SECRET: ' v; echo; set_env .env.api MICROSOFT_CLIENT_SECRET "$v"
+   unset v
+   stat -c '%a' .env.api .env.db                              # 600 and 600
+   grep -o '^[A-Z0-9_]*=' .env.api | sort | uniq -d           # prints nothing (no name twice)
+   git status --porcelain --untracked-files=all               # prints nothing
+   ```
+
+   Leave all four `HOLDED_*` names empty (Holded has no sandbox, and its invoice job approves invoices that Verifactu
+   reports), leave `GITHUB_DEPLOY_TOKEN` empty (a settings Save on staging is followed by running the deploy command by
+   hand), and never add `TEST_HOOKS` or `JOBS`. Keep `DATABASE_URL` as `.env.api.example` has it: inside the staging
+   network the database answers to `datonum-db`.
+4. Put copies of `.env`, `.env.api` and `.env.db` in the password manager under "staging". As in production they are in
+   no backup; staging is not backed up at all (7.7).
+
+### 7.4 Bootstrap and first deploy (the rehearsal)
+
+Production today runs only the static website of `main`. The bootstrap gives staging the same starting point, and the
+first deploy then makes the transition production will make: no previous API image, a new database, the first
+migration.
+
+Always run `deploy/staging.sh` from the target commit, never from the checkout (the checkout may still be on `main`,
+whose deploy script knows only the production names). It refuses the branch `main` and any commit whose deploy script
+lacks the staging guard (exit 2), so it can never act on a production container.
+
+1. Bootstrap, once. It needs the checkout on `site-v2` at `origin/main`'s commit, clean, with `.env`, `.env.api` and
+   `.env.db` non-empty and no staging container yet. It builds and starts `datonum-staging-website` with the static
+   site of that commit:
+
+   ```sh
+   cd /opt/datonum-staging && git fetch -q origin && git show origin/site-v2:deploy/staging.sh | bash -s -- bootstrap
+   ```
+
+   Expect `BOOTSTRAP_RESULT=ok`. Then `https://staging.datonum.com/` (signed in through Cloudflare Access) shows the
+   current `main` site.
+2. The first deploy of `site-v2`:
+
+   ```sh
+   cd /opt/datonum-staging && git fetch -q origin && git show origin/site-v2:deploy/staging.sh | bash -s -- deploy
+   ```
+
+   Expect `DEPLOY_RESULT=deployed`. If it fails, read its output before running it again: the deploy script's own
+   rollback has already restored what it could (the API is stopped on a first deploy, the website is untouched).
+3. The checks from section 4, "After the first deploy", with the staging names:
+   - `/api/health` answers `{"ok":true,"db":true}`: open `https://staging.datonum.com/api/health` in the signed-in
+     browser (`curl` gets Cloudflare's Access login page), or on the VPS
+     `docker exec datonum-staging-api node -e "fetch('http://127.0.0.1:8787/api/health').then(r=>r.text()).then(console.log)"`.
+     `docker compose -p datonum-staging ps` shows `datonum-staging-db` and `datonum-staging-api` `healthy`.
+   - `docker run --rm -v datonum-staging-api-data:/data alpine stat -c '%u' /data` prints `1000`.
+   - The production containers were not touched: `docker ps --format '{{.Names}} {{.Status}}'` shows `datonum-website`
+     (and, once production has the API, `datonum-api` and `datonum-db`) with the uptime they had before.
+4. Now add the settings address to the staging `.env`, so the next build reads the settings through the API:
+
+   ```sh
+   cd /opt/datonum-staging && printf 'SETTINGS_URL=https://staging.datonum.com/api/settings\n' >> .env
+   ```
+
+   It is the Bypass path from 7.1, so the build on the VPS can fetch it.
+
+### 7.5 Rollback rehearsal
+
+Do this once, after the first deploy has succeeded (the failed deploy in (a) needs a previous API image to go back to).
+It uses a throwaway branch that is never merged. Below, "the `deploy` command" and "the `switch` command" are the
+`staging.sh` lines of 7.4 and 7.7, with the branch named.
+
+(a) A failed deploy.
+
+1. On your workstation, off `site-v2`:
+
+   ```sh
+   git switch site-v2 && git pull
+   git switch -c staging-rollback-test
+   ```
+
+   In `worker/index.ts`, in the `/api/health` handler (line 55), change `db = row?.ok === 1;` to
+   `db = row?.ok === 2;`. The query still works, but the endpoint now answers `{"ok":false,"db":false}`, so the API
+   never becomes healthy. Commit and push the branch: `git commit -am 'test: break health' && git push -u origin staging-rollback-test`.
+2. On the VPS:
+
+   ```sh
+   cd /opt/datonum-staging && git fetch -q origin && git show origin/site-v2:deploy/staging.sh | bash -s -- switch staging-rollback-test
+   cd /opt/datonum-staging && git fetch -q origin && git show origin/staging-rollback-test:deploy/staging.sh | bash -s -- deploy staging-rollback-test
+   ```
+
+   Expect the deploy to fail with `API rollout failed; the website was not changed.` and a non-zero exit, with no
+   `DEPLOY_RESULT=deployed`. Then check that the previous API image is healthy again: `docker compose -p datonum-staging ps`
+   shows `datonum-staging-api` `healthy`, and `/api/health` answers `{"ok":true,"db":true}`.
+
+(b) A rollback after a good deploy.
+
+1. On your workstation, on the same branch, undo the breaking change (`git revert HEAD --no-edit`) and push, then add an
+   empty commit and push it: `git commit --allow-empty -m 'test: empty' && git push`. The code at that commit is
+   healthy again.
+2. On the VPS, run `deploy staging-rollback-test` as in (a). Expect `DEPLOY_RESULT=deployed`. Note the commit it
+   deployed: `git -C /opt/datonum-staging rev-parse HEAD`.
+3. Roll that commit back:
+
+   ```sh
+   cd /opt/datonum-staging && git fetch -q origin && git show origin/staging-rollback-test:deploy/staging.sh | bash -s -- rollback <that sha> staging-rollback-test
+   ```
+
+   Expect `ROLLBACK_RESULT=restored`, and the API and website running the images from before that commit.
+
+(c) Clean up.
+
+```sh
+cd /opt/datonum-staging && git fetch -q origin && git show origin/site-v2:deploy/staging.sh | bash -s -- switch site-v2 --reset
+cd /opt/datonum-staging && git fetch -q origin && git show origin/site-v2:deploy/staging.sh | bash -s -- deploy
+cd /opt/datonum-staging && git branch -D staging-rollback-test
+git push origin --delete staging-rollback-test    # on your workstation
+```
+
+`switch --reset` moves only the checkout (never Docker), so the `deploy` after it is what puts `site-v2` back on the
+containers. Expect `DEPLOY_RESULT=deployed`.
+
+### 7.6 Test pass
+
+Sign in through Cloudflare Access first. Tick each line; a finding becomes a fix on `site-v2` before the merge to `main`.
+
+- [ ] Scan a workflow with the email code: the code arrives, the report email arrives (this spends the Brevo quota of 300
+  a day that production shares; keep it short).
+- [ ] Sign in with Google, and with Microsoft.
+- [ ] An order in Stripe test mode (card `4242 4242 4242 4242`) up to payment: the order shows as paid after the webhook,
+  and the endpoint's deliveries in Stripe answer 200. The invoice step shows "needs attention" in the back office:
+  there is no Holded on staging, which is expected.
+- [ ] The n8n connection: connect `https://n8n-lab.deflateddata.com` with a lab API key, and pick one input from an
+  execution.
+- [ ] The back office: orders, scans and leads, clients, settings.
+- [ ] A settings Save in `/admin/settings`, then run the `deploy` command from 7.4: the output has
+  `Settings changed (site <old>, API <new>); rebuilding the website only.` and the site shows the new version
+  (`node deploy/verify-site.mjs --commit <live commit> --settings <version>` against staging needs the Access token, so
+  check the settings page and the site by eye). Then save the old value back and deploy again.
+- [ ] Marketing consent, a lead email from `/admin/scans`, and the one-click Unsubscribe button of a real mailbox
+  (Gmail or Apple Mail); the person shows as opted out and `/unsubscribe` says so.
+- [ ] `/api/stream` through Cloudflare: signed in, open `/account/orders`; the network tab shows `/api/stream` open for
+  5 minutes or more, and a billing save in a second tab updates the first.
+
+Known gaps on staging, both checked once in production after launch (sections 4 and 6): HubSpot forms (the scan's "email
+me the link" and `/custom` show their send-failed state, because staging has no HubSpot values) and Holded.
+
+### 7.7 Routine use
+
+- Deploy the branch staging follows (`site-v2`): the command in 7.4, step 2.
+- Test another branch (a later plan's integration branch): `switch <branch>` (add `--reset` if the checkout does not
+  descend from it), then `deploy <branch>`, both run from that branch's `deploy/staging.sh`:
+
+  ```sh
+  cd /opt/datonum-staging && git fetch -q origin && git show origin/<branch>:deploy/staging.sh | bash -s -- switch <branch>
+  cd /opt/datonum-staging && git fetch -q origin && git show origin/<branch>:deploy/staging.sh | bash -s -- deploy <branch>
+  ```
+
+  Go back with `switch site-v2 --reset` and a `deploy`.
+- Change `docker-compose.yml` and `docker-compose.staging.yml` together: a test in `tests/deployment.test.mjs` fails
+  when they drift apart.
+- Staging is not backed up, and its data is test data. Nothing in these steps removes the
+  `datonum-staging-*` volumes.
+
 ## Changes from the boards
 
 Values and copy that differ from the design boards, and why.

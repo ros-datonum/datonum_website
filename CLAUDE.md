@@ -36,6 +36,10 @@ copy or UI.
   `public/_redirects`, which only the e2e redirect test reads). Do not
   edit `.github/` or the Dockerfile as part of site work. `deploy/verify-site.mjs` checks the
   live routes after a deploy.
+- Staging: a permanent copy of the stack at `staging.datonum.com` (`docker-compose.staging.yml`, containers and volumes
+  prefixed `datonum-staging-`), deployed by the same `deploy/github-deploy.sh` through `deploy/staging.sh`, run from the
+  target commit. Change `docker-compose.yml` and `docker-compose.staging.yml` together: a test in
+  `tests/deployment.test.mjs` fails on drift. Setup and use: `docs/launch.md` section 7.
 - Launch and cutover steps: `docs/launch.md`.
 
 ## Orders, billing and n8n (plan 3)
