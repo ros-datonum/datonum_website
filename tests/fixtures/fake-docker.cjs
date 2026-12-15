@@ -9,8 +9,11 @@
 //   builtSettings: the settings version a website build bakes in (default: api.settings, as the build fetches it)
 //   apiSettingsAfterBuild: a Save that lands while the website builds: api.settings becomes this before the build fetches it
 //   buildFails: service -> true                  health: image id -> false marks an image whose API never turns healthy
+//   prefix: container and image name prefix (default 'datonum'); project: the Compose project label (default 'datonum_website')
 //   dumpFails, invalidSnapshot: a snapshot file name (e.g. compose.api.yaml) that `compose -f <it> config -q` rejects, composeFlag: false hides --no-env-resolution from `compose config --help`, webProbe: false fails the website probe
-// Anything it does not model exits 99 and is logged as FORBIDDEN, so a stray `down`, `volume rm` or `rm` fails the test.
+// Anything it does not model exits 99 and is logged as FORBIDDEN, so a stray `down`, `volume rm` or `rm` fails the test,
+// and so does a container name other than <prefix>-website|api|db. When COMPOSE_FILE is set, every compose call is
+// followed in the log by `# COMPOSE_FILE=<value>`.
 'use strict';
 const fs = require('node:fs');
 const argv = process.argv.slice(2);
@@ -20,17 +23,20 @@ const st = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
 const save = () => fs.writeFileSync(stateFile, JSON.stringify(st, null, 1));
 const forbid = () => { fs.appendFileSync(process.env.FAKE_DOCKER_LOG, 'FORBIDDEN ' + argv.join(' ') + '\n'); process.stderr.write('FORBIDDEN docker call\n'); process.exit(99); };
 const tagKey = (t) => (t.includes(':') ? t : t + ':latest');
-const slot = (name) => ({ 'datonum-website': 'web', 'datonum-api': 'api' })[name];
+const prefix = st.prefix ?? 'datonum';
+const WEB = `${prefix}-website`, API = `${prefix}-api`, DB = `${prefix}-db`;
+const slot = (name) => ({ [WEB]: 'web', [API]: 'api' })[name];
 const out = (text) => process.stdout.write(text.endsWith('\n') ? text : text + '\n');
 const sub = argv[0];
 
 if (sub === 'inspect') {
   const fmt = argv[2], name = argv[3];
-  if (name === 'datonum-db') { if (fmt.includes('Health')) out(st.db.health); else out('sha256:db'); process.exit(0); }
+  if (name === DB) { if (fmt.includes('Health')) out(st.db.health); else out('sha256:db'); process.exit(0); }
+  if (!slot(name)) forbid();
   const c = st[slot(name)];
   if (!c) { process.stderr.write(`Error: No such object: ${name}\n`); process.exit(1); }
   if (fmt.includes('revision')) out(c.rev ?? '');
-  else if (fmt.includes('compose.project')) out('datonum_website');
+  else if (fmt.includes('compose.project')) out(st.project ?? 'datonum_website');
   else out(c.image);
   process.exit(0);
 }
@@ -38,15 +44,15 @@ if (sub === 'image' && argv[1] === 'inspect') process.exit((st.missingImages || 
 if (sub === 'tag') { st.tags[tagKey(argv[2])] = st.tags[tagKey(argv[2])] ?? argv[1]; st.tags[tagKey(argv[2])] = argv[1]; save(); process.exit(0); }
 if (sub === 'exec') {
   const name = argv[1], rest = argv.slice(2);
-  if (name === 'datonum-website') {
+  if (name === WEB) {
     if (rest.includes('-qO-')) { if (st.webProbe === false) process.exit(1); out(JSON.stringify({ commit: st.web.rev, settings: st.web.settings ?? 0 })); }
     process.exit(0);
   }
-  if (name === 'datonum-db') {
+  if (name === DB) {
     if (rest[0] === 'psql') { out(st.schema ? 't' : 'f'); process.exit(0); }
     if (rest[0] === 'pg_dump') { if (st.dumpFails) process.exit(1); st.dumps = (st.dumps || 0) + 1; save(); out(`PGDMP-FAKE-DUMP-${st.dumps}`); process.exit(0); }
   }
-  if (name === 'datonum-api' && rest[0] === 'node' && rest[1] === '-e') {
+  if (name === API && rest[0] === 'node' && rest[1] === '-e') {
     const c = st.api, js = rest[2] || '';
     if (js.includes('/api/settings')) {
       if (!c || !c.running || c.settings === undefined) process.exit(1);
@@ -57,6 +63,7 @@ if (sub === 'exec') {
   forbid();
 }
 if (sub === 'compose') {
+  if (process.env.COMPOSE_FILE !== undefined) fs.appendFileSync(process.env.FAKE_DOCKER_LOG, `# COMPOSE_FILE=${process.env.COMPOSE_FILE}\n`);
   let i = 1, composeFile = null;
   while (i < argv.length && ['--project-name', '-f'].includes(argv[i])) { if (argv[i] === '-f') composeFile = argv[i + 1]; i += 2; }
   const verb = argv[i], rest = argv.slice(i + 1), svc = rest[rest.length - 1];
@@ -73,7 +80,7 @@ if (sub === 'compose') {
     process.exit(0);
   }
   if (verb === 'up') {
-    if (svc === 'datonum-db') { st.dbCreated = true; save(); process.exit(0); }
+    if (svc === DB) { st.dbCreated = true; save(); process.exit(0); }
     const s = slot(svc);
     if (!s) forbid();
     const image = st.tags[svc + ':latest'];
@@ -89,10 +96,10 @@ if (sub === 'compose') {
     st.builds = st.builds || {}; const n = st.builds[svc] = (st.builds[svc] || 0) + 1;
     const image = `sha256:${svc}-new${n > 1 ? `-${n}` : ''}`;
     st.tags[svc + ':latest'] = image; st.revOf[image] = arg.slice('DEPLOY_SHA='.length);
-    if (svc === 'datonum-website' && st.apiSettingsAfterBuild !== undefined && st.api) st.api.settings = st.apiSettingsAfterBuild;
-    if (svc === 'datonum-website') { st.settingsOf = st.settingsOf || {}; st.settingsOf[image] = st.builtSettings ?? (st.api && st.api.settings) ?? 0; }
+    if (svc === WEB && st.apiSettingsAfterBuild !== undefined && st.api) st.api.settings = st.apiSettingsAfterBuild;
+    if (svc === WEB) { st.settingsOf = st.settingsOf || {}; st.settingsOf[image] = st.builtSettings ?? (st.api && st.api.settings) ?? 0; }
     save(); process.exit(0);
   }
-  if (verb === 'stop' && svc === 'datonum-api') { if (st.api) st.api.running = false; save(); process.exit(0); }
+  if (verb === 'stop' && svc === API) { if (st.api) st.api.running = false; save(); process.exit(0); }
 }
 forbid();

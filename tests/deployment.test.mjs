@@ -641,3 +641,96 @@ test('the API settings read prints a whole version and exits non-zero on any oth
     '{ok:true,json:async()=>{throw new SyntaxError(\'bad json\')}}','{ok:false,status:503,json:async()=>({version:4})}','Promise.reject(new Error(\'down\'))'])
     assert.equal(run(response).status,1,response);
 });
+
+// --- staging parameters ---
+// The staging copy runs the same script with DATONUM_DEPLOY_PREFIX=datonum-staging, DATONUM_DEPLOY_BRANCH=<branch> and
+// COMPOSE_FILE=docker-compose.staging.yml. Nothing it does may name a production container, image or Compose project.
+const stagingEnv={DATONUM_DEPLOY_PREFIX:'datonum-staging',DATONUM_DEPLOY_BRANCH:'site-v2',COMPOSE_FILE:'docker-compose.staging.yml'};
+const productionName=/\bdatonum-(website|api|db)\b|datonum_website/;
+async function stagingFixture({world={},supersede=false}={}){
+  const f=await bingFixture();
+  // The checkout and origin follow site-v2; origin/main is removed so a script that still reads it fails.
+  f.git('branch','-m','main','site-v2');f.git('update-ref','refs/remotes/origin/site-v2',f.target);f.git('update-ref','-d','refs/remotes/origin/main');
+  await fs.writeFile(`${f.dir}/bin/git`,`#!/bin/sh\ncase "$1" in\nremote) echo git@github.com:ros-datonum/datonum_website.git;;\nfetch) echo "$*" >> "$0.fetches"; n=$(cat "$0.n" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$0.n"; if [ -f "$0.supersede" ] && [ $n -ge 2 ]; then /usr/bin/git update-ref refs/remotes/origin/site-v2 ${f.base}; fi; exit 0;;\n*) exec /usr/bin/git "$@";;\nesac\n`,{mode:0o755});
+  if(supersede)await fs.writeFile(`${f.dir}/bin/git.supersede`,'');
+  const w=initialWorld();
+  await fs.writeFile(f.env.FAKE_DOCKER_STATE,JSON.stringify({...w,prefix:'datonum-staging',project:'datonum-staging',tags:{'datonum-staging-website:latest':'sha256:web-old','datonum-staging-api:latest':'sha256:api-old'},...world}));
+  Object.assign(f.env,stagingEnv);
+  const fetches=async()=>(await fs.readFile(`${f.dir}/bin/git.fetches`,'utf8').catch(()=>'')).split('\n').filter(Boolean);
+  const rawLog=async()=>(await fs.readFile(f.env.FAKE_DOCKER_LOG,'utf8')).split('\n').filter(Boolean);
+  return {...f,fetches,rawLog};
+}
+test('staging: a full deploy uses only datonum-staging names and the site-v2 branch',async()=>{
+  const f=await stagingFixture();try{
+    const r=f.run('deploy',f.target);assert.equal(r.status,0,r.stderr+r.stdout+(await fs.readFile(f.env.FAKE_DOCKER_LOG,'utf8')));assert.match(r.stdout,/^DEPLOY_RESULT=deployed$/m);
+    const c=await f.calls();assert.deepEqual(forbidden(c),[]);
+    assert.deepEqual(c.filter(l=>productionName.test(l)),[],'no production name in any docker call');
+    const dbUp=index(c,/^compose --project-name datonum-staging up -d --no-recreate datonum-staging-db$/),psql=index(c,/^exec datonum-staging-db psql /),dump=index(c,/^exec datonum-staging-db pg_dump -U datonum -d datonum -Fc$/);
+    const apiBuild=index(c,new RegExp(`^compose --project-name datonum-staging build --build-arg DEPLOY_SHA=${f.target} datonum-staging-api$`)),apiUp=index(c,/up -d --no-deps --no-build datonum-staging-api$/),health=index(c,/^exec datonum-staging-api node /,apiUp);
+    const webBuild=index(c,new RegExp(`^compose --project-name datonum-staging build --build-arg DEPLOY_SHA=${f.target} datonum-staging-website$`)),webUp=index(c,/up -d --no-deps --no-build datonum-staging-website$/);
+    const order=[dbUp,psql,dump,apiBuild,webBuild,apiUp,health,webUp];assert(order.every(n=>n>=0),JSON.stringify(order)+'\n'+c.join('\n'));
+    assert.deepEqual([...order].sort((a,b)=>a-b),order,'steps run in this order');
+    const w=await f.state();assert.equal(w.web.rev,f.target);assert.equal(w.api.rev,f.target);
+    assert.equal(w.tags[`datonum-staging-website:rollback-${f.target}`],'sha256:web-old');assert.equal(w.tags[`datonum-staging-api:rollback-${f.target}`],'sha256:api-old');
+    assert.deepEqual(Object.keys(w.tags).filter(t=>productionName.test(t)),[],'no production tag was written');
+    const raw=await f.rawLog();const composeAt=raw.flatMap((l,n)=>l.startsWith('compose ')?[n]:[]);
+    assert(composeAt.length>0);for(const n of composeAt)assert.equal(raw[n+1],'# COMPOSE_FILE=docker-compose.staging.yml',raw[n]);
+    assert.deepEqual(await f.fetches(),['fetch origin site-v2','fetch origin site-v2']);
+    assert.equal(f.git('rev-parse','HEAD'),f.target);assert.equal(f.git('branch','--show-current'),'site-v2');
+  }finally{await f.clean();}
+});
+test('staging: rollback <sha> restores datonum-staging images only',async()=>{
+  const f=await stagingFixture();try{
+    assert.equal(f.run('deploy',f.target).status,0);await fs.writeFile(f.env.FAKE_DOCKER_LOG,'');
+    const r=f.run('rollback',f.target);assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/ROLLBACK_RESULT=restored/);
+    const c=await f.calls();assert(c.length>0);assert.deepEqual(c.filter(l=>productionName.test(l)),[]);assert.deepEqual(forbidden(c),[]);
+    const w=await f.state();assert.equal(w.web.image,'sha256:web-old');assert.equal(w.api.image,'sha256:api-old');
+    assert.equal(w.tags['datonum-staging-website:latest'],'sha256:web-old');assert.equal(w.tags['datonum-staging-api:latest'],'sha256:api-old');
+  }finally{await f.clean();}
+});
+test('staging: the checkout must be on DATONUM_DEPLOY_BRANCH',async()=>{
+  const f=await stagingFixture();try{
+    f.git('branch','-m','site-v2','main');
+    const r=f.run('deploy',f.target);assert.notEqual(r.status,0);assert.match(r.stderr,/Server checkout must be on site-v2/);
+    assert.deepEqual(await f.calls(),[]);assert.equal(f.git('rev-parse','HEAD'),f.base);
+  }finally{await f.clean();}
+});
+test('staging: superseded is judged against origin/<branch>',async()=>{
+  const f=await stagingFixture({supersede:true});try{
+    const r=f.run('deploy',f.target);assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/^DEPLOY_RESULT=superseded$/m);
+    const c=await f.calls();assert.equal(index(c,/ up -d --no-deps/),-1,'no activation');
+    const w=await f.state();assert.equal(w.tags['datonum-staging-website:latest'],'sha256:web-old');assert.equal(w.tags['datonum-staging-api:latest'],'sha256:api-old');
+  }finally{await f.clean();}
+});
+// A git and a docker that only record that they ran: a refusal must come before either.
+async function refusalFixture(){
+  const f=await fixture();
+  await fs.writeFile(`${f.dir}/bin/git`,`#!/bin/sh\necho "git $*" >> "${f.dir}/called"\nexit 99\n`,{mode:0o755});
+  await fs.writeFile(`${f.dir}/bin/docker`,`#!/bin/sh\necho "docker $*" >> "${f.dir}/called"\nexit 99\n`,{mode:0o755});
+  const run=(env,...args)=>{const e={...f.env};for(const k of Object.keys(stagingEnv))delete e[k];return spawnSync('bash',[script,...args],{env:{...e,...env},encoding:'utf8'});};
+  const called=async()=>(await fs.readFile(`${f.dir}/called`,'utf8').catch(()=>''));
+  return {...f,run,called};
+}
+test('deploy: mixed staging and production settings are refused before git or docker',async()=>{
+  const f=await refusalFixture();try{
+    for(const env of [{COMPOSE_FILE:'docker-compose.staging.yml'},{DATONUM_DEPLOY_PREFIX:'datonum-staging'},{COMPOSE_FILE:'other.yml'},{COMPOSE_FILE:''}]){
+      for(const op of ['deploy','rollback']){
+        const r=f.run(env,op,commit);assert.equal(r.status,2,JSON.stringify(env)+r.stderr);assert.match(r.stderr,/Staging and production settings are mixed/);
+        assert.equal(await f.called(),'',JSON.stringify(env));
+      }
+    }
+  }finally{await f.clean();}
+});
+test('deploy: unsafe prefix or branch values are refused',async()=>{
+  const f=await refusalFixture();try{
+    for(const prefix of ['Datonum','a b','-x','x;y','','x','x-']){
+      const r=f.run({DATONUM_DEPLOY_PREFIX:prefix,COMPOSE_FILE:'docker-compose.staging.yml'},'deploy',commit);
+      assert.equal(r.status,2,JSON.stringify(prefix)+r.stderr);assert.match(r.stderr,/Invalid DATONUM_DEPLOY_PREFIX/);
+    }
+    for(const branch of ['a..b','-x','a b','x;y','','main/../x']){
+      const r=f.run({DATONUM_DEPLOY_BRANCH:branch},'deploy',commit);
+      assert.equal(r.status,2,JSON.stringify(branch)+r.stderr);assert.match(r.stderr,/Invalid DATONUM_DEPLOY_BRANCH/);
+    }
+    assert.equal(await f.called(),'');
+  }finally{await f.clean();}
+});
