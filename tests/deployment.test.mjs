@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import yaml from 'js-yaml';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -758,4 +759,72 @@ test('deploy: production names build only main, and staging needs its own root a
     const r=f.run({...staging,DATONUM_DEPLOY_BRANCH:'site-v2'},'deploy',commit);assert.notEqual(r.status,2,r.stderr);assert.doesNotMatch(r.stderr,/mixed/);
     assert.match(await f.called(),/^git /);
   }finally{await f.clean();}
+});
+
+// --- staging compose ---
+// docker-compose.staging.yml is a full copy of docker-compose.yml under staging names. The first test maps the staging
+// document back to production names and requires it to equal production, so a change made to one file only is caught.
+const stagingText=await read('docker-compose.staging.yml');
+const loadYaml=text=>yaml.load(text);
+const stagingNames={
+  services:{'datonum-staging-website':'datonum-website','datonum-staging-api':'datonum-api','datonum-staging-db':'datonum-db'},
+  volumes:{'datonum-staging-db-data':'datonum-db-data','datonum-staging-api-data':'datonum-api-data'},
+  networks:{datonum_staging_internal:'datonum_internal'},
+};
+const sortedNetworks=svc=>{const n=svc.networks;return n===undefined?undefined:(Array.isArray(n)?[...n]:Object.keys(n)).sort();};
+const back=(map,name)=>map[name]??name;
+const mapVolumeSpec=s=>{const i=s.indexOf(':');return i<0?s:back(stagingNames.volumes,s.slice(0,i))+s.slice(i);};
+function normaliseStaging(doc){
+  const d=structuredClone(doc),services={};
+  for(const [key,svc] of Object.entries(d.services)){
+    if(svc.container_name!==undefined)svc.container_name=back(stagingNames.services,svc.container_name);
+    if(svc.image!==undefined)svc.image=back(stagingNames.services,svc.image);
+    if(svc.depends_on)svc.depends_on=Object.fromEntries(Object.entries(svc.depends_on).map(([k,v])=>[back(stagingNames.services,k),v]));
+    if(svc.volumes)svc.volumes=svc.volumes.map(mapVolumeSpec);
+    if(svc.environment?.SITE_URL==='https://staging.datonum.com')svc.environment.SITE_URL='https://datonum.com';
+    if(svc.networks)svc.networks=sortedNetworks(svc).map(n=>back(stagingNames.networks,n)).sort();
+    services[back(stagingNames.services,key)]=svc;
+  }
+  d.services=services;
+  d.volumes=Object.fromEntries(Object.entries(d.volumes).map(([k,v])=>[back(stagingNames.volumes,k),{...v,name:back(stagingNames.volumes,v.name)}]));
+  d.networks=Object.fromEntries(Object.entries(d.networks).map(([k,v])=>[back(stagingNames.networks,k),{...v,name:back(stagingNames.networks,v.name)}]));
+  return d;
+}
+function normaliseProduction(doc){
+  const d=structuredClone(doc);
+  for(const svc of Object.values(d.services))if(svc.networks)svc.networks=sortedNetworks(svc);
+  return d;
+}
+test('staging compose: equals production after the name mapping',()=>{
+  assert.deepEqual(normaliseStaging(loadYaml(stagingText)),normaliseProduction(loadYaml(compose)));
+});
+test('staging compose: names, aliases and isolation',()=>{
+  const d=loadYaml(stagingText),svc=d.services;
+  assert.deepEqual(Object.keys(svc).sort(),['datonum-staging-api','datonum-staging-db','datonum-staging-website']);
+  for(const [k,v] of Object.entries(svc))assert.equal(v.container_name,k);
+  assert.equal(svc['datonum-staging-website'].image,'datonum-staging-website');
+  assert.equal(svc['datonum-staging-api'].image,'datonum-staging-api');
+  assert.deepEqual(Object.values(d.volumes).map(v=>v.name).sort(),['datonum-staging-api-data','datonum-staging-db-data']);
+  assert.deepEqual(Object.keys(d.volumes).sort(),['datonum-staging-api-data','datonum-staging-db-data']);
+  const internal=d.networks.datonum_staging_internal;
+  assert.equal(internal.name,'datonum_staging_internal');assert.notEqual(internal.external,true);assert.notEqual(internal.internal,true);
+  assert.equal(d.networks.ai_stack_public_proxy.external,true);
+  const members=n=>Object.keys(svc).filter(k=>sortedNetworks(svc[k]).includes(n));
+  assert.deepEqual(members('ai_stack_public_proxy'),['datonum-staging-website']);
+  const web=svc['datonum-staging-website'].networks,proxyEntry=Array.isArray(web)?null:web.ai_stack_public_proxy;
+  assert(!proxyEntry||proxyEntry.aliases===undefined,'no alias on the shared proxy network');
+  for(const [name,alias] of [['datonum-staging-api','datonum-api'],['datonum-staging-db','datonum-db']]){
+    assert.deepEqual(sortedNetworks(svc[name]),['datonum_staging_internal']);
+    assert.deepEqual(svc[name].networks.datonum_staging_internal.aliases,[alias]);
+  }
+  const webNets=svc['datonum-staging-website'].networks;
+  for(const v of Array.isArray(webNets)?[]:Object.values(webNets))assert(!v||v.aliases===undefined,'the website has no alias');
+  assert.equal(svc['datonum-staging-api'].environment.SITE_URL,'https://staging.datonum.com');
+  for(const [k,v] of Object.entries(svc))assert.equal(v.ports,undefined,`${k} publishes no port`);
+  assert.doesNotMatch(stagingText,/datonum_internal/);
+  assert.doesNotMatch(stagingText,/datonum-db-data|datonum-api-data/);
+});
+test('staging compose: a production change that is not mirrored fails the drift check',()=>{
+  const d=loadYaml(stagingText);d.services['datonum-staging-api'].tmpfs=['/tmp:size=128m'];
+  assert.throws(()=>assert.deepEqual(normaliseStaging(d),normaliseProduction(loadYaml(compose))));
 });
