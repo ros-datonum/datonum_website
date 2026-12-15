@@ -989,3 +989,69 @@ test('staging.sh rollback of an unknown commit is refused with a clear message',
     assert.deepEqual(await f.calls(),[]);
   }finally{await f.clean();}
 });
+test('staging.sh refuses a root that resolves to the production checkout, for every command, before any git or docker call',async()=>{
+  const f=await stagingShFixture();try{
+    await fs.symlink('/opt/datonum_website',`${f.dir}/production-link`);
+    const roots=['/opt/datonum_website','/opt/datonum_website/','/opt//datonum_website','/opt/x/../datonum_website',`${f.dir}/production-link`,`${f.dir}/production-link/`];
+    const commands=[['bootstrap'],['deploy'],['deploy','feature'],['rollback',f.siteV2],['rollback',f.siteV2,'feature'],['switch','feature'],['switch','feature','--reset']];
+    for(const root of roots)for(const args of commands){
+      const r=f.run(args,{DATONUM_STAGING_ROOT:root});
+      assert.equal(r.status,2,root+' '+args.join(' ')+r.stderr);assert.match(r.stderr,/production checkout/,root+' '+args.join(' '));
+    }
+    assert.deepEqual(await f.gitCalls(),[],'no git call');assert.deepEqual(await f.calls(),[],'no docker call');
+  }finally{await f.clean();}
+});
+
+// --- staging end to end: staging.sh piping the real deploy script ---
+// The fixture's origin/site-v2 carries this repository's deploy/github-deploy.sh; staging.sh runs it from that commit
+// against fake-docker.cjs in a staging world that looks like the end of the bootstrap: the static website of main runs,
+// no API yet, a database without schema.
+async function realStagingFixture(){
+  const f=await stagingShFixture();
+  const realScript=await fs.readFile(script,'utf8');
+  const commitOnSiteV2=async(file,text,message)=>{
+    f.git('checkout','-q','--detach','origin/site-v2');
+    await fs.writeFile(`${f.repo}/${file}`,text);f.git('add','.');f.git('commit','-qm',message);
+    const sha=f.git('rev-parse','HEAD');f.git('checkout','-q','site-v2');f.git('update-ref','refs/remotes/origin/site-v2',sha);
+    return sha;
+  };
+  const target=await commitOnSiteV2('deploy/github-deploy.sh',realScript,'real deploy script');
+  await f.setWorld({web:{image:'sha256:web-main',rev:f.main,running:true,settings:0},api:null,db:{health:'healthy'},schema:false,
+    tags:{'datonum-staging-website:latest':'sha256:web-main'},revOf:{'sha256:web-main':f.main}});
+  assert.equal(f.git('status','--porcelain','--untracked-files=all'),'');
+  const state=async()=>JSON.parse(await fs.readFile(f.env.FAKE_DOCKER_STATE,'utf8'));
+  return {...f,target,commitOnSiteV2,state};
+}
+test('staging end to end: staging.sh deploy runs the real deploy script with staging names only',async()=>{
+  const f=await realStagingFixture();try{
+    const r=f.run(['deploy']);
+    assert.equal(r.status,0,r.stderr+r.stdout+(await fs.readFile(f.env.FAKE_DOCKER_LOG,'utf8')));assert.match(r.stdout,/^DEPLOY_RESULT=deployed$/m);
+    const c=await f.calls();assert(c.length>0);
+    assert.deepEqual(c.filter(l=>productionName.test(l)),[],'no production name in any docker call');assert.deepEqual(forbidden(c),[]);
+    assert(index(c,/up -d --no-deps --no-build datonum-staging-api$/)>=0);assert(index(c,/up -d --no-deps --no-build datonum-staging-website$/)>=0);
+    const w=await f.state();assert.equal(w.web.rev,f.target);assert.equal(w.api.rev,f.target);
+    assert.deepEqual(Object.keys(w.tags).filter(t=>productionName.test(t)),[],'no production tag was written');
+    assert.equal(f.git('rev-parse','HEAD'),f.target);assert.equal(f.git('branch','--show-current'),'site-v2');
+    assert(await fs.stat(`${f.dir}/.local/state/datonum-staging-deploy/${f.target}`),'state under the staging state root');
+  }finally{await f.clean();}
+});
+test('staging end to end: a failed API deploy, then rollback <sha> as the workflow runs it (docs/launch.md 7.5 (a))',async()=>{
+  const f=await realStagingFixture();try{
+    assert.equal(f.run(['deploy']).status,0);
+    const broken=await f.commitOnSiteV2('broken.txt','health breaks\n','test: break health');
+    const w0=await f.state();w0.health={'sha256:datonum-staging-api-new-2':false};await fs.writeFile(f.env.FAKE_DOCKER_STATE,JSON.stringify(w0));
+    const d=f.run(['deploy']);assert.notEqual(d.status,0);assert.doesNotMatch(d.stdout,/DEPLOY_RESULT/);
+    assert.match(d.stderr,/API rollout failed; the website was not changed\./);
+    let w=await f.state();
+    assert.equal(w.api.image,'sha256:datonum-staging-api-new');assert.equal(w.web.image,'sha256:datonum-staging-website-new');
+    assert.equal(w.tags['datonum-staging-website:latest'],'sha256:datonum-staging-website-new-2','the failed deploy left its website build tagged latest');
+    const rb=f.run(['rollback',broken]);assert.equal(rb.status,0,rb.stderr);
+    assert.match(rb.stdout,/^Previous image is already running\.$/m);assert.match(rb.stdout,/^Previous API image is already running\.$/m);
+    assert.doesNotMatch(rb.stdout,/ROLLBACK_RESULT/);
+    w=await f.state();
+    assert.equal(w.tags['datonum-staging-website:latest'],'sha256:datonum-staging-website-new','rollback resets the website latest tag');
+    assert.equal(w.tags['datonum-staging-api:latest'],'sha256:datonum-staging-api-new');
+    assert.equal(w.api.image,'sha256:datonum-staging-api-new');assert.equal(w.web.image,'sha256:datonum-staging-website-new');
+    const c=await f.calls();assert.deepEqual(c.filter(l=>productionName.test(l)),[]);assert.deepEqual(forbidden(c),[]);
+  }finally{await f.clean();}
+});

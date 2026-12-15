@@ -8,7 +8,8 @@
 #   deploy [branch]            deploys origin/<branch> (default site-v2) with that commit's deploy/github-deploy.sh
 #   rollback <sha> [branch]    runs <sha>'s deploy/github-deploy.sh with rollback <sha>
 #   switch <branch> [--reset]  points the checkout at another branch; never touches Docker
-# DATONUM_STAGING_ROOT and DATONUM_STAGING_STATE override the checkout and the deploy state root (tests only).
+# DATONUM_STAGING_ROOT and DATONUM_STAGING_STATE override the checkout and the deploy state root (tests only); a root
+# that resolves to production's checkout (/opt/datonum_website) is refused for every command.
 set -Eeuo pipefail
 umask 077
 
@@ -25,6 +26,7 @@ USAGE
 prefix=datonum-staging
 compose_file=docker-compose.staging.yml
 default_branch=site-v2
+production_root=/opt/datonum_website
 expected_origins=(git@github.com:ros-datonum/datonum_website.git https://github.com/ros-datonum/datonum_website.git)
 
 # The same rule as deploy/github-deploy.sh applies to DATONUM_DEPLOY_BRANCH. main is production's branch and is never a
@@ -126,6 +128,12 @@ switch_branch() {
 main() {
   local command=${1:-} branch sha reset
   root=${DATONUM_STAGING_ROOT:-/opt/datonum-staging}
+  # Production's checkout is never a staging checkout, whatever the command (compared after resolving symlinks and
+  # trailing slashes, as the deploy script compares its own roots).
+  if [[ $(realpath -m -- "$root") == "$(realpath -m -- "$production_root")" ]]; then
+    echo "DATONUM_STAGING_ROOT is the production checkout ($production_root); refusing" >&2
+    exit 2
+  fi
   case "$command" in
     bootstrap)
       (( $# == 1 )) || usage
