@@ -714,8 +714,9 @@ Caddy and Cloudflare, at `staging.datonum.com`. It is deployed by the production
 (`datonum_staging_internal`) and secrets, and shares nothing with production. Design:
 `docs/plans/2026-12-15-site-v2-staging-design.md`.
 
-Do 7.1 to 7.3 first. The `ai_stack_infra` pull request with the staging Caddy blocks must be merged and Caddy
-reloaded before 7.4: until Caddy serves `staging.datonum.com`, nothing there is reachable through Cloudflare.
+Do 7.1 to 7.3 first. The `ai_stack_infra` pull request #62 ("Add staging.datonum.com and a second n8n lab
+hostname") must be merged before 7.4 (7.1, step 5): until Caddy serves `staging.datonum.com`, nothing there is
+reachable through Cloudflare.
 
 ### 7.1 One-time setup on Cloudflare
 
@@ -736,6 +737,17 @@ reloaded before 7.4: until Caddy serves `staging.datonum.com`, nothing there is 
    is merged: Caddy also checks the Access token on staging, and with the variable unset it refuses every request
    except the three bypass paths. The same file can set `DATONUM_STAGING_DOMAIN` (default `staging.datonum.com`) and
    `N8N_LAB_ALT_DOMAIN` (default `n8n-lab.deflateddata.com`); leave them unset.
+5. Merge `ai_stack_infra` pull request #62 ("Add staging.datonum.com and a second n8n lab hostname"), and only after
+   step 4: merging it into that repository's `main` deploys Caddy, so confirm the Audience tag is in place first. Then,
+   from any machine:
+
+   ```sh
+   curl -sI https://staging.datonum.com
+   curl -s -o /dev/null -w '%{http_code}\n' https://staging.datonum.com/api/settings
+   ```
+
+   The first answers with a redirect to `datonum.cloudflareaccess.com` (Access is in front). The second is a Bypass
+   path, so it reaches Caddy: `502` is the expected answer until the staging stack runs (7.4).
 
 ### 7.2 Providers
 
@@ -753,12 +765,15 @@ The API builds both from `SITE_URL` (`worker/lib/oauth.ts`), which the staging C
 
 ### 7.3 VPS setup
 
-Everything here runs as the deploy user, the one that deploys production. It already has access to the repository.
+Everything here runs as the deploy user (`deploy`, the one that deploys production), except the first command, which
+needs `sudo`. The deploy user already has access to the repository.
 
-1. Clone and tell Git to ignore the two secret files (the deploy script refuses a checkout with untracked files).
-   Use a normal clone, not `--single-branch`, so that `git fetch origin <branch>` updates `origin/<branch>`:
+1. Create the directory for the deploy user, then clone into it and tell Git to ignore the two secret files (the
+   deploy script refuses a checkout with untracked files). Use a normal clone, not `--single-branch`, so that
+   `git fetch origin <branch>` updates `origin/<branch>`:
 
    ```sh
+   sudo install -d -o deploy -g deploy /opt/datonum-staging
    git clone "$(git -C /opt/datonum_website remote get-url origin)" /opt/datonum-staging
    cd /opt/datonum-staging
    git checkout -b site-v2 origin/main
@@ -843,13 +858,24 @@ lacks the staging guard (exit 2), so it can never act on a production container.
    cd /opt/datonum-staging && git fetch -q origin && git show origin/site-v2:deploy/staging.sh | bash -s -- deploy
    ```
 
-   Expect `DEPLOY_RESULT=deployed`. If it fails, read its output before running it again: the deploy script's own
-   rollback has already restored what it could (the API is stopped on a first deploy, the website is untouched).
+   Expect `DEPLOY_RESULT=deployed`. If it fails, run `rollback <sha>` for the commit it tried, as production's
+   workflow does after a failed deploy (`.github/workflows/website.yml`), then read both outputs before deploying
+   again. Take the commit before anything fetches again:
+
+   ```sh
+   cd /opt/datonum-staging && git rev-parse origin/site-v2    # the commit the failed deploy tried
+   cd /opt/datonum-staging && git fetch -q origin && git show origin/site-v2:deploy/staging.sh | bash -s -- rollback <that sha>
+   ```
+
+   Expect exit 0. It prints `ROLLBACK_RESULT=restored` when it put an older image back or stopped the new API,
+   otherwise that the previous images are already running, or that there is nothing to roll back (the deploy stopped
+   before it recorded a backup).
 3. The checks from section 4, "After the first deploy", with the staging names:
    - `/api/health` answers `{"ok":true,"db":true}`: open `https://staging.datonum.com/api/health` in the signed-in
      browser (`curl` gets Cloudflare's Access login page), or on the VPS
      `docker exec datonum-staging-api node -e "fetch('http://127.0.0.1:8787/api/health').then(r=>r.text()).then(console.log)"`.
-     `docker compose -p datonum-staging ps` shows `datonum-staging-db` and `datonum-staging-api` `healthy`.
+     In `/opt/datonum-staging`, `docker compose -p datonum-staging -f docker-compose.staging.yml ps` shows
+     `datonum-staging-db` and `datonum-staging-api` `healthy`.
    - `docker run --rm -v datonum-staging-api-data:/data alpine stat -c '%u' /data` prints `1000`.
    - The production containers were not touched: `docker ps --format '{{.Names}} {{.Status}}'` shows `datonum-website`
      (and, once production has the API, `datonum-api` and `datonum-db`) with the uptime they had before.
@@ -879,6 +905,7 @@ It uses a throwaway branch that is never merged. Below, "the `deploy` command" a
    In `worker/index.ts`, in the `/api/health` handler (line 55), change `db = row?.ok === 1;` to
    `db = row?.ok === 2;`. The query still works, but the endpoint now answers `{"ok":false,"db":false}`, so the API
    never becomes healthy. Commit and push the branch: `git commit -am 'test: break health' && git push -u origin staging-rollback-test`.
+   Note this commit (B below): `git rev-parse HEAD`.
 2. On the VPS:
 
    ```sh
@@ -887,14 +914,25 @@ It uses a throwaway branch that is never merged. Below, "the `deploy` command" a
    ```
 
    Expect the deploy to fail with `API rollout failed; the website was not changed.` and a non-zero exit, with no
-   `DEPLOY_RESULT=deployed`. Then check that the previous API image is healthy again: `docker compose -p datonum-staging ps`
-   shows `datonum-staging-api` `healthy`, and `/api/health` answers `{"ok":true,"db":true}`.
+   `DEPLOY_RESULT=deployed`. Then check that the previous API image is healthy again: in `/opt/datonum-staging`,
+   `docker compose -p datonum-staging -f docker-compose.staging.yml ps` shows `datonum-staging-api` `healthy`, and
+   `/api/health` answers `{"ok":true,"db":true}`.
+3. Roll B back, as production's workflow does after any failed deploy (`.github/workflows/website.yml` runs
+   `rollback <sha>`):
+
+   ```sh
+   cd /opt/datonum-staging && git fetch -q origin && git show origin/staging-rollback-test:deploy/staging.sh | bash -s -- rollback <B sha> staging-rollback-test
+   ```
+
+   Expect exit 0, the lines `Previous image is already running.` and `Previous API image is already running.`, and no
+   `ROLLBACK_RESULT` line: step 2 already put the previous API back, and the website never changed. It also points
+   `datonum-staging-website:latest` back at the running website image; the failed deploy had left its new build
+   under that tag.
 
 (b) A rollback after a good deploy.
 
-1. On your workstation, on the same branch, undo the breaking change (`git revert HEAD --no-edit`) and push, then add an
-   empty commit and push it: `git commit --allow-empty -m 'test: empty' && git push`. The code at that commit is
-   healthy again.
+1. On your workstation, on the same branch, undo the breaking change and push:
+   `git revert HEAD --no-edit && git push`. The code at that commit is healthy again.
 2. On the VPS, run `deploy staging-rollback-test` as in (a). Expect `DEPLOY_RESULT=deployed`. Note the commit it
    deployed: `git -C /opt/datonum-staging rev-parse HEAD`.
 3. Roll that commit back:

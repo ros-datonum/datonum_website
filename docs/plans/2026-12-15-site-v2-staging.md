@@ -272,7 +272,7 @@ js-yaml, Caddy with the `jwtauth` plugin (ai_stack_infra `stacks/core/caddy-imag
      empty `GITHUB_DEPLOY_TOKEN`, `TEST_HOOKS` absent); `.env.db` with a new password; all three in the password
      manager under "staging".
   5. *Bootstrap and first deploy (the rehearsal)* — the `bootstrap` command, then `deploy`, then the checks from
-     section 4 "After the first deploy" with staging names (health, `docker compose -p datonum-staging ps`, volume
+     section 4 "After the first deploy" with staging names (health, `docker compose -p datonum-staging -f docker-compose.staging.yml ps`, volume
      uid 1000 on `datonum-staging-api-data`), then add `SETTINGS_URL=https://staging.datonum.com/api/settings` to the
      staging `.env`.
   6. *Rollback rehearsal* — (a) a throwaway branch `staging-rollback-test` off `site-v2` with one commit that makes
@@ -342,14 +342,14 @@ js-yaml, Caddy with the `jwtauth` plugin (ai_stack_infra `stacks/core/caddy-imag
 - Consumes: Tasks 1-5 merged into `site-v2` (PR) and the ai_stack_infra PR open.
 
 - [ ] **Step 1:** Cloudflare (built-in browser, Claude clicks, Ros approves): DNS records, Access application and the
-  three Bypass applications; Ros copies the Audience tag into `stacks/core/.env` on the VPS.
-- [ ] **Step 2:** Ros confirms; merge the ai_stack_infra PR (Caddy deploys). Check
+  three Bypass applications; Ros copies the Audience tag into `stacks/core/.env` on the VPS (launch.md §7.1).
+- [ ] **Step 2:** Ros confirms; merge ai_stack_infra PR #62 (Caddy deploys; launch.md §7.1, step 5). Check
   `curl -sI https://staging.datonum.com` redirects to `datonum.cloudflareaccess.com`, and the Bypass path
   `/api/settings` reaches Caddy (502 before the stack exists is the expected answer).
-- [ ] **Step 3:** Ros: providers (Stripe test webhook, OAuth redirect URIs) and the VPS setup (launch.md §7.3-7.4).
-- [ ] **Step 4:** Ros runs `bootstrap`, then `deploy`; Claude reads the output with him. Expected
+- [ ] **Step 3:** Ros: providers (Stripe test webhook, OAuth redirect URIs) and the VPS setup (launch.md §7.2 and §7.3).
+- [ ] **Step 4:** Ros runs `bootstrap`, then `deploy` (launch.md §7.4); Claude reads the output with him. Expected
   `DEPLOY_RESULT=deployed`; `https://staging.datonum.com/api/health` (after Access) `{"ok":true,"db":true}`.
-- [ ] **Step 5:** Rollback rehearsal (launch.md §7.6) and the test pass (§7.7). Each failure becomes a fix on
+- [ ] **Step 5:** Rollback rehearsal (launch.md §7.5) and the test pass (§7.6). Each failure becomes a fix on
   `site-v2` (new branch, PR, staging deploy) before the merge to `main`.
 - [ ] **Step 6:** Record the results in `docs/launch.md` (dated line under §7) and update the project doc
   `claude/site-v2-plan-4-rulings.md` successor (a new `claude/site-v2-staging-notes.md`).

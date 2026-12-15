@@ -146,10 +146,11 @@ staging variables and runs **the target commit's** deploy script, as production 
 script (at bootstrap: `main`'s, which knows only the production names) never runs. `staging.sh` itself is run from the
 target commit too (`git show origin/<branch>:deploy/staging.sh | bash -s -- …`), so it works while the checkout is at
 `main`. After launch staging follows whichever branch is passed; plans 5 and later pass their integration branch. `deploy/staging.sh rollback <sha>` does the same for
-rollback. It prints the script's `DEPLOY_RESULT`. It is the only staging entry point Ros needs:
+rollback. It prints the script's `DEPLOY_RESULT`. It is the only staging entry point Ros needs, run on the VPS as the
+deploy user (`docs/launch.md` section 7):
 
 ```sh
-ssh deploy@5.75.164.133 '/opt/datonum-staging/deploy/staging.sh deploy'
+cd /opt/datonum-staging && git fetch -q origin && git show origin/site-v2:deploy/staging.sh | bash -s -- deploy
 ```
 
 The deploy script refuses a checkout that is not a fast-forward; moving staging to another branch is a documented
