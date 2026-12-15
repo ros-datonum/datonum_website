@@ -1,0 +1,116 @@
+# Staging copy of the datonum.com v2 stack (design: docs/plans/2026-12-15-site-v2-staging-design.md).
+# MIRROR EVERY CHANGE TO docker-compose.yml HERE: tests/deployment.test.mjs maps this file back to production
+# names and fails if the two differ.
+#
+# Run with: docker compose --project-name datonum-staging -f docker-compose.staging.yml up -d --build
+# Why a full file and not an overlay: Compose adds each service name as a DNS alias on every network the
+# container joins. A staging service called datonum-website would answer to that name on ai_stack_public_proxy,
+# where Caddy proxies production. So staging services have their own names, and only on the private
+# datonum_staging_internal network do the API and database carry the aliases datonum-api / datonum-db that
+# nginx.conf and DATABASE_URL use. Caddy proxies staging.datonum.com to datonum-staging-website:80.
+services:
+  datonum-staging-website:
+    build: .
+    image: datonum-staging-website
+    container_name: datonum-staging-website
+    restart: unless-stopped
+    networks:
+      - ai_stack_public_proxy
+      - datonum_staging_internal
+    expose:
+      - "80"
+    # nginx keeps no access log (nginx.conf); this caps the remaining error log at 2 × 1 MB.
+    # Set per service, so the VPS-wide Docker logging defaults are untouched.
+    logging:
+      driver: json-file
+      options:
+        max-size: "1m"
+        max-file: "2"
+
+  datonum-staging-api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    image: datonum-staging-api
+    container_name: datonum-staging-api
+    restart: unless-stopped
+    env_file: .env.api
+    # Public values (from the retired wrangler.jsonc). Secrets are in .env.api.
+    environment:
+      SITE_URL: https://staging.datonum.com
+      MAIL_FROM: "Datonum <hello@datonum.com>"
+      ADMIN_EMAILS: hello@datonum.com
+      GITHUB_REPO: ros-datonum/datonum_website
+    depends_on:
+      datonum-staging-db:
+        condition: service_healthy
+    networks:
+      datonum_staging_internal:
+        aliases:
+          - datonum-api
+    expose:
+      - "8787"
+    volumes:
+      - datonum-staging-api-data:/data
+    read_only: true
+    # The API needs no Linux capabilities and must not gain any.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=64m
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "1m"
+        max-file: "2"
+
+  datonum-staging-db:
+    image: postgres:17-alpine
+    container_name: datonum-staging-db
+    restart: unless-stopped
+    env_file: .env.db
+    environment:
+      POSTGRES_USER: datonum
+      POSTGRES_DB: datonum
+    networks:
+      datonum_staging_internal:
+        aliases:
+          - datonum-db
+    volumes:
+      - datonum-staging-db-data:/var/lib/postgresql/data
+    # -h forces TCP: the image's temporary init server listens only on the unix socket, so a socket check
+    # could pass before the real server is up and the API's first connection would fail.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U datonum -d datonum"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "1m"
+        max-file: "2"
+
+networks:
+  ai_stack_public_proxy:
+    external: true
+    name: ai_stack_public_proxy
+  datonum_staging_internal:
+    name: datonum_staging_internal
+
+# Names are pinned so every project name and every `docker run -v ...` command in docs/launch.md
+# resolves to the same volumes instead of `<project>_datonum-*`.
+volumes:
+  datonum-staging-db-data:
+    name: datonum-staging-db-data
+  datonum-staging-api-data:
+    name: datonum-staging-api-data

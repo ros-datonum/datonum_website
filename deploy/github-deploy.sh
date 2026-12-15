@@ -6,13 +6,39 @@ operation=${1:?Expected deploy or rollback}
 target=${2:?Expected commit SHA}
 [[ "$operation" = deploy || "$operation" = rollback ]] || exit 2
 [[ "$target" =~ ^[0-9a-f]{40}$ ]] || { echo 'Invalid commit SHA' >&2; exit 2; }
-root=${DATONUM_DEPLOY_ROOT:-/opt/datonum_website}
-state_root=${DATONUM_DEPLOY_STATE:-$HOME/.local/state/datonum-website-deploy}
-service=datonum-website
-image=datonum-website:latest
-api_service=datonum-api
-api_tag=datonum-api:latest
-db_service=datonum-db
+production_root=/opt/datonum_website
+production_state_root=$HOME/.local/state/datonum-website-deploy
+root=${DATONUM_DEPLOY_ROOT:-$production_root}
+state_root=${DATONUM_DEPLOY_STATE:-$production_state_root}
+# Staging (deploy/staging.sh) runs this same script with its own names; production sets none of these.
+# Set but empty counts as a value, and is refused.
+prefix=${DATONUM_DEPLOY_PREFIX-datonum}
+branch=${DATONUM_DEPLOY_BRANCH-main}
+prefix_re='^[a-z][a-z0-9-]{0,30}[a-z0-9]$'
+branch_re='^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$'
+[[ "$prefix" =~ $prefix_re ]] || { echo 'Invalid DATONUM_DEPLOY_PREFIX' >&2; exit 2; }
+[[ "$branch" =~ $branch_re && "$branch" != *..* ]] || { echo 'Invalid DATONUM_DEPLOY_BRANCH' >&2; exit 2; }
+# Production and staging must not share anything. Docker Compose reads COMPOSE_FILE itself: it belongs to staging only, and
+# staging always sets it. Production names build only main. Staging has its own checkout and its own state root (and so
+# its own lock and pruning), compared after resolving symlinks and trailing slashes.
+mixed() { echo 'Staging and production settings are mixed' >&2; exit 2; }
+if [[ -n "${COMPOSE_FILE+set}" ]]; then
+  [[ "$COMPOSE_FILE" == docker-compose.staging.yml && "$prefix" == datonum-staging ]] || mixed
+elif [[ "$prefix" != datonum ]]; then
+  mixed
+fi
+if [[ "$prefix" == datonum ]]; then
+  [[ "$branch" == main ]] || mixed
+else
+  [[ -n "${DATONUM_DEPLOY_ROOT:-}" && -n "${DATONUM_DEPLOY_STATE:-}" ]] || mixed
+  [[ $(realpath -m -- "$root") != "$(realpath -m -- "$production_root")" ]] || mixed
+  [[ $(realpath -m -- "$state_root") != "$(realpath -m -- "$production_state_root")" ]] || mixed
+fi
+service=$prefix-website
+image=$prefix-website:latest
+api_service=$prefix-api
+api_tag=$prefix-api:latest
+db_service=$prefix-db
 # The same check the API's own Compose healthcheck makes, but it must report {"ok":true,"db":true}.
 api_health_js="fetch('http://127.0.0.1:8787/api/health').then(r=>r.json()).then(j=>process.exit(j&&j.ok===true&&j.db===true?0:1),()=>process.exit(1))"
 # Prints the settings version GET /api/settings answers (a whole number >= 0); any other answer exits 1.
@@ -158,7 +184,7 @@ rollback() {
 }
 
 if [[ "$operation" = rollback ]]; then rollback; exit; fi
-[[ $(git branch --show-current) == main ]] || { echo 'Server checkout must be on main' >&2; exit 1; }
+[[ $(git branch --show-current) == "$branch" ]] || { echo "Server checkout must be on $branch" >&2; exit 1; }
 # Only the existing public Bing verification can be adopted, after exact blob comparison.
 checkout_status=$(git status --porcelain --untracked-files=all)
 adopt_bing=false
@@ -188,8 +214,8 @@ compose_config_help=$(docker compose config --help 2>&1 || true)
 validate_snapshot() {
   docker compose --project-name "$project" -f "$1" config -q || { rm -f "$1"; echo "The rollback snapshot $1 is not a valid Compose file; nothing was changed." >&2; exit 1; }
 }
-git fetch origin main
-if [[ $(git rev-parse origin/main) != "$target" ]]; then
+git fetch origin "$branch"
+if [[ $(git rev-parse "origin/$branch") != "$target" ]]; then
   echo 'DEPLOY_RESULT=superseded'
   exit 0
 fi
@@ -221,7 +247,7 @@ settings_rebuild() {
   validate_snapshot "$snapshot"
   mv "$snapshot" "$state/compose.yaml"
   printf '%s\n' "$project" > "$state/project"
-  docker tag "$previous" "datonum-website:rollback-$target"
+  docker tag "$previous" "$prefix-website:rollback-$target"
   printf 'building\n' > "$state/status"
   if ! docker compose --project-name "$project" build --no-cache --build-arg "DEPLOY_SHA=$target" "$service"; then
     echo 'The settings rebuild failed; the running website was not changed.' >&2
@@ -286,7 +312,7 @@ printf '%s\n' "$previous" > "$state/previous-image"
 printf '%s\n' "$project" > "$state/project"
 git rev-parse HEAD > "$state/previous-source-commit"
 fi
-docker tag "$previous" "datonum-website:rollback-$target"
+docker tag "$previous" "$prefix-website:rollback-$target"
 # The API baseline is recorded the same way: the image that runs now, or a marker when there is none yet.
 if [[ -s "$state/previous-api-image" ]]; then
   if [[ "$api_current" != "$target" ]]; then
@@ -296,7 +322,7 @@ elif [[ ! -e "$state/api-first-deploy" ]]; then
   previous_api=$(api_container_image)
   if [[ -n "$previous_api" ]]; then
     printf '%s\n' "$previous_api" > "$state/previous-api-image"
-    docker tag "$previous_api" "datonum-api:rollback-$target"
+    docker tag "$previous_api" "$prefix-api:rollback-$target"
   else
     : > "$state/api-first-deploy"
   fi
@@ -345,7 +371,7 @@ prune_state() {
 api_rollout_failed() {
   echo 'API rollout failed; the website was not changed.' >&2
   if [[ -s "$state/previous-api-image" ]]; then
-    restore_api_previous || echo 'The previous API image did not become healthy either; inspect datonum-api.' >&2
+    restore_api_previous || echo "The previous API image did not become healthy either; inspect $api_service." >&2
     printf 'api_rolled_back\n' > "$state/status"
   else
     docker compose --project-name "$project" -f "$state/compose.api.yaml" stop "$api_service" || true
@@ -387,10 +413,10 @@ if [[ "$web_current" != "$target" ]]; then
   docker compose --project-name "$project" build --build-arg "DEPLOY_SHA=$target" "$service"
 fi
 
-# Both images are built. Re-check newest main once, immediately before activating anything. From the API's activation
-# to the website's there is no superseded exit: an activation in progress is never cancelled.
-git fetch origin main
-if [[ $(git rev-parse origin/main) != "$target" ]]; then
+# Both images are built. Re-check the branch's newest commit once, immediately before activating anything. From the API's
+# activation to the website's there is no superseded exit: an activation in progress is never cancelled.
+git fetch origin "$branch"
+if [[ $(git rev-parse "origin/$branch") != "$target" ]]; then
   if [[ "$web_current" != "$target" ]]; then docker tag "$previous" "$image"; fi
   if [[ -s "$state/previous-api-image" ]]; then docker tag "$(cat "$state/previous-api-image")" "$api_tag"; fi
   echo 'DEPLOY_RESULT=superseded'

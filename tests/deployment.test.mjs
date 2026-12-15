@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import yaml from 'js-yaml';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -453,7 +454,7 @@ test('deploy: a pre-deploy dump older than 28 days is deleted even among the 3 n
   }finally{await f.clean();}
 });
 test('all deploy scripts pass bash -n',()=>{
-  for(const name of ['github-deploy.sh','actions-ssh.sh','umami-retention.sh']){const r=spawnSync('bash',['-n',fileURLToPath(new URL(`../deploy/${name}`,import.meta.url))],{encoding:'utf8'});assert.equal(r.status,0,`${name}: ${r.stderr}`);}
+  for(const name of ['github-deploy.sh','actions-ssh.sh','umami-retention.sh','staging.sh']){const r=spawnSync('bash',['-n',fileURLToPath(new URL(`../deploy/${name}`,import.meta.url))],{encoding:'utf8'});assert.equal(r.status,0,`${name}: ${r.stderr}`);}
 });
 test('the postgres driver patch (Ruling QA9) is applied by npm ci, also in the API image build',async()=>{
   const pkg=JSON.parse(await read('package.json'));
@@ -640,4 +641,417 @@ test('the API settings read prints a whole version and exits non-zero on any oth
   for(const response of ['{ok:true,json:async()=>({version:\'4\'})}','{ok:true,json:async()=>({version:-1})}','{ok:true,json:async()=>({version:1.5})}','{ok:true,json:async()=>null}',
     '{ok:true,json:async()=>{throw new SyntaxError(\'bad json\')}}','{ok:false,status:503,json:async()=>({version:4})}','Promise.reject(new Error(\'down\'))'])
     assert.equal(run(response).status,1,response);
+});
+
+// --- staging parameters ---
+// The staging copy runs the same script with DATONUM_DEPLOY_PREFIX=datonum-staging, DATONUM_DEPLOY_BRANCH=<branch> and
+// COMPOSE_FILE=docker-compose.staging.yml. Nothing it does may name a production container, image or Compose project.
+const stagingEnv={DATONUM_DEPLOY_PREFIX:'datonum-staging',DATONUM_DEPLOY_BRANCH:'site-v2',COMPOSE_FILE:'docker-compose.staging.yml'};
+const productionName=/\bdatonum-(website|api|db)\b|datonum_website/;
+async function stagingFixture({world={},supersede=false}={}){
+  const f=await bingFixture();
+  // The checkout and origin follow site-v2; origin/main is removed so a script that still reads it fails.
+  f.git('branch','-m','main','site-v2');f.git('update-ref','refs/remotes/origin/site-v2',f.target);f.git('update-ref','-d','refs/remotes/origin/main');
+  await fs.writeFile(`${f.dir}/bin/git`,`#!/bin/sh\ncase "$1" in\nremote) echo git@github.com:ros-datonum/datonum_website.git;;\nfetch) echo "$*" >> "$0.fetches"; n=$(cat "$0.n" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$0.n"; if [ -f "$0.supersede" ] && [ $n -ge 2 ]; then /usr/bin/git update-ref refs/remotes/origin/site-v2 ${f.base}; fi; exit 0;;\n*) exec /usr/bin/git "$@";;\nesac\n`,{mode:0o755});
+  if(supersede)await fs.writeFile(`${f.dir}/bin/git.supersede`,'');
+  const w=initialWorld();
+  await fs.writeFile(f.env.FAKE_DOCKER_STATE,JSON.stringify({...w,prefix:'datonum-staging',project:'datonum-staging',tags:{'datonum-staging-website:latest':'sha256:web-old','datonum-staging-api:latest':'sha256:api-old'},...world}));
+  Object.assign(f.env,stagingEnv);
+  const fetches=async()=>(await fs.readFile(`${f.dir}/bin/git.fetches`,'utf8').catch(()=>'')).split('\n').filter(Boolean);
+  const rawLog=async()=>(await fs.readFile(f.env.FAKE_DOCKER_LOG,'utf8')).split('\n').filter(Boolean);
+  return {...f,fetches,rawLog};
+}
+test('staging: a full deploy uses only datonum-staging names and the site-v2 branch',async()=>{
+  const f=await stagingFixture();try{
+    const r=f.run('deploy',f.target);assert.equal(r.status,0,r.stderr+r.stdout+(await fs.readFile(f.env.FAKE_DOCKER_LOG,'utf8')));assert.match(r.stdout,/^DEPLOY_RESULT=deployed$/m);
+    const c=await f.calls();assert.deepEqual(forbidden(c),[]);
+    assert.deepEqual(c.filter(l=>productionName.test(l)),[],'no production name in any docker call');
+    const dbUp=index(c,/^compose --project-name datonum-staging up -d --no-recreate datonum-staging-db$/),psql=index(c,/^exec datonum-staging-db psql /),dump=index(c,/^exec datonum-staging-db pg_dump -U datonum -d datonum -Fc$/);
+    const apiBuild=index(c,new RegExp(`^compose --project-name datonum-staging build --build-arg DEPLOY_SHA=${f.target} datonum-staging-api$`)),apiUp=index(c,/up -d --no-deps --no-build datonum-staging-api$/),health=index(c,/^exec datonum-staging-api node /,apiUp);
+    const webBuild=index(c,new RegExp(`^compose --project-name datonum-staging build --build-arg DEPLOY_SHA=${f.target} datonum-staging-website$`)),webUp=index(c,/up -d --no-deps --no-build datonum-staging-website$/);
+    const order=[dbUp,psql,dump,apiBuild,webBuild,apiUp,health,webUp];assert(order.every(n=>n>=0),JSON.stringify(order)+'\n'+c.join('\n'));
+    assert.deepEqual([...order].sort((a,b)=>a-b),order,'steps run in this order');
+    const w=await f.state();assert.equal(w.web.rev,f.target);assert.equal(w.api.rev,f.target);
+    assert.equal(w.tags[`datonum-staging-website:rollback-${f.target}`],'sha256:web-old');assert.equal(w.tags[`datonum-staging-api:rollback-${f.target}`],'sha256:api-old');
+    assert.deepEqual(Object.keys(w.tags).filter(t=>productionName.test(t)),[],'no production tag was written');
+    const raw=await f.rawLog();const composeAt=raw.flatMap((l,n)=>l.startsWith('compose ')?[n]:[]);
+    assert(composeAt.length>0);for(const n of composeAt)assert.equal(raw[n+1],'# COMPOSE_FILE=docker-compose.staging.yml',raw[n]);
+    assert.deepEqual(await f.fetches(),['fetch origin site-v2','fetch origin site-v2']);
+    assert.equal(f.git('rev-parse','HEAD'),f.target);assert.equal(f.git('branch','--show-current'),'site-v2');
+  }finally{await f.clean();}
+});
+test('staging: rollback <sha> restores datonum-staging images only',async()=>{
+  const f=await stagingFixture();try{
+    assert.equal(f.run('deploy',f.target).status,0);await fs.writeFile(f.env.FAKE_DOCKER_LOG,'');
+    const r=f.run('rollback',f.target);assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/ROLLBACK_RESULT=restored/);
+    const c=await f.calls();assert(c.length>0);assert.deepEqual(c.filter(l=>productionName.test(l)),[]);assert.deepEqual(forbidden(c),[]);
+    const w=await f.state();assert.equal(w.web.image,'sha256:web-old');assert.equal(w.api.image,'sha256:api-old');
+    assert.equal(w.tags['datonum-staging-website:latest'],'sha256:web-old');assert.equal(w.tags['datonum-staging-api:latest'],'sha256:api-old');
+  }finally{await f.clean();}
+});
+test('staging: the checkout must be on DATONUM_DEPLOY_BRANCH',async()=>{
+  const f=await stagingFixture();try{
+    f.git('branch','-m','site-v2','main');
+    const r=f.run('deploy',f.target);assert.notEqual(r.status,0);assert.match(r.stderr,/Server checkout must be on site-v2/);
+    assert.deepEqual(await f.calls(),[]);assert.equal(f.git('rev-parse','HEAD'),f.base);
+  }finally{await f.clean();}
+});
+test('staging: superseded is judged against origin/<branch>',async()=>{
+  const f=await stagingFixture({supersede:true});try{
+    const r=f.run('deploy',f.target);assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/^DEPLOY_RESULT=superseded$/m);
+    const c=await f.calls();assert.equal(index(c,/ up -d --no-deps/),-1,'no activation');
+    const w=await f.state();assert.equal(w.tags['datonum-staging-website:latest'],'sha256:web-old');assert.equal(w.tags['datonum-staging-api:latest'],'sha256:api-old');
+  }finally{await f.clean();}
+});
+// A git and a docker that only record that they ran: a refusal must come before either.
+async function refusalFixture(){
+  const f=await fixture();
+  await fs.writeFile(`${f.dir}/bin/git`,`#!/bin/sh\necho "git $*" >> "${f.dir}/called"\nexit 99\n`,{mode:0o755});
+  await fs.writeFile(`${f.dir}/bin/docker`,`#!/bin/sh\necho "docker $*" >> "${f.dir}/called"\nexit 99\n`,{mode:0o755});
+  // env values given as undefined are removed (e.g. {DATONUM_DEPLOY_STATE:undefined} runs without it).
+  const run=(env,...args)=>{const e={...f.env};for(const k of Object.keys(stagingEnv))delete e[k];Object.assign(e,env);for(const k of Object.keys(e))if(e[k]===undefined)delete e[k];return spawnSync('bash',[script,...args],{env:e,encoding:'utf8'});};
+  const called=async()=>(await fs.readFile(`${f.dir}/called`,'utf8').catch(()=>''));
+  return {...f,run,called};
+}
+test('deploy: mixed staging and production settings are refused before git or docker',async()=>{
+  const f=await refusalFixture();try{
+    for(const env of [{COMPOSE_FILE:'docker-compose.staging.yml'},{DATONUM_DEPLOY_PREFIX:'datonum-staging'},{COMPOSE_FILE:'other.yml'},{COMPOSE_FILE:''}]){
+      for(const op of ['deploy','rollback']){
+        const r=f.run(env,op,commit);assert.equal(r.status,2,JSON.stringify(env)+r.stderr);assert.match(r.stderr,/Staging and production settings are mixed/);
+        assert.equal(await f.called(),'',JSON.stringify(env));
+      }
+    }
+  }finally{await f.clean();}
+});
+test('deploy: unsafe prefix or branch values are refused',async()=>{
+  const f=await refusalFixture();try{
+    for(const prefix of ['Datonum','a b','-x','x;y','','x','x-']){
+      const r=f.run({DATONUM_DEPLOY_PREFIX:prefix,COMPOSE_FILE:'docker-compose.staging.yml'},'deploy',commit);
+      assert.equal(r.status,2,JSON.stringify(prefix)+r.stderr);assert.match(r.stderr,/Invalid DATONUM_DEPLOY_PREFIX/);
+    }
+    for(const branch of ['a..b','-x','a b','x;y','','main/../x']){
+      const r=f.run({DATONUM_DEPLOY_BRANCH:branch},'deploy',commit);
+      assert.equal(r.status,2,JSON.stringify(branch)+r.stderr);assert.match(r.stderr,/Invalid DATONUM_DEPLOY_BRANCH/);
+    }
+    assert.equal(await f.called(),'');
+  }finally{await f.clean();}
+});
+test('deploy: production names build only main, and staging needs its own root and state',async()=>{
+  const f=await refusalFixture();try{
+    const home=f.env.HOME||os.homedir(),staging={...stagingEnv};
+    const cases=[
+      {DATONUM_DEPLOY_BRANCH:'site-v2'},
+      {DATONUM_DEPLOY_BRANCH:'site-v2',DATONUM_DEPLOY_PREFIX:'datonum'},
+      {...staging,DATONUM_DEPLOY_STATE:undefined},
+      {...staging,DATONUM_DEPLOY_ROOT:undefined},
+      {...staging,DATONUM_DEPLOY_STATE:''},
+      {...staging,DATONUM_DEPLOY_ROOT:''},
+      {...staging,DATONUM_DEPLOY_ROOT:'/opt/datonum_website'},
+      {...staging,DATONUM_DEPLOY_ROOT:'/opt/datonum_website/'},
+      {...staging,DATONUM_DEPLOY_STATE:`${home}/.local/state/datonum-website-deploy`},
+      {...staging,DATONUM_DEPLOY_STATE:`${home}/.local/state//datonum-website-deploy/`},
+    ];
+    for(const env of cases)for(const op of ['deploy','rollback']){
+      const r=f.run(env,op,commit);assert.equal(r.status,2,op+' '+JSON.stringify(env)+r.stderr);assert.match(r.stderr,/Staging and production settings are mixed/);
+    }
+    assert.equal(await f.called(),'');
+    // the fixture's own root and state with the staging settings get past the guard (to the stub git, which records it)
+    const r=f.run({...staging,DATONUM_DEPLOY_BRANCH:'site-v2'},'deploy',commit);assert.notEqual(r.status,2,r.stderr);assert.doesNotMatch(r.stderr,/mixed/);
+    assert.match(await f.called(),/^git /);
+  }finally{await f.clean();}
+});
+
+// --- staging compose ---
+// docker-compose.staging.yml is a full copy of docker-compose.yml under staging names. The first test maps the staging
+// document back to production names and requires it to equal production, so a change made to one file only is caught.
+const stagingText=await read('docker-compose.staging.yml');
+const loadYaml=text=>yaml.load(text);
+const stagingNames={
+  services:{'datonum-staging-website':'datonum-website','datonum-staging-api':'datonum-api','datonum-staging-db':'datonum-db'},
+  volumes:{'datonum-staging-db-data':'datonum-db-data','datonum-staging-api-data':'datonum-api-data'},
+  networks:{datonum_staging_internal:'datonum_internal'},
+};
+const sortedNetworks=svc=>{const n=svc.networks;return n===undefined?undefined:(Array.isArray(n)?[...n]:Object.keys(n)).sort();};
+const back=(map,name)=>map[name]??name;
+const mapVolumeSpec=s=>{const i=s.indexOf(':');return i<0?s:back(stagingNames.volumes,s.slice(0,i))+s.slice(i);};
+function normaliseStaging(doc){
+  const d=structuredClone(doc),services={};
+  for(const [key,svc] of Object.entries(d.services)){
+    if(svc.container_name!==undefined)svc.container_name=back(stagingNames.services,svc.container_name);
+    if(svc.image!==undefined)svc.image=back(stagingNames.services,svc.image);
+    if(svc.depends_on)svc.depends_on=Object.fromEntries(Object.entries(svc.depends_on).map(([k,v])=>[back(stagingNames.services,k),v]));
+    if(svc.volumes)svc.volumes=svc.volumes.map(mapVolumeSpec);
+    if(svc.environment?.SITE_URL==='https://staging.datonum.com')svc.environment.SITE_URL='https://datonum.com';
+    if(svc.networks)svc.networks=sortedNetworks(svc).map(n=>back(stagingNames.networks,n)).sort();
+    services[back(stagingNames.services,key)]=svc;
+  }
+  d.services=services;
+  d.volumes=Object.fromEntries(Object.entries(d.volumes).map(([k,v])=>[back(stagingNames.volumes,k),{...v,name:back(stagingNames.volumes,v.name)}]));
+  d.networks=Object.fromEntries(Object.entries(d.networks).map(([k,v])=>[back(stagingNames.networks,k),{...v,name:back(stagingNames.networks,v.name)}]));
+  return d;
+}
+function normaliseProduction(doc){
+  const d=structuredClone(doc);
+  for(const svc of Object.values(d.services))if(svc.networks)svc.networks=sortedNetworks(svc);
+  return d;
+}
+test('staging compose: equals production after the name mapping',()=>{
+  assert.deepEqual(normaliseStaging(loadYaml(stagingText)),normaliseProduction(loadYaml(compose)));
+});
+test('staging compose: names, aliases and isolation',()=>{
+  const d=loadYaml(stagingText),svc=d.services;
+  assert.deepEqual(Object.keys(svc).sort(),['datonum-staging-api','datonum-staging-db','datonum-staging-website']);
+  for(const [k,v] of Object.entries(svc))assert.equal(v.container_name,k);
+  assert.equal(svc['datonum-staging-website'].image,'datonum-staging-website');
+  assert.equal(svc['datonum-staging-api'].image,'datonum-staging-api');
+  assert.deepEqual(Object.values(d.volumes).map(v=>v.name).sort(),['datonum-staging-api-data','datonum-staging-db-data']);
+  assert.deepEqual(Object.keys(d.volumes).sort(),['datonum-staging-api-data','datonum-staging-db-data']);
+  const internal=d.networks.datonum_staging_internal;
+  assert.equal(internal.name,'datonum_staging_internal');assert.notEqual(internal.external,true);assert.notEqual(internal.internal,true);
+  assert.equal(d.networks.ai_stack_public_proxy.external,true);
+  const members=n=>Object.keys(svc).filter(k=>sortedNetworks(svc[k]).includes(n));
+  assert.deepEqual(members('ai_stack_public_proxy'),['datonum-staging-website']);
+  const web=svc['datonum-staging-website'].networks,proxyEntry=Array.isArray(web)?null:web.ai_stack_public_proxy;
+  assert(!proxyEntry||proxyEntry.aliases===undefined,'no alias on the shared proxy network');
+  for(const [name,alias] of [['datonum-staging-api','datonum-api'],['datonum-staging-db','datonum-db']]){
+    assert.deepEqual(sortedNetworks(svc[name]),['datonum_staging_internal']);
+    assert.deepEqual(svc[name].networks.datonum_staging_internal.aliases,[alias]);
+  }
+  const webNets=svc['datonum-staging-website'].networks;
+  for(const v of Array.isArray(webNets)?[]:Object.values(webNets))assert(!v||v.aliases===undefined,'the website has no alias');
+  assert.equal(svc['datonum-staging-api'].environment.SITE_URL,'https://staging.datonum.com');
+  for(const [k,v] of Object.entries(svc))assert.equal(v.ports,undefined,`${k} publishes no port`);
+  assert.doesNotMatch(stagingText,/datonum_internal/);
+  assert.doesNotMatch(stagingText,/datonum-db-data|datonum-api-data/);
+});
+test('staging compose: a production change that is not mirrored fails the drift check',()=>{
+  const d=loadYaml(stagingText);d.services['datonum-staging-api'].tmpfs=['/tmp:size=128m'];
+  assert.throws(()=>assert.deepEqual(normaliseStaging(d),normaliseProduction(loadYaml(compose))));
+});
+
+// --- staging.sh ---
+// deploy/staging.sh is run on the VPS as `git show origin/site-v2:deploy/staging.sh | bash -s -- <command>`, so these tests
+// feed it on stdin too. The checkout is a real Git repository: main (whose deploy script is a "checkout copy" that must
+// never run) and site-v2 (a stub deploy script that prints what it got, and docker-compose.staging.yml). Fetches are
+// recorded and skipped; every other git call goes to real Git. Docker is fake-docker.cjs in a staging world.
+const stagingSh=fileURLToPath(new URL('../deploy/staging.sh',import.meta.url));
+const stagingStub=`#!/usr/bin/env bash
+# carries the staging guard text: Staging and production settings are mixed
+echo "STUB_ARGS=$*"
+for v in DATONUM_DEPLOY_ROOT DATONUM_DEPLOY_STATE DATONUM_DEPLOY_PREFIX DATONUM_DEPLOY_BRANCH COMPOSE_FILE; do echo "$v=\${!v-unset}"; done
+exit "\${STUB_EXIT:-0}"
+`;
+const freshStagingWorld=()=>({prefix:'datonum-staging',project:'datonum-staging',web:null,api:null,db:null,tags:{},revOf:{},health:{},buildFails:{}});
+async function stagingShFixture({world={}}={}){
+  const f=await fixture(),repo=`${f.dir}/repo`;
+  const git=(...args)=>{const r=spawnSync('/usr/bin/git',args,{cwd:repo,encoding:'utf8'});assert.equal(r.status,0,args.join(' ')+r.stderr);return r.stdout.trim();};
+  git('init','-q','-b','main');git('config','user.email','test@example.invalid');git('config','user.name','Test');
+  git('remote','add','origin','git@github.com:ros-datonum/datonum_website.git');
+  await fs.writeFile(`${repo}/.gitignore`,'.env\n.env.api\n.env.db\n');await fs.mkdir(`${repo}/deploy`);
+  await fs.writeFile(`${repo}/deploy/github-deploy.sh`,'#!/usr/bin/env bash\necho CHECKOUT_COPY_RAN\nexit 42\n');
+  git('add','.');git('commit','-qm','main');const main=git('rev-parse','HEAD');
+  await fs.writeFile(`${repo}/deploy/github-deploy.sh`,stagingStub);await fs.writeFile(`${repo}/docker-compose.staging.yml`,'name: staging-fixture\nservices: {}\n');
+  git('add','.');git('commit','-qm','site-v2');const siteV2=git('rev-parse','HEAD');
+  git('checkout','-q',main);await fs.writeFile(`${repo}/other.txt`,'diverged\n');git('add','.');git('commit','-qm','diverged');const diverged=git('rev-parse','HEAD');
+  git('checkout','-q','-B','site-v2',main);git('branch','-D','main');
+  for(const [ref,sha] of [['main',main],['site-v2',siteV2],['feature',siteV2],['diverged',diverged]])git('update-ref',`refs/remotes/origin/${ref}`,sha);
+  for(const name of ['.env','.env.api','.env.db'])await fs.writeFile(`${repo}/${name}`,'FIXTURE=1\n');
+  await fs.writeFile(`${f.dir}/bin/git`,'#!/bin/sh\necho "$*" >> "$0.calls"\ncase "$1" in fetch) exit 0;; esac\nexec /usr/bin/git "$@"\n',{mode:0o755});
+  await fs.symlink(fakeDocker,`${f.dir}/bin/docker`);
+  await fs.writeFile(f.env.FAKE_DOCKER_STATE,JSON.stringify({...freshStagingWorld(),...world}));await fs.writeFile(f.env.FAKE_DOCKER_LOG,'');
+  const env={...f.env,HOME:f.dir,DATONUM_STAGING_ROOT:repo};delete env.DATONUM_DEPLOY_ROOT;delete env.DATONUM_DEPLOY_STATE;
+  const text=await fs.readFile(stagingSh,'utf8');
+  const run=(args,extra={})=>spawnSync('bash',['-s','--',...args],{env:{...env,...extra},input:text,encoding:'utf8'});
+  const calls=async()=>(await fs.readFile(f.env.FAKE_DOCKER_LOG,'utf8')).split('\n').filter(l=>l&&!l.startsWith('#'));
+  const gitCalls=async()=>(await fs.readFile(`${f.dir}/bin/git.calls`,'utf8').catch(()=>'')).split('\n').filter(Boolean);
+  const setWorld=async w=>fs.writeFile(f.env.FAKE_DOCKER_STATE,JSON.stringify({...freshStagingWorld(),...w}));
+  return {...f,repo,git,main,siteV2,diverged,env,run,calls,gitCalls,setWorld};
+}
+test('staging.sh deploy runs the target commit\'s deploy script with the staging environment',async()=>{
+  const f=await stagingShFixture();try{
+    const r=f.run(['deploy']);assert.equal(r.status,0,r.stderr+r.stdout);
+    assert.doesNotMatch(r.stdout+r.stderr,/CHECKOUT_COPY_RAN/,'the checkout\'s own copy did not run');
+    const expect=(op,sha,branch)=>[`STUB_ARGS=${op} ${sha}`,`DATONUM_DEPLOY_ROOT=${f.repo}`,`DATONUM_DEPLOY_STATE=${f.dir}/.local/state/datonum-staging-deploy`,
+      'DATONUM_DEPLOY_PREFIX=datonum-staging',`DATONUM_DEPLOY_BRANCH=${branch}`,'COMPOSE_FILE=docker-compose.staging.yml'].join('\n')+'\n';
+    assert.equal(r.stdout,expect('deploy',f.siteV2,'site-v2'));
+    assert.deepEqual((await f.gitCalls()).filter(c=>c.startsWith('fetch')),['fetch origin site-v2']);
+    // another branch, and the deploy script's exit status is staging.sh's
+    const b=f.run(['deploy','feature']);assert.equal(b.status,0,b.stderr);assert.equal(b.stdout,expect('deploy',f.siteV2,'feature'));
+    const fail=f.run(['deploy'],{STUB_EXIT:'5'});assert.equal(fail.status,5);
+    // rollback <sha> [branch] runs <sha>'s script with rollback <sha>
+    const rb=f.run(['rollback',f.siteV2]);assert.equal(rb.status,0,rb.stderr);assert.equal(rb.stdout,expect('rollback',f.siteV2,'site-v2'));
+    const st=f.run(['deploy'],{DATONUM_STAGING_STATE:`${f.dir}/elsewhere`});assert.match(st.stdout,new RegExp(`^DATONUM_DEPLOY_STATE=${f.dir}/elsewhere$`,'m'));
+    assert.deepEqual(await f.calls(),[],'staging.sh itself makes no docker call on deploy');
+    assert.equal(f.git('rev-parse','HEAD'),f.main,'staging.sh does not move the checkout itself');
+  }finally{await f.clean();}
+});
+test('staging.sh bootstrap places an ignored compose copy, builds and starts only the staging website',async()=>{
+  const f=await stagingShFixture({world:{buildFails:{'datonum-staging-website':true}}});try{
+    // The first run stops at the build (no container is created); the second runs the preparation again and finishes.
+    const first=f.run(['bootstrap']);assert.notEqual(first.status,0);assert.doesNotMatch(first.stdout,/BOOTSTRAP_RESULT/);
+    await f.setWorld({});await fs.writeFile(f.env.FAKE_DOCKER_LOG,'');
+    const r=f.run(['bootstrap']);assert.equal(r.status,0,r.stderr+r.stdout);assert.match(r.stdout,/^BOOTSTRAP_RESULT=ok$/m);
+    assert.deepEqual(await f.calls(),[
+      'ps -a --format {{.Names}}',
+      `compose --project-name datonum-staging -f docker-compose.staging.yml build --build-arg DEPLOY_SHA=${f.main} datonum-staging-website`,
+      'compose --project-name datonum-staging -f docker-compose.staging.yml up -d --no-deps --no-build datonum-staging-website',
+      'exec datonum-staging-website wget -qO- http://127.0.0.1/',
+    ]);
+    assert.equal(await fs.readFile(`${f.repo}/docker-compose.staging.yml`,'utf8'),f.git('show','origin/site-v2:docker-compose.staging.yml')+'\n');
+    assert.equal(f.git('status','--porcelain','--untracked-files=all'),'');
+    const exclude=await fs.readFile(`${f.repo}/.git/info/exclude`,'utf8');
+    assert.equal(exclude.split('\n').filter(l=>l==='/docker-compose.staging.yml').length,1,exclude);
+    assert.equal(f.git('rev-parse','HEAD'),f.main);assert.equal(f.git('branch','--show-current'),'site-v2');
+    // The first deploy's merge brings the tracked file over the ignored copy.
+    f.git('merge','--ff-only','origin/site-v2');assert.equal(f.git('rev-parse','HEAD'),f.siteV2);
+    assert.equal(f.git('status','--porcelain','--untracked-files=all'),'');
+  }finally{await f.clean();}
+});
+test('staging.sh bootstrap refuses when a staging container exists, when HEAD is not origin/main, when the checkout is dirty, or when an env file is missing',async()=>{
+  const cases=[
+    ['website container',async f=>f.setWorld({web:{image:'sha256:x',rev:'x',running:false}}),/datonum-staging-website already exists/],
+    ['api container',async f=>f.setWorld({api:{image:'sha256:x',rev:'x',running:true}}),/datonum-staging-api already exists/],
+    ['db container',async f=>f.setWorld({db:{health:'healthy'}}),/datonum-staging-db already exists/],
+    ['HEAD is not origin/main',async f=>f.git('update-ref','refs/remotes/origin/main',f.diverged),/origin\/main/],
+    ['dirty checkout',async f=>fs.writeFile(`${f.repo}/stray.txt`,'x'),/local changes/],
+    ['missing .env.db',async f=>fs.rm(`${f.repo}/.env.db`),/\.env\.db/],
+    ['empty .env.api',async f=>fs.writeFile(`${f.repo}/.env.api`,''),/\.env\.api/],
+    ['empty .env',async f=>fs.writeFile(`${f.repo}/.env`,''),/\.env\b/],
+    ['wrong branch',async f=>f.git('checkout','-q','-b','other'),/site-v2/],
+    ['unexpected origin',async f=>f.git('remote','set-url','origin','git@github.com:someone/else.git'),/origin/],
+  ];
+  for(const [name,setup,message] of cases){
+    const f=await stagingShFixture();try{
+      await setup(f);
+      const r=f.run(['bootstrap']);assert.notEqual(r.status,0,name);assert.match(r.stderr,message,name+': '+r.stderr);
+      assert.deepEqual((await f.calls()).filter(c=>c.startsWith('compose')),[],name);
+      await assert.rejects(fs.access(`${f.repo}/docker-compose.staging.yml`),name+': no compose copy was written');
+    }finally{await f.clean();}
+  }
+  // A website that never answers fails the bootstrap after the wait.
+  const f=await stagingShFixture({world:{webProbe:false}});try{
+    const r=f.run(['bootstrap']);assert.notEqual(r.status,0);assert.doesNotMatch(r.stdout,/BOOTSTRAP_RESULT=ok/);
+    assert.equal((await f.calls()).filter(c=>c.startsWith('exec datonum-staging-website wget')).length,15);
+  }finally{await f.clean();}
+});
+test('staging.sh switch',async()=>{
+  const f=await stagingShFixture();try{
+    // origin/feature descends from HEAD: the branch is created at HEAD and the next deploy fast-forwards it.
+    const ff=f.run(['switch','feature']);assert.equal(ff.status,0,ff.stderr);
+    assert.equal(f.git('branch','--show-current'),'feature');assert.equal(f.git('rev-parse','HEAD'),f.main);
+    // origin/diverged does not descend from HEAD (site-v2's commit): refused without --reset
+    f.git('checkout','-q','-B','site-v2',f.siteV2);
+    const no=f.run(['switch','diverged']);assert.equal(no.status,1,no.stderr);assert.match(no.stderr,/--reset/);
+    assert.equal(f.git('branch','--show-current'),'site-v2');assert.equal(f.git('rev-parse','HEAD'),f.siteV2);
+    const yes=f.run(['switch','diverged','--reset']);assert.equal(yes.status,0,yes.stderr);assert.match(yes.stdout,/next deploy/i);
+    assert.equal(f.git('branch','--show-current'),'diverged');assert.equal(f.git('rev-parse','HEAD'),f.diverged);
+    // a dirty checkout is refused, with or without --reset
+    await fs.writeFile(`${f.repo}/stray.txt`,'x');
+    for(const args of [['switch','feature'],['switch','site-v2','--reset']]){
+      const r=f.run(args);assert.equal(r.status,1,args.join(' '));assert.match(r.stderr,/local changes/);
+      assert.equal(f.git('branch','--show-current'),'diverged');
+    }
+    assert.deepEqual(await f.calls(),[],'switch never calls docker');
+  }finally{await f.clean();}
+});
+test('staging.sh rejects unsafe branch names and unknown commands',async()=>{
+  const f=await stagingShFixture();try{
+    for(const args of [[],['frobnicate'],['deploy','a..b'],['deploy','-x'],['deploy','x;y'],['deploy',''],['deploy','a b'],['deploy','site-v2','extra'],
+      ['switch'],['switch','main/../x'],['switch','main'],['switch','main','--reset'],['deploy','main'],['rollback',f.siteV2,'main'],['switch','feature','--force'],['switch','feature','--reset','extra'],
+      ['rollback'],['rollback','not-a-sha'],['rollback',f.siteV2,'a..b'],['rollback',f.siteV2,'site-v2','extra'],['bootstrap','extra']]){
+      const r=f.run(args);assert.equal(r.status,2,JSON.stringify(args)+r.stderr);assert.match(r.stderr,/Usage|Invalid/,JSON.stringify(args));
+    }
+    assert.deepEqual(await f.gitCalls(),[],'no git call');assert.deepEqual(await f.calls(),[],'no docker call');
+  }finally{await f.clean();}
+});
+test('staging.sh refuses a commit whose deploy script lacks the staging guard, with no docker call and the checkout\'s copy not run',async()=>{
+  const f=await stagingShFixture();try{
+    // origin/old stands for a commit from before staging support (main's script here has no guard).
+    f.git('update-ref','refs/remotes/origin/old',f.diverged);
+    for(const args of [['deploy','old'],['rollback',f.diverged],['rollback',f.main,'old']]){
+      const r=f.run(args);assert.equal(r.status,2,args.join(' ')+r.stderr);assert.match(r.stderr,/predates staging support/);
+      assert.doesNotMatch(r.stdout+r.stderr,/CHECKOUT_COPY_RAN|STUB_ARGS/,args.join(' '));
+    }
+    assert.deepEqual(await f.calls(),[],'no docker call');assert.equal(f.git('rev-parse','HEAD'),f.main);
+  }finally{await f.clean();}
+});
+test('staging.sh refuses main as a staging branch before any git or docker call',async()=>{
+  const f=await stagingShFixture();try{
+    for(const args of [['deploy','main'],['rollback',f.siteV2,'main'],['switch','main'],['switch','main','--reset']]){
+      const r=f.run(args);assert.equal(r.status,2,args.join(' ')+r.stderr);assert.match(r.stderr,/main is the production branch/);
+    }
+    assert.deepEqual(await f.gitCalls(),[]);assert.deepEqual(await f.calls(),[]);assert.equal(f.git('branch','--show-current'),'site-v2');
+  }finally{await f.clean();}
+});
+test('staging.sh rollback of an unknown commit is refused with a clear message',async()=>{
+  const f=await stagingShFixture();try{
+    const r=f.run(['rollback','c'.repeat(40)]);assert.equal(r.status,2,r.stderr);assert.match(r.stderr,/Unknown commit c{40}/);assert.doesNotMatch(r.stderr,/fatal/);
+    assert.deepEqual(await f.calls(),[]);
+  }finally{await f.clean();}
+});
+test('staging.sh refuses a root that resolves to the production checkout, for every command, before any git or docker call',async()=>{
+  const f=await stagingShFixture();try{
+    await fs.symlink('/opt/datonum_website',`${f.dir}/production-link`);
+    const roots=['/opt/datonum_website','/opt/datonum_website/','/opt//datonum_website','/opt/x/../datonum_website',`${f.dir}/production-link`,`${f.dir}/production-link/`];
+    const commands=[['bootstrap'],['deploy'],['deploy','feature'],['rollback',f.siteV2],['rollback',f.siteV2,'feature'],['switch','feature'],['switch','feature','--reset']];
+    for(const root of roots)for(const args of commands){
+      const r=f.run(args,{DATONUM_STAGING_ROOT:root});
+      assert.equal(r.status,2,root+' '+args.join(' ')+r.stderr);assert.match(r.stderr,/production checkout/,root+' '+args.join(' '));
+    }
+    assert.deepEqual(await f.gitCalls(),[],'no git call');assert.deepEqual(await f.calls(),[],'no docker call');
+  }finally{await f.clean();}
+});
+
+// --- staging end to end: staging.sh piping the real deploy script ---
+// The fixture's origin/site-v2 carries this repository's deploy/github-deploy.sh; staging.sh runs it from that commit
+// against fake-docker.cjs in a staging world that looks like the end of the bootstrap: the static website of main runs,
+// no API yet, a database without schema.
+async function realStagingFixture(){
+  const f=await stagingShFixture();
+  const realScript=await fs.readFile(script,'utf8');
+  const commitOnSiteV2=async(file,text,message)=>{
+    f.git('checkout','-q','--detach','origin/site-v2');
+    await fs.writeFile(`${f.repo}/${file}`,text);f.git('add','.');f.git('commit','-qm',message);
+    const sha=f.git('rev-parse','HEAD');f.git('checkout','-q','site-v2');f.git('update-ref','refs/remotes/origin/site-v2',sha);
+    return sha;
+  };
+  const target=await commitOnSiteV2('deploy/github-deploy.sh',realScript,'real deploy script');
+  await f.setWorld({web:{image:'sha256:web-main',rev:f.main,running:true,settings:0},api:null,db:{health:'healthy'},schema:false,
+    tags:{'datonum-staging-website:latest':'sha256:web-main'},revOf:{'sha256:web-main':f.main}});
+  assert.equal(f.git('status','--porcelain','--untracked-files=all'),'');
+  const state=async()=>JSON.parse(await fs.readFile(f.env.FAKE_DOCKER_STATE,'utf8'));
+  return {...f,target,commitOnSiteV2,state};
+}
+test('staging end to end: staging.sh deploy runs the real deploy script with staging names only',async()=>{
+  const f=await realStagingFixture();try{
+    const r=f.run(['deploy']);
+    assert.equal(r.status,0,r.stderr+r.stdout+(await fs.readFile(f.env.FAKE_DOCKER_LOG,'utf8')));assert.match(r.stdout,/^DEPLOY_RESULT=deployed$/m);
+    const c=await f.calls();assert(c.length>0);
+    assert.deepEqual(c.filter(l=>productionName.test(l)),[],'no production name in any docker call');assert.deepEqual(forbidden(c),[]);
+    assert(index(c,/up -d --no-deps --no-build datonum-staging-api$/)>=0);assert(index(c,/up -d --no-deps --no-build datonum-staging-website$/)>=0);
+    const w=await f.state();assert.equal(w.web.rev,f.target);assert.equal(w.api.rev,f.target);
+    assert.deepEqual(Object.keys(w.tags).filter(t=>productionName.test(t)),[],'no production tag was written');
+    assert.equal(f.git('rev-parse','HEAD'),f.target);assert.equal(f.git('branch','--show-current'),'site-v2');
+    assert(await fs.stat(`${f.dir}/.local/state/datonum-staging-deploy/${f.target}`),'state under the staging state root');
+  }finally{await f.clean();}
+});
+test('staging end to end: a failed API deploy, then rollback <sha> as the workflow runs it (docs/launch.md 7.5 (a))',async()=>{
+  const f=await realStagingFixture();try{
+    assert.equal(f.run(['deploy']).status,0);
+    const broken=await f.commitOnSiteV2('broken.txt','health breaks\n','test: break health');
+    const w0=await f.state();w0.health={'sha256:datonum-staging-api-new-2':false};await fs.writeFile(f.env.FAKE_DOCKER_STATE,JSON.stringify(w0));
+    const d=f.run(['deploy']);assert.notEqual(d.status,0);assert.doesNotMatch(d.stdout,/DEPLOY_RESULT/);
+    assert.match(d.stderr,/API rollout failed; the website was not changed\./);
+    let w=await f.state();
+    assert.equal(w.api.image,'sha256:datonum-staging-api-new');assert.equal(w.web.image,'sha256:datonum-staging-website-new');
+    assert.equal(w.tags['datonum-staging-website:latest'],'sha256:datonum-staging-website-new-2','the failed deploy left its website build tagged latest');
+    const rb=f.run(['rollback',broken]);assert.equal(rb.status,0,rb.stderr);
+    assert.match(rb.stdout,/^Previous image is already running\.$/m);assert.match(rb.stdout,/^Previous API image is already running\.$/m);
+    assert.doesNotMatch(rb.stdout,/ROLLBACK_RESULT/);
+    w=await f.state();
+    assert.equal(w.tags['datonum-staging-website:latest'],'sha256:datonum-staging-website-new','rollback resets the website latest tag');
+    assert.equal(w.tags['datonum-staging-api:latest'],'sha256:datonum-staging-api-new');
+    assert.equal(w.api.image,'sha256:datonum-staging-api-new');assert.equal(w.web.image,'sha256:datonum-staging-website-new');
+    const c=await f.calls();assert.deepEqual(c.filter(l=>productionName.test(l)),[]);assert.deepEqual(forbidden(c),[]);
+  }finally{await f.clean();}
 });

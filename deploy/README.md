@@ -30,6 +30,13 @@ Pre-deploy dumps are a safety copy for a deploy, not the backup: the nightly dum
 `/data/backups` on the `datonum-api-data` volume (see `docs/launch.md`). The dumps contain user data;
 keep the state directory private and off any shared backup unless that backup is encrypted.
 
+## Staging
+
+A permanent staging copy of this stack runs on the same VPS at `staging.datonum.com`. It is deployed with
+`deploy/github-deploy.sh` through `deploy/staging.sh` (commands `bootstrap`, `deploy`, `rollback`, `switch`), using
+`docker-compose.staging.yml`, and never touches the production containers. Setup, the rollback rehearsal and the test
+pass are in [Launch](../docs/launch.md), section 7.
+
 ## Environment variables
 
 The build reads `.env` (copied into the build stage). See `.env.example` for the full
