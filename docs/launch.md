@@ -134,9 +134,11 @@ and step 2 says not to start the API by hand. Do the first list before merging a
 **Before merge** (tick every line before merging `site-v2` into `main`):
 
 - [ ] Caddy accepts only Cloudflare's IP ranges for datonum.com (`ai_stack_infra` project, step 3).
-- [ ] The off-site backup is installed: `scripts/backup-offsite-datonum.sh` from `ai_stack_infra` PR #49, merged and
-  set up as that repo's `host/README.md` says (nightly at 03:40 UTC, restic into the EU-jurisdiction R2 bucket
-  `datonum-backup-eu`, `--keep-within 30d`, encrypted before upload), and its first run has finished (step 4).
+- [ ] The off-site backup is prepared (step 4): `/etc/datonum-offsite-backup.env` is filled in (root, mode 600) and
+  `init` has created the restic repository in the EU-jurisdiction R2 bucket `datonum-backup-eu`. Done on 15 Dec 2026
+  (repository `a522239dc6`). The dry-run, the first real run and the cron file wait for the first deploy, because
+  `datonum-db` and `datonum-api-data` do not exist before it.
+- [ ] `RESTIC_PASSWORD` is in your password manager: without it the off-site copies can't be read.
 - [ ] A copy of `.env.api` is in your password manager, outside the backup: without `CODE_PEPPER` and `N8N_KEY_SECRET`
   a restored database has codes and n8n keys nobody can use. Update the copy whenever `.env.api` changes.
 - [ ] The pre-deploy dump clean-up is installed for the deploy user: the daily cron line in step 4 (the privacy page
@@ -185,6 +187,8 @@ stopped, and the current site keeps serving unchanged):
 - [ ] The `datonum-api-data` volume is owned by the `node` user, uid 1000:
   `docker run --rm -v datonum-api-data:/data alpine stat -c '%u' /data` prints `1000`.
 - [ ] After the first 03:47 UTC run, `/data/backups/last-success` holds that day's time (see "Checking the backups" below).
+- [ ] The off-site backup runs (step 4, "Off-site backup after the first deploy"): dry-run, one real run, the cron
+  file installed, and one test restore of the dump.
 - [ ] The live stream works through Cloudflare and Caddy: signed in, open `/account/orders`, and in the browser's
   network tab `/api/stream` (type `eventsource`) gets its first event at once and stays open for 5 minutes or more (the
   API sends a comment line every 25 s, under Cloudflare's 100 s idle limit). Save your billing details in a second tab:
@@ -266,8 +270,8 @@ stopped, and the current site keeps serving unchanged):
    (or `trusted_proxies` plus a firewall rule on the VPS for ports 80 and 443). Refresh the ranges when
    Cloudflare changes them.
 4. Backups. The API writes a nightly `pg_dump` to `/data/backups` on the `datonum-api-data` volume (03:47 UTC, the
-   newest 7 kept). The off-site copy is `scripts/backup-offsite-datonum.sh` in the `ai_stack_infra` repo (PR #49, not
-   yet merged or installed): nightly at 03:40 UTC it takes a fresh `pg_dump -Fc` of `datonum-db` (checked with
+   newest 7 kept). The off-site copy is `scripts/backup-offsite-datonum.sh` in the `ai_stack_infra` repo (PR #49, merged
+   15 Dec 2026): nightly at 04:10 UTC it takes a fresh `pg_dump -Fc` of `datonum-db` (checked with
    `pg_restore --list` before upload) and backs it up with the `datonum-api-data` user files (workflows, order inputs,
    spend proofs, deliverables) to the Cloudflare R2 bucket `datonum-backup-eu` (EU jurisdiction) with restic, encrypted
    before upload, then runs `restic forget --keep-within 30d --prune`. It leaves out `/data/backups` (the fresh dump
@@ -275,6 +279,25 @@ stopped, and the current site keeps serving unchanged):
    restic repository, so restic's `forget` is the only expiry. The privacy page says off-site copies are kept up to 30
    days. Install it as that repo's `host/README.md` says ("Datonum off-host backup"): the R2 token for that bucket,
    `/etc/datonum-offsite-backup.env`, `init`, `dry-run`, one real run, then the cron file. That is a launch blocker.
+
+   The env file and `init` are done (15 Dec 2026, repository `a522239dc6`). Before the first deploy the dry-run stops
+   with `ERROR: Docker volume not found: datonum-api-data`, which is expected: `main` runs only the static site. Do not
+   install the cron file before the first deploy, or it fails every night.
+
+   **Off-site backup after the first deploy.** Once `docker ps` shows `datonum-api` and `datonum-db`:
+
+   ```sh
+   cd /opt/ai_stack_infra && git pull
+   sudo bash scripts/backup-offsite-datonum.sh dry-run    # takes a dump, shows what would be uploaded
+   sudo bash scripts/backup-offsite-datonum.sh            # first real run
+   sudo bash scripts/backup-offsite-datonum.sh restic snapshots   # one snapshot, tag datonum
+   sudo install -m 644 host/cron.d/datonum-offsite-backup /etc/cron.d/datonum-offsite-backup
+   ```
+
+   Then the test restore from that repo's `host/README.md` ("Restore a dump"), never into `datonum-db`. After the
+   first night, `sudo journalctl -t datonum-offsite-backup --since yesterday` ends with
+   `Datonum off-host backup completed`. Cron does not report a failed run, so set `HEARTBEAT_URL` in the env file to an
+   Uptime Kuma push monitor if you want an alert when a night is missed.
 
    Not in any backup: `.env.api`, `.env.db` and the restic password. Keep all three in your password manager. A restore
    without `CODE_PEPPER` and `N8N_KEY_SECRET` leaves the sign-in code hashes and the sealed n8n keys unusable (every
@@ -637,7 +660,7 @@ in this order. Every value goes into `.env.api` on the VPS (names only in `.env.
    **After a rollback to the plan 2b API image.** That image's nightly retention run (03:17 UTC) deletes dormant accounts
    without looking at orders, so it could delete an account with an active order or an open claim window. Until this
    branch's image is deployed again, stop its housekeeping. That also stops the API's own nightly `pg_dump` (03:47 UTC);
-   the off-site copy (03:40 UTC, section 4, "Backups") still takes its own:
+   the off-site copy (04:10 UTC, section 4, "Backups") still takes its own:
 
    ```sh
    cd /path/to/datonum-website
