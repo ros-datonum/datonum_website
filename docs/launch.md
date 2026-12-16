@@ -466,7 +466,7 @@ deploy of the merged branch applies them, and step 7 follows it. Do them
 in this order. Every value goes into `.env.api` on the VPS (names only in `.env.api.example`), never into Git.
 
 1. **Stripe, in test mode first.**
-   - API key: a restricted key with **Checkout Sessions: Write** and **Refunds: Write** (write includes read). That is
+   - API key: a restricted key with **Checkout Sessions: Write** and **Charges and Refunds: Write** (Stripe groups refunds with charges; write includes read). That is
      everything the API calls: `checkout.sessions.create`, `retrieve` and `expire` (`worker/lib/stripe.ts`), and
      `refunds.list` on the order's payment intent and `refunds.create` (`worker/lib/refund.ts`). Payment intents and
      charges are only read from webhook events, so the key needs no access to them. If Stripe refuses the first test
@@ -751,14 +751,20 @@ reachable through Cloudflare.
 
 ### 7.2 Providers
 
-- Stripe, test mode (the dashboard toggle on): add a webhook endpoint `https://staging.datonum.com/api/stripe/webhook`
-  with the same API version and events as production (section 6, step 1), and copy its signing secret. Create the
-  Spanish 21% exclusive tax rate in test mode too (a test-mode rate has its own `txr_…` id), as in section 6, step 1.
-  Use the test-mode secret key.
-- Google Cloud OAuth client (the production one is fine): add the authorized redirect URI
-  `https://staging.datonum.com/api/auth/google/callback`.
-- Microsoft Entra app registration (the production one is fine): add the Web redirect URI
-  `https://staging.datonum.com/api/auth/microsoft/callback`.
+- Stripe: the sandbox **Datonum staging** in the main Stripe account (created 15 Dec 2026, a copy of the live
+  account's settings). In it: the webhook destination `datonum-staging` to `https://staging.datonum.com/api/stripe/webhook`
+  with the same API version and events as production (section 6, step 1), whose signing secret is
+  `STRIPE_WEBHOOK_SECRET`; the Spanish 21% exclusive tax rate `txr_1UmzmnL1Iot8nFqdrVRLi5Pl` (`STRIPE_TAX_RATE_ES`); and
+  the restricted key `datonum-staging-api` with the same two permissions as production (`STRIPE_SECRET_KEY`).
+- Google: project `datonum-website` (organization datonum.com, owner `ros@datonum.com`), Google Auth Platform app
+  "Datonum" (External, in production, logo submitted for brand verification on 15 Dec 2026), Web client
+  `datonum.com sign-in` with both redirect URIs, `https://datonum.com/api/auth/google/callback` and
+  `https://staging.datonum.com/api/auth/google/callback`. Staging and production share the client.
+- Microsoft: Entra tenant "Datonum" (`rosdatonum.onmicrosoft.com`), app registration "Datonum", client id
+  `4c9c4e54-fba5-45e8-8c9b-c5aa18a6c52a`, account types "Any Entra ID tenant + personal Microsoft accounts" (the API
+  uses the `/common` endpoint), Web redirect URIs `https://datonum.com/api/auth/microsoft/callback` and
+  `https://staging.datonum.com/api/auth/microsoft/callback`. Staging and production share it. Its client secret
+  expires after 24 months: replace it before then in both `.env.api` files, or Microsoft sign-in stops.
 
 The API builds both from `SITE_URL` (`worker/lib/oauth.ts`), which the staging Compose file sets to
 `https://staging.datonum.com`.
@@ -810,7 +816,7 @@ needs `sudo`. The deploy user already has access to the repository.
    set_env .env.api N8N_KEY_SECRET "$(openssl rand -base64 32 | tr -d '\n')"
    set_env .env.api FEATURES orders,billing,n8n
    set_env .env.api N8N_DENY_IPS "$(curl -4s ifconfig.co),$(curl -6s ifconfig.co | cut -d: -f1-4)::/64"
-   read -rsp 'STRIPE_SECRET_KEY (test mode, sk_test_…): ' v; echo; set_env .env.api STRIPE_SECRET_KEY "$v"
+   read -rsp 'STRIPE_SECRET_KEY (restricted key of the staging sandbox, rk_test_…): ' v; echo; set_env .env.api STRIPE_SECRET_KEY "$v"
    read -rsp 'STRIPE_WEBHOOK_SECRET (the staging endpoint): ' v; echo; set_env .env.api STRIPE_WEBHOOK_SECRET "$v"
    read -rp 'STRIPE_TAX_RATE_ES (test-mode txr_...): ' v; set_env .env.api STRIPE_TAX_RATE_ES "$v"
    read -rp 'DATONUM_VAT_ID (ES…, as production): ' v; set_env .env.api DATONUM_VAT_ID "$v"
