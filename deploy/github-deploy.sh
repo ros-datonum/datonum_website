@@ -214,6 +214,28 @@ compose_config_help=$(docker compose config --help 2>&1 || true)
 validate_snapshot() {
   docker compose --project-name "$project" -f "$1" config -q || { rm -f "$1"; echo "The rollback snapshot $1 is not a valid Compose file; nothing was changed." >&2; exit 1; }
 }
+# The images copy the checkout's file modes, and the API runs as the node user, so every tracked file must be readable by
+# all and every directory holding one traversable. The checkout is updated under umask 022; this also repairs files that an
+# earlier update under this script's umask 077 left 600. Only tracked regular files and their directories change: symlinks
+# are never followed, and untracked files (.env, .env.api, .env.db) keep their modes.
+make_checkout_readable() {
+  local entry dir
+  local -a files=() entries=()
+  local -A dirs=()
+  mapfile -d '' entries < <(git ls-files -z)
+  for entry in "${entries[@]}"; do
+    [[ -f "$entry" && ! -L "$entry" ]] || continue
+    files+=("$entry")
+    dir=$entry
+    while [[ "$dir" == */* ]]; do dir=${dir%/*}; dirs[$dir]=1; done
+  done
+  (( ${#files[@]} > 0 )) || { echo 'Could not list the tracked files of the checkout' >&2; exit 1; }
+  for dir in "${!dirs[@]}"; do
+    [[ -d "$dir" && ! -L "$dir" ]] || continue
+    files+=("$dir")
+  done
+  printf '%s\0' "${files[@]}" | xargs -0 chmod a+rX --
+}
 git fetch origin "$branch"
 if [[ $(git rev-parse "origin/$branch") != "$target" ]]; then
   echo 'DEPLOY_RESULT=superseded'
@@ -240,6 +262,8 @@ settings_rebuild() {
   : > "$state/settings-rebuild"
   echo "Settings changed (site ${2:-unknown}, API $version); rebuilding the website only."
   [[ $(git rev-parse HEAD) == "$target" ]] || { echo 'The checkout is not at the deployed commit; refusing a settings rebuild' >&2; exit 1; }
+  # The rebuild builds from the checkout too.
+  make_checkout_readable
   project=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$service")
   [[ "$project" =~ ^[a-zA-Z0-9_-]+$ ]] || { echo 'Existing Compose project could not be identified' >&2; exit 1; }
   snapshot="$state/compose.yaml.next"
@@ -338,10 +362,13 @@ if [[ "$adopt_bing" = true ]]; then
   [[ ! -e "$state/BingSiteAuth.xml" ]] || { echo 'Bing backup already exists; inspect before retry' >&2; exit 1; }
   mv public/BingSiteAuth.xml "$state/BingSiteAuth.xml"
 fi
+umask 022
 git merge --ff-only "$target"
+umask 077
 if [[ "$adopt_bing" = true ]]; then
   [[ $(git hash-object public/BingSiteAuth.xml) == "$expected_bing" ]] || { echo 'Bing verification changed during merge' >&2; exit 1; }
 fi
+make_checkout_readable
 
 # Newest first. The last write to a deploy's status file dates it; a directory's own mtime would change whenever
 # a dump inside it is removed.

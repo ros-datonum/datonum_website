@@ -1055,3 +1055,77 @@ test('staging end to end: a failed API deploy, then rollback <sha> as the workfl
     const c=await f.calls();assert.deepEqual(c.filter(l=>productionName.test(l)),[]);assert.deepEqual(forbidden(c),[]);
   }finally{await f.clean();}
 });
+
+// --- checkout file modes: the script runs under umask 077, but the API image (USER node) copies the checkout's modes ---
+// Staging, 16 Dec 2026: a merge under umask 077 wrote worker/db/pg/0001_init.sql as 600, the image kept it root-owned
+// 600 and the API died with EACCES. Every docker build call records the modes it found, so "before any build" is tested.
+const modeOf=async p=>(await fs.lstat(p)).mode&0o777;
+async function modesFixture(base){
+  const f=await base;
+  const repo=`${f.dir}/repo`;
+  await fs.rm(`${f.dir}/bin/docker`);
+  await fs.writeFile(`${f.dir}/bin/docker`,`#!/bin/sh\nif [ "$1" = compose ] && [ "$4" = build ]; then for p in .gitignore public public/BingSiteAuth.xml worker worker/db worker/db/pg worker/db/pg/0001_init.sql; do [ -e "$p" ] && stat -c "%a %n" "$p"; done >> "${f.dir}/build-modes.log"; fi\nexec ${JSON.stringify(fakeDocker)} "$@"\n`,{mode:0o755});
+  for(const name of ['.env','.env.api','.env.db'])await fs.chmod(`${repo}/${name}`,0o600);
+  const buildModes=async()=>(await fs.readFile(`${f.dir}/build-modes.log`,'utf8').catch(()=>'')).trim().split('\n').filter(Boolean);
+  const secretsPrivate=async()=>{for(const name of ['.env','.env.api','.env.db'])assert.equal(await modeOf(`${repo}/${name}`),0o600,`${name} stays 600`);};
+  return {...f,repo,buildModes,secretsPrivate};
+}
+// The target also brings new tracked files in new directories (as site-v2 brought worker/db/pg/), an executable, and a
+// tracked symlink to an untracked secret, which must never be followed.
+async function newFilesFixture(){
+  const f=await modesFixture(bingFixture());
+  const bing=`${f.repo}/public/BingSiteAuth.xml`,aside=`${f.dir}/bing-aside`;
+  await fs.rename(bing,aside);
+  f.git('checkout','-q','--detach',f.target);
+  await fs.mkdir(`${f.repo}/worker/db/pg`,{recursive:true});
+  await fs.writeFile(`${f.repo}/worker/db/pg/0001_init.sql`,'create table fixture();\n');
+  await fs.writeFile(`${f.repo}/run.sh`,'#!/bin/sh\n',{mode:0o755});
+  await fs.symlink('../.env.api',`${f.repo}/public/env-link`);
+  f.git('add','.');f.git('commit','-qm','migrations');
+  const target=f.git('rev-parse','HEAD');
+  f.git('checkout','-q','main');f.git('update-ref','refs/remotes/origin/main',target);
+  await fs.mkdir(`${f.repo}/public`,{recursive:true});await fs.rename(aside,bing);
+  assert.equal(f.git('status','--porcelain','--untracked-files=all'),'?? public/BingSiteAuth.xml');
+  return {...f,target,stateDir:`${f.dir}/state/${target}`};
+}
+test('deploy: files a merge under the script\'s umask 077 brings in are readable by all; untracked secrets stay 600',async()=>{
+  const f=await newFilesFixture();try{
+    const r=f.run('deploy',f.target);assert.equal(r.status,0,r.stderr+r.stdout);assert.match(r.stdout,/^DEPLOY_RESULT=deployed$/m);
+    assert.equal(f.git('rev-parse','HEAD'),f.target);assert.equal(f.git('status','--porcelain','--untracked-files=all'),'');
+    assert.equal(await modeOf(`${f.repo}/worker/db/pg/0001_init.sql`),0o644);
+    assert.equal(await modeOf(`${f.repo}/public/BingSiteAuth.xml`),0o644);
+    assert.equal(await modeOf(`${f.repo}/run.sh`),0o755,'an executable stays executable, and readable by all');
+    for(const d of ['worker','worker/db','worker/db/pg'])assert.equal(await modeOf(`${f.repo}/${d}`),0o755,`${d} is traversable`);
+    assert((await fs.lstat(`${f.repo}/public/env-link`)).isSymbolicLink());
+    await f.secretsPrivate();
+    const b=await f.buildModes();assert(b.length>=2,'the API and the website were built');
+    for(const line of b)assert.match(line,/^(644|755) /,`every build saw readable files: ${b.join(' | ')}`);
+    assert(b.includes('644 worker/db/pg/0001_init.sql'),b.join(' | '));
+  }finally{await f.clean();}
+});
+test('deploy: a tracked file and directory left unreadable by an earlier umask-077 merge are repaired by the next deploy',async()=>{
+  const f=await modesFixture(bingFixture());try{
+    await fs.chmod(`${f.repo}/.gitignore`,0o600);await fs.chmod(`${f.repo}/public`,0o700);
+    const r=f.run('deploy',f.target);assert.equal(r.status,0,r.stderr+r.stdout);assert.match(r.stdout,/^DEPLOY_RESULT=deployed$/m);
+    assert.equal(await modeOf(`${f.repo}/.gitignore`),0o644);assert.equal(await modeOf(`${f.repo}/public`),0o755);
+    assert.equal(await modeOf(`${f.repo}/public/BingSiteAuth.xml`),0o644);
+    await f.secretsPrivate();
+    const b=await f.buildModes();assert(b.length>=2);for(const line of b)assert.match(line,/^(644|755) /,b.join(' | '));
+  }finally{await f.clean();}
+});
+test('deploy: the settings-only rebuild repairs unreadable tracked files before it builds from the checkout',async()=>{
+  const f=await modesFixture(liveCommitFixture());try{
+    await fs.chmod(`${f.repo}/.gitignore`,0o600);await fs.chmod(`${f.repo}/public/BingSiteAuth.xml`,0o600);await fs.chmod(`${f.repo}/public`,0o700);
+    const r=f.run('deploy',f.target);assert.equal(r.status,0,r.stderr+r.stdout);assert.match(r.stdout,/^DEPLOY_RESULT=deployed$/m);
+    assert.deepEqual((await f.calls()).filter(l=>/ build /.test(l)),[`compose --project-name datonum_website build --no-cache --build-arg DEPLOY_SHA=${f.target} datonum-website`]);
+    assert.deepEqual(await f.buildModes(),['644 .gitignore','755 public','644 public/BingSiteAuth.xml']);
+    await f.secretsPrivate();
+  }finally{await f.clean();}
+});
+test('Dockerfile.api makes dist-api readable by all in the build stage, after build:api, with no extra runtime layer',()=>{
+  const [,buildStage,runtime]=dockerfileApi.split(/^FROM /m);
+  assert.match(buildStage,/RUN npm run build:api[^\n]*(\n[^\n]*)*?chmod -R a\+rX dist-api/);
+  assert(buildStage.indexOf('chmod -R a+rX dist-api')>buildStage.indexOf('npm run build:api'));
+  assert.doesNotMatch(runtime,/chmod/);
+  assert.match(runtime,/COPY --from=build \/app\/dist-api\/ \.\//);
+});

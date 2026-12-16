@@ -550,7 +550,9 @@ in this order. Every value goes into `.env.api` on the VPS (names only in `.env.
    stored key unreadable (every client then reconnects). `N8N_DENY_IPS` is the VPS's own public IPv4 and IPv6,
    comma-separated: the fetch guard never connects to them. Entries are single addresses or CIDR subnets, IPv4 or
    IPv6. For IPv6, list the VPS's whole /64 (Hetzner gives each server one, shown in the Hetzner console, for example
-   `2a01:4f8:c012:3456::/64`): any address in it reaches the VPS.
+   `2a01:4f8:c012:3456::/64`): any address in it reaches the VPS. The commands below read both from the VPS's route
+   table, not from a web service such as `ifconfig.co`, which can answer the VPS with a Cloudflare challenge page instead
+   of an address.
 5. **Add the names to `.env.api`** on the VPS, before the merge. Only the files change here: until the merged branch is
    deployed, `main`'s compose has no `datonum-api`, so nothing is restarted now. Secrets are typed at a hidden prompt,
    so they stay out of the shell history. `set_env FILE NAME VALUE` replaces a name that is already there (an empty one
@@ -570,13 +572,13 @@ in this order. Every value goes into `.env.api` on the VPS (names only in `.env.
    read -rp 'HOLDED_TREASURY_ID: ' v; set_env .env.api HOLDED_TREASURY_ID "$v"
    read -rp 'DATONUM_VAT_ID (ES…): ' v; set_env .env.api DATONUM_VAT_ID "$v"
    grep -q '^N8N_KEY_SECRET=.' .env.api || set_env .env.api N8N_KEY_SECRET "$(openssl rand -base64 32 | tr -d '\n')"
-   set_env .env.api N8N_DENY_IPS "$(curl -4s ifconfig.co),$(curl -6s ifconfig.co | cut -d: -f1-4)::/64"
+   set_env .env.api N8N_DENY_IPS "$(ip -4 route get 1.1.1.1 | grep -oP 'src \K\S+')$(v6=$(ip -6 route get 2606:4700:4700::1111 2>/dev/null | grep -oP 'src \K\S+' | cut -d: -f1-4); [ -n "$v6" ] && printf ',%s::/64' "$v6")"
    unset v
    stat -c '%a' .env.api                                      # 600
    grep -c '^[A-Z0-9_]*=' .env.api                            # one line per name
    grep -o '^[A-Z0-9_]*=' .env.api | sort | uniq -d           # prints nothing (no name twice)
-   grep '^N8N_DENY_IPS=' .env.api                             # the IPv4 and the IPv6 /64 (check it in the Hetzner console);
-                                                              # no IPv6: keep only the IPv4 address
+   grep '^N8N_DENY_IPS=' .env.api                             # the IPv4 and the IPv6 /64, e.g. N8N_DENY_IPS=5.75.164.133,2a01:4f8:…::/64
+                                                              # (check it in the Hetzner console); no IPv6: only the IPv4
    ```
 
    Then copy `N8N_KEY_SECRET` (and the new `.env.api`) into the password manager. Missing values never stop the API:
@@ -815,7 +817,7 @@ needs `sudo`. The deploy user already has access to the repository.
    set_env .env.api CODE_PEPPER "$(openssl rand -base64 32 | tr -d '\n')"
    set_env .env.api N8N_KEY_SECRET "$(openssl rand -base64 32 | tr -d '\n')"
    set_env .env.api FEATURES orders,billing,n8n
-   set_env .env.api N8N_DENY_IPS "$(curl -4s ifconfig.co),$(curl -6s ifconfig.co | cut -d: -f1-4)::/64"
+   set_env .env.api N8N_DENY_IPS "$(ip -4 route get 1.1.1.1 | grep -oP 'src \K\S+')$(v6=$(ip -6 route get 2606:4700:4700::1111 2>/dev/null | grep -oP 'src \K\S+' | cut -d: -f1-4); [ -n "$v6" ] && printf ',%s::/64' "$v6")"
    read -rsp 'STRIPE_SECRET_KEY (restricted key of the staging sandbox, rk_test_…): ' v; echo; set_env .env.api STRIPE_SECRET_KEY "$v"
    read -rsp 'STRIPE_WEBHOOK_SECRET (the staging endpoint): ' v; echo; set_env .env.api STRIPE_WEBHOOK_SECRET "$v"
    read -rp 'STRIPE_TAX_RATE_ES (test-mode txr_...): ' v; set_env .env.api STRIPE_TAX_RATE_ES "$v"
@@ -826,6 +828,7 @@ needs `sudo`. The deploy user already has access to the repository.
    read -rp 'MICROSOFT_CLIENT_ID (as production): ' v; set_env .env.api MICROSOFT_CLIENT_ID "$v"
    read -rsp 'MICROSOFT_CLIENT_SECRET: ' v; echo; set_env .env.api MICROSOFT_CLIENT_SECRET "$v"
    unset v
+   grep '^N8N_DENY_IPS=' .env.api                             # e.g. N8N_DENY_IPS=5.75.164.133,2a01:4f8:…::/64, never HTML
    stat -c '%a' .env.api .env.db                              # 600 and 600
    grep -o '^[A-Z0-9_]*=' .env.api | sort | uniq -d           # prints nothing (no name twice)
    git status --porcelain --untracked-files=all               # prints nothing
@@ -875,7 +878,12 @@ lacks the staging guard (exit 2), so it can never act on a production container.
 
    Expect exit 0. It prints `ROLLBACK_RESULT=restored` when it put an older image back or stopped the new API,
    otherwise that the previous images are already running, or that there is nothing to roll back (the deploy stopped
-   before it recorded a backup).
+   before it recorded a backup). When the deploy says the API did not answer `/api/health`, a one-off run of the
+   built API image prints why it did not start:
+
+   ```sh
+   cd /opt/datonum-staging && docker compose -p datonum-staging -f docker-compose.staging.yml run --rm --no-deps -T datonum-staging-api node --input-type=module -e "import { startServer } from '/app/server.mjs'; startServer({ port: 8787, dataDir: '/data', env: process.env }).then(() => process.exit(0), (e) => { console.error(e?.name, e?.code, e?.message); process.exit(1); })"
+   ```
 3. The checks from section 4, "After the first deploy", with the staging names:
    - `/api/health` answers `{"ok":true,"db":true}`: open `https://staging.datonum.com/api/health` in the signed-in
      browser (`curl` gets Cloudflare's Access login page), or on the VPS
