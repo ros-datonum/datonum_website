@@ -14,6 +14,7 @@ import {
   errorPage,
   exchangeCode,
   isConfigured,
+  oauthErrorCode,
   isProvider,
   linkIdentity,
   openState,
@@ -122,16 +123,26 @@ auth.get('/:provider/callback', async (c) => {
   // The cookie is single use whatever happens next.
   c.header('Set-Cookie', clearOauthCookie(), { append: true });
 
+  // Every failure logs one line with the provider and a fixed reason; never a code, state, token, email, secret or body.
+  const failed = (reason: string) => {
+    console.error('oauth callback failed', provider, reason);
+    return errorPage(c);
+  };
   const st = await openState(c.env, readCookie(c.req.raw, OAUTH_COOKIE), provider);
   const code = c.req.query('code');
   const state = c.req.query('state');
-  if (!st || c.req.query('error') || !code || !state || !timingSafeEqual(state, st.s)) return errorPage(c);
+  const providerError = c.req.query('error');
+  if (providerError !== undefined) return failed(`provider_error:${oauthErrorCode(providerError)}`);
+  if (!st || !state || !timingSafeEqual(state, st.s)) return failed('state_invalid');
+  // No code and no error: the provider sent nothing usable.
+  if (!code) return failed('provider_error');
 
   const session = c.get('user');
-  if (st.l && (!session || session.id !== st.u)) return errorPage(c);
+  if (st.l && (!session || session.id !== st.u)) return failed('link_mismatch');
 
-  const claims = await exchangeCode(c.env, provider, code, st.v);
-  if (!claims) return errorPage(c);
+  const exchanged = await exchangeCode(c.env, provider, code, st.v);
+  if ('reason' in exchanged) return failed(exchanged.reason);
+  const { claims } = exchanged;
 
   // Linking: the signed-in user proves they control this provider account.
   if (st.l) {
@@ -149,7 +160,7 @@ auth.get('/:provider/callback', async (c) => {
   let created = false;
 
   if (!user) {
-    if (!claims.email) return errorPage(c);
+    if (!claims.email) return failed('no_email');
     if (!claims.emailVerified) {
       // Never sign in or create an account from an address the provider did not vouch for: confirm it by email code first.
       const token = await createPending(c.env, provider, claims.subject, claims.email, st.m === true);
@@ -158,11 +169,11 @@ auth.get('/:provider/callback', async (c) => {
       return c.redirect(`/sign-in?email=${encodeURIComponent(claims.email)}&verify=1${ret}`, 302);
     }
     const found = await findOrCreateUser(c.env, claims.email);
-    if (!found) return errorPage(c);
+    if (!found) return failed('user_create_failed');
     user = found.user;
     created = found.created;
     // 'exists' (this user already has another account of this provider) still signs in: the email is verified.
-    if ((await linkIdentity(c.env, provider, claims.subject, user.id, claims.email)) === 'in_use') return errorPage(c);
+    if ((await linkIdentity(c.env, provider, claims.subject, user.id, claims.email)) === 'in_use') return failed('identity_in_use');
   }
 
   c.header('Set-Cookie', await replaceSession(c.env, user.id, c.req.raw), { append: true });

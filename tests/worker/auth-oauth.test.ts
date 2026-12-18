@@ -510,3 +510,122 @@ describe('linking and unlinking', () => {
     expect(await identitiesOf(owner)).toHaveLength(1);
   });
 });
+
+describe('callback failures leave one log line with a fixed reason (staging batch 2, item 7)', () => {
+  let logs: unknown[][] = [];
+  beforeEach(() => {
+    logs = [];
+    vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => { logs.push(args); });
+  });
+  /** The callback's log lines; none may carry the code, state, cookie, tokens, an email or a provider description. */
+  const lines = (s?: { state: string; oauthCookie: string }) => {
+    const mine = logs.filter((l) => l[0] === 'oauth callback failed');
+    const text = JSON.stringify(logs);
+    for (const secret of ['the-code', 'at', 'secret detail', '@acme.io', 'google-client-secret', 'ms-client-secret', ...(s ? [s.state, s.oauthCookie.split('=')[1]!] : [])]) {
+      if (secret === 'at') expect(text).not.toMatch(/"at"/);
+      else expect(text, secret).not.toContain(secret);
+    }
+    return mine;
+  };
+  async function signedInAs(email: string) {
+    const uid = await mkUser(email);
+    const token = `tok-${uid}`;
+    const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token)))].map((b) => b.toString(16).padStart(2, '0')).join('');
+    await env.DB.prepare('insert into sessions (id_hash, user_id, created_at, expires_at) values (?, ?, ?, ?)').bind(hash, uid, Date.now(), Date.now() + 86_400_000).run();
+    return { uid, cookie: `__Host-dn_session=${token}` };
+  }
+
+  it('state_invalid: a missing cookie, a forged state', async () => {
+    const s = await start('google');
+    expect((await callback('google', { ...s, oauthCookie: '' })).status).toBe(400);
+    expect((await callback('google', { ...(await start('google')), state: 'not-the-state' })).status).toBe(400);
+    expect(lines(s)).toEqual([['oauth callback failed', 'google', 'state_invalid'], ['oauth callback failed', 'google', 'state_invalid']]);
+  });
+
+  it('provider_error: the provider\'s short error value only; anything else is "other"', async () => {
+    const s = await start('microsoft');
+    await get(`/api/auth/microsoft/callback?error=access_denied&error_description=secret%20detail&state=${s.state}`, s.oauthCookie);
+    await get(`/api/auth/microsoft/callback?error=${encodeURIComponent('<script>@acme.io')}&state=${s.state}`, s.oauthCookie);
+    await get(`/api/auth/microsoft/callback?state=${s.state}`, s.oauthCookie);
+    expect(lines(s)).toEqual([
+      ['oauth callback failed', 'microsoft', 'provider_error:access_denied'],
+      ['oauth callback failed', 'microsoft', 'provider_error:other'],
+      ['oauth callback failed', 'microsoft', 'provider_error'],
+    ]);
+  });
+
+  it('link_mismatch: a link flow finished in another session', async () => {
+    const a = await signedInAs('a@acme.io');
+    const b = await signedInAs('b@acme.io');
+    reply('google', { sub: 'g-l1', email: 'a@acme.io', email_verified: true });
+    const s = await start('google', '?link=1', a.cookie);
+    expect((await callback('google', s, '', b.cookie)).status).toBe(400);
+    expect(lines(s)).toEqual([['oauth callback failed', 'google', 'link_mismatch']]);
+  });
+
+  it('token_http_<status>, with the token endpoint\'s error code (a Secret ID pasted as the secret is invalid_client)', async () => {
+    const s1 = await start('microsoft');
+    tokenReply = { status: 401, body: { error: 'invalid_client', error_description: 'secret detail AADSTS7000215', trace_id: 'x' } };
+    expect((await callback('microsoft', s1)).status).toBe(400);
+    const s2 = await start('google');
+    tokenReply = { status: 500, body: 'not json' };
+    await callback('google', s2);
+    expect(lines(s1)).toEqual([['oauth callback failed', 'microsoft', 'token_http_401:invalid_client'], ['oauth callback failed', 'google', 'token_http_500']]);
+    expect(JSON.stringify(logs)).not.toContain('AADSTS');
+  });
+
+  it('token_no_id_token, claims_invalid, exchange_threw', async () => {
+    const s1 = await start('google');
+    tokenReply = { status: 200, body: { access_token: 'at', token_type: 'Bearer' } };
+    await callback('google', s1);
+    const s2 = await start('google');
+    tokenReply = { status: 200, body: { id_token: idToken({ aud: 'someone-else', sub: 'x', email: 'z@acme.io', email_verified: true }) } };
+    await callback('google', s2);
+    const s3 = await start('google');
+    tokenReply = { status: 200, body: { id_token: idToken({ aud: 'google-client-id', email: 'z@acme.io', email_verified: true }) } };
+    await callback('google', s3);
+    const s4 = await start('google');
+    tokenReply = { status: 200, body: { id_token: 'not.a-jwt.at-all' } };
+    await callback('google', s4);
+    vi.mocked(globalThis.fetch).mockRejectedValueOnce(new TypeError('fetch failed the-code'));
+    const s5 = await start('google');
+    await callback('google', s5);
+    expect(lines(s5).map((l) => l[2])).toEqual(['token_no_id_token', 'claims_invalid', 'claims_invalid', 'claims_invalid', 'exchange_threw']);
+  });
+
+  it('no_email', async () => {
+    const { s } = await signInVia('microsoft', { sub: 'm-n1', tid: WORK_TID });
+    expect(lines(s)).toEqual([['oauth callback failed', 'microsoft', 'no_email']]);
+  });
+
+  it('user_create_failed and identity_in_use (races: the database answers as if another request won)', async () => {
+    const prepare = env.DB.prepare.bind(env.DB);
+    const spy = vi.spyOn(env.DB, 'prepare');
+    // The new user never reads back (findOrCreateUser returns null).
+    spy.mockImplementation((q: string) => (q.startsWith('select id, email, name, company from users where email')
+      ? ({ bind: () => ({ first: async () => null }) } as unknown as ReturnType<typeof prepare>)
+      : prepare(q)));
+    const a = await signInVia('google', { sub: 'g-r1', email: 'r1@acme.io', email_verified: true });
+    expect(a.res.status).toBe(400);
+    // The identity is free when looked up, then owned by another user when it is linked.
+    const other = await mkUser('owner@acme.io');
+    let lookups = 0;
+    spy.mockImplementation((q: string) => {
+      if (q === 'select user_id from identities where provider = ? and subject = ?' && ++lookups > 1) {
+        return { bind: () => ({ first: async () => ({ user_id: other }) }) } as unknown as ReturnType<typeof prepare>;
+      }
+      return prepare(q);
+    });
+    const b = await signInVia('google', { sub: 'g-r2', email: 'r2@acme.io', email_verified: true });
+    spy.mockRestore();
+    expect(b.res.status).toBe(400);
+    expect(lines(b.s).map((l) => l.slice(1))).toEqual([['google', 'user_create_failed'], ['google', 'identity_in_use']]);
+  });
+
+  it('a sign-in that works logs nothing', async () => {
+    const { s, res } = await signInVia('google', { sub: 'g-ok', email: 'ok@acme.io', email_verified: true });
+    expect(res.status).toBe(302);
+    expect(lines(s)).toEqual([]);
+    expect(logs).toEqual([]);
+  });
+});
