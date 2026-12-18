@@ -362,6 +362,14 @@ stopped, and the current site keeps serving unchanged):
    accounts"; redirect URI (Web) `https://datonum.com/api/auth/microsoft/callback`. Under Token
    configuration add the optional ID-token claim `xms_edov`. Without it, work-tenant users always
    take the email-code step. Put the id and secret in `.env.api` as `MICROSOFT_CLIENT_ID` and `MICROSOFT_CLIENT_SECRET`.
+   `MICROSOFT_CLIENT_SECRET` takes the secret's **Value** column from Certificates & secrets, which Entra shows only once,
+   when the secret is created. It is not the **Secret ID** column (a GUID such as `1a2b3c4d-…`): with the Secret ID every
+   Microsoft sign-in fails, and the API logs `oauth callback failed microsoft token_http_…:invalid_client`. Check on the
+   VPS, in the folder with `.env.api` (prints a line only when the value is a GUID):
+   ```bash
+   [[ $(grep '^MICROSOFT_CLIENT_SECRET=' .env.api | cut -d= -f2-) =~ ^[0-9a-f-]{36}$ ]] && echo "Secret ID, not Value"
+   ```
+   A lost Value cannot be shown again: create a new secret and use its Value.
 9. Stripe, Holded and the n8n connection: section 6.
 10. One-time check on the VPS after the first deploy (the site's own container is `datonum-website`):
    - `curl -s https://datonum.com/api/health` returns `{"ok":true,"db":true}`.
@@ -768,8 +776,15 @@ reachable through Cloudflare.
 - Microsoft: Entra tenant "Datonum" (`rosdatonum.onmicrosoft.com`), app registration "Datonum", client id
   `4c9c4e54-fba5-45e8-8c9b-c5aa18a6c52a`, account types "Any Entra ID tenant + personal Microsoft accounts" (the API
   uses the `/common` endpoint), Web redirect URIs `https://datonum.com/api/auth/microsoft/callback` and
-  `https://staging.datonum.com/api/auth/microsoft/callback`. Staging and production share it. Its client secret
-  expires after 24 months: replace it before then in both `.env.api` files, or Microsoft sign-in stops.
+  `https://staging.datonum.com/api/auth/microsoft/callback`. Staging and production share it, and so share its client
+  secret. `MICROSOFT_CLIENT_SECRET` is the secret's **Value** (shown only once, when it is created), not its **Secret ID**
+  (a GUID); the check in section 4, step 8 tells them apart:
+  `[[ $(grep '^MICROSOFT_CLIENT_SECRET=' .env.api | cut -d= -f2-) =~ ^[0-9a-f-]{36}$ ]] && echo "Secret ID, not Value"`.
+  A client secret expires (Entra shows the date next to it): replace it before then in both `.env.api` files, or
+  Microsoft sign-in stops.
+  - 18 Dec 2026: staging's `MICROSOFT_CLIENT_SECRET` held the Secret ID, so Microsoft sign-in failed on staging. A new
+    secret was created and its Value put in staging's `.env.api`. Production uses the same app registration, so the
+    production `.env.api` takes the new Value too.
 
 The API builds both from `SITE_URL` (`worker/lib/oauth.ts`), which the staging Compose file sets to
 `https://staging.datonum.com`.
@@ -829,7 +844,7 @@ needs `sudo`. The deploy user already has access to the repository.
    read -rp 'GOOGLE_CLIENT_ID (as production): ' v; set_env .env.api GOOGLE_CLIENT_ID "$v"
    read -rsp 'GOOGLE_CLIENT_SECRET: ' v; echo; set_env .env.api GOOGLE_CLIENT_SECRET "$v"
    read -rp 'MICROSOFT_CLIENT_ID (as production): ' v; set_env .env.api MICROSOFT_CLIENT_ID "$v"
-   read -rsp 'MICROSOFT_CLIENT_SECRET: ' v; echo; set_env .env.api MICROSOFT_CLIENT_SECRET "$v"
+   read -rsp 'MICROSOFT_CLIENT_SECRET (the Value, not the Secret ID): ' v; echo; set_env .env.api MICROSOFT_CLIENT_SECRET "$v"
    unset v
    grep '^N8N_DENY_IPS=' .env.api                             # e.g. N8N_DENY_IPS=5.75.164.133,2a01:4f8:…::/64, never HTML
    stat -c '%a' .env.api .env.db                              # 600 and 600
