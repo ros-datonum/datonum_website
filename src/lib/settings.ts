@@ -24,19 +24,23 @@ export type SettingsInput = Omit<Settings, 'version' | 'savedAt' | 'termsVersion
 
 /**
  * `{name}` placeholders the lead email may use. `{hotspots}` carries its noun ("1 place", "4 places"); `{savingPerMonth}` is the
- * report's monthly estimate in USD; `{size}` and `{price}` are the fixed-price size and its price.
+ * report's monthly estimate, in the currency of `{price}`; `{size}` and `{price}` are the fixed-price size and its price.
  */
 export const TEMPLATE_VARS: readonly string[] = ['firstName', 'workflow', 'hotspots', 'savingPerMonth', 'size', 'price'];
 
 /**
- * Fills the lead email template: `{name}` becomes `vars[name]` for the names in TEMPLATE_VARS. An empty firstName removes the
- * variable and the one space before it ("Hi {firstName}," becomes "Hi,"). A variable named in `missing` has no truthful value:
+ * Fills the lead email template: `{name}` becomes `vars[name]` for the names in TEMPLATE_VARS. With an empty firstName, a first
+ * line that is only a greeting ("Hi {firstName},") goes, with the blank lines after it, when text follows (the body, never a
+ * one-line subject), so the email starts with the next paragraph. Any other `{firstName}` goes with the comma or space that
+ * joins it ("Your scan, {firstName}" -> "Your scan", "{firstName}, 3 places" -> "3 places", "Hi {firstName}, thanks" ->
+ * "Hi, thanks"), so a longer line keeps its text. A variable named in `missing` has no truthful value:
  * every sentence that contains it is removed (a sentence runs from the line start or the last . ! ? to the next one, or the line
  * end; "ex.", "e.g." and "i.e." do not end one), and leftover double spaces and blank lines are collapsed. Any other `{...}` is left as typed. Pure: the API's draft and
  * the Settings preview both use it.
  */
 export function fillTemplate(text: string, vars: Record<string, string>, missing: readonly string[] = []): string {
-  let src = text;
+  let src = noGreeting(text, vars);
+  const base = src;
   if (missing.length) {
     const has = (t: string) => missing.some((m) => t.includes(`{${m}}`));
     src = src
@@ -47,16 +51,39 @@ export function fillTemplate(text: string, vars: Record<string, string>, missing
         return kept.length === sentences.filter((x) => x !== '').length ? line : kept.join('').trim();
       })
       // A line that held only removed sentences goes; a blank line the template had stays.
-      .filter((l, i, a) => l !== '' || text.split('\n')[i] === '')
+      .filter((l, i) => l !== '' || base.split('\n')[i] === '')
       .join('\n')
       .replace(/\n{3,}/g, '\n\n')
       .replace(/(\S) {2,}/g, '$1 ');
+  }
+  if ((vars.firstName ?? '') === '') {
+    src = src
+      .replace(/,[ \t]*\{firstName\}(?=[ \t]*(?:[.!?]|$))/gm, '')
+      .replace(/^([ \t]*)\{firstName\}[ \t]*,[ \t]*/gm, '$1');
   }
   return src.replace(/( ?)\{(\w+)\}/g, (whole, space: string, name: string) => {
     if (!TEMPLATE_VARS.includes(name)) return whole;
     const v = vars[name] ?? '';
     return v === '' ? '' : space + v;
   });
+}
+
+/** A line that is only a greeting: one greeting word, the name, and at most a comma or mark ("Hi {firstName},"). */
+const GREETING = /^\s*(?:Hi|Hello|Hey|Dear)\s+\{firstName\}\s*[,!.]?\s*$/i;
+
+/**
+ * Without a first name, a first line that is only the greeting and the blank lines after it are dropped, when more text
+ * follows (so a one-line subject is never emptied); otherwise `text` as is (review M1).
+ */
+function noGreeting(text: string, vars: Record<string, string>): string {
+  if ((vars.firstName ?? '') !== '') return text;
+  const lines = text.split('\n');
+  const first = lines.findIndex((l) => l.trim() !== '');
+  if (first < 0 || !GREETING.test(lines[first]!)) return text;
+  let next = first + 1;
+  while (next < lines.length && lines[next]!.trim() === '') next += 1;
+  if (next >= lines.length) return text;
+  return [...lines.slice(0, first), ...lines.slice(next)].join('\n');
 }
 
 /** "5" or "14–21": a range of whole numbers as the copy prints it (delivery days, past inputs). */

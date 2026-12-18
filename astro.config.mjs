@@ -26,8 +26,8 @@ export default defineConfig({
     sitemap({
       filter: (page) => {
         const path = new URL(page).pathname;
-        // Sign-in, unsubscribe, the portal and the back office are noindex and stay out of the sitemap.
-        if (path === '/sign-in' || path === '/unsubscribe' || path === '/account' || path.startsWith('/account/')) return false;
+        // Sign-in, unsubscribe, email activity, the portal and the back office are noindex and stay out of the sitemap.
+        if (path === '/sign-in' || path === '/unsubscribe' || path === '/email-activity' || path === '/account' || path.startsWith('/account/')) return false;
         if (path === '/admin' || path.startsWith('/admin/')) return false;
         return hasInsights || path !== INSIGHTS_INDEX_PATH;
       },

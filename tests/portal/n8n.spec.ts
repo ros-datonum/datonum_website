@@ -352,6 +352,9 @@ test('report: runs read from n8n executions show with their date and unlock the 
   await page.getByLabel('Agent model').fill('gpt-6.2-astra');
   await page.getByRole('button', { name: 'Update estimate' }).click();
   expect((await patch).postDataJSON()).toEqual({ agentModel: 'gpt-6.2-astra' });
+  // The save redraws the form from what was saved: wait for it, as a person does, before typing again (typing while the save
+  // is in flight was lost in that redraw: the known flake of this test).
+  await expect(page.getByText('Saved. The estimate is below.')).toBeVisible();
   // Typing in the runs field makes it the client's own figure.
   const patch2 = page.waitForRequest((r) => r.method() === 'PATCH' && new URL(r.url()).pathname === `/api/workflows/${o.workflowId}`);
   await page.getByLabel('Runs per month').fill('1,200');

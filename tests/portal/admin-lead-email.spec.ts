@@ -51,6 +51,25 @@ test('the admin emails a consenting lead from the Scans row; a repeat asks first
   await row.getByRole('button', { name: `Email ${email}` }).click();
   const dlg = admin.getByRole('dialog', { name: `Email ${email}` });
   await expect(dlg.locator('[data-focus-key=to]')).toHaveValue(email);
+  // Styled like the refund and quote dialogs (batch 4, item 2): the shared dialog rules load on every admin page, not only
+  // Orders. Unstyled, the browser draws a border, square corners and a grey close button.
+  const look = await dlg.evaluate((d) => {
+    const cs = getComputedStyle(d);
+    const x = getComputedStyle(d.querySelector('.odlg-x')!);
+    const probe = document.createElement('div');
+    probe.style.background = 'var(--sf)';
+    document.body.append(probe);
+    const sf = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return { border: cs.borderTopWidth, radius: cs.borderTopLeftRadius, bg: cs.backgroundColor, sf, xBorder: x.borderTopWidth, xRing: x.boxShadow };
+  });
+  expect(look.border).toBe('0px');
+  expect(look.radius).not.toBe('0px');
+  expect(look.bg).toBe(look.sf);
+  // The close button is a square secondary button (batch 4, item 9), not the browser's grey button.
+  expect(look.xBorder).toBe('0px');
+  expect(look.xRing).toMatch(/0px 0px 0px 1px/);
+  await expect(dlg.locator('.btn.bp')).toHaveCount(1);
   await expect(dlg.locator('[data-focus-key=subject]')).toHaveValue(/places? to cut the AI bill/);
   await expect(dlg.locator('[data-focus-key=text]')).not.toHaveValue(/\{\w+\}/);
   await expect(dlg.getByTestId('lead-missing')).toContainText('no saving estimate for this workflow');

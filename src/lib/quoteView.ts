@@ -27,6 +27,20 @@ export function formatPrice(amount: number, currency: Currency): string {
 }
 
 /**
+ * A monthly estimate made in USD list prices (the report's dollar view: the lead email's `{savingPerMonth}`), written in the
+ * currency of the `size` price it stands next to. There are no exchange rates on the site: each currency's price is set in the
+ * settings, so the estimate is converted at the rate those prices imply for that size (EUR price ÷ USD price). The estimate and
+ * the price then share one currency, and their ratio (the payback) is the one the report shows in dollars. Whole units. USD, or
+ * a size with no price in `currency`, gives the USD figure.
+ */
+export function estimateIn(usd: number, size: Size, currency: Currency, prices: Prices): string {
+  const own = prices[size][currency];
+  const base = prices[size].USD;
+  if (currency === 'USD' || own == null || !base) return formatPrice(Math.round(usd), 'USD');
+  return formatPrice(Math.round((usd * own) / base), currency);
+}
+
+/**
  * An order, invoice or email amount in minor units (cents/pence): whole amounts as formatPrice ("$690"), otherwise two
  * decimals ("$179.10"). Every order amount goes through this; formatPrice stays for list prices (P23).
  */

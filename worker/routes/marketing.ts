@@ -4,6 +4,7 @@ import { reserveNetworkSlot, timingSafeEqual } from '../lib/codes';
 import { readLimited } from '../lib/facts';
 import { fail, json } from '../lib/http';
 import { optOut, UNSUBSCRIBE_LIMIT, UNSUBSCRIBE_WINDOW_MS, unsubscribeToken } from '../lib/marketing';
+import { EMAIL_ACTIVITY_LIMIT, EMAIL_ACTIVITY_REVOKE, EMAIL_ACTIVITY_WINDOW_MS, emailActivityToken, setEmailActivity } from '../lib/emailActivity';
 import { clientHints } from '../platform/request';
 
 // POST /api/marketing/unsubscribe (plan 4, Task 11). No sign-in and no Origin (exempt from sameOrigin in worker/index.ts):
@@ -59,4 +60,24 @@ marketing.post('/unsubscribe', async (c) => {
   // A deleted account has nothing left to opt out of: still ok.
   await optOut(c.env.DB, u, Date.now());
   return p.form ? c.body(null, 200) : json(c, { ok: true });
+});
+
+// POST /api/marketing/email-activity (batch 4, item 5): the revoke link of the Email activity footer. The /email-activity page
+// POSTs JSON {u, t} when the button is pressed (same origin); there is no GET, so a link scanner turns nothing off. The token
+// has its own purpose (`email-activity:`), so an unsubscribe token is a bad token here. A bad token is 404; only those are
+// rate-limited per network. Idempotent: already off, or a deleted account, is still ok.
+marketing.post('/email-activity', async (c) => {
+  const p = await params(c.req.raw);
+  if (!p) return fail(c, 413, 'too_large');
+  const u = typeof p.u === 'string' && USER_ID.test(p.u) ? p.u : null;
+  if (!u || typeof p.t !== 'string' || !timingSafeEqual(emailActivityToken(c.env, u), p.t)) {
+    const slot = await reserveNetworkSlot(c.env, 'email-activity', clientHints(c.req.raw).ip, EMAIL_ACTIVITY_LIMIT, EMAIL_ACTIVITY_WINDOW_MS);
+    if (!slot.ok) {
+      c.header('Retry-After', String(slot.retryAfter));
+      return json(c, { error: 'too_many', retryAfter: slot.retryAfter }, 429);
+    }
+    return fail(c, 404, 'not_found');
+  }
+  await c.env.DB.tx((db) => setEmailActivity(db, u, false, EMAIL_ACTIVITY_REVOKE, Date.now()));
+  return json(c, { ok: true });
 });

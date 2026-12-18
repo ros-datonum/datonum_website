@@ -137,7 +137,7 @@ describe('orders (Task 8)', () => {
   });
 });
 
-import { clientFacts, clientRowView, totalsText, scanReportText } from '../../src/lib/adminView';
+import { clientFacts, clientRowView, emailActivityText, totalsText, scanReportText } from '../../src/lib/adminView';
 describe('clients view', () => {
   test('totalsText lists currencies, dash for none', () => {
     expect(totalsText({})).toBe('—');
@@ -161,5 +161,13 @@ describe('clients view', () => {
     expect(f.n8n).toBe('Not connected');
     expect(f.signin).toBe('Google · never seen');
     expect(f.marketing).toBe('Unsubscribed');
+    expect(f.activity).toBe('off');
+    const labels = clientFacts(d).map((x) => x.label);
+    expect(labels.at(-1)).toBe('Email activity');
+  });
+  test('Email activity: "on since <day>" or "off" (batch 4, item 5)', () => {
+    expect(emailActivityText({ on: true, since: Date.UTC(2026, 11, 18, 12) })).toBe('on since 18 Dec 2026');
+    expect(emailActivityText({ on: false, since: null })).toBe('off');
+    expect(emailActivityText(undefined)).toBe('off');
   });
 });

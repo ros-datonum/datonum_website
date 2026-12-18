@@ -76,8 +76,8 @@ copy or UI.
 - The never-live close is automatic: the end of the 14th day after delivery (Madrid time), a reminder on day 11, an email
   on close. The guarantee and the spend-proof check use the same deadline (`goLiveDeadline()`).
 - Migrations are additive (the previous API image must run on the new schema). `0001_init.sql` is never edited.
-  `0002_orders.sql` was edited in place on this branch; after its first deploy it never changes, and new schema goes
-  in `0003_…`.
+  `0002_orders.sql` was edited in place on this branch; after its first deploy it never changes. New schema goes in the next
+  free number: `0005_…` (latest: `0004_email_activity.sql`).
 - Data: new fields go into `docs/data-catalogue.md` first (order files and the n8n connection are service data,
   sections I and J); legal copy states the retention the code enforces (`worker/lib/orderTimers.ts`, `worker/cron.ts`,
   `worker/lib/accounts.ts`).
@@ -114,6 +114,12 @@ copy or UI.
   one-click `POST /api/marketing/unsubscribe` (exempt from same-origin; a valid token is not rate-limited). Lead email is
   sent from the back office; sender and template are in Settings, and the server adds the unsubscribe footer and
   `List-Unsubscribe` headers. Unsubscribe requests that arrive by email (mailto:) are recorded by hand with "Record unsubscribe" on the client page.
+- Email activity (batch 4, owner decision A1): `users.email_activity` (off by default), set only by the profile toggle and the
+  revoke link (`/email-activity`, `POST /api/marketing/email-activity`, own HMAC purpose `email-activity:`). Every send goes
+  through `mailerFor(env)`, which is `ActivityMailer` (`worker/lib/mailer.ts`): Brevo gets `contactPixelTrackingConsent` for
+  every recipient (true only for the one recipient of a message, when their account has it on; a message with a cc is false for
+  everyone and has no footer), and an email to such a person gets the footer line with the revoke link in place of the
+  layout's `ACTIVITY_MARK`. Never call `BrevoMailer` directly.
 
 ## Design tokens
 - Tokens live in `src/styles/tokens.css` (from the design canvas and DESIGN.md: navy, teal,
@@ -124,6 +130,9 @@ copy or UI.
   eyebrows, no glow. One primary button per view.
 - Fonts are self-hosted subsetted woff2 in `public/fonts/` (DM Sans variable, DM Mono 400/500).
 - WCAG AA contrast in both themes, keyboard-reachable controls, `prefers-reduced-motion`.
+- Control edges (secondary buttons, fields, checkboxes, tabs) use `--ctl`, which guarantees ≥ 3:1 against `--bg`, `--bg2`,
+  `--sf` and `--sf2` in both themes; checkboxes and radios are drawn in CSS and fall back to native under
+  `forced-colors: active`.
 
 ## Copy rules (PRODUCT.md)
 - Company voice "we", the reader is "you". US English, plain short sentences, no hype.

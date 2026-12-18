@@ -23,9 +23,6 @@
 .bill .hint.err{color:var(--tx2)}
 .bill .hint.err::before{content:'';display:inline-block;width:8px;height:8px;margin-right:8px;border-radius:50%;background:var(--err)}
 .bill .loading{margin:0;font-size:14px;color:var(--tx2)}
-.bill .btn.ghost{color:var(--tx2);background:transparent}
-.bill .btn.ghost:hover{color:var(--tx)}
-.bill .btn[disabled]{opacity:.5;cursor:default;transform:none}
 .bill .linkbtn{padding:0;border:0;background:none;font:inherit;color:var(--acx);text-decoration:underline;cursor:pointer}
 @media (max-width:720px){
   .bill .two{grid-template-columns:minmax(0,1fr)}

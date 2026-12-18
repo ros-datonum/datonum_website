@@ -119,12 +119,15 @@ export const VARIABLE_HELP: readonly { name: string; help: string }[] = [
   { name: 'firstName', help: "the client's first name" },
   { name: 'workflow', help: "the scanned workflow's name" },
   { name: 'hotspots', help: 'how many places waste AI spend, with the noun ("3 places")' },
-  { name: 'savingPerMonth', help: "the report's monthly estimate" },
+  { name: 'savingPerMonth', help: "the report's monthly estimate, in the price's currency" },
   { name: 'size', help: 'the fixed-price size: S, M or L' },
   { name: 'price', help: "that size's price, ex. VAT" },
 ];
 
-/** Example values for the preview (labelled "Example" on the page). The price is the form's own M price when it is a number. */
+/**
+ * Example values for the preview (labelled "Example" on the page). The price is the form's own M price when it is a number. The
+ * saving and the price are in one currency (USD here), as the real email writes the saving in the price's currency (`estimateIn`).
+ */
 export function exampleVars(f: SettingsForm): Record<string, string> {
   const m = whole(f['prices.M.USD'], false);
   return {

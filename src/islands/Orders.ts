@@ -493,7 +493,7 @@ class OrdersList extends HTMLElement {
         ? `<div class="ord-cancel ord-ask" data-testid="cancel" role="group" aria-labelledby="${esc(c.anchor)}-cq"><p id="${esc(c.anchor)}-cq">${esc(c.cancel.confirm)}</p>
             <div class="acts"><button type="button" class="btn btnq" data-cancel-no data-focus-key="cancel-no-${esc(c.id)}" aria-disabled="${busy}">${esc(c.cancel.no)}</button>
             <button type="button" class="btn btnq" data-cancel-yes data-focus-key="cancel-yes-${esc(c.id)}" aria-disabled="${busy}">${esc(c.cancel.yes)}</button></div></div>`
-        : `<div class="ord-cancel" data-testid="cancel"><button type="button" class="linkbtn" data-cancel data-focus-key="cancel-${esc(c.id)}">${esc(c.cancel.label)}</button></div>`);
+        : `<div class="ord-cancel" data-testid="cancel"><button type="button" class="btn btnq sm" data-cancel data-focus-key="cancel-${esc(c.id)}">${esc(c.cancel.label)}</button></div>`);
     }
     if (c.withdraw) {
       const w = c.withdraw;

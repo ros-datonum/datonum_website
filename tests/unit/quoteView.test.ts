@@ -1,4 +1,4 @@
-import { deliveryLine, guaranteeCopy, sizeCopy, availableCurrencies, pickCurrency, formatPrice, hasGuarantee, guaranteeCovered, guaranteeIfLine, guaranteeFromLabel, privateGrossMinor, privatePriceLine, privateTotalLine } from '../../src/lib/quoteView';
+import { deliveryLine, guaranteeCopy, sizeCopy, availableCurrencies, pickCurrency, formatPrice, hasGuarantee, guaranteeCovered, guaranteeIfLine, guaranteeFromLabel, privateGrossMinor, privatePriceLine, privateTotalLine, estimateIn } from '../../src/lib/quoteView';
 import { DEFAULT_SETTINGS, type PublicSettings } from '../../src/lib/settings';
 
 const D = DEFAULT_SETTINGS;
@@ -174,5 +174,21 @@ describe('copy from settings', () => {
     const s = custom((x) => (x.prices.S.USD = 249));
     expect(privateGrossMinor('S', 'USD', s.prices)).toBe(24900 + Math.round(24900 * 0.21));
     expect(availableCurrencies(custom((x) => (x.prices.M.GBP = null)).prices)).toEqual(['USD', 'EUR']);
+  });
+});
+
+// Batch 4, item 3: the lead email's saving is written in the currency of the price next to it.
+describe('estimateIn', () => {
+  it('USD stays USD, whole dollars', () => {
+    expect(estimateIn(712.4, 'M', 'USD', PRICES)).toBe('$712');
+  });
+  it('EUR and GBP: converted at the rate the size\'s prices imply, so price ÷ saving is the same in every currency', () => {
+    expect(estimateIn(712, 'M', 'EUR', PRICES)).toBe(formatPrice(Math.round((712 * PRICES.M.EUR!) / PRICES.M.USD), 'EUR'));
+    expect(estimateIn(690, 'M', 'EUR', PRICES)).toBe(formatPrice(PRICES.M.EUR!, 'EUR'));
+    expect(estimateIn(1690, 'L', 'GBP', PRICES)).toBe(formatPrice(PRICES.L.GBP!, 'GBP'));
+  });
+  it('a size with no price in that currency gives the USD figure', () => {
+    const p = custom((s) => (s.prices.S.EUR = null)).prices;
+    expect(estimateIn(100, 'S', 'EUR', p)).toBe('$100');
   });
 });

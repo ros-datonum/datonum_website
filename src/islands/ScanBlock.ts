@@ -373,7 +373,7 @@ class ScanBlock extends HTMLElement {
         </div>
         <p class="mail-note">${esc(reportNote(withHotspots))}</p>
         <p class="mail-note code-resend" data-resend hidden><span data-resend-before></span><span class="wait" data-resend-wait></span><button type="button" class="lnk linkbtn" data-act="code-resend" data-resend-action hidden></button><span data-resend-after></span></p>
-        <span class="code-links"><button type="button" class="lnk linkbtn" data-act="code-back">${esc(AUTH_COPY.back)}</button><button type="button" class="lnk linkbtn" data-act="code-new" hidden>${esc(AUTH_COPY.sendNew)}</button></span>
+        <span class="code-links"><button type="button" class="btn btnq sm" data-act="code-back">${esc(AUTH_COPY.back)}</button><button type="button" class="btn btnq sm" data-act="code-new" hidden>${esc(AUTH_COPY.sendNew)}</button></span>
       </form>`;
   }
 
@@ -503,7 +503,7 @@ class ScanBlock extends HTMLElement {
       <div class="res-card" data-testid="scan-summary">
         <div class="res-head">
           <span class="res-count" tabindex="-1" data-focus><b>${esc(workflowsScanned(this.entries.length))}</b> · ${this.user ? 'a copy without keys is saved to your account' : 'read in your browser'}</span>
-          <button type="button" class="lnk" data-act="reset">Scan other files</button>
+          <button type="button" class="btn btnq sm" data-act="reset">Scan other files</button>
         </div>
         <div class="rows" role="group" aria-label="Scanned workflows">${rows.map((r, i) => `
           <button type="button" class="row" data-testid="workflow-row" data-row="${i}" aria-pressed="${i === this.sel}">

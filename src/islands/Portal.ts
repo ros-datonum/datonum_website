@@ -175,7 +175,7 @@ class PortalApp extends HTMLElement {
     html += shown.map((r) => this.rowHtml(r, select)).join('');
     if (this.noAiOpen) html += noAi.map((r) => this.rowHtml(r, select)).join('');
     html += '</tbody></table>';
-    if (noAi.length) html += `<div class="more"><button type="button" class="linkbtn" data-toggle-noai data-focus-key="toggle-noai" aria-expanded="${this.noAiOpen}">${esc(toggleLabel(noAi.length, this.noAiOpen))}</button></div>`;
+    if (noAi.length) html += `<div class="more"><button type="button" class="btn btnq sm" data-toggle-noai data-focus-key="toggle-noai" aria-expanded="${this.noAiOpen}">${esc(toggleLabel(noAi.length, this.noAiOpen))}</button></div>`;
     if (picked.length) {
       const q = quoteFor(picked, currency);
       const order = orderBarLink(picked.length, q, currency);

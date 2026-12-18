@@ -136,6 +136,10 @@ class PaymentReturn extends HTMLElement {
 
   private draw(): void {
     if (!this.state) return;
+    // A redraw replaces every node of the banner (a stream event, the order read landing, the invoice link): when keyboard
+    // focus was in it (its heading after show(), or a button), it goes to the new heading, never back to <body> (review r-1).
+    const active = document.activeElement;
+    const hadFocus = !!active && active !== document.body && this.contains(active);
     const v = paymentView(this.state, this.order, SETTINGS, this.invoiced);
     const icon = v.tone === 'ok' ? iconSvg('check', 24, 1.5) : v.tone === 'warn' ? iconSvg('alert', 22, 1.5) : iconSvg('doc', 22, 1.5);
     const actions = v.actions.map((a, i) => {
@@ -156,6 +160,7 @@ class PaymentReturn extends HTMLElement {
       ${v.invoice ? `<a class="lnk" href="${esc(v.invoice.href)}" data-invoice>${esc(v.invoice.label)}</a>` : ''}
       <p class="note err" role="alert"${this.status ? '' : ' hidden'}>${esc(this.status)}</p>
     </section>`;
+    if (hadFocus) this.querySelector<HTMLElement>('h2')?.focus();
     // The orders list below gives up its primary button while this banner has one (one primary per page).
     window.dispatchEvent(new Event(PAYMENT_BANNER_EVENT));
   }

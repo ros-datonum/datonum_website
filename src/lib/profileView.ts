@@ -20,6 +20,11 @@ export const COPY = {
   measurement: { title: 'Measurement results', text: 'When the before and after comparison for a fix is ready.' },
   // W12 (plan 4, humanized): the marketing email setting. On = may get tips and offers; off = opted out.
   product: { title: 'Tips and offers', text: 'Now and then, an email on cutting the AI cost of your workflows, or an offer from us. Unsubscribe any time.' },
+  // Batch 4, item 5 (owner decision A1, humanized): whether Brevo may link opens and clicks of our emails to this person.
+  activity: {
+    title: 'Email activity',
+    text: "Let us see when you open our emails and which links you click. We use this to make our emails more useful. It's off until you turn it on. You can turn it off at any time.",
+  },
   methods: 'Sign-in methods',
   methodsSub: 'A code sent to your email always works. Add Google or Microsoft for one-click sign-in.',
   connect: 'Connect',

@@ -178,10 +178,10 @@ describe('listen (PGlite)', () => {
 describe('migrations', () => {
   it('apply once on a fresh database and are recorded', async () => {
     const db = openPg(new PGlite());
-    expect(await migrate(db)).toEqual(['0001_init.sql', '0002_orders.sql', '0003_backoffice.sql']);
+    expect(await migrate(db)).toEqual(['0001_init.sql', '0002_orders.sql', '0003_backoffice.sql', '0004_email_activity.sql']);
     expect(await migrate(db)).toEqual([]);
     const names = (await db.prepare('select name from schema_migrations order by name').all<{ name: string }>()).results.map((r) => r.name);
-    expect(names).toEqual(['0001_init.sql', '0002_orders.sql', '0003_backoffice.sql']);
+    expect(names).toEqual(['0001_init.sql', '0002_orders.sql', '0003_backoffice.sql', '0004_email_activity.sql']);
     const tables = (await db.prepare("select table_name as t from information_schema.tables where table_schema = 'public' order by 1").all<{ t: string }>()).results.map((r) => r.t);
     expect(tables).toEqual([
       'billing', 'claims', 'email_codes', 'fix_outcomes', 'funnel_events', 'housekeeping_cursors', 'identities', 'jobs', 'measurements', 'n8n_connections', 'order_events', 'order_files',

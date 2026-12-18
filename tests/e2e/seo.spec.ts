@@ -93,3 +93,36 @@ test('the unpublished v1 articles redirect home', async ({ request }) => {
   expect(insights.map((r) => r[0]).sort()).toEqual(V1_ARTICLES.map((s) => `/insights/${s}`).sort());
   expect(insights.every((r) => r[1] === '/' && r[2] === '301')).toBe(true);
 });
+
+// Batch 4, item 7: one icon everywhere, the app tile; versioned links so a cached v1 "D" icon is fetched again, and the bare
+// /favicon.ico still answers (crawlers ask for it).
+test('the favicons are the app tile, linked with ?v=2; /favicon.ico answers at the bare path too', async ({ page, request }) => {
+  await page.goto('/');
+  await expect(page.locator('link[rel="icon"][type="image/svg+xml"]')).toHaveAttribute('href', '/favicon.svg?v=2');
+  await expect(page.locator('link[rel="icon"]:not([type])')).toHaveAttribute('href', '/favicon.ico?v=2');
+  await expect(page.locator('link[rel="apple-touch-icon"]')).toHaveAttribute('href', '/apple-touch-icon.png?v=2');
+  const svg = await (await request.get('/favicon.svg?v=2')).text();
+  expect(svg).toContain('<rect width="64" height="64" rx="14" fill="#0A2540">');
+  for (const path of ['/favicon.ico', '/favicon.ico?v=2']) {
+    const res = await request.get(path);
+    expect(res.status(), path).toBe(200);
+    const b = await res.body();
+    // An ICO with three images: 16, 32 and 48 px.
+    expect([b.readUInt16LE(2), b.readUInt16LE(4)]).toEqual([1, 3]);
+    expect([b[6], b[22], b[38]]).toEqual([16, 32, 48]);
+  }
+  const apple = await (await request.get('/apple-touch-icon.png?v=2')).body();
+  expect(apple.readUInt32BE(16)).toBe(180);
+});
+
+// Review M8: the user id and signed token in the /unsubscribe and /email-activity links never reach Umami. The e2e build renders
+// the consent-gated session recorder (PUBLIC_UMAMI_SRC is unset there); the page-count script uses the same attribute
+// (tests/unit/noindex.test.ts checks the source).
+test('the token pages tell Umami to drop the query string; other pages keep it', async ({ page }) => {
+  for (const path of [`/unsubscribe?u=abc&t=${'0'.repeat(64)}`, `/email-activity?u=abc&t=${'0'.repeat(64)}`]) {
+    await page.goto(path);
+    await expect(page.locator('script[data-tracker="umami-recorder"]')).toHaveAttribute('data-exclude-search', 'true');
+  }
+  await page.goto('/');
+  await expect(page.locator('script[data-tracker="umami-recorder"]')).not.toHaveAttribute('data-exclude-search', /.*/);
+});

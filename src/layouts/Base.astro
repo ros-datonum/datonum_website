@@ -20,9 +20,14 @@ interface Props {
   structuredData?: StructuredDataNode[];
   /** Keeps the page out of search results: robots noindex and no canonical link. */
   noindex?: boolean;
+  /**
+   * Umami records the path without the query string (review M8): for pages whose link carries a token (`/unsubscribe`,
+   * `/email-activity`: the user id and a signed token), so neither reaches the analytics log.
+   */
+  excludeSearch?: boolean;
 }
 
-const { title, description, ogType = 'website', structuredData = [], noindex = false } = Astro.props;
+const { title, description, ogType = 'website', structuredData = [], noindex = false, excludeSearch = false } = Astro.props;
 const canonical = new URL(toRoutePath(Astro.url.pathname), Astro.site).href;
 const shareImageUrl = new URL(shareImage.path, Astro.site).href;
 const jsonLd = [organizationSchema(Astro.site), webSiteSchema(Astro.site), ...structuredData];
@@ -66,9 +71,11 @@ const linkedInPartnerId = import.meta.env.PUBLIC_LINKEDIN_PARTNER_ID;
       })();
     </script>
     <link rel="preload" as="font" type="font/woff2" href="/fonts/dm-sans-var.woff2" crossorigin />
-    <link rel="icon" href="/favicon.ico" sizes="48x48" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <!-- One icon everywhere, the app tile (scripts/brand-icons.mjs). ?v=2 makes browsers that cached the v1 "D" fetch it again;
+         /favicon.ico is also served at the bare path for crawlers. -->
+    <link rel="icon" href="/favicon.ico?v=2" sizes="16x16 32x32 48x48" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=2" />
     <title>{title}</title>
     <meta name="description" content={description} />
     {/* A noindex page has no canonical: it is not meant to be in the index at all. */}
@@ -99,6 +106,7 @@ const linkedInPartnerId = import.meta.env.PUBLIC_LINKEDIN_PARTNER_ID;
           data-website-id={umamiWebsiteId}
           data-domains={umamiDomains}
           data-exclude-hash="true"
+          data-exclude-search={excludeSearch ? 'true' : undefined}
         />
       )
     }
@@ -112,6 +120,7 @@ const linkedInPartnerId = import.meta.env.PUBLIC_LINKEDIN_PARTNER_ID;
           defer
           src={umamiRecorderSrc}
           data-website-id={umamiWebsiteId}
+          data-exclude-search={excludeSearch ? 'true' : undefined}
         />
       )
     }

@@ -154,6 +154,7 @@ class ProfileView extends HTMLElement {
       ${row(COPY.order.title, COPY.order.text, 'order', true, true)}
       ${row(COPY.measurement.title, COPY.measurement.text, 'measurementEmails', p.measurementEmails, false)}
       ${row(COPY.product.title, COPY.product.text, 'productUpdates', p.productUpdates, false)}
+      ${row(COPY.activity.title, COPY.activity.text, 'emailActivity', p.emailActivity === true, false)}
     </section>`;
   }
 
@@ -306,7 +307,7 @@ class ProfileView extends HTMLElement {
   private onChange(e: Event): void {
     const t = e.target as HTMLInputElement;
     if (!t.dataset.pref || !this.profile) return;
-    const key = t.dataset.pref as 'measurementEmails' | 'productUpdates';
+    const key = t.dataset.pref as 'measurementEmails' | 'productUpdates' | 'emailActivity';
     const before = this.profile[key];
     this.profile = { ...this.profile, [key]: t.checked };
     saveProfile({ [key]: t.checked })

@@ -8,7 +8,7 @@ delivery and guarantee decisions); run it again before launch, it must pass.
 
 `npm run prelaunch` fails with these items. Each bracketed placeholder is visible on the site
 until it is replaced. Besides the items below it lists `src/config/tax.ts: [Gestor: article for private clients outside the EU]`
-(plan 3b; section 4, "Launch blockers").
+(plan 3b; section 4, "Launch blockers") and `src/content/legal/privacy.md: [Brevo log retention]` (below, "Email provider").
 
 Decided on 9 Dec 2026 and no longer open: sizes count AI nodes (each AI step, its model, its
 memory, and one for its tool set; the calm result, the `/custom` file line and HubSpot
@@ -39,6 +39,9 @@ the browser and only the counts are sent (`/custom`). Also decided that day:
 **Email provider (sign-in codes and order emails)**
 - Confirmed by the owner: Brevo (Sendinblue SAS, France; EU hosting; free plan of 300 emails a
   day, paid plans later). `privacy.md` and `dpa.md` §5 name it.
+- `[Brevo log retention]` in `privacy.md` ("How long we keep it", Email activity choice): how long Brevo keeps its email
+  logs (opens and clicks) on our plan. Read it in Brevo's documentation or account settings and write it in (section 4,
+  step 6). The guard lists it until then.
 
 **Data use (V8, V9, `docs/data-catalogue.md`)**
 - Off-site backups (decided 12 Dec 2026): the R2 bucket `datonum-backup-eu` is under EU jurisdiction and the copies are kept
@@ -355,6 +358,12 @@ stopped, and the current site keeps serving unchanged):
    - Create an API key and paste it as `BREVO_API_KEY` in `.env.api`.
    - The free plan sends 300 emails a day, and every sign-in code and report email counts. Watch the Brevo dashboard
      in the first weeks and move to a paid plan before the quota keeps a visitor from getting a code.
+   - Email activity (owner decision A1, 18 Dec 2026): Brevo → Settings → Contacts → "Per-contact pixel tracking consent":
+     **Yes**; "Track contacts whose consent is unknown": **No**. Every send passes `contactPixelTrackingConsent` per
+     recipient (`true` only for a person who turned on Email activity in their profile, `false` for everyone else), so
+     Brevo links opens and clicks only to people who agreed and counts the rest without a name. Then fill
+     `[Brevo log retention]` in `privacy.md` with how long Brevo keeps its email logs on our plan (the launch guard lists
+     it until then).
 7. Google Cloud OAuth client (type Web application): authorized redirect URI
    `https://datonum.com/api/auth/google/callback`; scopes `openid`, `email`, `profile`. Put the id and secret in
    `.env.api` as `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
@@ -745,10 +754,14 @@ reachable through Cloudflare.
    - `staging.datonum.com/api/settings` (the site build on the VPS fetches the settings through Cloudflare);
    - `staging.datonum.com/api/marketing/unsubscribe` (a mail client's one-click unsubscribe comes from Gmail's or
      Apple's servers, not your browser; the URL carries a signed token).
+
+   The Email activity revoke (`/email-activity` and its `POST /api/marketing/email-activity`) needs no Bypass: it is a page
+   and a POST from that page in the tester's own browser, which is signed in to Access (only unsubscribe is posted by a mail
+   provider's server).
 4. Open the `staging.datonum.com` application and copy its Audience (AUD) tag. Put it in
    `/opt/ai_stack_infra/stacks/core/.env` as `STAGING_CF_ACCESS_AUD=<tag>` **before** the `ai_stack_infra` pull request
    is merged: Caddy also checks the Access token on staging, and with the variable unset it refuses every request
-   except the three bypass paths. The same file can set `DATONUM_STAGING_DOMAIN` (default `staging.datonum.com`) and
+   except the bypass paths. The same file can set `DATONUM_STAGING_DOMAIN` (default `staging.datonum.com`) and
    `N8N_LAB_ALT_DOMAIN` (default `n8n-lab.deflateddata.com`); leave them unset.
 5. Merge `ai_stack_infra` pull request #62 ("Add staging.datonum.com and a second n8n lab hostname"), and only after
    step 4: merging it into that repository's `main` deploys Caddy, so confirm the Audience tag is in place first. Then,
@@ -1032,6 +1045,19 @@ me the link" and `/custom` show their send-failed state, because staging has no 
 ## Changes from the boards
 
 Values and copy that differ from the design boards, and why.
+
+**Estimates in another currency: two rules, both on purpose** (batch 4, review M2). The scan's dollar estimate is in USD list
+prices. There are no exchange rates on the site; each currency's price is set by hand in Settings.
+- **Lead email** (`estimateIn` in `src/lib/quoteView.ts`, used by `worker/lib/leadEmail.ts`): the saving is written in the
+  currency of the price next to it, converted at the rate that size's settings prices imply (EUR price ÷ USD price), in whole
+  units. A EUR client with an M fix and a $712 estimate reads "about €659 a month" next to "€639". The ratio of price to saving
+  (the payback) is the one the report shows in dollars. No size, USD, or no price in that currency: USD for both.
+- **Payback guarantee check** (QA1, `worker/lib/pricing.ts`): the USD estimate is compared as the same number with the
+  size's minimum spend in the order's currency ("$1,000, or the same in EUR or GBP"), not converted.
+- The report page itself shows its dollar view in USD in every currency.
+
+Do not merge one rule into the other without deciding it: the guarantee threshold is a published, same-number rule; the
+email figure is a sentence next to a price.
 
 **Dark-theme tokens** (`src/styles/tokens.css`). Text on `--sf2` was 3.97:1. Each value is the
 smallest step towards white that passes 4.5:1 on `--bg`, `--bg2`, `--sf` and `--sf2`

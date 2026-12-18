@@ -5,8 +5,8 @@ dialog.odlg::backdrop{background:var(--bg);opacity:.72}
 .odlg-head{display:flex;justify-content:space-between;align-items:flex-start;gap:var(--sp-md)}
 .odlg-head h2{margin:0;font-size:22px;font-weight:600;letter-spacing:-.02em}
 .odlg-sub{margin:6px 0 0;font-size:14.5px;line-height:1.5;color:var(--tx2)}
-.odlg-x{display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;margin:-8px -8px 0 0;padding:0;border:0;border-radius:var(--r-md);background:transparent;color:var(--tx2);cursor:pointer}
-.odlg-x:hover{background:var(--bg2);color:var(--tx)}
+.odlg-x{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;min-width:44px;min-height:44px;margin:-8px -8px 0 0;padding:0;border:0;border-radius:var(--r-md);background:var(--sf2);color:var(--tx);box-shadow:0 0 0 1px var(--ctl),var(--e1);cursor:pointer}
+.odlg-x:hover{background:var(--bg2)}
 .odlg-wait,.odlg-msg{margin:0;font-size:14.5px;line-height:1.5;color:var(--tx2)}
 .odlg-msg.err{color:var(--tx)}
 
@@ -58,9 +58,6 @@ dialog.odlg::backdrop{background:var(--bg);opacity:.72}
 .odlg-inv{font-size:13px;color:var(--tx3)}
 .odlg-inv .lnk{font-weight:500}
 .odlg-foot .acts{display:flex;gap:var(--sp-xs)}
-.odlg .btn.ghost{color:var(--tx2);background:transparent}
-.odlg .btn.ghost:hover{color:var(--tx)}
-.odlg .btn[disabled]{color:var(--tx3);background:var(--bg2);box-shadow:none;cursor:not-allowed;transform:none;opacity:1}
 .odlg .linkbtn{padding:0;border:0;background:none;font:inherit;color:var(--acx);text-decoration:underline;cursor:pointer}
 /* The spend-proof step (Task 8). */
 .odlg-proof{display:flex;flex-direction:column;gap:10px;padding:var(--sp-md);border-radius:var(--r-lg);background:var(--bg2)}
