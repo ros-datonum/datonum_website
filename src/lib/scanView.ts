@@ -9,7 +9,7 @@ import { formatPrice, guaranteeCopy, guaranteeFromLabel, guaranteedSizes, hasGua
 import { DEFAULT_SETTINGS, type PublicSettings } from './settings';
 import { patternFor } from '../data/patterns';
 import type { IconName } from './icons';
-import { noticeParts, resendLine } from './authView';
+import { canResend, noticeParts, resendLine, type CodeResend } from './authView';
 
 export type ParseError = 'too-large' | 'not-json' | 'not-workflow';
 
@@ -445,23 +445,9 @@ export const SAVED_COPY = 'A copy without keys is saved to your account.';
 export const SAVE_TOO_MANY = 'You can keep up to 200 workflows. Remove some, then try again.';
 export const SAVE_TOO_LARGE = 'This scan is too big to save at once. Try fewer files.';
 export const codeStepLine = (email: string) => `Enter the code we sent to ${email} to open the full report.`;
-/**
- * The code step's resend control: the sign-in page's line and rules (src/lib/authView.ts). `resendIn` counts down from the
- * API's `resendAfter` (202) or a refused send's `retryAfter` (429); while it runs the line shows the wait, then the action.
- * `tooMany`: the wait comes from a 429, so the error line says so until it is over.
- */
-export interface CodeResend { resendIn: number; tooMany: boolean }
-export const RESEND_IDLE: CodeResend = { resendIn: 0, tooMany: false };
-/** A code went out (202): wait `resendAfter` seconds before the next one. */
-export const resendSent = (resendAfter: number): CodeResend => ({ resendIn: Math.max(0, Math.ceil(resendAfter)), tooMany: false });
-/** A send was refused (429 too_many): wait `retryAfter` seconds (30 when the API gave none), at least one. */
-export const resendRefused = (retryAfter?: number): CodeResend => ({ resendIn: Math.max(1, Math.ceil(retryAfter ?? 30)), tooMany: true });
-/** One second of the countdown; the too-many notice ends with it. */
-export function resendTick(r: CodeResend): CodeResend {
-  if (r.resendIn <= 0) return r;
-  const resendIn = r.resendIn - 1;
-  return { resendIn, tooMany: resendIn > 0 && r.tooMany };
-}
+// The code step's resend control: the sign-in page's line, copy and rules, from src/lib/authView.ts (one copy of the rules).
+export { RESEND_IDLE, resendRefused, resendSent, resendTick, type CodeResend } from './authView';
+
 /**
  * What the code step shows for `r`. `wrong`: a wrong or expired code (or a failed check) is on screen; then, as on the sign-in
  * page, "Send a new code" replaces the line and may be used at once. Otherwise a new code only once the wait is over.
@@ -471,7 +457,7 @@ export function resendView(r: CodeResend, wrong: boolean): { line: ReturnType<ty
     line: resendLine(r.resendIn),
     showLine: !wrong,
     sendNew: wrong,
-    canSend: wrong || r.resendIn <= 0,
+    canSend: canResend(r.resendIn, wrong),
     notice: r.tooMany && r.resendIn > 0 ? noticeParts({ kind: 'too_many' }, r.resendIn) : { alert: '', wait: '' },
   };
 }
