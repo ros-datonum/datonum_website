@@ -191,20 +191,32 @@ describe('every send: contactPixelTrackingConsent per recipient, and the footer 
     expect(bodies[0]!.textContent).toBe('Body\n');
   });
 
-  it('the person in `to` consented: true for them, false for a copied address that did not; footer with their revoke link', async () => {
+  it('the one recipient consented: true, footer with their revoke link', async () => {
     const to = fresh();
     const id = await insertUser(to, true);
     const { mailer, bodies } = brevo();
-    await mailer.send(msg(to.toUpperCase(), ['billing@acme.example']));
+    await mailer.send(msg(to.toUpperCase()));
     expect(bodies[0]!.to).toEqual([{ email: to.toUpperCase(), contactPixelTrackingConsent: true }]);
-    expect(bodies[0]!.cc).toEqual([{ email: 'billing@acme.example', contactPixelTrackingConsent: false }]);
+    expect(bodies[0]!).not.toHaveProperty('cc');
     const url = emailActivityUrl(env, id);
     expect(bodies[0]!.textContent).toBe(`Body\n\n${FOOTER} ${url}\n`);
     expect(bodies[0]!.htmlContent).toContain(FOOTER);
     expect(bodies[0]!.htmlContent).toContain(`href="${url.replace(/&/g, '&amp;')}"`);
   });
 
-  it('a copied address whose own account consented is true; the footer still follows only the `to` person', async () => {
+  it('a message with a copy goes out untracked for everyone: the `to` person consented, the copied address did not (review I1)', async () => {
+    const to = fresh();
+    await insertUser(to, true);
+    const { mailer, bodies } = brevo();
+    await mailer.send(msg(to, ['billing@acme.example']));
+    expect(bodies[0]!.to).toEqual([{ email: to, contactPixelTrackingConsent: false }]);
+    expect(bodies[0]!.cc).toEqual([{ email: 'billing@acme.example', contactPixelTrackingConsent: false }]);
+    expect(bodies[0]!.textContent).toBe('Body\n');
+    expect(bodies[0]!.htmlContent).not.toContain(FOOTER);
+    expect(bodies[0]!.htmlContent).not.toContain('datonum:email-activity');
+  });
+
+  it('a consenting copied address is not tracked either, and nobody gets a footer', async () => {
     const to = fresh();
     await insertUser(to);
     const cc = fresh();
@@ -212,8 +224,17 @@ describe('every send: contactPixelTrackingConsent per recipient, and the footer 
     const { mailer, bodies } = brevo();
     await mailer.send(msg(to, [cc]));
     expect(bodies[0]!.to[0].contactPixelTrackingConsent).toBe(false);
-    expect(bodies[0]!.cc[0].contactPixelTrackingConsent).toBe(true);
+    expect(bodies[0]!.cc[0].contactPixelTrackingConsent).toBe(false);
     expect(bodies[0]!.textContent).not.toContain(FOOTER);
+  });
+
+  it('a copy of the same address (any case) is still one recipient', async () => {
+    const to = fresh();
+    await insertUser(to, true);
+    const { mailer, bodies } = brevo();
+    await mailer.send(msg(to, [to.toUpperCase()]));
+    expect(bodies[0]!.to[0].contactPixelTrackingConsent).toBe(true);
+    expect(bodies[0]!.textContent).toContain(FOOTER);
   });
 
   it('with a marketing footer too, the activity line comes after it (html and text)', async () => {

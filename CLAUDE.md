@@ -117,8 +117,9 @@ copy or UI.
 - Email activity (batch 4, owner decision A1): `users.email_activity` (off by default), set only by the profile toggle and the
   revoke link (`/email-activity`, `POST /api/marketing/email-activity`, own HMAC purpose `email-activity:`). Every send goes
   through `mailerFor(env)`, which is `ActivityMailer` (`worker/lib/mailer.ts`): Brevo gets `contactPixelTrackingConsent` for
-  every recipient (true only for an address whose account has it on), and an email to such a person gets the footer line
-  with the revoke link in place of the layout's `ACTIVITY_MARK`. Never call `BrevoMailer` directly.
+  every recipient (true only for the one recipient of a message, when their account has it on; a message with a cc is false for
+  everyone and has no footer), and an email to such a person gets the footer line with the revoke link in place of the
+  layout's `ACTIVITY_MARK`. Never call `BrevoMailer` directly.
 
 ## Design tokens
 - Tokens live in `src/styles/tokens.css` (from the design canvas and DESIGN.md: navy, teal,

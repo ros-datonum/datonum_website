@@ -116,10 +116,12 @@ export class MemoryMailer implements Mailer {
 export const testMailer = new MemoryMailer();
 
 /**
- * Every send goes through this (batch 4, item 5): it looks up which recipients have Email activity on, marks them on the
- * message (`activity`, read by BrevoMailer), and, when the person in `to` has it on, adds the footer line with their revoke
- * link: in place of the layout's ACTIVITY_MARK (after the marketing footer), and as the last line of the text. Otherwise the
- * mark is removed. Copied addresses get their own consent value but never the footer: the email is addressed to `to`.
+ * Every send goes through this (batch 4, item 5): it looks up whether the recipient has Email activity on, marks it on the
+ * message (`activity`, read by BrevoMailer), and, when they do, adds the footer line with their revoke link: in place of the
+ * layout's ACTIVITY_MARK (after the marketing footer), and as the last line of the text. Otherwise the mark is removed.
+ * A message with more than one recipient (any cc) goes out untracked (review I1, owner ruling): Brevo sends one body to
+ * everyone, so a notice and revoke link for one person would reach the others, and a consenting copied address would be
+ * tracked with no notice. Every recipient is then false and there is no footer line.
  */
 export class ActivityMailer implements Mailer {
   constructor(
@@ -128,9 +130,11 @@ export class ActivityMailer implements Mailer {
   ) {}
 
   async send(m: MailMessage): Promise<{ id: string }> {
-    const on = await emailActivityOf(this.env.DB, [m.to, ...(m.cc ?? [])]);
-    const activity = Object.fromEntries([m.to, ...(m.cc ?? [])].map((e) => [e.trim().toLowerCase(), on.has(e.trim().toLowerCase())]));
-    const userId = on.get(m.to.trim().toLowerCase());
+    const all = [m.to, ...(m.cc ?? [])].map((e) => e.trim().toLowerCase());
+    const single = new Set(all).size === 1;
+    const on = single ? await emailActivityOf(this.env.DB, all) : new Map<string, string>();
+    const activity = Object.fromEntries(all.map((e) => [e, on.has(e)]));
+    const userId = on.get(all[0]!);
     let { html, text } = m;
     if (userId) {
       const footer = emailActivityFooter(emailActivityUrl(this.env, userId));
