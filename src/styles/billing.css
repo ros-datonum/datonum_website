@@ -20,6 +20,8 @@
 .bill .hint{margin:0;font-size:13px;font-weight:400;line-height:1.5;color:var(--tx3)}
 .bill .hint:empty{display:none}
 .bill .hint.tax{color:var(--tx2)}
+.bill .hint.err{color:var(--tx2)}
+.bill .hint.err::before{content:'';display:inline-block;width:8px;height:8px;margin-right:8px;border-radius:50%;background:var(--err)}
 .bill .loading{margin:0;font-size:14px;color:var(--tx2)}
 .bill .btn.ghost{color:var(--tx2);background:transparent}
 .bill .btn.ghost:hover{color:var(--tx)}

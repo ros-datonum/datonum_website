@@ -2,7 +2,7 @@
 // shell's first live signal, then again on a `billing` event or after a reconnect (never on a timer); saves with PUT /api/billing.
 // The currency line follows the chosen country in the browser (same rule as the API: src/lib/currency.ts). Copy: src/lib/billingView.ts.
 import { ApiError, getBilling, saveBilling, type Billing, type BillingInput } from '../lib/api';
-import { COPY, countryOptions, currencyLine, privateHint, saveError, taxLine, type FieldKey } from '../lib/billingView';
+import { COPY, countryChoice, currencyLine, privateHint, saveError, taxLine, type FieldKey } from '../lib/billingView';
 import type { BuyerKind } from '../lib/orderView';
 import { onLive } from '../lib/live';
 
@@ -114,10 +114,15 @@ class BillingForm extends HTMLElement {
     };
   }
 
+  /**
+   * The saved row as the form shows it. A saved country the select no longer offers (one we do not sell to) shows as the
+   * placeholder, so the form is not dirty on load and Save stays off until a country is picked.
+   */
   private original(): BillingInput {
     const b = this.billing;
     return {
-      kind: b?.kind ?? 'business', companyName: b?.companyName ?? '', fullName: b?.fullName ?? '', vatId: b?.vatId ?? '', billingEmail: b?.billingEmail ?? '', country: b?.country ?? '',
+      kind: b?.kind ?? 'business', companyName: b?.companyName ?? '', fullName: b?.fullName ?? '', vatId: b?.vatId ?? '', billingEmail: b?.billingEmail ?? '',
+      country: countryChoice(b?.country ?? '').country,
       addressLine1: b?.addressLine1 ?? '', addressLine2: b?.addressLine2 ?? '', city: b?.city ?? '', postcode: b?.postcode ?? '', region: b?.region ?? '',
     };
   }
@@ -138,6 +143,9 @@ class BillingForm extends HTMLElement {
     if (save) save.disabled = !dirty || this.saving;
     const line = this.$('[data-currency]');
     if (line) line.textContent = currencyLine(this.values().country);
+    // The "we can't take orders" line under a saved blocked country goes once another country is picked.
+    const notServed = this.$('#h-country');
+    if (notServed) notServed.hidden = !!this.values().country;
   }
 
   private async save(): Promise<void> {
@@ -146,6 +154,12 @@ class BillingForm extends HTMLElement {
     this.sync();
     this.clearErrors();
     const input = this.values();
+    // No country picked (the placeholder, also shown for a saved country we no longer offer): ask for one, send nothing.
+    if (!input.country) {
+      this.saving = false;
+      this.fail(saveError('bad_country'));
+      return;
+    }
     // Empty optional fields are sent as missing: the API stores null.
     const body: BillingInput = { ...input };
     // An individual has no company name or VAT number; a business has no full name. They are not sent.
@@ -160,14 +174,18 @@ class BillingForm extends HTMLElement {
       this.status(COPY.saved);
     } catch (err) {
       this.saving = false;
-      const e = saveError(err instanceof ApiError ? err.code : 'network', { kind: this.kind, retryAfter: err instanceof ApiError ? err.retryAfter : undefined });
-      this.sync();
-      this.status(e.text, true);
-      if (e.field) {
-        const f = this.field(e.field);
-        f?.setAttribute('aria-invalid', 'true');
-        f?.focus();
-      }
+      this.fail(saveError(err instanceof ApiError ? err.code : 'network', { kind: this.kind, retryAfter: err instanceof ApiError ? err.retryAfter : undefined }));
+    }
+  }
+
+  /** A refused save: the message, and the field it names marked and focused. */
+  private fail(e: ReturnType<typeof saveError>): void {
+    this.sync();
+    this.status(e.text, true);
+    if (e.field) {
+      const f = this.field(e.field);
+      f?.setAttribute('aria-invalid', 'true');
+      f?.focus();
     }
   }
 
@@ -198,9 +216,9 @@ class BillingForm extends HTMLElement {
       return `<div class="field"><label for="f-${name}">${label}${o2.optional ? ` <span class="opt">${COPY.optional}</span>` : ''}</label>
         <input class="inp" id="f-${name}" name="${name}" type="${o2.type ?? 'text'}" autocomplete="${o2.auto ?? 'off'}" maxlength="${o2.max ?? 200}" value="${esc(o[name] ?? '')}"${o2.hint ? ` aria-describedby="h-${name}"` : ''}>${hint}</div>`;
     };
-    const countries = countryOptions()
-      .map((c) => `<option value="${c.code}"${c.code === o.country ? ' selected' : ''}>${esc(c.name)}</option>`)
-      .join('');
+    const choice = countryChoice(this.typed.country ?? this.billing?.country ?? '');
+    const countries = choice.options.map((c) => `<option value="${c.code}"${c.selected ? ' selected' : ''}>${esc(c.name)}</option>`).join('');
+    const notServed = choice.notice ? `<small class="hint err" id="h-country">${esc(choice.notice)}</small>` : '';
     const tax = this.billing ? `<p class="hint tax" data-tax>${esc(taxLine(this.billing))}</p>` : '';
     return `<form class="card pad" novalidate aria-labelledby="bill-h">
       <div class="card-head"><div><h2 id="bill-h">${COPY.title}</h2><p class="sub">${COPY.sub}</p></div>
@@ -218,7 +236,7 @@ class BillingForm extends HTMLElement {
       ${input('billingEmail', COPY.email, { auto: 'email', type: 'email', max: 254 })}
       <div class="two">
         <div class="field"><label for="f-country">${COPY.country}</label>
-          <select class="inp" id="f-country" name="country" autocomplete="country" aria-describedby="h-currency"><option value=""${o.country ? '' : ' selected'} disabled>${COPY.countryPlaceholder}</option>${countries}</select></div>
+          <select class="inp" id="f-country" name="country" autocomplete="country" aria-describedby="${notServed ? 'h-country ' : ''}h-currency"><option value=""${choice.country ? '' : ' selected'} disabled>${COPY.countryPlaceholder}</option>${countries}</select>${notServed}</div>
         ${input('region', COPY.region, { auto: 'address-level1', optional: true })}
       </div>
       ${input('addressLine1', COPY.line1, { auto: 'address-line1' })}
@@ -228,7 +246,7 @@ class BillingForm extends HTMLElement {
         ${input('postcode', COPY.postcode, { auto: 'postal-code', max: 40 })}
       </div>
       ${tax}
-      <div class="foot"><span class="hint" id="h-currency" data-currency>${esc(currencyLine(o.country))}</span><button type="submit" class="btn bp" data-save disabled>${COPY.save}</button></div>
+      <div class="foot"><span class="hint" id="h-currency" data-currency>${esc(currencyLine(choice.country))}</span><button type="submit" class="btn bp" data-save disabled>${COPY.save}</button></div>
     </form>`;
   }
 }

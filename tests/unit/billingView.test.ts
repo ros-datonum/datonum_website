@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { COPY, countryOptions, currencyLine, privateHint, saveError, taxLine } from '../../src/lib/billingView';
+import { COPY, countryChoice, countryOptions, currencyLine, privateHint, saveError, taxLine } from '../../src/lib/billingView';
 import { BLOCKED_COUNTRIES, COUNTRY_CODES, isBlockedCountry, isCountryCode } from '../../src/lib/countries';
 import { COUNTRY_NOT_SERVED, quoteErrorText } from '../../src/lib/orderView';
 
@@ -74,6 +74,18 @@ describe('countries we do not sell to', () => {
     for (const c of SIX) expect(isCountryCode(c)).toBe(true);
     for (const c of [...SIX, 'ru', ' cu ']) expect(isBlockedCountry(c), c).toBe(true);
     for (const c of ['UA', 'US', 'ES', '']) expect(isBlockedCountry(c), c).toBe(false);
+  });
+  it('a saved blocked country selects the placeholder (never the first option) and says why', () => {
+    for (const saved of ['RU', 'CU']) {
+      const c = countryChoice(saved);
+      expect(c.country).toBe('');
+      expect(c.options.filter((o) => o.selected)).toEqual([]);
+      expect(c.notice).toBe(COUNTRY_NOT_SERVED);
+    }
+    expect(countryChoice('')).toMatchObject({ country: '', notice: '' });
+    const gb = countryChoice('GB');
+    expect(gb).toMatchObject({ country: 'GB', notice: '' });
+    expect(gb.options.filter((o) => o.selected).map((o) => o.code)).toEqual(['GB']);
   });
   it('the browser message is the owner\'s wording, on billing save and on order paths', () => {
     expect(COUNTRY_NOT_SERVED).toBe("We can't take orders from this country.");

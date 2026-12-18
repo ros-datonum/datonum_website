@@ -73,6 +73,18 @@ export function saveError(code: string, o: { kind?: BuyerKind; retryAfter?: numb
   return { text: COPY.saveFailed, field: null };
 }
 
+/**
+ * The country select for a saved (or typed) `country`: the options with the matching one selected, or the placeholder selected
+ * when nothing matches (none saved, or a code no longer offered, such as a country we do not sell to). Without this the browser
+ * would select the first enabled option (Afghanistan) and a Save would store a country nobody picked. `country` is what the
+ * select really holds ('' for the placeholder), `notice` the line under the field for a saved country we do not sell to.
+ */
+export function countryChoice(saved: string): { options: { code: string; name: string; selected: boolean }[]; country: string; notice: string } {
+  const options = countryOptions().map((o) => ({ ...o, selected: o.code === saved }));
+  const country = options.some((o) => o.selected) ? saved : '';
+  return { options, country, notice: saved && isBlockedCountry(saved) ? COUNTRY_NOT_SERVED : '' };
+}
+
 /** Countries for the select, by English name; the ones we do not sell to (BLOCKED_COUNTRIES) are left out. */
 export const countryOptions = (): { code: string; name: string }[] =>
   COUNTRY_CODES.filter((code) => !isBlockedCountry(code)).map((code) => ({ code, name: countryName(code) })).sort((a, b) => a.name.localeCompare(b.name, 'en'));
