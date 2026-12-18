@@ -75,7 +75,9 @@ test('the code step offers a new code after the wait, keeps the ticked box, and 
   // The countdown redraws only its line: typed digits stay.
   await expect(page.getByLabel('Digit 2')).toHaveValue('2');
   await page.getByRole('button', { name: 'send a new code', exact: true }).click();
-  await expect(page.getByRole('alert').filter({ hasText: 'Too many codes requested.' })).toBeVisible();
+  await expect(page.getByRole('alert').filter({ hasText: 'Too many codes requested.' })).toHaveText('Too many codes requested.');
+  // The countdown ticks beside the alert, outside the live region (review M-3).
+  await expect(page.locator('[data-code-err]')).toContainText(/^Too many codes requested\. Try again in 0:0\d\.$/);
   // A refused resend is painted in place: the typed digits stay and focus goes to the first empty box.
   await expect(page.getByLabel('Digit 1')).toHaveValue('1');
   await expect(page.getByLabel('Digit 2')).toHaveValue('2');

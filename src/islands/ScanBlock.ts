@@ -12,7 +12,7 @@ import { leadSummary, quote, type Currency } from '../lib/scanner/summary';
 import { submitScanLead } from '../lib/hubspot';
 import { attachFacts } from '../lib/factsClient';
 import { ApiError, type ApiErrorCode, me, requestCode, saveWorkflows, sendAnonymousScan, verifyCode, type SessionUser } from '../lib/api';
-import { clearCode, codeValue, wireCodeInput } from '../lib/codeInput';
+import { clearCode, codeValue, NOTICE_INNER, paintNotice, wireCodeInput } from '../lib/codeInput';
 import { COPY as AUTH_COPY, noticeCopy, providerStartHref, type Notice } from '../lib/authView';
 import { formatPrice, privateTotalLine } from '../lib/quoteView';
 import { SITE_SETTINGS } from '../config/siteSettings';
@@ -366,7 +366,7 @@ class ScanBlock extends HTMLElement {
         <div class="code-digits" role="group" aria-label="6-digit code">${[1, 2, 3, 4, 5, 6].map((n) => `
           <input class="inp mono dig" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" autocomplete="${n === 1 ? 'one-time-code' : 'off'}" aria-label="Digit ${n}" data-digit${wrong ? ' aria-invalid="true"' : ''} />`).join('')}
         </div>
-        <p class="msg err" role="alert" data-code-err${wrong ? '' : ' hidden'}>${esc(this.codeNotice)}</p>
+        <p class="msg err" data-code-err hidden>${NOTICE_INNER}</p>
         <div class="code-act">
           <button type="submit" class="btn bp" data-code-cta>${esc(OPEN_REPORT)}</button>
           <span class="code-or">or <a class="lnk" href="${href('google')}" data-provider="google">Google</a> · <a class="lnk" href="${href('microsoft')}" data-provider="microsoft">Microsoft</a></span>
@@ -413,10 +413,9 @@ class ScanBlock extends HTMLElement {
     line.querySelector('[data-resend-after]')!.textContent = v.line.after;
     const sendNew = this.querySelector<HTMLButtonElement>('[data-act=code-new]');
     if (sendNew) sendNew.hidden = !v.sendNew;
+    // The sentence is announced once; a too-many countdown ticks beside it, outside the live region.
     const err = this.querySelector<HTMLElement>('[data-code-err]');
-    const text = this.codeNotice || v.notice;
-    if (err && err.textContent !== text) err.textContent = text;
-    if (err) err.hidden = !text;
+    if (err) paintNotice(err, this.codeNotice ? { alert: this.codeNotice, wait: '' } : v.notice);
   }
 
   /** One-second countdown while a wait runs on the code step; stops at zero or when the step goes. */

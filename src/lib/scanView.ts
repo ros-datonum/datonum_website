@@ -9,7 +9,7 @@ import { formatPrice, guaranteeCopy, guaranteeFromLabel, guaranteedSizes, hasGua
 import { DEFAULT_SETTINGS, type PublicSettings } from './settings';
 import { patternFor } from '../data/patterns';
 import type { IconName } from './icons';
-import { noticeCopy, resendLine } from './authView';
+import { noticeParts, resendLine } from './authView';
 
 export type ParseError = 'too-large' | 'not-json' | 'not-workflow';
 
@@ -466,13 +466,13 @@ export function resendTick(r: CodeResend): CodeResend {
  * What the code step shows for `r`. `wrong`: a wrong or expired code (or a failed check) is on screen; then, as on the sign-in
  * page, "Send a new code" replaces the line and may be used at once. Otherwise a new code only once the wait is over.
  */
-export function resendView(r: CodeResend, wrong: boolean): { line: ReturnType<typeof resendLine>; showLine: boolean; sendNew: boolean; canSend: boolean; notice: string } {
+export function resendView(r: CodeResend, wrong: boolean): { line: ReturnType<typeof resendLine>; showLine: boolean; sendNew: boolean; canSend: boolean; notice: { alert: string; wait: string } } {
   return {
     line: resendLine(r.resendIn),
     showLine: !wrong,
     sendNew: wrong,
     canSend: wrong || r.resendIn <= 0,
-    notice: r.tooMany && r.resendIn > 0 ? noticeCopy({ kind: 'too_many' }, r.resendIn) : '',
+    notice: r.tooMany && r.resendIn > 0 ? noticeParts({ kind: 'too_many' }, r.resendIn) : { alert: '', wait: '' },
   };
 }
 

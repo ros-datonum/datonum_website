@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import {
-  authStep, codeDigits, codeSentLine, COPY, formatCountdown, initialAuth, isEmail, noticeCopy, providerStartHref, resendLine, safeReturnPath,
+  authStep, codeDigits, codeSentLine, COPY, formatCountdown, initialAuth, isEmail, noticeCopy, noticeParts, providerStartHref, resendLine, safeReturnPath,
   type AuthState,
 } from '../../src/lib/authView';
 
@@ -139,6 +139,17 @@ describe('noticeCopy', () => {
     expect(noticeCopy({ kind: 'too_many' }, 45)).toBe('Too many codes requested. Try again in 0:45.');
     expect(noticeCopy({ kind: 'mail_failed' }, 0)).toBe('We couldn’t send the email. Try again in a minute, or continue with Google or Microsoft.');
     expect(noticeCopy({ kind: 'network' }, 0)).toBe('We couldn’t reach the server. Check your connection and try again.');
+  });
+});
+
+describe('noticeParts (the live region says the sentence once; the countdown ticks outside it)', () => {
+  test('only the too-many notice has a wait, and only the wait changes with time', () => {
+    expect(noticeParts({ kind: 'too_many' }, 45)).toEqual({ alert: 'Too many codes requested.', wait: 'Try again in 0:45.' });
+    expect(noticeParts({ kind: 'too_many' }, 44).alert).toBe(noticeParts({ kind: 'too_many' }, 45).alert);
+    for (const kind of ['bad_email', 'mail_failed', 'network'] as const) {
+      expect(noticeParts({ kind }, 30).wait, kind).toBe('');
+      expect(noticeParts({ kind }, 30).alert, kind).toBe(noticeCopy({ kind }, 30));
+    }
   });
 });
 

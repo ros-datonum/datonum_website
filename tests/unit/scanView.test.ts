@@ -387,7 +387,7 @@ describe('code step resend (same line and rules as the sign-in page)', () => {
     const { resendLine } = await import('../../src/lib/authView');
     let r = v.resendSent(2);
     let view = v.resendView(r, false);
-    expect(view).toMatchObject({ showLine: true, sendNew: false, canSend: false, notice: '' });
+    expect(view).toMatchObject({ showLine: true, sendNew: false, canSend: false, notice: { alert: '', wait: '' } });
     expect(view.line).toEqual(resendLine(2));
     expect(view.line.wait).toBe('resend in 0:02');
     r = v.resendTick(r);
@@ -407,13 +407,13 @@ describe('code step resend (same line and rules as the sign-in page)', () => {
   test('a refused resend (429) shows its wait in the error line until it is over', async () => {
     const v = await import('../../src/lib/scanView');
     let r = v.resendRefused(61);
-    expect(v.resendView(r, false)).toMatchObject({ canSend: false, notice: 'Too many codes requested. Try again in 1:01.' });
+    expect(v.resendView(r, false)).toMatchObject({ canSend: false, notice: { alert: 'Too many codes requested.', wait: 'Try again in 1:01.' } });
     expect(v.resendRefused().resendIn).toBe(30);
     expect(v.resendRefused(0).resendIn).toBe(1);
     r = v.resendRefused(1);
     r = v.resendTick(r);
     expect(r).toEqual({ resendIn: 0, tooMany: false });
-    expect(v.resendView(r, false)).toMatchObject({ canSend: true, notice: '' });
+    expect(v.resendView(r, false)).toMatchObject({ canSend: true, notice: { alert: '', wait: '' } });
   });
   test('after a wrong or expired code "Send a new code" replaces the line and works at once', async () => {
     const v = await import('../../src/lib/scanView');

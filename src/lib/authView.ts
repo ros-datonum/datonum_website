@@ -112,17 +112,27 @@ export function resendLine(resendIn: number): { before: string; action: string |
     : { before, action: 'send a new code', wait: null, after: '.' };
 }
 
-export function noticeCopy(n: Notice, resendIn: number): string {
+/**
+ * A notice in two parts: `alert`, the sentence the live region announces (once), and `wait`, the running countdown, which is
+ * shown next to it but outside the live region so a screen reader does not read it again every second.
+ */
+export function noticeParts(n: Notice, resendIn: number): { alert: string; wait: string } {
   switch (n.kind) {
     case 'bad_email':
-      return 'Enter an email like name@company.com.';
+      return { alert: 'Enter an email like name@company.com.', wait: '' };
     case 'too_many':
-      return `Too many codes requested. Try again in ${formatCountdown(resendIn)}.`;
+      return { alert: 'Too many codes requested.', wait: `Try again in ${formatCountdown(resendIn)}.` };
     case 'mail_failed':
-      return 'We couldn’t send the email. Try again in a minute, or continue with Google or Microsoft.';
+      return { alert: 'We couldn’t send the email. Try again in a minute, or continue with Google or Microsoft.', wait: '' };
     case 'network':
-      return 'We couldn’t reach the server. Check your connection and try again.';
+      return { alert: 'We couldn’t reach the server. Check your connection and try again.', wait: '' };
   }
+}
+
+/** The notice as one line (both parts). */
+export function noticeCopy(n: Notice, resendIn: number): string {
+  const p = noticeParts(n, resendIn);
+  return p.wait ? `${p.alert} ${p.wait}` : p.alert;
 }
 
 /** Digits of whatever was typed or pasted ("482 913" -> "482913"), at most 6. */

@@ -88,7 +88,9 @@ for (const v of variants) {
 
       // The 30 second window may still be open: the API then answers 429 and the page shows a countdown, not a crash.
       await page.getByRole('button', { name: 'Send a new code' }).click();
-      await expect(page.getByRole('alert')).toContainText(/Too many codes requested\. Try again in 0:\d\d\./);
+      // The alert says the sentence once; the countdown ticks beside it, outside the live region (review M-3).
+      await expect(page.getByRole('alert')).toHaveText('Too many codes requested.');
+      await expect(page.locator('[data-code-err]')).toContainText(/Too many codes requested\. Try again in 0:\d\d\./);
     });
   });
 }
