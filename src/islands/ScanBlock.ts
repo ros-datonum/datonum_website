@@ -414,10 +414,9 @@ class ScanBlock extends HTMLElement {
     const sendNew = this.querySelector<HTMLButtonElement>('[data-act=code-new]');
     if (sendNew) sendNew.hidden = !v.sendNew;
     const err = this.querySelector<HTMLElement>('[data-code-err]');
-    if (err && !this.codeNotice) {
-      err.textContent = v.notice;
-      err.hidden = !v.notice;
-    }
+    const text = this.codeNotice || v.notice;
+    if (err && err.textContent !== text) err.textContent = text;
+    if (err) err.hidden = !text;
   }
 
   /** One-second countdown while a wait runs on the code step; stops at zero or when the step goes. */
@@ -695,11 +694,16 @@ class ScanBlock extends HTMLElement {
       if (kind === 'bad_email') return EMAIL_INVALID;
       const line = noticeCopy({ kind }, Math.ceil(e?.retryAfter ?? 30));
       if (again) {
+        // Painted in place, not redrawn: typed digits stay, and focus goes to the first empty box (the button that was
+        // pressed is hidden during the wait).
         if (kind === 'too_many') {
           this.codeNotice = '';
           this.resend = resendRefused(e?.retryAfter);
         } else this.codeNotice = line;
-        this.renderResult();
+        this.paintResend();
+        this.syncResendTimer();
+        const digits = [...this.querySelectorAll<HTMLInputElement>('[data-digit]')];
+        (digits.find((d) => !d.value) ?? digits[digits.length - 1])?.focus();
       }
       return line;
     }

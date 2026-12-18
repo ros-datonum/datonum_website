@@ -75,7 +75,11 @@ test('the code step offers a new code after the wait, keeps the ticked box, and 
   // The countdown redraws only its line: typed digits stay.
   await expect(page.getByLabel('Digit 2')).toHaveValue('2');
   await page.getByRole('button', { name: 'send a new code', exact: true }).click();
-  await expect(page.getByRole('alert').filter({ hasText: 'Too many codes requested. Try again in' })).toBeVisible();
+  await expect(page.getByRole('alert').filter({ hasText: 'Too many codes requested.' })).toBeVisible();
+  // A refused resend is painted in place: the typed digits stay and focus goes to the first empty box.
+  await expect(page.getByLabel('Digit 1')).toHaveValue('1');
+  await expect(page.getByLabel('Digit 2')).toHaveValue('2');
+  await expect(page.getByLabel('Digit 3')).toBeFocused();
   await expect(line).toContainText('resend in 0:0');
   await expect(line).toHaveText('No email? Check spam, or send a new code.');
   await expect(page.getByRole('alert').filter({ hasText: 'Too many codes' })).toHaveCount(0);
