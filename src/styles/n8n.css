@@ -20,7 +20,6 @@
 .n8n .advice svg{flex-shrink:0;color:var(--wn);margin-top:1px}
 .n8n .advice p{margin:0;font-size:13.5px;line-height:1.55;color:var(--tx2)}
 .n8n .foot{display:flex;justify-content:flex-end;gap:8px}
-.n8n .btn[disabled]{opacity:.5;cursor:default;transform:none}
 .btn.danger{color:var(--tx);background:var(--sf);box-shadow:inset 0 0 0 1.5px var(--errRing),var(--e1)}
 .btn.danger:hover{background:var(--errBg)}
 @media (max-width:720px){

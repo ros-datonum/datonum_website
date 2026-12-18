@@ -27,8 +27,12 @@ h1,h2,h3{text-wrap:balance;margin:0}
 .btn:hover{transform:translateY(-1px)}
 .btn:focus-visible,button:focus-visible,a:focus-visible{outline:2px solid var(--acx);outline-offset:3px}
 .bp{color:var(--acT);background:var(--ac);box-shadow:var(--hi),var(--bpSh)}
-/* Secondary buttons: one step off the card (--sf2) with a --ctl edge (3:1 on every ground) drawn over --e1's own 1px ring. */
-.btnq,.bs{color:var(--tx);background:var(--sf2);box-shadow:0 0 0 1px var(--ctl),var(--e1)}
+/* Secondary buttons: one step off the card (--sf2) with a --ctl edge (3:1 on every ground) drawn over --e1's own 1px ring.
+   `ghost` (Cancel, Back, Close, Discard) is a secondary button too (batch 4, item 9): every button reads as a button. */
+.btnq,.bs,.btn.ghost{color:var(--tx);background:var(--sf2);box-shadow:0 0 0 1px var(--ctl),var(--e1)}
+.btn.sm{min-height:36px;font-size:14px;padding:0 14px}
+/* Disabled buttons keep the --ctl edge, so they still read as buttons; the text dims and nothing lifts (batch 4, item 9). */
+.btn[disabled],.btn[aria-disabled='true']{color:var(--tx3);background:var(--bg2);box-shadow:0 0 0 1px var(--ctl);cursor:not-allowed;transform:none;opacity:1}
 .card{border-radius:var(--r-lg);background:var(--sf);box-shadow:var(--e2)}
 .lnk{color:var(--acx);text-decoration:none;font-weight:600}
 .lnk:hover{text-decoration:underline}

@@ -10,11 +10,15 @@
 //   text     its text (or an input's value/placeholder) against its own background: 4.5:1, or 3:1 for large text
 //            (24 px, or 18.66 px bold); an icon-only control's icon against its background: 3:1;
 //   boundary the strongest visible edge (border, a ring = box-shadow with no offset and no blur, or its own fill when it
-//            differs from what is behind) against the surface directly behind it: 3:1. A text-only control (no edge at all:
-//            a link-like button) has no boundary to measure and passes on its text, as WCAG 1.4.11 allows. Native
+//            differs from what is behind) against the surface directly behind it: 3:1. Every button needs one, disabled
+//            or not (batch 4, item 9: a button must read as a button); a text-only button fails, except an underlined
+//            link-styled button inside running text or as the link of a table row, and a navigation item drawn like the
+//            links beside it (in a nav, or the sidebar's items). An option of a framed group (aria-pressed: the
+//            currency switch, a tab row) may take its edge from the group. Native
 //            checkboxes and radios are drawn by the browser, so their edge is read from screenshot pixels;
 //   focus    the focus indicator (outline, or a ring that appears on focus) against the surface it is drawn on: 3:1.
-// Disabled controls are listed but exempt (WCAG 1.4.3/1.4.11 exempt inactive components).
+// Disabled controls are exempt on text and focus (WCAG 1.4.3/1.4.11 exempt inactive components); a disabled button still
+// needs its edge.
 // Every state with fields is measured a second time with each field marked aria-invalid="true" (rows "(invalid)"): the
 // error ring as the boundary, and focus on top of it. A focus ring that replaces an unfocused ring is measured against that
 // ring as well as against what is next to it. A wrong sign-in code and a wrong scan code are two real invalid states.
@@ -285,6 +289,10 @@ function measure(opts) {
       const sr = ringAt(shadows(getComputedStyle(sib).boxShadow), behind.c, false);
       if (sr) cands.push({ src: 'ring (drawn sibling)', c: sr });
     }
+    // `opacity` on the control or an ancestor (a dimmed disabled button) fades what it draws into what is behind.
+    let op = 1;
+    for (let a = el; a; a = a.parentElement) op *= parseFloat(getComputedStyle(a).opacity) || 1;
+    if (op < 0.999) for (const k of cands) k.c = over([k.c[0], k.c[1], k.c[2], op], behind.c);
     // A drawn edge (border or ring) makes the control's edge a thing to measure even when its fill is stronger.
     const drawn = cands.some((k) => !k.src.startsWith('fill'));
     let boundary = null;
@@ -293,11 +301,37 @@ function measure(opts) {
       if (!boundary || r > boundary.ratio) boundary = { src: k.src, fg: hex(k.c), bg: hex(behind.c), ratio: r };
     }
     const nativeTick = isTick && cs.appearance !== 'none' && cs.appearance !== '';
-    const needsBoundary = isField || isTick || el.matches('[role=switch], [role=checkbox], [role=radio]');
+    // Batch 4, item 9: every button must read as a button, so it needs a visible edge at 3:1 (a ring, a border, or a fill
+    // that stands off what is behind), disabled or not. The one exception is a link-styled button inside running text:
+    // underlined, with text of its own block around it ("We couldn't load it. Try again").
+    const isButton = !isField && !isTick && !el.matches('[role=switch], [role=checkbox], [role=radio], [role=tab]') &&
+      el.matches('button, [role=button], a.btn, input[type=submit], input[type=button], input[type=reset]');
+    let inlineLink = false;
+    if (isButton && /underline/.test(cs.textDecorationLine)) {
+      let block = el.parentElement;
+      while (block && /^inline/.test(getComputedStyle(block).display) && block.parentElement) block = block.parentElement;
+      const own = (el.textContent || '').trim();
+      const around = block ? (block.textContent || '').replace(el.textContent || '', '').trim() : '';
+      // In running text, or the link of a table row (the order number that opens its panel).
+      inlineLink = !!own && (around.length > 0 || (!!block && block.matches('td, th')));
+    }
+    // A navigation item drawn like the links beside it (the footer's "Cookie settings", the sidebar's "Sign out").
+    const navItem = isButton && !el.classList.contains('btn') && (!!el.closest('nav') || el.matches('.side .nav, .ad-side .ad-nav:not(.ad-icon)'));
+    // A pressed/unpressed option of a framed group (the currency switch, a tab row): the group carries the edge.
+    if (isButton && el.hasAttribute('aria-pressed') && !cands.some((k) => !k.src.startsWith('fill')) && el.parentElement) {
+      const g = el.parentElement;
+      const gBehind = behindOf(g);
+      const gr = ringAt(shadows(getComputedStyle(g).boxShadow), gBehind.c, false);
+      if (gr) {
+        const r = ratio(gr, gBehind.c);
+        if (!boundary || r > boundary.ratio) boundary = { src: 'ring (its group)', fg: hex(gr), bg: hex(gBehind.c), ratio: r };
+      }
+    }
+    const needsBoundary = isField || isTick || el.matches('[role=switch], [role=checkbox], [role=radio]') || (isButton && !inlineLink && !navItem);
 
     out.push({
       idx: out.length, tag: el.tagName.toLowerCase(), type: raw.getAttribute('type') || raw.getAttribute('role') || '', name: nameOf(raw), sel: pathOf(el),
-      disabled, text, boundary, drawn, needsBoundary, nativeTick, tick: isTick, checked: raw.checked === true, behind: hex(behind.c), bgImage: behind.img || own.img,
+      disabled, text, boundary, drawn, needsBoundary, isButton, inlineLink, navItem, nativeTick, tick: isTick, checked: raw.checked === true, behind: hex(behind.c), bgImage: behind.img || own.img,
       rect: (() => { const r = el.getBoundingClientRect(); return { x: r.x + scrollX, y: r.y + scrollY, w: r.width, h: r.height }; })(),
     });
     el.setAttribute('data-audit-idx', String(out.length - 1));
@@ -468,6 +502,10 @@ async function audit(page, state, theme, opts = {}) {
       if (!r.boundary && r.needsBoundary) fails.push('boundary (none)');
       if (!forced && (!r.focus || r.focus.none)) fails.push(`focus (${r.focus ? r.focus.none : 'none'})`);
       else if (!forced && r.focus.ratio < 3) fails.push('focus');
+    } else if (r.isButton && r.needsBoundary) {
+      // A disabled button is exempt on text and focus (WCAG), but must still read as a button (batch 4, item 9).
+      if (!r.boundary) fails.push('boundary (none)');
+      else if (r.boundary.ratio < 3) fails.push('boundary');
     }
     rows.push({ state, theme, mode, ...r, fails });
   }
@@ -708,7 +746,7 @@ const esc = (s) => String(s).replace(/\|/g, '\\|');
 const states = [...new Set(rows.map((r) => `${r.state}${r.mode === 'normal' ? '' : ` (${r.mode})`}`))];
 const key = (r) => `${r.state}${r.mode === 'normal' ? '' : ` (${r.mode})`}`;
 const lines = [];
-lines.push(`# Contrast audit (${out})`, '', `Generated ${new Date().toISOString()} by tests/audit/contrast-audit.mjs at 1280×900. Thresholds: text 4.5:1 (3:1 large, icons 3:1), boundary 3:1 against the surface behind, focus indicator 3:1. Disabled controls exempt. Rows marked (invalid) have every visible field set aria-invalid="true" by the script (only fields). Rows marked (forced) are with forced colours emulated: only checkboxes and radios, from pixels; a ticked one must show its state inside the box at 3:1.`, '');
+lines.push(`# Contrast audit (${out})`, '', `Generated ${new Date().toISOString()} by tests/audit/contrast-audit.mjs at 1280×900. Thresholds: text 4.5:1 (3:1 large, icons 3:1), boundary 3:1 against the surface behind, focus indicator 3:1. Every button needs a visible edge at 3:1, disabled or not (batch 4); the exceptions are an underlined link-styled button in running text or a table row, and navigation items; an aria-pressed option may take its edge from its framed group. Disabled controls are otherwise exempt. Rows marked (invalid) have every visible field set aria-invalid="true" by the script (only fields). Rows marked (forced) are with forced colours emulated: only checkboxes and radios, from pixels; a ticked one must show its state inside the box at 3:1.`, '');
 const total = rows.filter((r) => r.fails.length).length;
 lines.push(`**${rows.length} controls measured, ${total} failing.**`, '', '## Failures per page and theme', '', '| page | light: controls | light: failing | dark: controls | dark: failing |', '|---|---|---|---|---|');
 for (const st of states) {
@@ -718,7 +756,7 @@ for (const st of states) {
 lines.push('', '## Failing controls', '', '| page | theme | element | selector | text | boundary | focus | fails |', '|---|---|---|---|---|---|---|---|');
 for (const r of rows.filter((x) => x.fails.length)) lines.push(`| ${key(r)} | ${r.theme} | ${esc(r.tag + (r.type ? `[${r.type}]` : '') + ' “' + r.name + '”')} | \`${esc(r.sel)}\` | ${cell(r.text)} | ${cell(r.boundary)} | ${focusCell(r.focus)} | ${r.fails.join(', ')} |`);
 lines.push('', '## Every control', '', '| page | theme | element | selector | text | boundary | focus | result |', '|---|---|---|---|---|---|---|---|');
-for (const r of rows) lines.push(`| ${key(r)} | ${r.theme} | ${esc(r.tag + (r.type ? `[${r.type}]` : '') + ' “' + r.name + '”')} | \`${esc(r.sel)}\` | ${cell(r.text)} | ${cell(r.boundary)} | ${focusCell(r.focus)} | ${r.disabled ? 'exempt (disabled)' : r.fails.length ? 'FAIL: ' + r.fails.join(', ') : 'pass'}${r.bgImage ? ' (bg image in chain)' : ''} |`);
+for (const r of rows) lines.push(`| ${key(r)} | ${r.theme} | ${esc(r.tag + (r.type ? `[${r.type}]` : '') + ' “' + r.name + '”')} | \`${esc(r.sel)}\` | ${cell(r.text)} | ${cell(r.boundary)} | ${focusCell(r.focus)} | ${r.fails.length ? 'FAIL: ' + r.fails.join(', ') : r.disabled ? (r.isButton && r.needsBoundary ? 'pass (disabled: edge only)' : 'exempt (disabled)') : r.inlineLink ? 'pass (inline link)' : r.navItem ? 'pass (navigation item)' : 'pass'}${r.bgImage ? ' (bg image in chain)' : ''} |`);
 writeFileSync(REPORT, lines.join('\n') + '\n');
 console.log(`${rows.length} controls, ${total} failing -> ${REPORT}`);
 process.exit(failed ? 1 : 0);

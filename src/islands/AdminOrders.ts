@@ -615,7 +615,7 @@ class AdminOrders extends HTMLElement {
     let html: string;
     if (!d) {
       html = this.panel === 'gone'
-        ? `<div class="ao-sec"><p>This order does not exist.</p><button type="button" class="linkbtn" data-close-panel data-focus-key="close">Close</button></div>`
+        ? `<div class="ao-sec"><p>This order does not exist.</p><button type="button" class="btn btnq ao-sm" data-close-panel data-focus-key="close">Close</button></div>`
         : this.panel === 'error'
           ? `<div class="ao-sec"><p role="alert">Could not load the order. <button type="button" class="linkbtn" data-retry-panel data-focus-key="retry-panel">Try again</button></p></div>`
           : '<div class="ao-sec"><p class="ao-wait" role="status">Loading the order.</p></div>';
@@ -648,7 +648,7 @@ class AdminOrders extends HTMLElement {
     const noteField = this.moving ? `<label class="ao-field">Why it closes (the client does not see this)<textarea class="inp" data-field="move.note" data-focus-key="move-note" maxlength="500">${esc(this.drafts.get('move.note') ?? '')}</textarea></label>` : '';
     const moveBtns = moves.map((to) => this.btn('status', this.moving === to ? 'Confirm' : moveLabel(d.status, to), `type="button" data-move="${to}"`, undefined, `move-${to}`)).join('');
     parts.push(`<div class="ao-sec"><p class="ao-label">Status</p><ol class="ao-rail" aria-label="Status history">${rail}</ol>
-      ${moves.length ? `${noteField}<div class="ao-acts" data-focus-key="status-moves" tabindex="-1">${moveBtns}${this.moving ? '<button type="button" class="linkbtn" data-move-cancel data-focus-key="move-cancel">Cancel</button>' : ''}</div>
+      ${moves.length ? `${noteField}<div class="ao-acts" data-focus-key="status-moves" tabindex="-1">${moveBtns}${this.moving ? '<button type="button" class="btn btnq ao-sm" data-move-cancel data-focus-key="move-cancel">Cancel</button>' : ''}</div>
         <p class="ao-meta">The client sees each change in the portal and gets an email.</p>` : ''}${this.msg('status')}</div>`);
 
     // From the client.
@@ -754,7 +754,7 @@ class AdminOrders extends HTMLElement {
       ${field(`Week before, ${cur}`, 'm.before', v('m.before', d.measurement ? majorText(d.measurement.weekBeforeMinor) : ''), 'inputmode="decimal" placeholder="0.00"')}
       ${field('Runs that week', 'm.runs', v('m.runs', d.measurement ? String(d.measurement.runsBefore) : ''), 'inputmode="numeric"')}</div>
       <p class="ao-meta">Weeks after go-live: cost, ${esc(cur)} and runs</p><div class="ao-weeks">${weeks}</div>
-      <div class="ao-acts"><button type="button" class="linkbtn" data-week-add data-focus-key="week-add">Add a week</button>${this.btn('measurement', 'Save', 'type="submit"')}</div>
+      <div class="ao-acts"><button type="button" class="btn btnq ao-sm" data-week-add data-focus-key="week-add">Add a week</button>${this.btn('measurement', 'Save', 'type="submit"')}</div>
       ${d.saving ? `<p class="ao-meta">Saved so far ${esc(formatMinor(d.saving.savedMinor, cur))} over ${d.saving.weeksMeasured} ${d.saving.weeksMeasured === 1 ? 'week' : 'weeks'}</p>` : ''}${this.msg('measurement')}</form>`);
 
     const checked = (this.drafts.get('s.checked') ?? String(d.spendProofChecked === true)) === 'true';
@@ -775,7 +775,7 @@ class AdminOrders extends HTMLElement {
         <label class="ao-check"><input type="checkbox" data-fix="${i}:applied" data-focus-key="fix-applied-${i}"${attr(f.applied, 'checked')}>Applied</label>
         <button type="button" class="ao-x" data-fix-del="${i}" data-focus-key="fix-del-${i}" aria-label="Remove fix ${i + 1}">${iconSvg('close', 16, 1.6)}</button></div>`).join('');
     out.push(`<form class="ao-sec" data-form="fixes"><p class="ao-label">Fixes</p>${fixes || '<p class="ao-meta">None entered.</p>'}
-      <div class="ao-acts"><button type="button" class="linkbtn" data-fix-add data-focus-key="fix-add">Add a fix</button>${this.btn('fixes', 'Save', 'type="submit"')}</div>${this.msg('fixes')}</form>`);
+      <div class="ao-acts"><button type="button" class="btn btnq ao-sm" data-fix-add data-focus-key="fix-add">Add a fix</button>${this.btn('fixes', 'Save', 'type="submit"')}</div>${this.msg('fixes')}</form>`);
     return out.join('');
   }
 }

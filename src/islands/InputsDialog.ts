@@ -355,7 +355,7 @@ class InputsDialog {
         <span class="idlg-main"><span class="mono idlg-name">${esc(f.name)}</span>
           ${f.error ? `<span class="idlg-err" role="alert">${esc(f.error)}</span>` : `<span class="idlg-meta">${f.items} ${f.items === 1 ? 'item' : 'items'}</span>`}
           ${f.warning ? `<span class="idlg-warn" data-testid="input-warning">${iconSvg('alert', 15, 1.6)}${esc(f.warning)}</span>` : ''}</span>
-        <button type="button" class="linkbtn" data-i-remove="${f.key}" data-focus-key="remove-${f.key}"${this.sending ? ' disabled' : ''}>${esc(INPUTS_COPY.remove)}<span class="sr"> ${esc(f.name)}</span></button>
+        <button type="button" class="btn btnq sm" data-i-remove="${f.key}" data-focus-key="remove-${f.key}"${this.sending ? ' disabled' : ''}>${esc(INPUTS_COPY.remove)}<span class="sr"> ${esc(f.name)}</span></button>
       </li>`).join('');
     const tabs = this.n8nUp && this.lines.length
       ? `<div class="idlg-tabs" role="tablist" aria-label="${esc(PICK_COPY.pickTab)}">${(['pick', 'upload'] as const).map((t) =>

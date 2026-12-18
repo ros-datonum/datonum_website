@@ -44,7 +44,7 @@ const digits = [1, 2, 3, 4, 5, 6];
       </section>
 
       <section data-view="code" hidden>
-        <button type="button" class="lnk back" data-back>
+        <button type="button" class="btn btnq sm back" data-back>
           <Ico name="chevron" size={14} stroke={1.5} class="flip" />{COPY.back}
         </button>
         <div class="head">
@@ -71,7 +71,7 @@ const digits = [1, 2, 3, 4, 5, 6];
         <p class="small" data-resend>
           <span data-resend-before></span><span class="wait" data-resend-wait></span><button type="button" class="lnk linkbtn" data-resend-action hidden></button><span data-resend-after></span>
         </p>
-        <button type="button" class="lnk linkbtn newcode" data-send-new hidden>{COPY.sendNew}</button>
+        <button type="button" class="btn btnq sm newcode" data-send-new hidden>{COPY.sendNew}</button>
       </section>
     </sign-in-flow>
   </main>
@@ -108,7 +108,6 @@ const digits = [1, 2, 3, 4, 5, 6];
   .inp:focus-visible { outline: 2px solid var(--acx); outline-offset: 2px; }
   .inp[aria-invalid='true'] { box-shadow: inset 0 0 0 1.5px var(--errRing); background: var(--errBg); }
   .cta { min-height: 48px; }
-  .cta:disabled { opacity: 0.6; cursor: default; transform: none; }
   .chk { display: grid; grid-template-columns: 20px 1fr; gap: 10px; align-items: start; margin-top: -4px; font-size: 14px; line-height: 1.5; color: var(--tx2); cursor: pointer; }
   .chk input { width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--ac); cursor: pointer; }
   .chk input:focus-visible { outline: 2px solid var(--acx); outline-offset: 2px; }
@@ -118,7 +117,7 @@ const digits = [1, 2, 3, 4, 5, 6];
   .err::before { content: ''; flex-shrink: 0; width: 8px; height: 8px; margin-top: 7px; border-radius: 50%; background: var(--err); }
   .err[hidden] { display: none; }
 
-  .back { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; min-height: 44px; margin: -10px 0; padding: 0; border: 0; background: none; font: 500 14px var(--font-sans); cursor: pointer; }
+  .back { gap: 6px; align-self: flex-start; }
   .back :global(.flip) { transform: rotate(180deg); }
   .digits { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--sp-xs); }
   .dig { min-height: 56px; padding: 0; text-align: center; font-size: 22px; }
@@ -127,10 +126,11 @@ const digits = [1, 2, 3, 4, 5, 6];
   .dig[aria-invalid='true']:focus-visible { box-shadow: inset 0 0 0 2px var(--errRing); }
   .small { margin: 0; font-size: 13px; line-height: 1.5; color: var(--tx3); }
   .wait { color: var(--tx2); }
-  .linkbtn { padding: 0; border: 0; background: none; font-family: var(--font-sans); font-size: inherit; font-weight: 600; cursor: pointer; text-decoration: none; }
+  .linkbtn { padding: 0; border: 0; background: none; font-family: var(--font-sans); font-size: inherit; font-weight: 600; cursor: pointer; text-decoration: underline; }
   .linkbtn[hidden] { display: none; }
   .small .linkbtn { font-size: inherit; }
-  .newcode { align-self: flex-start; min-height: 44px; margin-top: -8px; font-size: 14px; }
+  .newcode { align-self: flex-start; }
+  .newcode[hidden] { display: none; }
 
   @media (max-width: 640px) {
     .page { padding: 24px 0 64px; }

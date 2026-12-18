@@ -30,9 +30,6 @@
 .prof .err::before,.dlg .err::before{content:'';flex-shrink:0;width:8px;height:8px;margin-top:7px;border-radius:50%;background:var(--err)}
 .prof .err[hidden],.dlg .err[hidden]{display:none}
 
-.prof .btn.ghost{color:var(--tx2);background:transparent}
-.prof .btn.ghost:hover{color:var(--tx)}
-.prof .btn[disabled]{opacity:.5;cursor:default;transform:none}
 .btn.danger{color:var(--tx);background:var(--sf);box-shadow:inset 0 0 0 1.5px var(--errRing),var(--e1)}
 .btn.danger:hover{background:var(--errBg)}
 .btn.danger.sm{min-height:36px;font-size:14px;padding:0 14px}
