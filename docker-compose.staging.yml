@@ -39,7 +39,7 @@ services:
     environment:
       SITE_URL: https://staging.datonum.com
       MAIL_FROM: "Datonum <hello@datonum.com>"
-      ADMIN_EMAILS: hello@datonum.com
+      ADMIN_EMAILS: hello@datonum.com,ros@datonum.com
       GITHUB_REPO: ros-datonum/datonum_website
     depends_on:
       datonum-staging-db:

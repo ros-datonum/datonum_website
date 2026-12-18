@@ -144,7 +144,7 @@ test('compose: API container is non-root-capable, read-only, depends on a health
 test('compose: public values are in environment, secrets are not',()=>{
   assert.match(apiSvc,/SITE_URL: https:\/\/datonum\.com/);
   assert.match(apiSvc,/MAIL_FROM: "?Datonum <hello@datonum\.com>"?/);
-  assert.match(apiSvc,/ADMIN_EMAILS: hello@datonum\.com/);
+  assert.match(apiSvc,/ADMIN_EMAILS: hello@datonum\.com,ros@datonum\.com$/m);
   assert.match(apiSvc,/GITHUB_REPO: ros-datonum\/datonum_website/);
   for(const s of ['BREVO_API_KEY','CODE_PEPPER','GOOGLE_CLIENT_SECRET','MICROSOFT_CLIENT_SECRET','POSTGRES_PASSWORD','GITHUB_DEPLOY_TOKEN'])assert.doesNotMatch(compose,new RegExp(`${s}\\s*[:=]\\s*\\S`),s);
 });

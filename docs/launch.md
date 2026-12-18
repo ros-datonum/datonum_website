@@ -231,7 +231,10 @@ stopped, and the current site keeps serving unchanged):
    # Then edit .env.api and paste BREVO_API_KEY, GOOGLE_CLIENT_ID/SECRET, MICROSOFT_CLIENT_ID/SECRET.
    ```
 
-   `SITE_URL`, `MAIL_FROM` and `ADMIN_EMAILS` are public and already set in `docker-compose.yml`.
+   `SITE_URL`, `MAIL_FROM` and `ADMIN_EMAILS` are public and already set in `docker-compose.yml` (and the same in
+   `docker-compose.staging.yml`). `ADMIN_EMAILS` is `hello@datonum.com,ros@datonum.com`: either address signs in to
+   `/admin`, and both get the admin emails (failed jobs and the admin notices). The first address is the Reply-To of lead
+   emails, so keep `hello@` first. To change the list, edit both compose files and deploy.
    `DATONUM_VAT_ID` (your Spanish NIF-IVA, `ES…`) goes into `.env.api` too (section 6, step 5): the API sends it to VIES as
    the requester, so each check of a client's VAT number returns a consultation number that is stored as proof. Without it
    VIES checks still run, but without a number.
