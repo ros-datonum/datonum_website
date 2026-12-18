@@ -15,6 +15,9 @@
 //            checkboxes and radios are drawn by the browser, so their edge is read from screenshot pixels;
 //   focus    the focus indicator (outline, or a ring that appears on focus) against the surface it is drawn on: 3:1.
 // Disabled controls are listed but exempt (WCAG 1.4.3/1.4.11 exempt inactive components).
+// Every state with fields is measured a second time with each field marked aria-invalid="true" (rows "(invalid)"): the
+// error ring as the boundary, and focus on top of it. A focus ring that replaces an unfocused ring is measured against that
+// ring as well as against what is next to it. A wrong sign-in code and a wrong scan code are two real invalid states.
 // A forced-colours pass (Windows High Contrast, emulated) checks that checkboxes and radios keep a visible box (3:1 from
 // pixels) and, ticked, a visible state inside it (3:1): sign-in, billing, Workflows and the order dialog.
 // Output: .superpowers/sdd/contrast-audit-<out>.md and screenshots in .superpowers/sdd/contrast-shots/<out>/<state>-<theme>.png.
@@ -194,15 +197,21 @@ function measure(opts) {
   const isLarge = (cs) => { const px = parseFloat(cs.fontSize); return px >= 24 || (px >= 18.66 && Number(cs.fontWeight) >= 700); };
 
   const SEL = 'button, a, input:not([type=hidden]), select, textarea, [role=button], [role=tab], [role=switch], [role=radio], [role=checkbox], summary';
+  const FIELDS = 'input:not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button]):not([type=file]):not([type=hidden]), select, textarea';
   const seen = new Set();
   const out = [];
   const root = (scope && document.querySelector(scope)) || document;
+  // Marks from an earlier pass on the same page would send focusRing() to the wrong element.
+  for (const m of document.querySelectorAll('[data-audit-idx], [data-audit-focus]')) { m.removeAttribute('data-audit-idx'); m.removeAttribute('data-audit-focus'); }
+  // Measured at rest: the focus a page puts somewhere (the first code box after a wrong code) is measured by focusRing().
+  if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
   for (const raw of root.querySelectorAll(SEL)) {
     let el = raw;
     // A visually hidden input is shown by its label: measure the label.
     if (el.matches('input') && tiny(el)) el = el.closest('label') || (el.id && document.querySelector(`label[for="${CSS.escape(el.id)}"]`)) || el;
     if (seen.has(el) || !visible(el)) continue;
     if (only === 'ticks' && !el.matches('input[type=checkbox], input[type=radio]')) continue;
+    if (only === 'fields' && !el.matches(FIELDS)) continue;
     const cs = getComputedStyle(el);
     const behind = behindOf(el);
     const own = paint(el);
@@ -319,10 +328,38 @@ function focusRing(i) {
     for (const n of chain) { const bg = parse(getComputedStyle(n).backgroundColor); if (bg && bg[3] > 0) c = over(bg, c); }
     return c;
   };
+  const shadows = (s) => {
+    if (!s || s === 'none') return [];
+    const parts = [];
+    let depth = 0, cur = '';
+    for (const ch of s) {
+      if (ch === '(') depth++;
+      if (ch === ')') depth--;
+      if (ch === ',' && depth === 0) { parts.push(cur); cur = ''; } else cur += ch;
+    }
+    parts.push(cur);
+    return parts.map((p) => {
+      const nums = p.replace(/rgba?\([^)]*\)/, '').match(/-?[\d.]+px|-?[\d.]+(?=\s|$)/g)?.map(parseFloat) ?? [];
+      return { color: parse(p), inset: /inset/.test(p), x: nums[0] ?? 0, y: nums[1] ?? 0, blur: nums[2] ?? 0, spread: nums[3] ?? 0 };
+    });
+  };
+  const ringAt = (list, base, inset) => {
+    const rings = list.filter((s) => s.color && s.color[3] > 0 && s.inset === inset && s.x === 0 && s.y === 0 && s.blur === 0 && s.spread > 0);
+    if (!rings.length) return null;
+    let c = base;
+    for (const r of [...rings].reverse()) c = over(r.color, c);
+    return c;
+  };
   const el = document.querySelector(`[data-audit-idx="${i}"]`);
   if (!el) return null;
   const target = document.querySelector(`[data-audit-focus="${i}"]`) || el;
   const before = getComputedStyle(el).boxShadow;
+  // What the indicator's pixels showed before focus: a ring that changes colour on focus is measured against the ring it
+  // replaces, as well as against what is next to it (review I-1: an invalid digit box whose focus ring was its error ring).
+  const behindBefore = el.parentElement ? paint(el.parentElement) : [255, 255, 255];
+  const ownBefore = paint(el);
+  const preOuter = ringAt(shadows(before), behindBefore, false) ?? behindBefore;
+  const preInner = ringAt(shadows(before), ownBefore, true) ?? ownBefore;
   target.focus({ preventScroll: true, focusVisible: true });
   if (document.activeElement !== target) return { none: 'not focusable' };
   const visibleFocus = target.matches(':focus-visible');
@@ -339,9 +376,18 @@ function focusRing(i) {
         res.push({ src: 'outline', fg: hex(c), bg: hex(base), ratio: ratio(c, base) });
       }
     }
-    if (cs.boxShadow !== before && cs.boxShadow !== 'none' && n === el) {
-      const col = parse(cs.boxShadow);
-      if (col) { const c = over(col, behind); res.push({ src: 'shadow', fg: hex(c), bg: hex(behind), ratio: ratio(c, behind) }); }
+    if (cs.boxShadow !== before && n === el) {
+      const sh = shadows(cs.boxShadow);
+      const outer = ringAt(sh, behind, false);
+      if (outer) {
+        const [r, against] = ratio(outer, behind) <= ratio(outer, preOuter) ? [ratio(outer, behind), behind] : [ratio(outer, preOuter), preOuter];
+        res.push({ src: 'ring', fg: hex(outer), bg: hex(against), ratio: r });
+      }
+      const inner = ringAt(sh, own, true);
+      if (inner) {
+        const [r, against] = ratio(inner, own) <= ratio(inner, preInner) ? [ratio(inner, own), own] : [ratio(inner, preInner), preInner];
+        res.push({ src: 'inset ring (vs inside and vs the unfocused ring)', fg: hex(inner), bg: hex(against), ratio: r });
+      }
     }
   }
   target.blur();
@@ -353,7 +399,8 @@ function focusRing(i) {
 
 const rows = [];
 /**
- * `opts.mode`: 'normal' (default), or 'forced' (forced colours emulated: only checkboxes and radios, read from pixels, since
+ * `opts.mode`: 'normal' (default); 'invalid' (every visible field given aria-invalid="true" by this script, so each page's
+ * error ring is measured, and focused on top of it; only fields); or 'forced' (forced colours emulated: only checkboxes and radios, read from pixels, since
  * the system colours replace the computed ones; a ticked one must show its tick or fill inside the box at 3:1).
  */
 async function audit(page, state, theme, opts = {}) {
@@ -384,7 +431,7 @@ async function audit(page, state, theme, opts = {}) {
   const size = page.viewportSize();
   if (forced) await page.setViewportSize({ width: size.width, height: await page.evaluate(() => document.documentElement.scrollHeight) });
   await page.screenshot({ path: `${SHOTS}/${state}-${theme}${mode === 'normal' ? '' : `-${mode}`}.png`, fullPage: !forced });
-  const found = await page.evaluate(measure, { scope: opts.scope ?? null, only: forced ? 'ticks' : null });
+  const found = await page.evaluate(measure, { scope: opts.scope ?? null, only: forced ? 'ticks' : mode === 'invalid' ? 'fields' : null });
   const full = decodePng(await page.screenshot({ fullPage: !forced }));
   if (forced) await page.setViewportSize(size);
   await page.keyboard.press('Shift');
@@ -426,6 +473,23 @@ async function audit(page, state, theme, opts = {}) {
   }
   const n = rows.filter((x) => x.state === state && x.theme === theme && x.mode === mode && x.fails.length).length;
   console.log(`${state} ${theme} ${mode}: ${found.length} controls, ${n} failing`);
+  if (mode !== 'normal') return;
+  // The same state with its fields invalid (error ring, and focus on top of it), on every page that has fields.
+  const marked = await page.evaluate((scope) => {
+    const root = (scope && document.querySelector(scope)) || document;
+    const modal = document.querySelector('dialog:modal');
+    let n = 0;
+    for (const f of root.querySelectorAll('input:not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button]):not([type=file]):not([type=hidden]), select, textarea')) {
+      const r = f.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2 || !f.checkVisibility() || (modal && !modal.contains(f))) continue;
+      n++;
+      if (f.getAttribute('aria-invalid') !== 'true') { f.setAttribute('aria-invalid', 'true'); f.setAttribute('data-audit-invalid', ''); }
+    }
+    return n;
+  }, opts.scope ?? null);
+  if (!marked) return;
+  await audit(page, state, theme, { ...opts, mode: 'invalid' });
+  await page.evaluate(() => { for (const f of document.querySelectorAll('[data-audit-invalid]')) { f.removeAttribute('aria-invalid'); f.removeAttribute('data-audit-invalid'); } });
 }
 
 /* ---------------- seeding ---------------- */
@@ -503,6 +567,26 @@ try {
       await p.goto(path);
       await audit(p, state, theme);
     }
+    // A wrong sign-in code, for real: the digit boxes are invalid and focus is in them (review I-1).
+    await p.route('**/api/auth/code', (route) => route.continue({ headers: { ...route.request().headers(), 'cf-connecting-ip': `198.78.1.${theme === 'light' ? 1 : 2}` } }));
+    await p.goto('/sign-in');
+    await p.getByLabel('Work email').fill(`wrong-code-${theme}@acme.io`);
+    await p.getByRole('button', { name: 'Email me a code' }).click();
+    await p.getByRole('heading', { name: 'Check your email' }).waitFor();
+    for (let i = 0; i < 6; i++) await p.getByLabel(`Digit ${i + 1}`).fill('0');
+    await p.getByText(/That code doesn’t match/).first().waitFor();
+    await audit(p, 'sign-in-wrong-code', theme);
+    // The same on the scan block's code step.
+    await p.goto('/');
+    await p.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
+    await p.getByTestId('workflow-row').first().waitFor();
+    await p.locator('scan-block').getByLabel('Work email').fill(`wrong-scan-${theme}@acme.io`);
+    await p.getByRole('button', { name: 'Send me the full report' }).click();
+    await p.getByLabel('Digit 1').waitFor();
+    for (let i = 0; i < 6; i++) await p.getByLabel(`Digit ${i + 1}`).fill('0');
+    await p.getByText(/That code doesn’t match/).first().waitFor();
+    await audit(p, 'scan-wrong-code', theme);
+    await p.unroute('**/api/auth/code');
     // The scan result block (anonymous: the code step's email field shows).
     await p.goto('/');
     await p.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
@@ -617,7 +701,7 @@ const esc = (s) => String(s).replace(/\|/g, '\\|');
 const states = [...new Set(rows.map((r) => `${r.state}${r.mode === 'normal' ? '' : ` (${r.mode})`}`))];
 const key = (r) => `${r.state}${r.mode === 'normal' ? '' : ` (${r.mode})`}`;
 const lines = [];
-lines.push(`# Contrast audit (${out})`, '', `Generated ${new Date().toISOString()} by tests/audit/contrast-audit.mjs at 1280×900. Thresholds: text 4.5:1 (3:1 large, icons 3:1), boundary 3:1 against the surface behind, focus indicator 3:1. Disabled controls exempt. Rows marked (forced) are with forced colours emulated: only checkboxes and radios, from pixels; a ticked one must show its state inside the box at 3:1.`, '');
+lines.push(`# Contrast audit (${out})`, '', `Generated ${new Date().toISOString()} by tests/audit/contrast-audit.mjs at 1280×900. Thresholds: text 4.5:1 (3:1 large, icons 3:1), boundary 3:1 against the surface behind, focus indicator 3:1. Disabled controls exempt. Rows marked (invalid) have every visible field set aria-invalid="true" by the script (only fields). Rows marked (forced) are with forced colours emulated: only checkboxes and radios, from pixels; a ticked one must show its state inside the box at 3:1.`, '');
 const total = rows.filter((r) => r.fails.length).length;
 lines.push(`**${rows.length} controls measured, ${total} failing.**`, '', '## Failures per page and theme', '', '| page | light: controls | light: failing | dark: controls | dark: failing |', '|---|---|---|---|---|');
 for (const st of states) {
