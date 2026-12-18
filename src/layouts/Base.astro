@@ -20,9 +20,14 @@ interface Props {
   structuredData?: StructuredDataNode[];
   /** Keeps the page out of search results: robots noindex and no canonical link. */
   noindex?: boolean;
+  /**
+   * Umami records the path without the query string (review M8): for pages whose link carries a token (`/unsubscribe`,
+   * `/email-activity`: the user id and a signed token), so neither reaches the analytics log.
+   */
+  excludeSearch?: boolean;
 }
 
-const { title, description, ogType = 'website', structuredData = [], noindex = false } = Astro.props;
+const { title, description, ogType = 'website', structuredData = [], noindex = false, excludeSearch = false } = Astro.props;
 const canonical = new URL(toRoutePath(Astro.url.pathname), Astro.site).href;
 const shareImageUrl = new URL(shareImage.path, Astro.site).href;
 const jsonLd = [organizationSchema(Astro.site), webSiteSchema(Astro.site), ...structuredData];
@@ -101,6 +106,7 @@ const linkedInPartnerId = import.meta.env.PUBLIC_LINKEDIN_PARTNER_ID;
           data-website-id={umamiWebsiteId}
           data-domains={umamiDomains}
           data-exclude-hash="true"
+          data-exclude-search={excludeSearch ? 'true' : undefined}
         />
       )
     }
@@ -114,6 +120,7 @@ const linkedInPartnerId = import.meta.env.PUBLIC_LINKEDIN_PARTNER_ID;
           defer
           src={umamiRecorderSrc}
           data-website-id={umamiWebsiteId}
+          data-exclude-search={excludeSearch ? 'true' : undefined}
         />
       )
     }

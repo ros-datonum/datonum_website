@@ -114,3 +114,15 @@ test('the favicons are the app tile, linked with ?v=2; /favicon.ico answers at t
   const apple = await (await request.get('/apple-touch-icon.png?v=2')).body();
   expect(apple.readUInt32BE(16)).toBe(180);
 });
+
+// Review M8: the user id and signed token in the /unsubscribe and /email-activity links never reach Umami. The e2e build renders
+// the consent-gated session recorder (PUBLIC_UMAMI_SRC is unset there); the page-count script uses the same attribute
+// (tests/unit/noindex.test.ts checks the source).
+test('the token pages tell Umami to drop the query string; other pages keep it', async ({ page }) => {
+  for (const path of [`/unsubscribe?u=abc&t=${'0'.repeat(64)}`, `/email-activity?u=abc&t=${'0'.repeat(64)}`]) {
+    await page.goto(path);
+    await expect(page.locator('script[data-tracker="umami-recorder"]')).toHaveAttribute('data-exclude-search', 'true');
+  }
+  await page.goto('/');
+  await expect(page.locator('script[data-tracker="umami-recorder"]')).not.toHaveAttribute('data-exclude-search', /.*/);
+});

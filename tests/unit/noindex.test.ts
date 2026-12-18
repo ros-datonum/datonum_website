@@ -38,3 +38,10 @@ describe.skipIf(!existsSync(join(DIST, 'sign-in.html')))('built output (run npm 
     for (const r of routes) expect(maps, r).not.toMatch(new RegExp(`<loc>[^<]*${r}</loc>`));
   });
 });
+
+// Review M8: both Umami scripts take data-exclude-search from the excludeSearch prop, and the two token pages set it.
+test('Umami drops the query string on /unsubscribe and /email-activity', () => {
+  const base = readFileSync(join(ROOT, 'src/layouts/Base.astro'), 'utf8');
+  expect(base.match(/data-exclude-search=\{excludeSearch \? 'true' : undefined\}/g)).toHaveLength(2);
+  for (const f of ['unsubscribe.astro', 'email-activity.astro']) expect(readFileSync(join(ROOT, 'src/pages', f), 'utf8')).toMatch(/<Base[^>]*\bexcludeSearch\b/);
+});
