@@ -24,7 +24,7 @@ export type SettingsInput = Omit<Settings, 'version' | 'savedAt' | 'termsVersion
 
 /**
  * `{name}` placeholders the lead email may use. `{hotspots}` carries its noun ("1 place", "4 places"); `{savingPerMonth}` is the
- * report's monthly estimate in USD; `{size}` and `{price}` are the fixed-price size and its price.
+ * report's monthly estimate, in the currency of `{price}`; `{size}` and `{price}` are the fixed-price size and its price.
  */
 export const TEMPLATE_VARS: readonly string[] = ['firstName', 'workflow', 'hotspots', 'savingPerMonth', 'size', 'price'];
 

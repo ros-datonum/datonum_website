@@ -67,11 +67,30 @@ describe('GET draft', () => {
     expect(d.missing).toEqual(['savingPerMonth']);
   });
 
-  it('the price is in the billing currency; the USD saving then reads US$', async () => {
+  it('the price is in the billing currency, and so is the saving: the USD estimate at the rate the M prices imply (batch 4, item 3)', async () => {
     const o = await lead('DE');
+    const wf = await (await call('GET', `/api/workflows/${(await env.DB.prepare('select id from workflows where user_id = ?').bind(o.userId).first<{ id: string }>())!.id}`, undefined, o.cookie)).json() as Body;
+    const dr = dollarRows({ file: 'x', name: 'x', key: '', wf: wf.workflow, result: wf.result }, estimateCosts(wf.workflow, wf.result, { runsPerMonth: 100_000 }));
+    const eur = Math.round((dr.saved * DEFAULT_SETTINGS.prices.M.EUR!) / DEFAULT_SETTINGS.prices.M.USD);
     const d = (await (await draftOf(o.userId)).json()) as Body;
     expect(d.text).toContain(`size M, €${DEFAULT_SETTINGS.prices.M.EUR} ex. VAT`);
-    expect(d.text).toMatch(/about US\$[\d,]+ a month/);
+    expect(d.text).toContain(`about €${eur.toLocaleString('en-US')} a month`);
+    expect(d.text).not.toContain('$');
+  });
+
+  it('a GBP client reads both in pounds; a currency with no M price falls back to USD for both', async () => {
+    const gb = await lead('GB');
+    let d = (await (await draftOf(gb.userId)).json()) as Body;
+    expect(d.text).toMatch(/about £[\d,]+ a month/);
+    expect(d.text).toContain(`size M, £${DEFAULT_SETTINGS.prices.M.GBP} ex. VAT`);
+    expect(d.text).not.toContain('$');
+    await putSettings((s) => {
+      s.prices.M.GBP = null;
+    });
+    d = (await (await draftOf(gb.userId)).json()) as Body;
+    expect(d.text).toMatch(/about \$[\d,]+ a month/);
+    expect(d.text).toContain(`size M, $${DEFAULT_SETTINGS.prices.M.USD} ex. VAT`);
+    expect(d.text).not.toMatch(/£|US\$/);
   });
 
   it('a custom size has no fixed price: that sentence is left out and the draft says so', async () => {

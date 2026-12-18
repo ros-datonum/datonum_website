@@ -109,6 +109,9 @@ describe('lead email preview', () => {
     expect(p.text).toContain('Hi Alex,');
     expect(p.text).toContain('size M, $1,250 ex. VAT');
     expect(p.text).not.toMatch(/\{\w+\}/);
+    // One currency, as in the real email (batch 4, item 3): the example saving and price are both in dollars.
+    expect(p.text).toContain('about $420 a month');
+    expect(p.text).not.toMatch(/US\$|€|£/);
   });
 
   test('the variable list is the template variable list', () => {

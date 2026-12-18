@@ -1,13 +1,14 @@
 // The lead email from the back office (plan 4, Task 12): a prefilled draft for one account and the send. The draft fills the
 // settings template (Settings > marketing) from the account's own workflow: the one with the most hotspots. `savingPerMonth` is
-// the report's estimate for that workflow (the dollar view's "saved", src/lib/spend.ts), left empty when the report shows none;
-// it is in USD list prices like the report, whatever the billing currency. `price` is the current settings price for the size,
-// in the billing currency (USD when there is no billing row or no price in that currency).
+// the report's estimate for that workflow (the dollar view's "saved", src/lib/spend.ts), left empty when the report shows none.
+// `price` is the current settings price for the size, in the billing currency (USD when there is no billing row or no price in
+// that currency). The saving is written in the price's currency (`estimateIn`, src/lib/quoteView.ts: the USD estimate at the
+// rate the settings' prices for that size imply), so the email never puts two currencies side by side.
 // The send goes straight through the Mailer, not the email job: the admin needs the result at once. A Mailer error records
 // nothing. `users.marketing_last_sent_at` (W13) is only the time of the last send, the base of the 24-hour confirmation.
 import type { Env } from '../env';
 import { fillTemplate, type Size } from '../../src/lib/settings';
-import { formatPrice } from '../../src/lib/quoteView';
+import { estimateIn, formatPrice } from '../../src/lib/quoteView';
 import { reportRuns } from '../../src/lib/n8nView';
 import { estimatedMonthlySaving } from '../../src/lib/spend';
 import type { N8nWorkflow, ScanResult } from '../../src/lib/scanner/scan';
@@ -47,6 +48,7 @@ async function savingOf(env: Env, w: Wf): Promise<number | null> {
 /** The draft for the account `userId`, or null when there is no such account. */
 export async function leadDraft(env: Env, userId: string): Promise<LeadDraft | null> {
   let priceCurrency: Currency = 'USD';
+  let priceSize: Size | null = null;
   const u = await env.DB.prepare('select email, name from users where id = ?').bind(userId).first<{ email: string; name: string | null }>();
   if (!u) return null;
   const [{ state, lastSentAt }, settings, billing, wf] = await Promise.all([
@@ -72,10 +74,11 @@ export async function leadDraft(env: Env, userId: string): Promise<LeadDraft | n
       const inOwn = own !== null && own !== undefined && billing !== null;
       vars.price = inOwn ? formatPrice(own, billing.currency) : formatPrice(settings.prices[size].USD, 'USD');
       priceCurrency = inOwn ? billing.currency : 'USD';
+      priceSize = size;
     }
     const saving = await savingOf(env, wf);
-    // The estimate is in USD list prices: next to a price in another currency it reads "US$120" (never converted).
-    if (saving !== null) vars.savingPerMonth = priceCurrency === 'USD' ? formatPrice(Math.round(saving), 'USD') : `US${formatPrice(Math.round(saving), 'USD')}`;
+    // The estimate is in USD list prices; next to a price it is written in that price's currency (one currency per email).
+    if (saving !== null) vars.savingPerMonth = priceSize ? estimateIn(saving, priceSize, priceCurrency, settings.prices) : formatPrice(Math.round(saving), 'USD');
   }
   const missing = (['workflow', 'hotspots', 'savingPerMonth', 'size', 'price'] as const).filter((k) => vars[k] === '');
   const subject = fillTemplate(settings.marketing.subject, vars, missing).trim() || 'Your Datonum scan';
