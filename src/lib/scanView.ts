@@ -9,6 +9,7 @@ import { formatPrice, guaranteeCopy, guaranteeFromLabel, guaranteedSizes, hasGua
 import { DEFAULT_SETTINGS, type PublicSettings } from './settings';
 import { patternFor } from '../data/patterns';
 import type { IconName } from './icons';
+import { canResend, noticeParts, resendLine, type CodeResend } from './authView';
 
 export type ParseError = 'too-large' | 'not-json' | 'not-workflow';
 
@@ -305,11 +306,14 @@ export function hotspotCards(e: Entry): HotspotCard[] {
 
 /* ---------- workflow map layout ---------- */
 
-export interface MapNode { label: string; icon: IconName; x: number; y: number; w: number; wide: boolean; hot: boolean }
+/** `labelW`: the width of the label's slot under the tile (centred on it); a longer name is cut with an ellipsis. */
+export interface MapNode { label: string; icon: IconName; x: number; y: number; w: number; labelW: number; wide: boolean; hot: boolean }
 export interface MapEdge { d: string; hot: boolean; dashed: boolean }
 export interface MapLayout { nodes: MapNode[]; edges: MapEdge[]; width: number; height: number }
 
 const TILE = 64, WIDE = 170, LABEL_W = 124, COL_GAP = 44, SUB_PITCH = 100, SUB_DROP = 180, ROW = 150, MARGIN_X = 30, MARGIN_Y = 40, LABEL_H = 44;
+/** Sub-node labels sit side by side SUB_PITCH apart, so each gets the pitch less a gap, never LABEL_W. */
+const LABEL_GAP = 8, SUB_LABEL_W = SUB_PITCH - LABEL_GAP;
 const SUB_ORDER = ['ai_languageModel', 'ai_memory', 'ai_tool'];
 
 type Conns = NonNullable<N8nWorkflow['connections']>;
@@ -403,14 +407,14 @@ export function layoutMap(wf: N8nWorkflow, hot: Set<string>): MapLayout {
       const w = widthOf(m);
       const nx = x + (colW - w) / 2;
       pos.set(m, { x: nx, y, w });
-      nodes.push({ label: m, icon: iconFor(byName.get(m)!.type), x: nx, y, w, wide: w === WIDE, hot: hot.has(m) });
+      nodes.push({ label: m, icon: iconFor(byName.get(m)!.type), x: nx, y, w, labelW: w === WIDE ? w : LABEL_W, wide: w === WIDE, hot: hot.has(m) });
       const tiles = subs.get(m)!;
       if (tiles.length) {
         const sy = y + SUB_DROP;
         const sx0 = x + (colW - span(tiles.length)) / 2;
         tiles.forEach((t, i) => {
           const sx = sx0 + i * SUB_PITCH;
-          nodes.push({ label: t.label, icon: t.icon, x: sx, y: sy, w: TILE, wide: false, hot: t.hot });
+          nodes.push({ label: t.label, icon: t.icon, x: sx, y: sy, w: TILE, labelW: tiles.length > 1 ? SUB_LABEL_W : LABEL_W, wide: false, hot: t.hot });
           const rx = nx + (w * (i + 1)) / (tiles.length + 1);
           const ry = y + TILE, tx = sx + TILE / 2;
           edges.push({ d: `M${rx} ${ry} C${rx} ${ry + 56} ${tx} ${sy - 56} ${tx} ${sy}`, hot: t.hot, dashed: true });
@@ -441,6 +445,23 @@ export const SAVED_COPY = 'A copy without keys is saved to your account.';
 export const SAVE_TOO_MANY = 'You can keep up to 200 workflows. Remove some, then try again.';
 export const SAVE_TOO_LARGE = 'This scan is too big to save at once. Try fewer files.';
 export const codeStepLine = (email: string) => `Enter the code we sent to ${email} to open the full report.`;
+// The code step's resend control: the sign-in page's line, copy and rules, from src/lib/authView.ts (one copy of the rules).
+export { RESEND_IDLE, resendRefused, resendSent, resendTick, type CodeResend } from './authView';
+
+/**
+ * What the code step shows for `r`. `wrong`: a wrong or expired code (or a failed check) is on screen; then, as on the sign-in
+ * page, "Send a new code" replaces the line and may be used at once. Otherwise a new code only once the wait is over.
+ */
+export function resendView(r: CodeResend, wrong: boolean): { line: ReturnType<typeof resendLine>; showLine: boolean; sendNew: boolean; canSend: boolean; notice: { alert: string; wait: string } } {
+  return {
+    line: resendLine(r.resendIn),
+    showLine: !wrong,
+    sendNew: wrong,
+    canSend: canResend(r.resendIn, wrong),
+    notice: r.tooMany && r.resendIn > 0 ? noticeParts({ kind: 'too_many' }, r.resendIn) : { alert: '', wait: '' },
+  };
+}
+
 /** Where a provider sign-in started from the scan block comes back to: the home page, with a marker. */
 export const SCAN_RETURN = '/?scan=report';
 export const PENDING_KEY = 'datonum:pending-scan';

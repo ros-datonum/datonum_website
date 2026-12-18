@@ -20,7 +20,7 @@ import { ApiError, createOrder, getBilling, quoteOrder, sendEvent, startCheckout
 import { currencyFor } from '../lib/currency';
 import { iconSvg } from '../lib/icons';
 import {
-  BILLING_CHANGED, ORDER_COPY, ORDERS_COPY, PAYMENT_COPY, WITHDRAWAL_CONSENT, buyerName, orderDialogView, orderHref, orderTitle, parseSpend, quoteErrorText, uploadErrorText, type DialogRow, type OrderDialogView,
+  BILLING_CHANGED, ORDER_COPY, ORDERS_COPY, PAYMENT_COPY, WITHDRAWAL_CONSENT, buyerName, orderDialogView, orderHref, orderTitle, parseSpend, quoteErrorText, quoteRetryable, uploadErrorText, type DialogRow, type OrderDialogView,
   type ServerQuote,
 } from '../lib/orderView';
 import { SITE_SETTINGS } from '../config/siteSettings';
@@ -43,6 +43,8 @@ class OrderDialog {
   private quote: ServerQuote | null = null;
   private billing: Billing | null = null;
   private error = '';
+  /** Whether the error phase offers "Try again" (not after `country_not_served`: a retry cannot succeed). */
+  private retryable = true;
   /** The status line under the form: progress ("Pricing your order.") or an error. */
   private status = '';
   private statusErr = false;
@@ -138,6 +140,7 @@ class OrderDialog {
       this.billing = await getBilling();
     } catch {
       this.phase = 'error';
+      this.retryable = true;
       this.error = quoteErrorText('server_error');
       this.render();
       return false;
@@ -201,6 +204,7 @@ class OrderDialog {
       this.setStatus('');
       const code = err instanceof ApiError ? err.code : 'server_error';
       this.phase = code === 'billing_required' ? 'billing' : 'error';
+      this.retryable = quoteRetryable(code);
       this.error = quoteErrorText(code, err instanceof ApiError ? err.retryAfter : undefined);
       this.render();
     }
@@ -235,7 +239,8 @@ class OrderDialog {
       const code = err instanceof ApiError ? err.code : 'server_error';
       if (code === 'withdrawal_consent_required') return void this.billingChanged();
       this.error = quoteErrorText(code, err instanceof ApiError ? err.retryAfter : undefined);
-      if (code === 'billing_required' || code === 'not_found' || code === 'not_orderable' || code === 'currency_mismatch' || code === 'terms_changed') {
+      this.retryable = quoteRetryable(code);
+      if (code === 'billing_required' || code === 'not_found' || code === 'not_orderable' || code === 'currency_mismatch' || code === 'terms_changed' || code === 'country_not_served') {
         this.phase = code === 'billing_required' ? 'billing' : 'error';
         this.setStatus('');
         this.render();
@@ -439,7 +444,8 @@ class OrderDialog {
         <div class="odlg-foot end"><div class="acts">${cancel}<button type="button" class="btn bp" data-o-pay data-focus-key="continue"${this.uploading ? ' disabled' : ''}>${esc(ORDER_COPY.cont)}</button></div></div></div>`;
     }
     if (this.phase === 'error' || !this.quote || !this.billing) {
-      return `<div class="odlg-in">${head}<p class="odlg-msg err" role="alert">${esc(this.error)} <button type="button" class="linkbtn" data-o-retry data-focus-key="retry">${esc(ORDER_COPY.retry)}</button></p>
+      const retry = this.retryable ? ` <button type="button" class="linkbtn" data-o-retry data-focus-key="retry">${esc(ORDER_COPY.retry)}</button>` : '';
+      return `<div class="odlg-in">${head}<p class="odlg-msg err" role="alert">${esc(this.error)}${retry}</p>
         <div class="odlg-foot end"><div class="acts">${cancel}</div></div></div>`;
     }
     const v = this.view();

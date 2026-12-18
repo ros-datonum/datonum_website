@@ -4,7 +4,7 @@
 //        is ignored. Plan 3b: a private person's billing row needs withdrawalConsent = WITHDRAWAL_CONSENT.version (stored on the
 //        order); a business's is ignored. Plan 4, F-r2: termsVersion is the site build's SITE_SETTINGS.termsVersion; 409
 //        terms_changed when it is not the live one (worker/lib/settings.ts checkTermsVersion).
-// Errors: 400 terms_required | withdrawal_consent_required, 404 not_found (not yours, or no owner), 409 quote_accepted |
+// Errors: 400 terms_required | withdrawal_consent_required | country_not_served, 404 not_found (not yours, or no owner), 409 quote_accepted |
 // billing_required | terms_changed, 410 quote_expired, 413 too_large, 503 unavailable | vies_unavailable (QA44: VIES did not answer for an EU VAT
 // number; no order).
 import { Hono } from 'hono';

@@ -324,6 +324,47 @@ describe('layoutMap', () => {
     }
     expect(m.edges.some((x) => x.hot)).toBe(true);
   });
+  test('long sibling sub-node labels get slots that do not overlap', async () => {
+    const { mapMarkup } = await import('../../src/lib/reportHtml');
+    const L = '@n8n/n8n-nodes-langchain.';
+    const wf = {
+      nodes: [
+        { name: 'When chat message received', type: `${L}chatTrigger` },
+        { name: 'Support agent', type: `${L}agent` },
+        { name: 'OpenAI Chat Model', type: `${L}lmChatOpenAi` },
+        { name: 'Window Buffer Memory', type: `${L}memoryBufferWindow` },
+        { name: 'lookup_customer', type: `${L}toolCode` },
+        { name: 'get_order_status', type: `${L}toolCode` },
+      ],
+      connections: {
+        'When chat message received': { main: [[{ node: 'Support agent' }]] },
+        'OpenAI Chat Model': { ai_languageModel: [[{ node: 'Support agent' }]] },
+        'Window Buffer Memory': { ai_memory: [[{ node: 'Support agent' }]] },
+        lookup_customer: { ai_tool: [[{ node: 'Support agent' }]] },
+        get_order_status: { ai_tool: [[{ node: 'Support agent' }]] },
+      },
+    };
+    const m = layoutMap(wf, new Set());
+    const subs = m.nodes.filter((n) => n.y > m.nodes.find((x) => x.label === 'Support agent')!.y);
+    expect(subs.map((n) => n.label)).toEqual(['OpenAI Chat Model', 'Window Buffer Memory', 'lookup_customer', 'get_order_status']);
+    // label boxes (centred under the tile, labelW wide) on one row never overlap, and never pass the map's edges
+    const box = (n: (typeof m.nodes)[number]) => [n.x + n.w / 2 - n.labelW / 2, n.x + n.w / 2 + n.labelW / 2] as const;
+    for (const a of m.nodes) for (const b of m.nodes) {
+      if (a === b || a.wide || b.wide || a.y !== b.y) continue;
+      const [a0, a1] = box(a), [b0, b1] = box(b);
+      expect(a0 < b1 && b0 < a1, `${a.label} / ${b.label}`).toBe(false);
+    }
+    for (const n of m.nodes) {
+      expect(box(n)[0]).toBeGreaterThanOrEqual(0);
+      expect(box(n)[1]).toBeLessThanOrEqual(m.width);
+    }
+    // the markup holds each label to its slot (CSS ellipsis) and keeps the full name in the text and the title
+    const html = mapMarkup(m, 1);
+    const lookup = subs.find((n) => n.label === 'lookup_customer')!;
+    expect(lookup.labelW).toBeLessThan(124);
+    expect(html).toContain(`<span class="m-label" title="lookup_customer" style="max-width:${lookup.labelW}px">lookup_customer</span>`);
+    expect(html).toContain(`<span class="m-label" title="get_order_status" style="max-width:${lookup.labelW}px">get_order_status</span>`);
+  });
   test('cycles and disconnected nodes still get a place', () => {
     const wf = {
       nodes: [{ name: 'A', type: 'n8n-nodes-base.manualTrigger' }, { name: 'B', type: 'n8n-nodes-base.splitInBatches' }, { name: 'C', type: 'n8n-nodes-base.code' }, { name: 'Lonely', type: 'n8n-nodes-base.set' }],
@@ -338,6 +379,46 @@ describe('layoutMap', () => {
 test('demo-3-after keeps a seen-list, so it has no note', () => {
   const [e] = collect(parse('demo-3-after.json'), new Set()).entries;
   expect(e.result.notes).toEqual([]);
+});
+
+describe('code step resend (same line and rules as the sign-in page)', () => {
+  test('a sent code waits resendAfter, then offers the action', async () => {
+    const v = await import('../../src/lib/scanView');
+    const { resendLine } = await import('../../src/lib/authView');
+    let r = v.resendSent(2);
+    let view = v.resendView(r, false);
+    expect(view).toMatchObject({ showLine: true, sendNew: false, canSend: false, notice: { alert: '', wait: '' } });
+    expect(view.line).toEqual(resendLine(2));
+    expect(view.line.wait).toBe('resend in 0:02');
+    r = v.resendTick(r);
+    expect(v.resendView(r, false).line.wait).toBe('resend in 0:01');
+    r = v.resendTick(r);
+    view = v.resendView(r, false);
+    expect(view.canSend).toBe(true);
+    expect(view.line).toEqual({ before: 'No email? Check spam, or ', action: 'send a new code', wait: null, after: '.' });
+    expect(v.resendTick(r)).toBe(r);
+  });
+  test('fractions round up and nothing goes below zero', async () => {
+    const v = await import('../../src/lib/scanView');
+    expect(v.resendSent(29.2).resendIn).toBe(30);
+    expect(v.resendSent(-5).resendIn).toBe(0);
+    expect(v.RESEND_IDLE).toEqual({ resendIn: 0, tooMany: false });
+  });
+  test('a refused resend (429) shows its wait in the error line until it is over', async () => {
+    const v = await import('../../src/lib/scanView');
+    let r = v.resendRefused(61);
+    expect(v.resendView(r, false)).toMatchObject({ canSend: false, notice: { alert: 'Too many codes requested.', wait: 'Try again in 1:01.' } });
+    expect(v.resendRefused().resendIn).toBe(30);
+    expect(v.resendRefused(0).resendIn).toBe(1);
+    r = v.resendRefused(1);
+    r = v.resendTick(r);
+    expect(r).toEqual({ resendIn: 0, tooMany: false });
+    expect(v.resendView(r, false)).toMatchObject({ canSend: true, notice: { alert: '', wait: '' } });
+  });
+  test('after a wrong or expired code "Send a new code" replaces the line and works at once', async () => {
+    const v = await import('../../src/lib/scanView');
+    expect(v.resendView(v.resendSent(30), true)).toMatchObject({ showLine: false, sendNew: true, canSend: true });
+  });
 });
 
 describe('code step and saving (Auth board state 4)', () => {

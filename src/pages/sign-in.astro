@@ -6,6 +6,7 @@ import Header from '../components/v2/Header.astro';
 import Footer from '../components/v2/Footer.astro';
 import Ico from '../components/v2/Ico.astro';
 import { COPY } from '../lib/authView';
+import { NOTICE_INNER } from '../lib/codeInput';
 import { routes } from '../lib/routes';
 
 const digits = [1, 2, 3, 4, 5, 6];
@@ -31,7 +32,7 @@ const digits = [1, 2, 3, 4, 5, 6];
           <div class="field">
             <label for="si-email">{COPY.emailLabel}</label>
             <input class="inp" id="si-email" name="email" type="email" autocomplete="email" inputmode="email" autocapitalize="none" spellcheck="false" aria-describedby="si-email-err" />
-            <p class="err" id="si-email-err" role="alert" data-email-err hidden></p>
+            <p class="err" id="si-email-err" data-email-err hidden><Fragment set:html={NOTICE_INNER} /></p>
           </div>
           <label class="chk"><input type="checkbox" name="marketing" data-marketing /><span>{COPY.marketing}</span></label>
           <button type="submit" class="btn bp cta" data-email-cta>{COPY.emailCta}</button>
@@ -64,7 +65,7 @@ const digits = [1, 2, 3, 4, 5, 6];
               />
             ))}
           </div>
-          <p class="err" role="alert" data-code-err hidden></p>
+          <p class="err" data-code-err hidden><Fragment set:html={NOTICE_INNER} /></p>
           <button type="submit" class="btn bp cta" data-code-cta>{COPY.codeCta}</button>
         </form>
         <p class="small" data-resend>

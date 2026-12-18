@@ -10,6 +10,25 @@ export type CodeInputHandlers = {
   onComplete(code: string): void;
 };
 
+/**
+ * Markup inside an error line (`<p class="err" data-…-err hidden>`): the announced sentence in a `role="alert"` span and the
+ * countdown in a plain span beside it. paintNotice() fills it.
+ */
+export const NOTICE_INNER = '<span class="notice"><span role="alert" data-alert></span> <span data-wait></span></span>';
+
+/**
+ * Shows `n` in an error line built with NOTICE_INNER, or hides the line when `n.alert` is empty. Text is written only when it
+ * changes, so a countdown tick touches the wait span alone and the alert is announced once.
+ */
+export function paintNotice(el: HTMLElement, n: { alert: string; wait: string }): void {
+  if (!el.querySelector('[data-alert]')) el.innerHTML = NOTICE_INNER;
+  const alert = el.querySelector<HTMLElement>('[data-alert]')!;
+  const wait = el.querySelector<HTMLElement>('[data-wait]')!;
+  if (alert.textContent !== n.alert) alert.textContent = n.alert;
+  if (wait.textContent !== n.wait) wait.textContent = n.wait;
+  el.hidden = !n.alert;
+}
+
 export const codeValue = (digits: readonly HTMLInputElement[]): string => digits.map((d) => d.value).join('');
 
 /** Empties every box; focus goes to the first when `focus` is set. */

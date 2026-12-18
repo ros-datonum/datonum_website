@@ -191,8 +191,22 @@ export function claimsFrom(provider: Provider, idToken: string, expectedAud: str
   return { subject: c.sub, email, emailVerified: !!fromEmail && verified };
 }
 
-/** Exchanges the authorization code (with the PKCE verifier) for an ID token and returns its claims; null on any failure. */
-export async function exchangeCode(env: Env, provider: Provider, code: string, verifier: string): Promise<Claims | null> {
+/**
+ * A short code from a provider (an OAuth `error` value such as `access_denied` or `invalid_client`), safe to log: lower-case
+ * letters, digits and underscores, at most 40; anything else is `other`. Never a description, token or body.
+ */
+export function oauthErrorCode(v: unknown): string {
+  return typeof v === 'string' && /^[a-z0-9_]{1,40}$/.test(v) ? v : 'other';
+}
+
+/**
+ * Why a token exchange failed, as a fixed reason for the callback's log line: `token_http_<status>` (with `:<error>` when
+ * the token endpoint's JSON names one), `token_no_id_token`, `claims_invalid` (aud or sub), `exchange_threw`.
+ */
+export type ExchangeResult = { claims: Claims } | { reason: string };
+
+/** Exchanges the authorization code (with the PKCE verifier) for an ID token and returns its claims, or why it failed. */
+export async function exchangeCode(env: Env, provider: Provider, code: string, verifier: string): Promise<ExchangeResult> {
   try {
     const res = await fetch(ENDPOINTS[provider].token, {
       method: 'POST',
@@ -206,13 +220,18 @@ export async function exchangeCode(env: Env, provider: Provider, code: string, v
         code_verifier: verifier,
       }),
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      // Only the short `error` field of the JSON body (e.g. invalid_client), never error_description or the body.
+      const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+      const error = body && typeof body === 'object' && body.error !== undefined ? `:${oauthErrorCode(body.error)}` : '';
+      return { reason: `token_http_${res.status}${error}` };
+    }
     const data = (await res.json()) as { id_token?: unknown };
-    if (typeof data.id_token !== 'string') return null;
-    return claimsFrom(provider, data.id_token, clientId(env, provider));
-  } catch (err) {
-    console.error('oauth exchange failed', provider, err instanceof Error ? err.name : 'unknown');
-    return null;
+    if (typeof data.id_token !== 'string') return { reason: 'token_no_id_token' };
+    const claims = claimsFrom(provider, data.id_token, clientId(env, provider));
+    return claims ? { claims } : { reason: 'claims_invalid' };
+  } catch {
+    return { reason: 'exchange_threw' };
   }
 }
 

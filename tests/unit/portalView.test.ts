@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { quote as quoteWith } from '../../src/lib/scanner/summary';
 import { DEFAULT_SETTINGS } from '../../src/lib/settings';
 import type { ScanResult } from '../../src/lib/scanner/scan';
@@ -204,5 +205,16 @@ describe('feature-off states with FEATURES injected (P12)', () => {
     expect(reportOrderLink('$1')).toBe(reportOrderLink('$1', { ...FEATURES }));
     expect(billingDetailsLink()).toBeNull();
     expect(deleteText()).toBe(deleteText({ ...FEATURES }));
+  });
+});
+
+describe('one primary button per view (Workflows page)', () => {
+  test('the header\'s Upload files is secondary, like Sync n8n; the selection bar\'s order button stays the primary', () => {
+    const page = readFileSync('src/pages/account/index.astro', 'utf8');
+    const head = page.slice(page.indexOf('data-head-acts'), page.indexOf('</div>', page.indexOf('data-head-acts')));
+    expect(head).toMatch(/<button type="button" class="btn btnq" data-upload>/);
+    expect(head).not.toMatch(/class="[^"]*\bbp\b/);
+    const island = readFileSync('src/islands/Portal.ts', 'utf8');
+    expect(island).toMatch(/class="btn bp" data-order/);
   });
 });

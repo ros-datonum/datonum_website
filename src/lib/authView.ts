@@ -54,6 +54,26 @@ export type AuthEvent =
 
 const CODE_STEPS: AuthStep[] = ['code', 'wrong', 'expired'];
 
+/*
+ * The resend rules, one copy for the sign-in page (authStep) and the scan block's code step (src/lib/scanView.ts resendView).
+ * `resendIn` counts down from the API's `resendAfter` (202) or a refused send's `retryAfter` (429); `tooMany` marks a wait
+ * that came from a 429, whose notice ends with it.
+ */
+export interface CodeResend { resendIn: number; tooMany: boolean }
+export const RESEND_IDLE: CodeResend = { resendIn: 0, tooMany: false };
+/** A code went out (202): wait `resendAfter` seconds before the next one (fractions round up, never below zero). */
+export const resendSent = (resendAfter: number): CodeResend => ({ resendIn: Math.max(0, Math.ceil(resendAfter)), tooMany: false });
+/** A send was refused (429 too_many): wait `retryAfter` seconds (30 when the API gave none), at least one. */
+export const resendRefused = (retryAfter?: number): CodeResend => ({ resendIn: Math.max(1, Math.ceil(retryAfter ?? 30)), tooMany: true });
+/** One second of the countdown; the too-many notice ends with it. */
+export function resendTick(r: CodeResend): CodeResend {
+  if (r.resendIn <= 0) return r;
+  const resendIn = r.resendIn - 1;
+  return { resendIn, tooMany: resendIn > 0 && r.tooMany };
+}
+/** A new code may be asked for once the wait is over, or at once after a wrong or expired code (`wrong`). */
+export const canResend = (resendIn: number, wrong: boolean): boolean => wrong || resendIn <= 0;
+
 export function authStep(s: AuthState, e: AuthEvent): AuthState {
   switch (e.type) {
     case 'submit-email': {
@@ -64,14 +84,15 @@ export function authStep(s: AuthState, e: AuthEvent): AuthState {
     }
     case 'code-sent':
       if (s.step !== 'sending') return s;
-      return { ...s, step: 'code', resendIn: Math.max(0, Math.ceil(e.resendAfter)), notice: null };
+      return { ...s, step: 'code', resendIn: resendSent(e.resendAfter).resendIn, notice: null };
     case 'send-failed':
       if (s.step !== 'sending') return s;
-      return { ...s, step: s.prev, resendIn: e.reason === 'too_many' ? Math.max(1, Math.ceil(e.retryAfter ?? 30)) : 0, notice: { kind: e.reason } };
+      return { ...s, step: s.prev, resendIn: e.reason === 'too_many' ? resendRefused(e.retryAfter).resendIn : 0, notice: { kind: e.reason } };
     case 'tick': {
       if (s.resendIn <= 0) return s;
-      const resendIn = s.resendIn - 1;
-      return { ...s, resendIn, notice: resendIn === 0 && s.notice?.kind === 'too_many' ? null : s.notice };
+      const tooMany = s.notice?.kind === 'too_many';
+      const r = resendTick({ resendIn: s.resendIn, tooMany });
+      return { ...s, resendIn: r.resendIn, notice: tooMany && !r.tooMany ? null : s.notice };
     }
     case 'submit-code':
       if (!CODE_STEPS.includes(s.step)) return s;
@@ -86,7 +107,7 @@ export function authStep(s: AuthState, e: AuthEvent): AuthState {
       return s.step === 'wrong' || s.step === 'expired' ? { ...s, step: 'code' } : s;
     case 'resend': {
       if (!CODE_STEPS.includes(s.step)) return s;
-      if (s.step === 'code' && s.resendIn > 0) return s;
+      if (!canResend(s.resendIn, s.step !== 'code')) return s;
       return { ...s, step: 'sending', prev: s.step as AuthState['prev'], notice: null };
     }
     case 'change-email':
@@ -112,17 +133,27 @@ export function resendLine(resendIn: number): { before: string; action: string |
     : { before, action: 'send a new code', wait: null, after: '.' };
 }
 
-export function noticeCopy(n: Notice, resendIn: number): string {
+/**
+ * A notice in two parts: `alert`, the sentence the live region announces (once), and `wait`, the running countdown, which is
+ * shown next to it but outside the live region so a screen reader does not read it again every second.
+ */
+export function noticeParts(n: Notice, resendIn: number): { alert: string; wait: string } {
   switch (n.kind) {
     case 'bad_email':
-      return 'Enter an email like name@company.com.';
+      return { alert: 'Enter an email like name@company.com.', wait: '' };
     case 'too_many':
-      return `Too many codes requested. Try again in ${formatCountdown(resendIn)}.`;
+      return { alert: 'Too many codes requested.', wait: `Try again in ${formatCountdown(resendIn)}.` };
     case 'mail_failed':
-      return 'We couldn’t send the email. Try again in a minute, or continue with Google or Microsoft.';
+      return { alert: 'We couldn’t send the email. Try again in a minute, or continue with Google or Microsoft.', wait: '' };
     case 'network':
-      return 'We couldn’t reach the server. Check your connection and try again.';
+      return { alert: 'We couldn’t reach the server. Check your connection and try again.', wait: '' };
   }
+}
+
+/** The notice as one line (both parts). */
+export function noticeCopy(n: Notice, resendIn: number): string {
+  const p = noticeParts(n, resendIn);
+  return p.wait ? `${p.alert} ${p.wait}` : p.alert;
 }
 
 /** Digits of whatever was typed or pasted ("482 913" -> "482913"), at most 6. */

@@ -1,6 +1,7 @@
 /* Orders page (board Portal, Orders), the inputs dialog (board Portal-Dialogs #1, on top of order-dialog.css) and the invoices
    table (board Portal, Invoices and billing). Tokens only. */
 .ords{display:flex;flex-direction:column;gap:20px}
+.ords-cards{display:flex;flex-direction:column;gap:var(--sp-lg)}
 .ords-wait,.ords-msg{margin:0;font-size:14.5px;color:var(--tx2)}
 .ords .linkbtn,.idlg .linkbtn{padding:0;border:0;background:none;font:inherit;color:var(--acx);text-decoration:underline;cursor:pointer}
 .ord{padding:24px;display:flex;flex-direction:column;gap:20px;scroll-margin-top:24px}

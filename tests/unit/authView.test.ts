@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import {
-  authStep, codeDigits, codeSentLine, COPY, formatCountdown, initialAuth, isEmail, noticeCopy, providerStartHref, resendLine, safeReturnPath,
+  authStep, codeDigits, codeSentLine, COPY, formatCountdown, initialAuth, isEmail, noticeCopy, noticeParts, providerStartHref, resendLine, safeReturnPath,
   type AuthState,
 } from '../../src/lib/authView';
 
@@ -142,9 +142,48 @@ describe('noticeCopy', () => {
   });
 });
 
+describe('noticeParts (the live region says the sentence once; the countdown ticks outside it)', () => {
+  test('only the too-many notice has a wait, and only the wait changes with time', () => {
+    expect(noticeParts({ kind: 'too_many' }, 45)).toEqual({ alert: 'Too many codes requested.', wait: 'Try again in 0:45.' });
+    expect(noticeParts({ kind: 'too_many' }, 44).alert).toBe(noticeParts({ kind: 'too_many' }, 45).alert);
+    for (const kind of ['bad_email', 'mail_failed', 'network'] as const) {
+      expect(noticeParts({ kind }, 30).wait, kind).toBe('');
+      expect(noticeParts({ kind }, 30).alert, kind).toBe(noticeCopy({ kind }, 30));
+    }
+  });
+});
+
 describe('providerStartHref (plan 4: the tips-and-offers box)', () => {
   test('carries the return path, and mc=1 only while the box is ticked', () => {
     expect(providerStartHref('google', '/account', false)).toBe('/api/auth/google/start?return=%2Faccount');
     expect(providerStartHref('microsoft', '/?scan=report', true)).toBe('/api/auth/microsoft/start?return=%2F%3Fscan%3Dreport&mc=1');
+  });
+});
+
+describe('one copy of the resend rules (review M-5): authStep and the scan code step agree', () => {
+  test('the same sends, refusals and ticks give the same wait, notice and permission', async () => {
+    const { resendView } = await import('../../src/lib/scanView');
+    const { RESEND_IDLE, resendRefused, resendSent, resendTick, canResend } = await import('../../src/lib/authView');
+    let s = authStep(at({ step: 'sending', prev: 'email', email: 'a@b.co' }), { type: 'code-sent', resendAfter: 2.4 });
+    let r = resendSent(2.4);
+    const same = () => {
+      expect(s.resendIn).toBe(r.resendIn);
+      expect(s.notice?.kind === 'too_many').toBe(r.tooMany);
+      expect(authStep(s, { type: 'resend' }).step === 'sending').toBe(resendView(r, false).canSend);
+      expect(canResend(s.resendIn, false)).toBe(resendView(r, false).canSend);
+    };
+    same();
+    for (let i = 0; i < 4; i++) { s = authStep(s, { type: 'tick' }); r = resendTick(r); same(); }
+    // A refused resend (429), with and without retryAfter, then the wait runs out.
+    for (const retryAfter of [2, undefined]) {
+      s = authStep(authStep(s, { type: 'resend' }), { type: 'send-failed', reason: 'too_many', retryAfter });
+      r = resendRefused(retryAfter);
+      same();
+      while (r.resendIn > 0) { s = authStep(s, { type: 'tick' }); r = resendTick(r); same(); }
+    }
+    expect(r).toEqual(RESEND_IDLE);
+    // After a wrong code a new code is allowed at once, wait or not.
+    expect(authStep(at({ step: 'wrong', resendIn: 20 }), { type: 'resend' }).step).toBe('sending');
+    expect(resendView(resendSent(20), true).canSend).toBe(true);
   });
 });

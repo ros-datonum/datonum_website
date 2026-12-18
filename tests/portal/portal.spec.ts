@@ -80,6 +80,10 @@ test('Upload files in the portal scans in the browser and saves through /api/wor
   await expect(row).toBeVisible();
   await expect(row.getByText('Uploaded')).toBeVisible();
   await expect(row.getByRole('link', { name: 'Open report' })).toHaveAttribute('href', /\/account\/report\?id=[a-z2-7]+$/);
+  // One primary button per view: next to the list, Upload files is secondary (as Sync n8n); the order button is the primary.
+  const headUpload = page.locator('[data-head-acts] [data-upload]');
+  await expect(headUpload).toHaveClass(/\bbtnq\b/);
+  await expect(headUpload).not.toHaveClass(/\bbp\b/);
   // Only the sanitized workflow was sent.
   expect(bodies).toHaveLength(1);
   expect(bodies[0]).not.toMatch(/sk-test-123|Bearer abc|hook-path-xyz|pinData/);

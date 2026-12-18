@@ -179,6 +179,24 @@ test('the Terms changed since the page was built (409 terms_changed): the dialog
   await expect(page).not.toHaveURL(STRIPE_PAGE);
 });
 
+test('a billing country we do not sell to (400 country_not_served): the message, and no Try again', async ({ page }) => {
+  await signedIn(page);
+  await saveBilling(page, 'US');
+  const id = await seed(page, 'demo-1-before.json', 'lead-qualifier.json', 'wf-blocked');
+  const seen = watch(page);
+  // The server's answer for a row saved with a blocked country before the change (worker tests cover the server side).
+  await page.route('**/api/orders/quote', (route) => route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'country_not_served' }) }));
+  await page.goto(`/account/report?id=${id}`);
+  await page.getByRole('button', { name: /^Order fix/ }).click();
+  const dialog = page.getByRole('dialog', { name: 'Order fix' });
+  await expect(dialog.getByRole('alert')).toHaveText('We can’t take orders from this country.');
+  await expect(dialog.getByRole('button', { name: 'Try again' })).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: 'Continue to payment' })).toHaveCount(0);
+  expect(quotes(seen)).toHaveLength(1);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
 test('without billing details the dialog asks for them first', async ({ page }) => {
   await signedIn(page);
   await seed(page, 'demo-3-before.json', 'small.json', 'wf-s');

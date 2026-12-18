@@ -14,7 +14,7 @@ import { HttpError } from './http';
 import { randomId } from './ids';
 import { cancelJobs, enqueue } from './jobs';
 import { ACTIVE_STATUSES, type OrderStatus } from './orderStatus';
-import { checkCurrency, loadBilling, orderableRows, quoteWith, QuoteError, type BillingRow, type QuoteInput, type ServerQuote, type ServerQuoteLine } from './pricing';
+import { checkCurrency, loadBilling, orderableRows, quoteWith, QuoteError, refuseBlockedCountry, type BillingRow, type QuoteInput, type ServerQuote, type ServerQuoteLine } from './pricing';
 import { checkVies, type TaxTreatment } from './tax';
 import { checkTermsVersion, currentSettings } from './settings';
 import { goLiveDeadline, WITHDRAWAL_CONSENT } from '../../src/lib/orderView';
@@ -449,6 +449,7 @@ export async function insertOrder(
 export async function createOrder(env: Env, userId: string, input: QuoteInput, withdrawalConsent?: unknown, marketingOptOut = false, termsVersion?: unknown): Promise<{ orderId: string }> {
   let billing = await loadBilling(env.DB, userId);
   if (!billing) throw new QuoteError(409, 'billing_required');
+  refuseBlockedCountry(billing);
   withdrawalConsentFor(billing, withdrawalConsent);
   checkCurrency(input, billing);
   // Ownership and orderability first: a request that will be refused never reaches VIES.

@@ -12,7 +12,7 @@ import { leadSummary, quote, type Currency } from '../lib/scanner/summary';
 import { submitScanLead } from '../lib/hubspot';
 import { attachFacts } from '../lib/factsClient';
 import { ApiError, type ApiErrorCode, me, requestCode, saveWorkflows, sendAnonymousScan, verifyCode, type SessionUser } from '../lib/api';
-import { clearCode, codeValue, wireCodeInput } from '../lib/codeInput';
+import { clearCode, codeValue, NOTICE_INNER, paintNotice, wireCodeInput } from '../lib/codeInput';
 import { COPY as AUTH_COPY, noticeCopy, providerStartHref, type Notice } from '../lib/authView';
 import { formatPrice, privateTotalLine } from '../lib/quoteView';
 import { SITE_SETTINGS } from '../config/siteSettings';
@@ -24,7 +24,7 @@ import {
   hotspotLabel, initialState, kindOf, layoutMap, nextState, reportNote, rowViews, showsCustom, totalLabel, workflowsScanned,
   OPEN_REPORT, PENDING_KEY, SAVED_COPY, SAVE_TOO_LARGE, SAVE_TOO_MANY, SCAN_RETURN, codeStepLine, packPending, saveItems, unpackPending,
   applyCollected, type BlockEvent, type BlockState, type Entry, type FileStatus, type Replacement,
-  NUMBERS_NOTE,
+  NUMBERS_NOTE, RESEND_IDLE, resendRefused, resendSent, resendTick, resendView, type CodeResend,
 } from '../lib/scanView';
 
 /** Sizes, prices and the guarantee. */
@@ -67,6 +67,9 @@ class ScanBlock extends HTMLElement {
   /** What the failed save said, for the message under the report button. */
   private saveError: ApiErrorCode | '' = '';
   private codeNotice = '';
+  /** The code step's resend control (same line and rules as the sign-in page). */
+  private resend: CodeResend = RESEND_IDLE;
+  private resendTimer: number | undefined;
   private zoom = 1;
   private dragDepth = 0;
   private input!: HTMLInputElement;
@@ -141,6 +144,11 @@ class ScanBlock extends HTMLElement {
     onCurrencyChange(() => this.refreshPrices());
     this.show();
     void this.restorePending();
+  }
+
+  disconnectedCallback(): void {
+    window.clearInterval(this.resendTimer);
+    this.resendTimer = undefined;
   }
 
   /* ---------- state ---------- */
@@ -358,13 +366,14 @@ class ScanBlock extends HTMLElement {
         <div class="code-digits" role="group" aria-label="6-digit code">${[1, 2, 3, 4, 5, 6].map((n) => `
           <input class="inp mono dig" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" autocomplete="${n === 1 ? 'one-time-code' : 'off'}" aria-label="Digit ${n}" data-digit${wrong ? ' aria-invalid="true"' : ''} />`).join('')}
         </div>
-        <p class="msg err" role="alert" data-code-err${wrong ? '' : ' hidden'}>${esc(this.codeNotice)}</p>
+        <p class="msg err" data-code-err hidden>${NOTICE_INNER}</p>
         <div class="code-act">
           <button type="submit" class="btn bp" data-code-cta>${esc(OPEN_REPORT)}</button>
           <span class="code-or">or <a class="lnk" href="${href('google')}" data-provider="google">Google</a> · <a class="lnk" href="${href('microsoft')}" data-provider="microsoft">Microsoft</a></span>
         </div>
         <p class="mail-note">${esc(reportNote(withHotspots))}</p>
-        <span class="code-links"><button type="button" class="lnk linkbtn" data-act="code-back">${esc(AUTH_COPY.back)}</button>${wrong ? `<button type="button" class="lnk linkbtn" data-act="code-new">${esc(AUTH_COPY.sendNew)}</button>` : ''}</span>
+        <p class="mail-note code-resend" data-resend hidden><span data-resend-before></span><span class="wait" data-resend-wait></span><button type="button" class="lnk linkbtn" data-act="code-resend" data-resend-action hidden></button><span data-resend-after></span></p>
+        <span class="code-links"><button type="button" class="lnk linkbtn" data-act="code-back">${esc(AUTH_COPY.back)}</button><button type="button" class="lnk linkbtn" data-act="code-new" hidden>${esc(AUTH_COPY.sendNew)}</button></span>
       </form>`;
   }
 
@@ -377,13 +386,59 @@ class ScanBlock extends HTMLElement {
         if (!this.codeNotice) return;
         this.codeNotice = '';
         digits.forEach((d) => d.removeAttribute('aria-invalid'));
-        const err = this.querySelector<HTMLElement>('[data-code-err]');
-        if (err) err.hidden = true;
-        this.querySelector('[data-act=code-new]')?.remove();
+        this.paintResend();
       },
       onComplete: () => void this.submitCode(),
     });
+    this.paintResend();
+    this.syncResendTimer();
     if (focus) digits[0]!.focus();
+  }
+
+  /**
+   * Fills the resend line in place (the countdown ticks without redrawing the step, so typed digits stay): the wait, then
+   * the action; after a wrong or expired code "Send a new code" instead. The error line carries a too-many wait while no
+   * code problem is shown.
+   */
+  private paintResend(): void {
+    const line = this.querySelector<HTMLElement>('[data-resend]');
+    if (!line) return;
+    const v = resendView(this.resend, !!this.codeNotice);
+    line.hidden = !v.showLine;
+    line.querySelector('[data-resend-before]')!.textContent = v.line.before;
+    line.querySelector('[data-resend-wait]')!.textContent = v.line.wait ?? '';
+    const action = line.querySelector<HTMLButtonElement>('[data-resend-action]')!;
+    action.hidden = !v.line.action;
+    action.textContent = v.line.action ?? '';
+    line.querySelector('[data-resend-after]')!.textContent = v.line.after;
+    const sendNew = this.querySelector<HTMLButtonElement>('[data-act=code-new]');
+    if (sendNew) sendNew.hidden = !v.sendNew;
+    // The sentence is announced once; a too-many countdown ticks beside it, outside the live region.
+    const err = this.querySelector<HTMLElement>('[data-code-err]');
+    if (err) paintNotice(err, this.codeNotice ? { alert: this.codeNotice, wait: '' } : v.notice);
+  }
+
+  /** One-second countdown while a wait runs on the code step; stops at zero or when the step goes. */
+  private syncResendTimer(): void {
+    const on = this.mail === 'code' && this.resend.resendIn > 0;
+    if (on && this.resendTimer === undefined) {
+      this.resendTimer = window.setInterval(() => this.tickResend(), 1000); // timer-ok: resend countdown, local only, fetches nothing
+    } else if (!on && this.resendTimer !== undefined) {
+      window.clearInterval(this.resendTimer);
+      this.resendTimer = undefined;
+    }
+  }
+
+  private tickResend(): void {
+    this.resend = resendTick(this.resend);
+    this.paintResend();
+    this.syncResendTimer();
+  }
+
+  /** "send a new code" (after the wait) or "Send a new code" (after a wrong or expired code). The ticked box is kept. */
+  private resendCode(): void {
+    if (this.sending || !resendView(this.resend, !!this.codeNotice).canSend) return;
+    void this.sendCode(this.lastEmail, true);
   }
 
   private calmHtml(e: Entry): string {
@@ -534,9 +589,11 @@ class ScanBlock extends HTMLElement {
     else if (act === 'code-back') {
       this.mail = 'email';
       this.codeNotice = '';
+      this.resend = RESEND_IDLE;
+      this.syncResendTimer();
       this.renderResult();
       this.querySelector<HTMLInputElement>('input[type=email]')?.focus();
-    } else if (act === 'code-new') void this.sendCode(this.lastEmail, true);
+    } else if (act === 'code-new' || act === 'code-resend') this.resendCode();
     else if (act === 'pick') this.openPicker();
     else if (act === 'reset' || act === 'again') {
       this.reset();
@@ -564,6 +621,8 @@ class ScanBlock extends HTMLElement {
     this.mail = 'email';
     this.marketing = false;
     this.codeNotice = '';
+    this.resend = RESEND_IDLE;
+    this.syncResendTimer();
     this.saveFailed = false;
     this.sel = 0;
     this.zoom = 1;
@@ -617,20 +676,40 @@ class ScanBlock extends HTMLElement {
     ok.hidden = false;
   }
 
-  /** Asks for a code. On success the field turns into the code step; otherwise returns the line to show. */
+  /**
+   * Asks for a code. On success the field turns into the code step (or a fresh code step, `again`) and the resend wait
+   * starts from the API's `resendAfter`; otherwise returns the line to show. A refused resend (429) shows its wait on the
+   * code step, as the sign-in page does. Nothing here touches the tips-and-offers box.
+   */
   private async sendCode(email: string, again: boolean): Promise<string | null> {
+    let resendAfter: number;
+    if (again) this.sending = true;
     try {
-      await requestCode(email);
+      ({ resendAfter } = await requestCode(email));
     } catch (err) {
+      if (again) this.sending = false;
       const e = err instanceof ApiError ? err : null;
       const kind: Notice['kind'] = e?.code === 'too_many' || e?.code === 'bad_email' || e?.code === 'mail_failed' ? e.code : 'network';
       if (kind === 'bad_email') return EMAIL_INVALID;
       const line = noticeCopy({ kind }, Math.ceil(e?.retryAfter ?? 30));
-      if (again) { this.codeNotice = line; this.renderResult(); }
+      if (again) {
+        // Painted in place, not redrawn: typed digits stay, and focus goes to the first empty box (the button that was
+        // pressed is hidden during the wait).
+        if (kind === 'too_many') {
+          this.codeNotice = '';
+          this.resend = resendRefused(e?.retryAfter);
+        } else this.codeNotice = line;
+        this.paintResend();
+        this.syncResendTimer();
+        const digits = [...this.querySelectorAll<HTMLInputElement>('[data-digit]')];
+        (digits.find((d) => !d.value) ?? digits[digits.length - 1])?.focus();
+      }
       return line;
     }
+    if (again) this.sending = false;
     this.mail = 'code';
     this.codeNotice = '';
+    this.resend = resendSent(resendAfter);
     this.renderResult();
     this.wireCode(true);
     return null;

@@ -37,6 +37,9 @@ test('billing page: form with the board currency line, saved details, tax line, 
   await expect(page.getByRole('link', { name: 'Add billing details' })).toHaveAttribute('href', '#billing-details');
 
   await expect(page.getByRole('button', { name: 'Save details' })).toBeDisabled();
+  // Countries we do not sell to are not offered.
+  for (const c of ['RU', 'BY', 'IR', 'KP', 'SY', 'CU']) await expect(page.locator(`#f-country option[value="${c}"]`)).toHaveCount(0);
+  await expect(page.locator('#f-country option[value="UA"]')).toHaveCount(1);
   await fill(page, { country: 'GB' });
   await expect(page.getByText('Currency: GBP, set from your country')).toBeVisible();
   await page.getByLabel('Country').selectOption('DE');
@@ -89,6 +92,41 @@ test('a missing company name is refused with a message and focus on the field', 
   await expect(page.getByText('Add your company name.')).toBeVisible();
   await expect(page.getByLabel('Company name')).toBeFocused();
   await expect(page.getByLabel('Company name')).toHaveAttribute('aria-invalid', 'true');
+});
+
+test('a row saved with a country we no longer sell to shows the placeholder, never the first country, and needs a real pick', async ({ page }) => {
+  await signedIn(page);
+  await page.goto('/account/billing');
+  await fill(page, { country: 'GB' });
+  await page.getByRole('button', { name: 'Save details' }).click();
+  await expect(page.getByText('Saved.')).toBeVisible();
+  // A row from before the change: the API returns it with country RU (the API no longer accepts RU on a save).
+  await page.route('**/api/billing', async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    const res = await route.fetch();
+    return route.fulfill({ response: res, json: { ...(await res.json()), country: 'RU' } });
+  });
+  const puts: string[] = [];
+  page.on('request', (r) => { if (r.url().endsWith('/api/billing') && r.method() === 'PUT') puts.push(r.postData() ?? ''); });
+  await page.reload();
+  const country = page.getByLabel('Country');
+  await expect(page.getByLabel('Company name')).toHaveValue('Acme Ltd');
+  await expect(country).toHaveValue('');
+  expect(await country.evaluate((el: HTMLSelectElement) => el.selectedIndex)).toBe(0);
+  await expect(page.getByText('We can’t take orders from this country.')).toBeVisible();
+  await expect(page.getByText(/^Currency:/)).toHaveCount(0);
+  // Nothing changed yet: Save stays off. Another edit enables it, but without a country the save is refused here.
+  await expect(page.getByRole('button', { name: 'Save details' })).toBeDisabled();
+  await page.getByLabel('City').fill('Leeds');
+  await page.getByRole('button', { name: 'Save details' }).click();
+  await expect(page.getByText('Pick your country from the list.')).toBeVisible();
+  await expect(country).toBeFocused();
+  expect(puts).toEqual([]);
+  await country.selectOption('GB');
+  await expect(page.getByText('We can’t take orders from this country.')).toBeHidden();
+  await page.getByRole('button', { name: 'Save details' }).click();
+  await expect(page.getByText('Saved.')).toBeVisible();
+  expect(JSON.parse(puts[0]!)).toMatchObject({ country: 'GB', city: 'Leeds' });
 });
 
 test('the form fits a phone screen', async ({ page }) => {

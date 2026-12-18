@@ -1,7 +1,7 @@
 import { ApiError, me, requestCode, verifyCode } from '../lib/api';
-import { codeValue, wireCodeInput } from '../lib/codeInput';
+import { codeValue, paintNotice, wireCodeInput } from '../lib/codeInput';
 import {
-  authStep, codeSentLine, COPY, initialAuth, noticeCopy, providerStartHref, resendLine, safeReturnPath,
+  authStep, codeSentLine, COPY, initialAuth, noticeParts, providerStartHref, resendLine, safeReturnPath,
   type AuthEvent, type AuthState,
 } from '../lib/authView';
 
@@ -150,10 +150,10 @@ class SignInFlow extends HTMLElement {
     const busy = s.step === 'sending';
     $.emailCta.disabled = busy;
     $.emailCta.setAttribute('aria-busy', String(busy));
-    const emailNotice = s.step === 'email' && s.notice ? noticeCopy(s.notice, s.resendIn) : '';
-    $.emailErr.hidden = !emailNotice;
-    $.emailErr.textContent = emailNotice;
-    $.email.setAttribute('aria-invalid', String(!!emailNotice && s.notice?.kind === 'bad_email'));
+    // The sentence is announced once; a too-many countdown ticks beside it, outside the live region (codeInput.paintNotice).
+    const emailNotice = s.step === 'email' && s.notice ? noticeParts(s.notice, s.resendIn) : { alert: '', wait: '' };
+    paintNotice($.emailErr, emailNotice);
+    $.email.setAttribute('aria-invalid', String(!!emailNotice.alert && s.notice?.kind === 'bad_email'));
 
     // States 2 and 3
     $.sent.replaceChildren();
@@ -167,12 +167,11 @@ class SignInFlow extends HTMLElement {
 
     const wrong = s.step === 'wrong';
     const expired = s.step === 'expired';
-    let codeNotice = '';
-    if (s.notice && onCode) codeNotice = noticeCopy(s.notice, s.resendIn);
-    else if (wrong) codeNotice = COPY.wrong;
-    else if (expired) codeNotice = COPY.expired;
-    $.codeErr.hidden = !codeNotice;
-    $.codeErr.textContent = codeNotice;
+    let codeNotice = { alert: '', wait: '' };
+    if (s.notice && onCode) codeNotice = noticeParts(s.notice, s.resendIn);
+    else if (wrong) codeNotice = { alert: COPY.wrong, wait: '' };
+    else if (expired) codeNotice = { alert: COPY.expired, wait: '' };
+    paintNotice($.codeErr, codeNotice);
     for (const d of $.digits) {
       d.setAttribute('aria-invalid', String(wrong || expired));
       d.disabled = s.step === 'verifying' || s.step === 'done';

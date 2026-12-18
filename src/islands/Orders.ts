@@ -14,7 +14,7 @@
 import { ApiError, acceptQuote, cancelOrder, getOrder, listOrders, markLive, startCheckout, uploadOrderFile, withdrawOrder } from '../lib/api';
 import { iconSvg } from '../lib/icons';
 import { onLive } from '../lib/live';
-import { BILLING_CHANGED, CANCEL_COPY, CLAIM_COPY, ORDERS_COPY, ORDER_COPY, PAYMENT_BANNER_EVENT, PAYMENT_COPY, QUOTE_COPY, TERMS_CHANGED, VIES_UNAVAILABLE, WITHDRAWAL_CONSENT, WITHDRAW_COPY, liveRefusedText, orderCardView, pageActions, quoteCardView, uploadErrorText, type BuyerKind, type OrderCard, type OrderDetail, type QuoteCard, type QuoteItem } from '../lib/orderView';
+import { BILLING_CHANGED, CANCEL_COPY, CLAIM_COPY, ORDERS_COPY, ORDER_COPY, PAYMENT_BANNER_EVENT, PAYMENT_COPY, QUOTE_COPY, TERMS_CHANGED, COUNTRY_NOT_SERVED, VIES_UNAVAILABLE, WITHDRAWAL_CONSENT, WITHDRAW_COPY, liveRefusedText, orderCardView, pageActions, quoteCardView, uploadErrorText, type BuyerKind, type OrderCard, type OrderDetail, type QuoteCard, type QuoteItem } from '../lib/orderView';
 import { SITE_SETTINGS } from '../config/siteSettings';
 /** The upload cap and the Terms version the page shows (quote accept, F-r2). Delivery days and the inputs range come with each order. */
 const SETTINGS = SITE_SETTINGS;
@@ -356,7 +356,7 @@ class OrdersList extends HTMLElement {
       }
       this.notes.set(id, {
         text: code === 'withdrawal_consent_required' ? BILLING_CHANGED : code === 'billing_required' ? QUOTE_COPY.billing : code === 'quote_expired' ? QUOTE_COPY.expired : code === 'quote_accepted' ? QUOTE_COPY.accepted
-          : code === 'vies_unavailable' ? VIES_UNAVAILABLE : code === 'terms_changed' ? TERMS_CHANGED : QUOTE_COPY.failed,
+          : code === 'vies_unavailable' ? VIES_UNAVAILABLE : code === 'terms_changed' ? TERMS_CHANGED : code === 'country_not_served' ? COUNTRY_NOT_SERVED : QUOTE_COPY.failed,
         err: true,
       });
     }
@@ -374,7 +374,8 @@ class OrdersList extends HTMLElement {
       location.assign(url);
       return;
     } catch (err) {
-      this.notes.set(id, { text: err instanceof ApiError && err.code === 'already_paid' ? PAYMENT_COPY.alreadyPaid : PAYMENT_COPY.payFailed, err: true });
+      const code = err instanceof ApiError ? err.code : '';
+      this.notes.set(id, { text: code === 'already_paid' ? PAYMENT_COPY.alreadyPaid : code === 'country_not_served' ? COUNTRY_NOT_SERVED : PAYMENT_COPY.payFailed, err: true });
     }
     this.busy.delete(id);
     this.draw();
