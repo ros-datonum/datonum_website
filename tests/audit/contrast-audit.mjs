@@ -306,14 +306,13 @@ function measure(opts) {
     // underlined, with text of its own block around it ("We couldn't load it. Try again").
     const isButton = !isField && !isTick && !el.matches('[role=switch], [role=checkbox], [role=radio], [role=tab]') &&
       el.matches('button, [role=button], a.btn, input[type=submit], input[type=button], input[type=reset]');
+    // Exactly an inline link (review M4): underlined, laid out in the line (inline or a button's default inline-block), and either a text node of its own parent next to it
+    // (running text) or the only content of a table cell (the order number that opens its row's panel).
     let inlineLink = false;
-    if (isButton && /underline/.test(cs.textDecorationLine)) {
-      let block = el.parentElement;
-      while (block && /^inline/.test(getComputedStyle(block).display) && block.parentElement) block = block.parentElement;
-      const own = (el.textContent || '').trim();
-      const around = block ? (block.textContent || '').replace(el.textContent || '', '').trim() : '';
-      // In running text, or the link of a table row (the order number that opens its panel).
-      inlineLink = !!own && (around.length > 0 || (!!block && block.matches('td, th')));
+    if (isButton && /underline/.test(cs.textDecorationLine) && (cs.display === 'inline' || cs.display === 'inline-block') && (el.textContent || '').trim()) {
+      const parent = el.parentElement;
+      const textSibling = !!parent && [...parent.childNodes].some((n) => n !== el && n.nodeType === Node.TEXT_NODE && n.textContent.trim());
+      inlineLink = textSibling || (!!parent && parent.matches('td, th'));
     }
     // A navigation item drawn like the links beside it (the footer's "Cookie settings", the sidebar's "Sign out").
     const navItem = isButton && !el.classList.contains('btn') && (!!el.closest('nav') || el.matches('.side .nav, .ad-side .ad-nav:not(.ad-icon)'));
