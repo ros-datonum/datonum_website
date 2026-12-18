@@ -48,6 +48,12 @@ h1,h2,h3{text-wrap:balance;margin:0}
 :where(input[type=radio]):checked:not(.section__toggle)::before{content:'';width:8px;height:8px;border-radius:50%;background:var(--ac)}
 :where(input[type=checkbox],input[type=radio]):disabled:not(.section__toggle){opacity:.5;cursor:default}
 :where(input[type=checkbox],input[type=radio]):focus-visible:not(.section__toggle){outline:2px solid var(--acx);outline-offset:2px}
+/* Forced colours (Windows High Contrast) drop box-shadow and force backgrounds, which would erase the drawn box, tick and
+   dot above: there the browser draws the controls again, in the system colours, so their state stays visible. */
+@media (forced-colors:active){
+  :where(input[type=checkbox],input[type=radio]):not(.section__toggle){appearance:auto;-webkit-appearance:auto}
+  :where(input[type=checkbox],input[type=radio]):checked:not(.section__toggle)::before{content:none}
+}
 
 @media (prefers-reduced-motion:reduce){.btn{transition:none}.btn:hover{transform:none}}
 

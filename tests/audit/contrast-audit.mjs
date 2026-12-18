@@ -15,6 +15,8 @@
 //            checkboxes and radios are drawn by the browser, so their edge is read from screenshot pixels;
 //   focus    the focus indicator (outline, or a ring that appears on focus) against the surface it is drawn on: 3:1.
 // Disabled controls are listed but exempt (WCAG 1.4.3/1.4.11 exempt inactive components).
+// A forced-colours pass (Windows High Contrast, emulated) checks that checkboxes and radios keep a visible box (3:1 from
+// pixels) and, ticked, a visible state inside it (3:1): sign-in, billing, Workflows and the order dialog.
 // Output: .superpowers/sdd/contrast-audit-<out>.md and screenshots in .superpowers/sdd/contrast-shots/<out>/<state>-<theme>.png.
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -110,7 +112,8 @@ const hex = (c) => '#' + c.map((v) => Math.round(v).toString(16).padStart(2, '0'
 /* ---------------- in-page measurement ---------------- */
 
 // Runs in the page. Returns one record per visible control (`nativeTick`: a checkbox or radio the browser draws).
-function measure(scope) {
+function measure(opts) {
+  const { scope = null, only = null } = opts || {};
   const parse = (s) => {
     const m = /rgba?\(([^)]+)\)/.exec(s || '');
     if (!m) return null;
@@ -199,6 +202,7 @@ function measure(scope) {
     // A visually hidden input is shown by its label: measure the label.
     if (el.matches('input') && tiny(el)) el = el.closest('label') || (el.id && document.querySelector(`label[for="${CSS.escape(el.id)}"]`)) || el;
     if (seen.has(el) || !visible(el)) continue;
+    if (only === 'ticks' && !el.matches('input[type=checkbox], input[type=radio]')) continue;
     const cs = getComputedStyle(el);
     const behind = behindOf(el);
     const own = paint(el);
@@ -284,7 +288,7 @@ function measure(scope) {
 
     out.push({
       idx: out.length, tag: el.tagName.toLowerCase(), type: raw.getAttribute('type') || raw.getAttribute('role') || '', name: nameOf(raw), sel: pathOf(el),
-      disabled, text, boundary, drawn, needsBoundary, nativeTick, behind: hex(behind.c), bgImage: behind.img || own.img,
+      disabled, text, boundary, drawn, needsBoundary, nativeTick, tick: isTick, checked: raw.checked === true, behind: hex(behind.c), bgImage: behind.img || own.img,
       rect: (() => { const r = el.getBoundingClientRect(); return { x: r.x + scrollX, y: r.y + scrollY, w: r.width, h: r.height }; })(),
     });
     el.setAttribute('data-audit-idx', String(out.length - 1));
@@ -348,30 +352,66 @@ function focusRing(i) {
 /* ---------------- one state ---------------- */
 
 const rows = [];
-async function audit(page, state, theme, scope = null) {
+/**
+ * `opts.mode`: 'normal' (default), or 'forced' (forced colours emulated: only checkboxes and radios, read from pixels, since
+ * the system colours replace the computed ones; a ticked one must show its tick or fill inside the box at 3:1).
+ */
+async function audit(page, state, theme, opts = {}) {
+  const mode = opts.mode ?? 'normal';
+  const forced = mode === 'forced';
+  if (forced) await page.emulateMedia({ forcedColors: 'active' });
   await page.waitForTimeout(400);
   await page.evaluate(() => document.fonts.ready);
+  if (forced) {
+    // Forced colours really applied: a probe painted with the action colour is drawn in a system colour instead.
+    await page.evaluate(() => {
+      const probe = document.createElement('div');
+      probe.id = 'audit-probe';
+      probe.style.cssText = 'position:fixed;left:0;top:0;width:8px;height:8px;z-index:2147483647;background:var(--ac)';
+      document.body.append(probe);
+    });
+    const px = decodePng(await page.screenshot({ clip: { x: 2, y: 2, width: 2, height: 2 } })).at(0, 0);
+    const ac = await page.evaluate(() => {
+      document.getElementById('audit-probe').remove();
+      const h = getComputedStyle(document.documentElement).getPropertyValue('--ac').trim().replace('#', '');
+      return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
+    });
+    if (px.every((v, i) => Math.abs(v - ac[i]) <= 2)) throw new Error(`${state} ${theme}: forced colours are not applied`);
+  }
   mkdirSync(SHOTS, { recursive: true });
-  await page.screenshot({ path: `${SHOTS}/${state}-${theme}.png`, fullPage: true });
-  const found = await page.evaluate(measure, scope);
-  const full = decodePng(await page.screenshot({ fullPage: true }));
+  // A full-page capture drops Chrome's forced-colours emulation, so under forced colours the viewport is made as tall as the
+  // page instead.
+  const size = page.viewportSize();
+  if (forced) await page.setViewportSize({ width: size.width, height: await page.evaluate(() => document.documentElement.scrollHeight) });
+  await page.screenshot({ path: `${SHOTS}/${state}-${theme}${mode === 'normal' ? '' : `-${mode}`}.png`, fullPage: !forced });
+  const found = await page.evaluate(measure, { scope: opts.scope ?? null, only: forced ? 'ticks' : null });
+  const full = decodePng(await page.screenshot({ fullPage: !forced }));
+  if (forced) await page.setViewportSize(size);
   await page.keyboard.press('Shift');
   for (const r of found) {
-    if (r.nativeTick) {
-      // The UA draws the box: the strongest pixel on its outer 2 px frame against the surface behind it.
-      const behind = [parseInt(r.behind.slice(1, 3), 16), parseInt(r.behind.slice(3, 5), 16), parseInt(r.behind.slice(5, 7), 16)];
-      let best = null;
+    if (r.nativeTick || (forced && r.tick)) {
+      // The UA draws the box (or forced colours replace what CSS drew): the strongest pixel on its outer 2 px frame against
+      // the surface behind it. Under forced colours the surface is read from the pixels just left of the box.
       const x0 = Math.round(r.rect.x), y0 = Math.round(r.rect.y), x1 = Math.round(r.rect.x + r.rect.w) - 1, y1 = Math.round(r.rect.y + r.rect.h) - 1;
+      const behind = forced
+        ? full.at(Math.max(0, x0 - 4), Math.round((y0 + y1) / 2))
+        : [parseInt(r.behind.slice(1, 3), 16), parseInt(r.behind.slice(3, 5), 16), parseInt(r.behind.slice(5, 7), 16)];
+      let best = null;
+      let inner = null;
       for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
-        if (x > x0 + 1 && x < x1 - 1 && y > y0 + 1 && y < y1 - 1) continue;
         if (x < 0 || y < 0 || x >= full.w || y >= full.h) continue;
         const c = full.at(x, y);
         const k = ratio(c, behind);
-        if (!best || k > best.ratio) best = { src: 'pixels (native)', fg: hex(c), bg: r.behind, ratio: k };
+        const frame = !(x > x0 + 1 && x < x1 - 1 && y > y0 + 1 && y < y1 - 1);
+        if (frame && (!best || k > best.ratio)) best = { src: forced ? 'pixels (forced colours)' : 'pixels (native)', fg: hex(c), bg: hex(behind), ratio: k };
+        if (!frame && (!inner || k > inner.ratio)) inner = { fg: hex(c), bg: hex(behind), ratio: k };
       }
       r.boundary = best;
+      r.needsBoundary = true;
+      // A ticked box must show it inside (the tick, the dot or the fill).
+      if (forced && r.checked) r.text = inner ? { what: 'ticked state', ...inner, need: 3 } : null;
     }
-    r.focus = r.disabled ? null : await page.evaluate(focusRing, r.idx);
+    r.focus = r.disabled || forced ? null : await page.evaluate(focusRing, r.idx);
     const fails = [];
     if (!r.disabled) {
       if (r.text && r.text.ratio < r.text.need) fails.push('text');
@@ -379,13 +419,13 @@ async function audit(page, state, theme, scope = null) {
       // Fields, ticks and switches, and every control with a drawn edge (border or ring), need 3:1.
       if (r.boundary && r.boundary.ratio < 3 && (r.needsBoundary || r.drawn || r.nativeTick)) fails.push('boundary');
       if (!r.boundary && r.needsBoundary) fails.push('boundary (none)');
-      if (!r.focus || r.focus.none) fails.push(`focus (${r.focus ? r.focus.none : 'none'})`);
-      else if (r.focus.ratio < 3) fails.push('focus');
+      if (!forced && (!r.focus || r.focus.none)) fails.push(`focus (${r.focus ? r.focus.none : 'none'})`);
+      else if (!forced && r.focus.ratio < 3) fails.push('focus');
     }
-    rows.push({ state, theme, ...r, fails });
+    rows.push({ state, theme, mode, ...r, fails });
   }
-  const n = found.filter((r) => rows.find((x) => x.state === state && x.theme === theme && x.idx === r.idx)?.fails.length).length;
-  console.log(`${state} ${theme}: ${found.length} controls, ${n} failing`);
+  const n = rows.filter((x) => x.state === state && x.theme === theme && x.mode === mode && x.fails.length).length;
+  console.log(`${state} ${theme} ${mode}: ${found.length} controls, ${n} failing`);
 }
 
 /* ---------------- seeding ---------------- */
@@ -477,11 +517,11 @@ try {
     const v = await visitor.newPage();
     await v.goto('/');
     await v.locator('#cc-main .cm').waitFor();
-    await audit(v, 'consent-banner', theme, '#cc-main');
+    await audit(v, 'consent-banner', theme, { scope: '#cc-main' });
     await v.locator('#cc-main .cm').getByRole('button', { name: 'Choose cookies' }).click();
     await v.locator('#cc-main .pm').waitFor();
     await v.waitForTimeout(500);
-    await audit(v, 'consent-prefs', theme, '#cc-main .pm');
+    await audit(v, 'consent-prefs', theme, { scope: '#cc-main .pm' });
     await visitor.close();
 
     const ctx = await browser.newContext({ baseURL: BASE, viewport, storageState: signedState });
@@ -534,6 +574,31 @@ try {
     await s.getByRole('dialog').waitFor();
     await audit(s, 'inputs-dialog', theme);
     await ctx.close();
+
+    // Forced colours (Windows High Contrast): checkboxes and radios must keep a visible box and a visible ticked state.
+    const fanon = await browser.newContext({ baseURL: BASE, viewport, forcedColors: 'active' });
+    await fanon.addInitScript(init, theme);
+    const fa = await fanon.newPage();
+    await fa.goto('/sign-in');
+    await fa.locator('input[type=checkbox]').first().check();
+    await audit(fa, 'sign-in', theme, { mode: 'forced' });
+    await fanon.close();
+    const fctx = await browser.newContext({ baseURL: BASE, viewport, storageState: signedState, forcedColors: 'active' });
+    await fctx.addInitScript(init, theme);
+    const f = await fctx.newPage();
+    await f.goto('/account/billing');
+    await f.locator('form .inp').first().waitFor();
+    await audit(f, 'account-billing', theme, { mode: 'forced' });
+    await f.goto('/account');
+    await f.locator('table.wf tbody tr').first().waitFor();
+    const fboxes = f.locator('table.wf tbody input[type=checkbox]:not(:disabled)');
+    await fboxes.first().check();
+    await audit(f, 'account', theme, { mode: 'forced' });
+    await f.getByRole('button', { name: /^Order / }).first().click();
+    await f.getByRole('dialog').waitFor();
+    await f.getByRole('dialog').getByRole('checkbox', { name: /I agree to the Terms/ }).check();
+    await audit(f, 'order-dialog', theme, { mode: 'forced' });
+    await fctx.close();
   }
 } catch (err) {
   failed = true;
@@ -549,19 +614,20 @@ const f2 = (x) => (x == null ? '' : x.toFixed(2));
 const cell = (m) => (m ? `${m.fg} on ${m.bg} = ${f2(m.ratio)}${m.need ? ` (need ${m.need})` : ''}${m.src ? ` [${m.src}]` : ''}${m.what && m.what !== 'text' ? ` [${m.what}]` : ''}` : '–');
 const focusCell = (m) => (!m ? 'exempt' : m.none ? m.none : `${m.fg} on ${m.bg} = ${f2(m.ratio)} [${m.src}]`);
 const esc = (s) => String(s).replace(/\|/g, '\\|');
-const states = [...new Set(rows.map((r) => r.state))];
+const states = [...new Set(rows.map((r) => `${r.state}${r.mode === 'normal' ? '' : ` (${r.mode})`}`))];
+const key = (r) => `${r.state}${r.mode === 'normal' ? '' : ` (${r.mode})`}`;
 const lines = [];
-lines.push(`# Contrast audit (${out})`, '', `Generated ${new Date().toISOString()} by tests/audit/contrast-audit.mjs at 1280×900. Thresholds: text 4.5:1 (3:1 large, icons 3:1), boundary 3:1 against the surface behind, focus indicator 3:1. Disabled controls exempt.`, '');
+lines.push(`# Contrast audit (${out})`, '', `Generated ${new Date().toISOString()} by tests/audit/contrast-audit.mjs at 1280×900. Thresholds: text 4.5:1 (3:1 large, icons 3:1), boundary 3:1 against the surface behind, focus indicator 3:1. Disabled controls exempt. Rows marked (forced) are with forced colours emulated: only checkboxes and radios, from pixels; a ticked one must show its state inside the box at 3:1.`, '');
 const total = rows.filter((r) => r.fails.length).length;
 lines.push(`**${rows.length} controls measured, ${total} failing.**`, '', '## Failures per page and theme', '', '| page | light: controls | light: failing | dark: controls | dark: failing |', '|---|---|---|---|---|');
 for (const st of states) {
-  const c = (t) => rows.filter((r) => r.state === st && r.theme === t);
+  const c = (t) => rows.filter((r) => key(r) === st && r.theme === t);
   lines.push(`| ${st} | ${c('light').length} | ${c('light').filter((r) => r.fails.length).length} | ${c('dark').length} | ${c('dark').filter((r) => r.fails.length).length} |`);
 }
 lines.push('', '## Failing controls', '', '| page | theme | element | selector | text | boundary | focus | fails |', '|---|---|---|---|---|---|---|---|');
-for (const r of rows.filter((x) => x.fails.length)) lines.push(`| ${r.state} | ${r.theme} | ${esc(r.tag + (r.type ? `[${r.type}]` : '') + ' “' + r.name + '”')} | \`${esc(r.sel)}\` | ${cell(r.text)} | ${cell(r.boundary)} | ${focusCell(r.focus)} | ${r.fails.join(', ')} |`);
+for (const r of rows.filter((x) => x.fails.length)) lines.push(`| ${key(r)} | ${r.theme} | ${esc(r.tag + (r.type ? `[${r.type}]` : '') + ' “' + r.name + '”')} | \`${esc(r.sel)}\` | ${cell(r.text)} | ${cell(r.boundary)} | ${focusCell(r.focus)} | ${r.fails.join(', ')} |`);
 lines.push('', '## Every control', '', '| page | theme | element | selector | text | boundary | focus | result |', '|---|---|---|---|---|---|---|---|');
-for (const r of rows) lines.push(`| ${r.state} | ${r.theme} | ${esc(r.tag + (r.type ? `[${r.type}]` : '') + ' “' + r.name + '”')} | \`${esc(r.sel)}\` | ${cell(r.text)} | ${cell(r.boundary)} | ${focusCell(r.focus)} | ${r.disabled ? 'exempt (disabled)' : r.fails.length ? 'FAIL: ' + r.fails.join(', ') : 'pass'}${r.bgImage ? ' (bg image in chain)' : ''} |`);
+for (const r of rows) lines.push(`| ${key(r)} | ${r.theme} | ${esc(r.tag + (r.type ? `[${r.type}]` : '') + ' “' + r.name + '”')} | \`${esc(r.sel)}\` | ${cell(r.text)} | ${cell(r.boundary)} | ${focusCell(r.focus)} | ${r.disabled ? 'exempt (disabled)' : r.fails.length ? 'FAIL: ' + r.fails.join(', ') : 'pass'}${r.bgImage ? ' (bg image in chain)' : ''} |`);
 writeFileSync(REPORT, lines.join('\n') + '\n');
 console.log(`${rows.length} controls, ${total} failing -> ${REPORT}`);
 process.exit(failed ? 1 : 0);
