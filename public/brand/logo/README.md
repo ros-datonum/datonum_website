@@ -35,13 +35,15 @@ ink-width-to-cap-height ratio of **5.789** exactly.
 **Mark ink height = 1.4 × wordmark cap height.** This is the one relationship between the two parts
 of the identity and it holds in every lockup — horizontal, stacked, these SVGs, and the `Logo`
 component. Mark ink is 46 × 44; cap height is therefore 31.4286 and the wordmark ink is 181.94 wide.
-The horizontal gap between mark and wordmark is 11 units (0.35 × cap). Do not eyeball a lockup —
-derive it.
+The horizontal gap between mark and wordmark is **17 units: one block (12) plus one column gap (5)**,
+taken from the mark's own grid (≈ 0.541 × cap). The lockup ink is therefore 46 + 17 + 181.94 = 244.94
+wide. (Owner decision, 18 Dec 2026: the earlier, tighter gap set the symbol too close to the D.)
+Do not eyeball a lockup — derive it.
 
 ### Two families: transparent, and plated
 
 **The 15 transparent files are cropped to real ink — no baked padding.** The mark files are
-`viewBox="9 10 46 44"`, the lockup is `0 0 238.94 44`, the wordmark is `0 0 181.94 31.43`, and the
+`viewBox="9 10 46 44"`, the lockup is `0 0 244.94 44`, the wordmark is `0 0 181.94 31.43`, and the
 stacked form is `0 0 181.94 91.14`. So `<img src="datonum-mark.svg" height="20">` gives exactly the
 same mark as `<Logo variant="mark" height={20}/>`, and the minimums below apply to what you see.
 
@@ -51,7 +53,7 @@ box.** Size them by their own minimums, not the ink minimums:
 | Family | Box | Ink | Ink ÷ box | Its own minimum |
 | --- | --- | --- | --- | --- |
 | `datonum-mark-on-*.svg` | 70 × 68 | 46 × 44 | 0.647 of height | **25px tall** (gives a 16px mark) |
-| `datonum-lockup-on-*.svg` | 262.94 × 68 | 238.94 × 44 | 0.909 of width | **93px wide** (gives an 84px lockup) |
+| `datonum-lockup-on-*.svg` | 268.94 × 68 | 244.94 × 44 | 0.911 of width | **98px wide** (gives an 89px lockup, a 16.0px mark) |
 | `datonum-app-tile*.svg` | 64 × 64 | 0.58 × tile | 0.58 of height | **28px tall** (gives a 16.2px mark) |
 
 Rendering a plate at the ink minimum under-sizes the mark — a 16px `mark-on-navy.svg` yields a
@@ -126,7 +128,9 @@ the tone, variant and `mono` flag as props.
 
 ## Rules
 - Clear space on every side = one block (12 units, 27% of mark height).
-- Minimums, for the transparent files: **mark 16px ink height, lockup 84px wide, wordmark 20px tall.**
+- Minimums, for the transparent files: **mark 16px ink height, lockup 90px wide, wordmark 20px tall.**
+  The lockup minimum is the width at which its mark is 16px tall: 16 × 244.94 ÷ 44 = 89.1, rounded up to 90px.
+  The plated lockup's is 16 × 268.94 ÷ 44 = 97.8, rounded up to 98px.
   Plated files have their own, larger minimums — see the table above. Derived, not chosen: the
   tightest feature is the 4-unit row gap, which at a 16px mark is 1.45px — the smallest gap that
   still renders on a 1× screen. Below 16px use the app tile, whose mark is **0.58 × the tile** in
