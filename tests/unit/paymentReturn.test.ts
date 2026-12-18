@@ -102,3 +102,43 @@ describe('payment return banner', () => {
     expect(el.innerHTML).toContain('Order #1038');
   });
 });
+
+// Review r-1 (batch 4, item 8): a redraw replaces the banner's nodes; focus that was in it moves to the new heading.
+describe('payment return banner: focus across a redraw', () => {
+  /** The island with a fake DOM of its own: each innerHTML write makes a new heading; contains() knows only the banner's nodes. */
+  async function paidBanner() {
+    api.getOrder.mockResolvedValue(ORDER);
+    api.confirmPayment.mockResolvedValue('paid');
+    const el = new Island() as unknown as HTMLElement & { connectedCallback(): void; contains(n: unknown): boolean };
+    const headings: { focus: ReturnType<typeof vi.fn> }[] = [];
+    let html = '';
+    Object.defineProperty(el, 'innerHTML', { get: () => html, set: (v: string) => { html = v; headings.push({ focus: vi.fn() }); } });
+    (el as unknown as { querySelector(s: string): unknown }).querySelector = (sel: string) => (sel === 'h2' ? headings.at(-1) ?? null : null);
+    el.contains = (n: unknown) => headings.includes(n as never);
+    el.connectedCallback();
+    live({ type: 'reconnect' });
+    await flush();
+    await flush();
+    expect(html).toContain('Payment received');
+    return { el, headings };
+  }
+
+  test('focus on the heading: the invoice redraw focuses the new heading', async () => {
+    const { headings } = await paidBanner();
+    const before = headings.at(-1)!;
+    (document as unknown as { activeElement: unknown }).activeElement = before;
+    live({ type: 'order', orderId: 'ord1', change: 'invoice' });
+    expect(headings.length).toBeGreaterThan(1);
+    expect(headings.at(-1)).not.toBe(before);
+    expect(headings.at(-1)!.focus).toHaveBeenCalledTimes(1);
+  });
+
+  test('focus elsewhere on the page: a redraw leaves it there', async () => {
+    const { headings } = await paidBanner();
+    (document as unknown as { activeElement: unknown }).activeElement = { somewhere: 'else' };
+    const calls = headings.map((h) => h.focus.mock.calls.length);
+    live({ type: 'order', orderId: 'ord1', change: 'invoice' });
+    expect(headings.at(-1)!.focus).not.toHaveBeenCalled();
+    expect(headings.slice(0, calls.length).map((h) => h.focus.mock.calls.length)).toEqual(calls);
+  });
+});

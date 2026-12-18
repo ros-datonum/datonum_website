@@ -129,6 +129,9 @@ copy or UI.
   eyebrows, no glow. One primary button per view.
 - Fonts are self-hosted subsetted woff2 in `public/fonts/` (DM Sans variable, DM Mono 400/500).
 - WCAG AA contrast in both themes, keyboard-reachable controls, `prefers-reduced-motion`.
+- Control edges (secondary buttons, fields, checkboxes, tabs) use `--ctl`, which guarantees ≥ 3:1 against `--bg`, `--bg2`,
+  `--sf` and `--sf2` in both themes; checkboxes and radios are drawn in CSS and fall back to native under
+  `forced-colors: active`.
 
 ## Copy rules (PRODUCT.md)
 - Company voice "we", the reader is "you". US English, plain short sentences, no hype.
