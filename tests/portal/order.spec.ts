@@ -189,7 +189,7 @@ test('a billing country we do not sell to (400 country_not_served): the message,
   await page.goto(`/account/report?id=${id}`);
   await page.getByRole('button', { name: /^Order fix/ }).click();
   const dialog = page.getByRole('dialog', { name: 'Order fix' });
-  await expect(dialog.getByRole('alert')).toHaveText(/^We can.t take orders from this country\.$/);
+  await expect(dialog.getByRole('alert')).toHaveText('We can’t take orders from this country.');
   await expect(dialog.getByRole('button', { name: 'Try again' })).toHaveCount(0);
   await expect(dialog.getByRole('button', { name: 'Continue to payment' })).toHaveCount(0);
   expect(quotes(seen)).toHaveLength(1);

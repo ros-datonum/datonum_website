@@ -88,7 +88,7 @@ describe('countries we do not sell to', () => {
     expect(gb.options.filter((o) => o.selected).map((o) => o.code)).toEqual(['GB']);
   });
   it('the browser message is the owner\'s wording, on billing save and on order paths', () => {
-    expect(COUNTRY_NOT_SERVED).toBe("We can't take orders from this country.");
+    expect(COUNTRY_NOT_SERVED).toBe('We can’t take orders from this country.');
     expect(saveError('country_not_served')).toEqual({ text: COUNTRY_NOT_SERVED, field: 'country' });
     expect(quoteErrorText('country_not_served')).toBe(COUNTRY_NOT_SERVED);
     // A retry can never succeed, so the order dialog offers none; other failures keep it.

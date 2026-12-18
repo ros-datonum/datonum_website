@@ -113,7 +113,7 @@ test('a row saved with a country we no longer sell to shows the placeholder, nev
   await expect(page.getByLabel('Company name')).toHaveValue('Acme Ltd');
   await expect(country).toHaveValue('');
   expect(await country.evaluate((el: HTMLSelectElement) => el.selectedIndex)).toBe(0);
-  await expect(page.getByText(/^We can.t take orders from this country\.$/)).toBeVisible();
+  await expect(page.getByText('We can’t take orders from this country.')).toBeVisible();
   await expect(page.getByText(/^Currency:/)).toHaveCount(0);
   // Nothing changed yet: Save stays off. Another edit enables it, but without a country the save is refused here.
   await expect(page.getByRole('button', { name: 'Save details' })).toBeDisabled();
@@ -123,7 +123,7 @@ test('a row saved with a country we no longer sell to shows the placeholder, nev
   await expect(country).toBeFocused();
   expect(puts).toEqual([]);
   await country.selectOption('GB');
-  await expect(page.getByText(/^We can.t take orders from this country\.$/)).toBeHidden();
+  await expect(page.getByText('We can’t take orders from this country.')).toBeHidden();
   await page.getByRole('button', { name: 'Save details' }).click();
   await expect(page.getByText('Saved.')).toBeVisible();
   expect(JSON.parse(puts[0]!)).toMatchObject({ country: 'GB', city: 'Leeds' });

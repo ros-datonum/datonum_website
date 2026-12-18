@@ -234,9 +234,9 @@ export const TERMS_CHANGED = 'Our terms changed a moment ago. Reload the page to
 
 /**
  * 400 `country_not_served`: the billing country is one we do not sell to (BLOCKED_COUNTRIES, src/lib/countries.ts), on a billing
- * save, a quote, an order, a quote's acceptance or a checkout. The owner's wording, as given.
+ * save, a quote, an order, a quote's acceptance or a checkout. The owner's wording, with the site's typographic apostrophe.
  */
-export const COUNTRY_NOT_SERVED = "We can't take orders from this country.";
+export const COUNTRY_NOT_SERVED = 'We can’t take orders from this country.';
 
 /** Whether "Try again" can help after a failed quote or order request: never for a country we do not sell to. */
 export const quoteRetryable = (code: string): boolean => code !== 'country_not_served';
