@@ -114,6 +114,8 @@ test('a row saved with a country we no longer sell to shows the placeholder, nev
   await expect(country).toHaveValue('');
   expect(await country.evaluate((el: HTMLSelectElement) => el.selectedIndex)).toBe(0);
   await expect(page.getByText('We can’t take orders from this country.')).toBeVisible();
+  await expect(country).toHaveAttribute('aria-describedby', 'h-country h-currency');
+  await expect(country).toHaveAccessibleDescription(/We can’t take orders from this country\./);
   await expect(page.getByText(/^Currency:/)).toHaveCount(0);
   // Nothing changed yet: Save stays off. Another edit enables it, but without a country the save is refused here.
   await expect(page.getByRole('button', { name: 'Save details' })).toBeDisabled();
@@ -124,6 +126,9 @@ test('a row saved with a country we no longer sell to shows the placeholder, nev
   expect(puts).toEqual([]);
   await country.selectOption('GB');
   await expect(page.getByText('We can’t take orders from this country.')).toBeHidden();
+  // M-7: the hidden note leaves the select's description.
+  await expect(country).toHaveAttribute('aria-describedby', 'h-currency');
+  await expect(country).not.toHaveAccessibleDescription(/take orders/);
   await page.getByRole('button', { name: 'Save details' }).click();
   await expect(page.getByText('Saved.')).toBeVisible();
   expect(JSON.parse(puts[0]!)).toMatchObject({ country: 'GB', city: 'Leeds' });
