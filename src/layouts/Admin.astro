@@ -3,6 +3,9 @@
 // noindex. The <admin-app> island (src/islands/AdminShell.ts) checks the session and the admin status: a signed-out visitor goes
 // to /sign-in and back, anyone who is not an admin sees "Page not found" in place (no /api/admin request, no stream).
 import '../styles/admin.css';
+// Every admin page can open a dialog (lead email on Scans and a client page, quote on a client page, refund and quote on
+// Orders): the shared dialog rules load with the shell, after admin.css as before.
+import '../styles/order-dialog.css';
 import Base from './Base.astro';
 import Ico from '../components/v2/Ico.astro';
 import { FEATURES } from '../config/features';

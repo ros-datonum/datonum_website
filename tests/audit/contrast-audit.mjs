@@ -628,6 +628,12 @@ try {
       await wait(sel);
       await audit(s, state, theme);
     }
+    // The lead email dialog (batch 4, item 2), opened on Scans the way a row's "Email" button opens it.
+    await s.goto('/admin/scans');
+    await wait('.ao-tab, main table');
+    await s.evaluate(({ userId }) => window.dispatchEvent(new CustomEvent('datonum:admin-email', { detail: { userId, email: 'admin@acme-e2e.io' } })), { userId: data.userId });
+    await s.locator('dialog.ald .odlg-foot').waitFor({ timeout: 15000 }).catch(() => console.warn('  (lead email dialog not seen)'));
+    await audit(s, 'admin-lead-email', theme);
     // GET /api/n8n is answered here, as tests/portal/n8n.spec.ts does (the e2e server shows "couldn't load" for it):
     // once not connected (the form) and once connected.
     const at = Date.UTC(2026, 11, 5, 9, 14);
