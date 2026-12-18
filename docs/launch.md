@@ -1047,6 +1047,19 @@ me the link" and `/custom` show their send-failed state, because staging has no 
 
 Values and copy that differ from the design boards, and why.
 
+**Estimates in another currency: two rules, both on purpose** (batch 4, review M2). The scan's dollar estimate is in USD list
+prices. There are no exchange rates on the site; each currency's price is set by hand in Settings.
+- **Lead email** (`estimateIn` in `src/lib/quoteView.ts`, used by `worker/lib/leadEmail.ts`): the saving is written in the
+  currency of the price next to it, converted at the rate that size's settings prices imply (EUR price ÷ USD price), in whole
+  units. A EUR client with an M fix and a $712 estimate reads "about €659 a month" next to "€639". The ratio of price to saving
+  (the payback) is the one the report shows in dollars. No size, USD, or no price in that currency: USD for both.
+- **Payback guarantee check** (QA1, `worker/lib/pricing.ts`): the USD estimate is compared as the same number with the
+  size's minimum spend in the order's currency ("$1,000, or the same in EUR or GBP"), not converted.
+- The report page itself shows its dollar view in USD in every currency.
+
+Do not merge one rule into the other without deciding it: the guarantee threshold is a published, same-number rule; the
+email figure is a sentence next to a price.
+
 **Dark-theme tokens** (`src/styles/tokens.css`). Text on `--sf2` was 3.97:1. Each value is the
 smallest step towards white that passes 4.5:1 on `--bg`, `--bg2`, `--sf` and `--sf2`
 (`tests/unit/contrast.test.ts`). That change left the light theme as it was.
