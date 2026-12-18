@@ -39,7 +39,7 @@ describe.each(['t-dark', 't-light'])('%s', (theme) => {
     for (const bg of ['--bg', '--bg2', '--sf', '--sf2']) expect(contrast(v['--tx'], v[bg]), `--tx on ${bg}`).toBeGreaterThanOrEqual(4.5);
   });
   test('declares the required tokens', () => {
-    for (const k of ['--bg', '--bg2', '--sf', '--sf2', '--line', '--line2', '--tx', '--tx2', '--tx3', '--ac', '--acT', '--acx', '--am', '--amF', '--amT', '--amBg', '--wn', '--scan', '--e1', '--e2', '--e3'])
+    for (const k of ['--bg', '--bg2', '--sf', '--sf2', '--line', '--line2', '--ctl', '--tx', '--tx2', '--tx3', '--ac', '--acT', '--acx', '--am', '--amF', '--amT', '--amBg', '--wn', '--scan', '--e1', '--e2', '--e3', '--errRing'])
       expect(v[k], k).toBeTruthy();
   });
   test('text tokens pass AA on every ground', () => {
@@ -50,5 +50,23 @@ describe.each(['t-dark', 't-light'])('%s', (theme) => {
   });
   test('button text passes AA on the action colour', () => {
     expect(contrast(v['--acT'], v['--ac'])).toBeGreaterThanOrEqual(4.5);
+  });
+  // WCAG 1.4.11: a control's edge at 3:1 against every ground it sits on (tests/audit/contrast-audit.mjs measures the pages).
+  test('control edges (--ctl) and error rings (--errRing) reach 3:1 on every ground', () => {
+    for (const fg of ['--ctl', '--errRing'])
+      for (const bg of ['--bg', '--bg2', '--sf', '--sf2'])
+        expect(contrast(v[fg], v[bg]), `${fg} on ${bg}`).toBeGreaterThanOrEqual(3);
+  });
+  test('secondary text (--tx3) reads at AA on a selected row (--scan over --sf)', () => {
+    const m = /rgba\((\d+),(\d+),(\d+),([\d.]+)\)/.exec(v['--scan']!.replace(/\s/g, ''))!;
+    const [r, g, b, a] = m.slice(1).map(Number) as [number, number, number, number];
+    const sf = rgb(v['--sf']!);
+    const tint = '#' + [r, g, b].map((c, i) => Math.round(c * a + sf[i]! * (1 - a)).toString(16).padStart(2, '0')).join('');
+    expect(contrast(v['--tx3']!, tint)).toBeGreaterThanOrEqual(4.5);
+  });
+  test('the ticked checkbox and the focus ring reach 3:1 on every ground', () => {
+    for (const fg of ['--ac', '--acx'])
+      for (const bg of ['--bg', '--bg2', '--sf', '--sf2'])
+        expect(contrast(v[fg], v[bg]), `${fg} on ${bg}`).toBeGreaterThanOrEqual(3);
   });
 });

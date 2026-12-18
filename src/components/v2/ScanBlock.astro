@@ -603,7 +603,7 @@ const exampleList = [
     font: 16px var(--font-sans);
     color: var(--tx);
     background: var(--bg2);
-    box-shadow: inset 0 0 0 1.5px var(--line2);
+    box-shadow: inset 0 0 0 1.5px var(--ctl);
     outline-color: var(--acx);
   }
   scan-block .inp[aria-invalid='true'] {
@@ -1063,12 +1063,15 @@ const exampleList = [
     text-align: center;
     font-size: 22px;
   }
+  /* Focus is the shared --acx outline, on top of the box's own ring (also the error ring after a wrong code): a ring that
+     only changes colour on focus was under 3:1 against the --ctl and --errRing rings it replaced (review I-1). */
   scan-block .inp.dig:focus-visible {
-    outline: none;
+    outline: 2px solid var(--acx);
+    outline-offset: 2px;
     box-shadow: inset 0 0 0 2px var(--ac);
   }
   scan-block .inp.dig[aria-invalid='true']:focus-visible {
-    box-shadow: inset 0 0 0 2px var(--err);
+    box-shadow: inset 0 0 0 2px var(--errRing);
   }
   scan-block .code-act {
     display: flex;
@@ -1213,8 +1216,8 @@ const exampleList = [
     padding: 0 12px;
     font-size: 14px;
     color: var(--tx);
-    background: var(--sf);
-    box-shadow: var(--e1);
+    background: var(--sf2);
+    box-shadow: 0 0 0 1px var(--ctl), var(--e1);
   }
   scan-block .zl {
     min-width: 52px;

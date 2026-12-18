@@ -143,9 +143,13 @@ class BillingForm extends HTMLElement {
     if (save) save.disabled = !dirty || this.saving;
     const line = this.$('[data-currency]');
     if (line) line.textContent = currencyLine(this.values().country);
-    // The "we can’t take orders" line under a saved blocked country goes once another country is picked.
+    // The "we can’t take orders" line under a saved blocked country goes once another country is picked, and leaves the
+    // select's description with it (a hidden note must not be read out).
     const notServed = this.$('#h-country');
-    if (notServed) notServed.hidden = !!this.values().country;
+    if (notServed) {
+      notServed.hidden = !!this.values().country;
+      this.$('#f-country')?.setAttribute('aria-describedby', notServed.hidden ? 'h-currency' : 'h-country h-currency');
+    }
   }
 
   private async save(): Promise<void> {

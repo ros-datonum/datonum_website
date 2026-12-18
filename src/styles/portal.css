@@ -26,7 +26,7 @@
 .who-sub:empty{display:none}
 .tools{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-xs)}
 .tools .nav{width:auto}
-.icon-only{width:44px;padding:0;justify-content:center;box-shadow:var(--e1);background:var(--sf)}
+.icon-only{width:44px;padding:0;justify-content:center;box-shadow:0 0 0 1px var(--ctl),var(--e1);background:var(--sf2)}
 
 .main{min-width:0;padding:36px 44px 64px}
 .main:focus{outline:none}

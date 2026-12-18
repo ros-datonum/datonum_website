@@ -9,7 +9,7 @@
 .prof .acts{display:flex;gap:8px;flex-wrap:wrap}
 .prof .two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--sp-md)}
 .prof .field{display:flex;flex-direction:column;gap:6px;min-width:0;font-size:13px;font-weight:600;color:var(--tx2)}
-.prof .inp{min-height:44px;box-sizing:border-box;width:100%;min-width:0;padding:0 14px;border-radius:var(--r-md);border:0;font:15px var(--font-sans);color:var(--tx);background:var(--bg2);box-shadow:inset 0 0 0 1.5px var(--line2)}
+.prof .inp{min-height:44px;box-sizing:border-box;width:100%;min-width:0;padding:0 14px;border-radius:var(--r-md);border:0;font:15px var(--font-sans);color:var(--tx);background:var(--bg2);box-shadow:inset 0 0 0 1.5px var(--ctl)}
 .prof .inp:focus-visible{outline:2px solid var(--acx);outline-offset:2px}
 .prof .inp[readonly]{color:var(--tx2)}
 .prof .inp[aria-invalid='true']{box-shadow:inset 0 0 0 1.5px var(--errRing);background:var(--errBg)}
@@ -23,7 +23,9 @@
 .prof .change .acts{justify-content:flex-end}
 .prof .digits{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:var(--sp-xs)}
 .prof .dig{min-height:52px;padding:0;text-align:center;font-size:20px;font-family:var(--font-mono)}
-.prof .dig:focus-visible{outline:none;box-shadow:inset 0 0 0 2px var(--ac)}
+/* Focus: the shared --acx outline on top of the box's ring (the error ring included), as on sign-in (review I-1). */
+.prof .dig:focus-visible{outline:2px solid var(--acx);outline-offset:2px;box-shadow:inset 0 0 0 2px var(--ac)}
+.prof .dig[aria-invalid='true']:focus-visible{box-shadow:inset 0 0 0 2px var(--errRing)}
 .prof .err{margin:0;display:flex;gap:8px;align-items:flex-start;font-size:14px;line-height:1.5;color:var(--tx)}
 .prof .err::before,.dlg .err::before{content:'';flex-shrink:0;width:8px;height:8px;margin-top:7px;border-radius:50%;background:var(--err)}
 .prof .err[hidden],.dlg .err[hidden]{display:none}

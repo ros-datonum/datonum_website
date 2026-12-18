@@ -103,7 +103,7 @@ const digits = [1, 2, 3, 4, 5, 6];
   .field label { font-size: 13px; font-weight: 600; color: var(--tx2); }
   .inp {
     min-height: 44px; width: 100%; box-sizing: border-box; min-width: 0; padding: 0 14px; border-radius: var(--r-md); border: 0;
-    font: 15px var(--font-sans); color: var(--tx); background: var(--bg2); box-shadow: inset 0 0 0 1.5px var(--line2);
+    font: 15px var(--font-sans); color: var(--tx); background: var(--bg2); box-shadow: inset 0 0 0 1.5px var(--ctl);
   }
   .inp:focus-visible { outline: 2px solid var(--acx); outline-offset: 2px; }
   .inp[aria-invalid='true'] { box-shadow: inset 0 0 0 1.5px var(--errRing); background: var(--errBg); }
@@ -122,8 +122,9 @@ const digits = [1, 2, 3, 4, 5, 6];
   .back :global(.flip) { transform: rotate(180deg); }
   .digits { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--sp-xs); }
   .dig { min-height: 56px; padding: 0; text-align: center; font-size: 22px; }
-  .dig:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--ac); }
-  .dig[aria-invalid='true']:focus-visible { box-shadow: inset 0 0 0 2px var(--err); }
+  /* Focus is the shared --acx outline on top of the box's ring, the error ring included (review I-1). */
+  .dig:focus-visible { outline: 2px solid var(--acx); outline-offset: 2px; box-shadow: inset 0 0 0 2px var(--ac); }
+  .dig[aria-invalid='true']:focus-visible { box-shadow: inset 0 0 0 2px var(--errRing); }
   .small { margin: 0; font-size: 13px; line-height: 1.5; color: var(--tx3); }
   .wait { color: var(--tx2); }
   .linkbtn { padding: 0; border: 0; background: none; font-family: var(--font-sans); font-size: inherit; font-weight: 600; cursor: pointer; text-decoration: none; }

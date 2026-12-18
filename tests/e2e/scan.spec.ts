@@ -47,6 +47,10 @@ test('a wrong code keeps the report closed and empties the boxes', async ({ page
   await expect(page.getByRole('alert').filter({ hasText: 'That code doesn’t match' })).toBeVisible();
   for (let i = 1; i <= 6; i++) await expect(page.getByLabel(`Digit ${i}`)).toHaveValue('');
   await expect(page.getByLabel('Digit 1')).toBeFocused();
+  // The focused invalid box keeps the shared focus outline on top of its error ring (review I-1).
+  await expect(page.getByLabel('Digit 1')).toHaveAttribute('aria-invalid', 'true');
+  await expect(page.getByLabel('Digit 1')).toHaveCSS('outline-style', 'solid');
+  await expect(page.getByLabel('Digit 1')).toHaveCSS('outline-width', '2px');
   await expect(page.getByTestId('hotspot-card')).toHaveCount(0);
   expect(hs).toHaveLength(0); expect(calls.save).toHaveLength(0);
   await digits(page, '123456');
@@ -92,6 +96,44 @@ test('the code step offers a new code after the wait, keeps the ticked box, and 
   await expect(page.getByTestId('hotspot-card')).toHaveCount(3);
   // The box ticked on the email step still goes with the confirmation after the resends.
   expect(calls.verify).toEqual([{ email: 'ros@example.com', code: '123456', marketing: true }]);
+});
+
+test('after a wrong code, a refused resend clears the boxes\' invalid state with the wrong-code message (review M-8)', async ({ page }) => {
+  await page.route(HS, r => r.fulfill({ status: 200, body: '{}' }));
+  await stubApi(page);
+  let sends = 0;
+  await page.route('**/api/auth/code', r => {
+    sends += 1;
+    const refused = sends === 2;
+    return r.fulfill({ status: refused ? 429 : 202, contentType: 'application/json', body: JSON.stringify(refused ? { error: 'too_many', retryAfter: 2 } : { resendAfter: 30 }) });
+  });
+  await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
+  await page.getByLabel('Work email').fill('ros@example.com'); await page.getByRole('button', { name: 'Send me the full report' }).click();
+  await digits(page, '000000');
+  await expect(page.getByRole('alert').filter({ hasText: 'That code doesn’t match' })).toBeVisible();
+  for (let i = 1; i <= 6; i++) await expect(page.getByLabel(`Digit ${i}`)).toHaveAttribute('aria-invalid', 'true');
+  await page.getByRole('button', { name: 'Send a new code', exact: true }).click();
+  await expect(page.getByRole('alert').filter({ hasText: 'Too many codes requested.' })).toBeVisible();
+  await expect(page.getByRole('alert').filter({ hasText: 'That code doesn’t match' })).toHaveCount(0);
+  for (let i = 1; i <= 6; i++) await expect(page.getByLabel(`Digit ${i}`)).not.toHaveAttribute('aria-invalid', /.*/);
+});
+
+test('after a wrong code, a resend that fails to send also clears the boxes\' invalid state (review m-6)', async ({ page }) => {
+  await page.route(HS, r => r.fulfill({ status: 200, body: '{}' }));
+  await stubApi(page);
+  let sends = 0;
+  await page.route('**/api/auth/code', r => {
+    sends += 1;
+    const failed = sends === 2;
+    return r.fulfill({ status: failed ? 502 : 202, contentType: 'application/json', body: JSON.stringify(failed ? { error: 'mail_failed' } : { resendAfter: 30 }) });
+  });
+  await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
+  await page.getByLabel('Work email').fill('ros@example.com'); await page.getByRole('button', { name: 'Send me the full report' }).click();
+  await digits(page, '000000');
+  await expect(page.getByRole('alert').filter({ hasText: 'That code doesn’t match' })).toBeVisible();
+  await page.getByRole('button', { name: 'Send a new code', exact: true }).click();
+  await expect(page.getByRole('alert').filter({ hasText: 'That code doesn’t match' })).toHaveCount(0);
+  for (let i = 1; i <= 6; i++) await expect(page.getByLabel(`Digit ${i}`)).not.toHaveAttribute('aria-invalid', /.*/);
 });
 
 test('the HubSpot lead is posted only after the code is confirmed, with the plan-1 fields', async ({ page }) => {

@@ -702,6 +702,9 @@ class ScanBlock extends HTMLElement {
         this.paintResend();
         this.syncResendTimer();
         const digits = [...this.querySelectorAll<HTMLInputElement>('[data-digit]')];
+        // The boxes are not redrawn here, so a wrong code's aria-invalid would outlive its message: it goes with it. The
+        // notice now is the send's own (too many, or not sent), never the wrong-code one.
+        digits.forEach((d) => d.removeAttribute('aria-invalid'));
         (digits.find((d) => !d.value) ?? digits[digits.length - 1])?.focus();
       }
       return line;

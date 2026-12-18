@@ -47,7 +47,8 @@ class PaymentReturn extends HTMLElement {
       }
       if (sig.type === 'order' && sig.orderId === ret.orderId) {
         // The order moved: paid (the webhook, or another tab's confirm) shows "Payment received"; a cancelled or refunded order
-        // says so, whatever the banner showed (Task 11), and never "Try again". The order line is already known.
+        // says so, whatever the banner showed (Task 11), and never "Try again". The order read may still be in flight: when it
+        // lands, start() redraws the banner with the order line.
         const next = paymentStateFor(sig.status);
         const ended = next === 'order_cancelled' || next === 'order_refunded';
         // Focus stays where the client is working (the cancel on the order's card, say); the banner is a polite live region.
@@ -64,7 +65,14 @@ class PaymentReturn extends HTMLElement {
   private async start(): Promise<void> {
     this.started = true;
     const ret = this.ret!;
-    const order = getOrder(ret.orderId).then((o) => (this.order = o)).catch(() => null);
+    // When the read lands after a state is already drawn (a stream event can beat it), the banner is drawn again with the
+    // order line (number, fixes, total, delivery days).
+    const order = getOrder(ret.orderId)
+      .then((o) => {
+        this.order = o;
+        if (this.state) this.draw();
+      })
+      .catch(() => null);
     if (ret.kind === 'cancelled') {
       this.clearQuery();
       await order;
