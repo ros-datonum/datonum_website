@@ -238,6 +238,9 @@ export const TERMS_CHANGED = 'Our terms changed a moment ago. Reload the page to
  */
 export const COUNTRY_NOT_SERVED = "We can't take orders from this country.";
 
+/** Whether "Try again" can help after a failed quote or order request: never for a country we do not sell to. */
+export const quoteRetryable = (code: string): boolean => code !== 'country_not_served';
+
 /** The dialog's message for a failed quote or order request (error codes from worker/routes/orders.ts). */
 export function quoteErrorText(code: string, retryAfter?: number): string {
   if (code === 'too_many') return tooManyText(retryAfter);

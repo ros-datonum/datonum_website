@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { COPY, countryChoice, countryOptions, currencyLine, privateHint, saveError, taxLine } from '../../src/lib/billingView';
 import { BLOCKED_COUNTRIES, COUNTRY_CODES, isBlockedCountry, isCountryCode } from '../../src/lib/countries';
-import { COUNTRY_NOT_SERVED, quoteErrorText } from '../../src/lib/orderView';
+import { COUNTRY_NOT_SERVED, quoteErrorText, quoteRetryable } from '../../src/lib/orderView';
 
 describe('billing view', () => {
   it('currency line is the board copy, per country', () => {
@@ -91,5 +91,8 @@ describe('countries we do not sell to', () => {
     expect(COUNTRY_NOT_SERVED).toBe("We can't take orders from this country.");
     expect(saveError('country_not_served')).toEqual({ text: COUNTRY_NOT_SERVED, field: 'country' });
     expect(quoteErrorText('country_not_served')).toBe(COUNTRY_NOT_SERVED);
+    // A retry can never succeed, so the order dialog offers none; other failures keep it.
+    expect(quoteRetryable('country_not_served')).toBe(false);
+    for (const c of ['server_error', 'too_many', 'not_found', 'vies_unavailable']) expect(quoteRetryable(c), c).toBe(true);
   });
 });
