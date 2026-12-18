@@ -94,6 +94,17 @@ describe('GET draft', () => {
     expect(d.text).not.toMatch(/£|US\$/);
   });
 
+  it('review M1: a subject with {firstName} and no name keeps its text; a longer first line keeps its sentence', async () => {
+    await putSettings((st) => {
+      st.marketing.subject = 'Your scan, {firstName}';
+      st.marketing.text = 'Hi {firstName}, thanks for scanning {workflow}.\n\nRos';
+    });
+    const o = await lead('US', null);
+    const d = (await (await draftOf(o.userId)).json()) as Body;
+    expect(d.subject).toBe('Your scan');
+    expect(d.text).toBe('Hi, thanks for scanning flow-0.json.\n\nRos');
+  });
+
   it('a custom size has no fixed price: that sentence is left out and the draft says so', async () => {
     const o = await lead();
     await env.DB.prepare("update workflows set size = 'custom' where user_id = ?").bind(o.userId).run();

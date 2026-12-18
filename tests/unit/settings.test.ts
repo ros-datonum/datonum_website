@@ -162,6 +162,18 @@ describe('fillTemplate', () => {
     expect(fillTemplate('Hi {firstName},\n\nText', vars)).toBe('Hi Ana,\n\nText');
     expect(fillTemplate('Hi {firstName},\n\nIt saves {savingPerMonth}. Rest.', { ...vars, firstName: '', savingPerMonth: '' }, ['savingPerMonth'])).toBe('Rest.');
   });
+
+  it('review M1: only a first line that is just the greeting goes; a subject or a longer line keeps its text without the name', () => {
+    const none = { ...vars, firstName: '' };
+    expect(fillTemplate('Your scan, {firstName}', none)).toBe('Your scan');
+    expect(fillTemplate('{firstName}, 3 places to cut your AI bill', none)).toBe('3 places to cut your AI bill');
+    expect(fillTemplate('Hi {firstName},', none)).toBe('Hi,');
+    expect(fillTemplate('Thanks, {firstName}!', none)).toBe('Thanks!');
+    expect(fillTemplate('Hi {firstName}, thanks for scanning {workflow}.\n\nRos', none)).toBe('Hi, thanks for scanning flow.json.\n\nRos');
+    expect(fillTemplate('Hello {firstName}!\n\nText', none)).toBe('Text');
+    expect(fillTemplate('Your scan, {firstName}', vars)).toBe('Your scan, Ana');
+    expect(fillTemplate('{firstName}, 3 places', vars)).toBe('Ana, 3 places');
+  });
   it('removes every sentence that holds a missing variable, keeps the rest tidy', () => {
     const t = 'Hi {firstName},\n\nYou scanned {workflow}. By our estimate that is about {savingPerMonth} a month. Reply to us!\n\nSize {size}, {price} ex. VAT.\n\nRos';
     expect(fillTemplate(t, { ...vars, savingPerMonth: '' }, ['savingPerMonth'])).toBe('Hi Ana,\n\nYou scanned flow.json. Reply to us!\n\nSize M, $690 ex. VAT.\n\nRos');
