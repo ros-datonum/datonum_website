@@ -1,4 +1,6 @@
 import type { Env } from '../env';
+import { emailActivityFooter, emailActivityOf, emailActivityUrl } from './emailActivity';
+import { ACTIVITY_MARK } from './emails';
 
 export type MailMessage = {
   to: string;
@@ -15,6 +17,11 @@ export type MailMessage = {
   replyTo?: string;
   /** Extra headers, e.g. `List-Unsubscribe` and `List-Unsubscribe-Post` on marketing email. */
   headers?: Record<string, string>;
+  /**
+   * Email activity per recipient (lower-cased address -> true when that address's account has it on), set by ActivityMailer
+   * from the database. Brevo gets `contactPixelTrackingConsent` for every recipient: true only for an address marked here.
+   */
+  activity?: Record<string, boolean>;
 };
 
 export interface Mailer {
@@ -43,6 +50,12 @@ export function parseSender(from: string): { name?: string; email: string } {
   return { email: from.trim() };
 }
 
+/** A Brevo recipient: every one carries `contactPixelTrackingConsent`, true only when its own address consented. */
+const recipient = (email: string, activity: Record<string, boolean> | undefined) => ({
+  email,
+  contactPixelTrackingConsent: activity?.[email.trim().toLowerCase()] === true,
+});
+
 export class BrevoMailer implements Mailer {
   constructor(
     private readonly apiKey: string,
@@ -52,8 +65,8 @@ export class BrevoMailer implements Mailer {
   async send(m: MailMessage): Promise<{ id: string }> {
     const body: Record<string, unknown> = {
       sender: parseSender(m.from ?? this.from),
-      to: [{ email: m.to }],
-      ...(m.cc?.length ? { cc: m.cc.map((email) => ({ email })) } : {}),
+      to: [recipient(m.to, m.activity)],
+      ...(m.cc?.length ? { cc: m.cc.map((email) => recipient(email, m.activity)) } : {}),
       subject: m.subject,
       htmlContent: m.html,
       textContent: m.text,
@@ -102,7 +115,35 @@ export class MemoryMailer implements Mailer {
 /** Shared in-memory mailer used when BREVO_API_KEY is 'test', so tests can inspect `sent`. */
 export const testMailer = new MemoryMailer();
 
-export function mailerFor(env: Pick<Env, 'BREVO_API_KEY' | 'MAIL_FROM'>): Mailer {
-  if (env.BREVO_API_KEY === 'test') return testMailer;
-  return new BrevoMailer(env.BREVO_API_KEY, env.MAIL_FROM);
+/**
+ * Every send goes through this (batch 4, item 5): it looks up which recipients have Email activity on, marks them on the
+ * message (`activity`, read by BrevoMailer), and, when the person in `to` has it on, adds the footer line with their revoke
+ * link: in place of the layout's ACTIVITY_MARK (after the marketing footer), and as the last line of the text. Otherwise the
+ * mark is removed. Copied addresses get their own consent value but never the footer: the email is addressed to `to`.
+ */
+export class ActivityMailer implements Mailer {
+  constructor(
+    readonly inner: Mailer,
+    private readonly env: Pick<Env, 'DB' | 'SITE_URL' | 'CODE_PEPPER'>,
+  ) {}
+
+  async send(m: MailMessage): Promise<{ id: string }> {
+    const on = await emailActivityOf(this.env.DB, [m.to, ...(m.cc ?? [])]);
+    const activity = Object.fromEntries([m.to, ...(m.cc ?? [])].map((e) => [e.trim().toLowerCase(), on.has(e.trim().toLowerCase())]));
+    const userId = on.get(m.to.trim().toLowerCase());
+    let { html, text } = m;
+    if (userId) {
+      const footer = emailActivityFooter(emailActivityUrl(this.env, userId));
+      html = html.includes(ACTIVITY_MARK)
+        ? html.replace(ACTIVITY_MARK, footer.block.html)
+        : html.includes('</body>') ? html.replace('</body>', `${footer.block.html}\n</body>`) : `${html}\n${footer.block.html}`;
+      text = `${text.trimEnd()}\n\n${footer.text}\n`;
+    } else html = html.replace(ACTIVITY_MARK, '');
+    return this.inner.send({ ...m, html, text, activity });
+  }
+}
+
+/** The mailer for `env`: Brevo (or the in-memory test mailer for the key 'test'), always behind ActivityMailer. */
+export function mailerFor(env: Pick<Env, 'BREVO_API_KEY' | 'MAIL_FROM' | 'DB' | 'SITE_URL' | 'CODE_PEPPER'>): Mailer {
+  return new ActivityMailer(env.BREVO_API_KEY === 'test' ? testMailer : new BrevoMailer(env.BREVO_API_KEY, env.MAIL_FROM), env);
 }

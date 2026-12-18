@@ -1,0 +1,62 @@
+---
+// Stop Email activity tracking (batch 4, item 5; owner decision A1). The footer link of an email to a person with Email
+// activity on carries u and t; nothing happens until the visitor presses the button (link scanners open the page too).
+// noindex, out of the sitemap. Copy owner-approved and humanized.
+import Base from '../layouts/Base.astro';
+import Header from '../components/v2/Header.astro';
+import Footer from '../components/v2/Footer.astro';
+
+const COPY = {
+  title: "Stop email activity tracking",
+  text: "Click the button to stop us seeing when you open our emails or click their links. You'll still get the same emails.",
+  button: "Stop tracking",
+  done: "Done. We no longer see when you open our emails or click their links. To turn it back on, use Profile in your account.",
+  bad: "This link doesn't work. It may be old or cut short. Sign in and turn off Email activity in your profile instead.",
+  error: "We couldn't do that just now. Try again in a minute.",
+};
+---
+
+<Base title="Stop email activity tracking · Datonum" description="Stop Datonum seeing when you open its emails or click their links." noindex>
+  <Header base="/" />
+  <main class="page">
+    <email-activity-flow class="box" role="region" aria-labelledby="ea-h">
+      <h1 id="ea-h">{COPY.title}</h1>
+      <div data-view="ask">
+        <p>{COPY.text}</p>
+        <p class="err" role="alert" data-error hidden>{COPY.error}</p>
+        <button type="button" class="btn bp cta" data-stop>{COPY.button}</button>
+      </div>
+      <p class="note" role="status" tabindex="-1" data-view="done" hidden>{COPY.done}</p>
+      <p class="note" tabindex="-1" data-view="bad" hidden>{COPY.bad}</p>
+    </email-activity-flow>
+  </main>
+  <Footer />
+</Base>
+
+<script>
+  import '../islands/EmailActivity';
+</script>
+
+<style>
+  .page { background: var(--bg2); padding: 64px 0 112px; line-height: 1.6; }
+  .box {
+    display: flex; flex-direction: column; gap: 18px; box-sizing: border-box; width: min(480px, calc(100% - 2 * var(--sp-md)));
+    margin: 0 auto; padding: 32px; border-radius: var(--r-xl); background: var(--sf); box-shadow: var(--e3);
+  }
+  h1 { margin: 0; font-size: 24px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.25; }
+  [data-view='ask'] { display: flex; flex-direction: column; gap: 18px; }
+  [hidden] { display: none !important; }
+  p { margin: 0; font-size: 15px; line-height: 1.55; color: var(--tx2); }
+  .note { color: var(--tx); }
+  .note:focus-visible { outline: none; }
+  .cta { min-height: 48px; align-self: flex-start; }
+  .cta:disabled { opacity: 0.6; cursor: default; transform: none; }
+  .err { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; line-height: 1.5; color: var(--tx); }
+  .err::before { content: ''; flex-shrink: 0; width: 8px; height: 8px; margin-top: 7px; border-radius: 50%; background: var(--err); }
+
+  @media (max-width: 640px) {
+    .page { padding: 24px 0 64px; }
+    .box { padding: 24px 20px; }
+    .cta { align-self: stretch; }
+  }
+</style>

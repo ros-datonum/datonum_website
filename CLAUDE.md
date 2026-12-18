@@ -114,6 +114,11 @@ copy or UI.
   one-click `POST /api/marketing/unsubscribe` (exempt from same-origin; a valid token is not rate-limited). Lead email is
   sent from the back office; sender and template are in Settings, and the server adds the unsubscribe footer and
   `List-Unsubscribe` headers. Unsubscribe requests that arrive by email (mailto:) are recorded by hand with "Record unsubscribe" on the client page.
+- Email activity (batch 4, owner decision A1): `users.email_activity` (off by default), set only by the profile toggle and the
+  revoke link (`/email-activity`, `POST /api/marketing/email-activity`, own HMAC purpose `email-activity:`). Every send goes
+  through `mailerFor(env)`, which is `ActivityMailer` (`worker/lib/mailer.ts`): Brevo gets `contactPixelTrackingConsent` for
+  every recipient (true only for an address whose account has it on), and an email to such a person gets the footer line
+  with the revoke link in place of the layout's `ACTIVITY_MARK`. Never call `BrevoMailer` directly.
 
 ## Design tokens
 - Tokens live in `src/styles/tokens.css` (from the design canvas and DESIGN.md: navy, teal,

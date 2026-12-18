@@ -339,6 +339,8 @@ export interface AdminClientDetail {
   totals: { paid: Money; refunded: Money };
   holdedContacts: string[];
   marketing: { state: MarketingStateName; canEmail: boolean; consentAt: number | null; consentVersion: string | null; optedOutAt: number | null; lastSentAt: number | null };
+  /** Email activity (batch 4, item 5): Brevo may link opens and clicks to the person; `since` is when it was turned on. */
+  emailActivity: { on: boolean; since: number | null };
   orders: { id: string; number: number; status: OrderStatusName; currency: Currency; totalMinor: number; paidAt: number; names: string[]; sizes: string[] }[];
   workflows: { id: string; name: string; source: string; hotspots: number | null; size: string | null; createdAt: number; reportOpened: boolean | null; orderNumber: number | null }[];
   invoices: { number: string; date: string; status: OrderStatusName; totalMinor: number; currency: Currency; orderId: string; orderNumber: number }[];
@@ -407,7 +409,13 @@ export function clientFacts(d: AdminClientDetail): { label: string; text: string
     { key: 'n8n', label: 'n8n', text: n8n },
     { key: 'spend', label: 'Model spend for the guarantee', text: d.spend ? `${formatMinor(d.spend.monthlyMinor, d.spend.currency)} a month · from order #${d.spend.orderNumber}${provider}` : 'No spend proof checked yet' },
     { key: 'marketing', label: 'Marketing email', text: marketing },
+    { key: 'activity', label: 'Email activity', text: emailActivityText(d.emailActivity) },
   ];
+}
+
+/** "on since 18 Dec 2026" or "off" (an older API without the field reads as off). */
+export function emailActivityText(a: AdminClientDetail['emailActivity'] | undefined): string {
+  return a?.on ? (a.since !== null ? `on since ${adminDay(a.since)}` : 'on') : 'off';
 }
 
 /** The Holded link of a contact id. */

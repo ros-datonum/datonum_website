@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { env } from './env';
 import { fullReportEmail, fullReportsEmail, orderConfirmedEmail, inputsReminderEmail, orderReceivedEmail, refundAttentionEmail, refundUnmatchedEmail, signInCodeEmail } from '../../worker/lib/emails';
-import { BrevoMailer, MailError, MemoryMailer, mailerFor } from '../../worker/lib/mailer';
+import { ActivityMailer, BrevoMailer, MailError, MemoryMailer, mailerFor } from '../../worker/lib/mailer';
 
 const FOOTER = 'You got this because you scanned a workflow on datonum.com and asked for the report.';
 const reportUrl = 'https://datonum.com/account/report?id=abc&x=1';
@@ -207,7 +207,7 @@ describe('BrevoMailer', () => {
     expect((init.headers as Record<string, string>)['api-key']).toBe('key-1');
     expect(JSON.parse(init.body as string)).toEqual({
       sender: { name: 'Datonum', email: 'hello@datonum.com' },
-      to: [{ email: 'a@b.co' }],
+      to: [{ email: 'a@b.co', contactPixelTrackingConsent: false }],
       subject: 'S',
       htmlContent: '<p>h</p>',
       textContent: 't',
@@ -222,8 +222,8 @@ describe('BrevoMailer', () => {
     await new BrevoMailer('key-1', 'hello@datonum.com').send({ ...msg, cc: ['ap@acme.example'] });
     await new BrevoMailer('key-1', 'hello@datonum.com').send(msg);
     const bodies = (fetchMock.mock.calls as unknown as [string, RequestInit][]).map(([, init]) => JSON.parse(init.body as string));
-    expect(bodies[0].cc).toEqual([{ email: 'ap@acme.example' }]);
-    expect(bodies[0].to).toEqual([{ email: 'a@b.co' }]);
+    expect(bodies[0].cc).toEqual([{ email: 'ap@acme.example', contactPixelTrackingConsent: false }]);
+    expect(bodies[0].to).toEqual([{ email: 'a@b.co', contactPixelTrackingConsent: false }]);
     expect('cc' in bodies[1]).toBe(false);
   });
 
@@ -254,15 +254,20 @@ describe('BrevoMailer', () => {
 });
 
 describe('mailerFor', () => {
-  it('returns a MemoryMailer for the test key and records messages', async () => {
+  it('returns the MemoryMailer behind ActivityMailer for the test key, and records messages', async () => {
     const m = mailerFor({ ...env, BREVO_API_KEY: 'test' } as never);
-    expect(m).toBeInstanceOf(MemoryMailer);
+    expect(m).toBeInstanceOf(ActivityMailer);
+    const inner = (m as ActivityMailer).inner as MemoryMailer;
+    expect(inner).toBeInstanceOf(MemoryMailer);
+    inner.reset();
     const r = await m.send({ to: 'a@b.co', subject: 'S', html: 'h', text: 't', tags: [] });
     expect(r.id).toBeTruthy();
-    expect((m as MemoryMailer).sent).toHaveLength(1);
+    expect(inner.sent).toHaveLength(1);
+    expect(inner.sent[0]!.activity).toEqual({ 'a@b.co': false });
   });
-  it('returns a BrevoMailer otherwise', () => {
-    expect(mailerFor({ BREVO_API_KEY: 'k', MAIL_FROM: 'Datonum <hello@datonum.com>' } as never)).toBeInstanceOf(BrevoMailer);
+  it('returns a BrevoMailer behind ActivityMailer otherwise', () => {
+    const m = mailerFor({ ...env, BREVO_API_KEY: 'k', MAIL_FROM: 'Datonum <hello@datonum.com>' } as never);
+    expect((m as ActivityMailer).inner).toBeInstanceOf(BrevoMailer);
   });
 });
 

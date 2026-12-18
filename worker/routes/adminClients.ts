@@ -73,10 +73,10 @@ export async function clientDetail(c: Context<AppEnv>): Promise<Response> {
   const u = await db.prepare(
     `select id as "userId", email, name, company, created_at as "createdAt", last_seen_at as "lastSeenAt", admin_note as "adminNote",
        marketing_consent_at as "consentAt", marketing_consent_version as "consentVersion", marketing_opted_out_at as "optedOutAt",
-       marketing_last_sent_at as "lastSentAt" from users where id = ?`,
+       marketing_last_sent_at as "lastSentAt", email_activity as "activityOn", email_activity_at as "activityAt" from users where id = ?`,
   ).bind(id).first<{
     userId: string; email: string; name: string | null; company: string | null; createdAt: number; lastSeenAt: number | null; adminNote: string | null;
-    consentAt: number | null; consentVersion: string | null; optedOutAt: number | null; lastSentAt: number | null;
+    consentAt: number | null; consentVersion: string | null; optedOutAt: number | null; lastSentAt: number | null; activityOn: boolean; activityAt: number | null;
   }>();
   if (!u) return fail(c, 404, 'not_found');
 
@@ -138,6 +138,8 @@ export async function clientDetail(c: Context<AppEnv>): Promise<Response> {
     totals: { paid: moneyOf(paid), refunded: moneyOf(refunded) },
     holdedContacts,
     marketing: { state, canEmail: marketingEligible(state), consentAt: u.consentAt, consentVersion: u.consentVersion, optedOutAt: u.optedOutAt, lastSentAt: u.lastSentAt },
+    // Email activity (batch 4, item 5): on, and since when (the time it was last turned on); off.
+    emailActivity: { on: u.activityOn, since: u.activityOn ? u.activityAt : null },
     orders, workflows, invoices, creditNotes, quotes,
   });
 }

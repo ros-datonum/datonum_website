@@ -7,7 +7,7 @@ export const esc = (s: string) =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
 const NAVY = '#0B1F3A';
-const TEAL = '#0F766E';
+export const TEAL = '#0F766E';
 const FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
 
 export type Block = { html: string };
@@ -21,6 +21,12 @@ export const small = (inner: string): Block => ({
   html: `<p style="margin:0 0 8px;font-size:14px;line-height:21px;color:#51627a;">${inner}</p>`,
 });
 
+/**
+ * Where the mailer puts the Email activity footer line (worker/lib/emailActivity.ts), after every block (so after the marketing
+ * footer). The mailer replaces it with the line for a person who has Email activity on, and removes it otherwise.
+ */
+export const ACTIVITY_MARK = '<!--datonum:email-activity-->';
+
 export function layout(preheader: string, blocks: Block[]): string {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"></head>
@@ -31,6 +37,7 @@ export function layout(preheader: string, blocks: Block[]): string {
 <tr><td style="padding:0 0 24px;font-size:20px;line-height:24px;font-weight:700;color:${NAVY};">Datonum</td></tr>
 <tr><td>
 ${blocks.map((b) => b.html).join('\n')}
+${ACTIVITY_MARK}
 </td></tr>
 </table>
 </td></tr></table>

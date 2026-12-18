@@ -504,6 +504,7 @@ describe('mailer: sender, reply-to and headers', () => {
     expect(await res.json()).toEqual({
       subject: 'Tips', text: 'x', attachments: [],
       from: 'Ros <ros@datonum.com>', replyTo: 'ros@datonum.com', headers: { 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' },
+      activity: {},
     });
   });
 });

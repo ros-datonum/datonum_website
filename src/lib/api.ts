@@ -233,6 +233,8 @@ export async function sendEvent(kind: 'report_opened' | 'dollars_used' | 'order_
 export type Profile = {
   id: string; email: string; name: string | null; company: string | null;
   productUpdates: boolean; measurementEmails: boolean; identities: { provider: string; email: string | null }[];
+  /** "Email activity" (batch 4, item 5): Brevo may link opens and clicks of our emails to this person. Off by default. */
+  emailActivity: boolean;
 };
 
 export async function getProfile(): Promise<Profile> {
@@ -241,7 +243,7 @@ export async function getProfile(): Promise<Profile> {
   return fail(status, body);
 }
 
-export async function saveProfile(patch: Partial<Pick<Profile, 'name' | 'company' | 'productUpdates' | 'measurementEmails'>>): Promise<Profile> {
+export async function saveProfile(patch: Partial<Pick<Profile, 'name' | 'company' | 'productUpdates' | 'measurementEmails' | 'emailActivity'>>): Promise<Profile> {
   const { status, body } = await call<Profile & { error?: string }>('/api/me', {
     method: 'PATCH',
     headers: { 'content-type': 'application/json' },
@@ -354,6 +356,16 @@ export async function createOrder(input: { workflowIds: string[]; currency: 'USD
  */
 export async function unsubscribe(u: string, t: string): Promise<void> {
   const { status, body } = await post<{ ok?: boolean; error?: string; retryAfter?: number }>('/api/marketing/unsubscribe', { u, t });
+  if (status === 200 && body.ok) return;
+  return fail(status, body);
+}
+
+/**
+ * POST /api/marketing/email-activity from the /email-activity page: `u` and `t` from the footer link. Resolves when Email
+ * activity is off (also when it already was); ApiError `not_found` for a bad link, `too_many` when rate-limited.
+ */
+export async function stopEmailActivity(u: string, t: string): Promise<void> {
+  const { status, body } = await post<{ ok?: boolean; error?: string; retryAfter?: number }>('/api/marketing/email-activity', { u, t });
   if (status === 200 && body.ok) return;
   return fail(status, body);
 }

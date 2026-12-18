@@ -563,6 +563,7 @@ try {
     for (const [state, path] of [
       ['home', '/'], ['custom', '/custom'], ['sign-in', '/sign-in'], ['legal', '/legal'], ['terms', '/terms'], ['privacy', '/privacy'],
       ['dpa', '/dpa'], ['cookies', '/cookies'], ['data-terms', '/data-terms'], ['unsubscribe', `/unsubscribe?u=audit&t=${'0'.repeat(64)}`],
+      ['email-activity', `/email-activity?u=audit&t=${'0'.repeat(64)}`],
     ]) {
       await p.goto(path);
       await audit(p, state, theme);

@@ -1,4 +1,4 @@
-// Every portal page, every back-office page, /sign-in and /unsubscribe is noindex and stays out of the sitemap.
+// Every portal page, every back-office page, /sign-in, /unsubscribe and /email-activity is noindex and stays out of the sitemap.
 // The source checks run in `npm test`. The dist checks need `npm run build` first and are skipped without it.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -10,6 +10,7 @@ const adminPages = readdirSync(join(ROOT, 'src/pages/admin')).filter((f) => f.en
 const routes = [
   '/sign-in',
   '/unsubscribe',
+  '/email-activity',
   ...accountPages.map((f) => (f === 'index.astro' ? '/account' : `/account/${f.replace('.astro', '')}`)),
   ...adminPages.map((f) => (f === 'index.astro' ? '/admin' : `/admin/${f.replace('.astro', '')}`)),
 ];
@@ -23,6 +24,7 @@ test('the portal and back-office pages use their noindex layouts and sign-in and
   expect(readFileSync(join(ROOT, 'src/layouts/Admin.astro'), 'utf8')).toMatch(/<Base[^>]*\bnoindex\b/);
   expect(readFileSync(join(ROOT, 'src/pages/sign-in.astro'), 'utf8')).toMatch(/<Base[^>]*\bnoindex\b/);
   expect(readFileSync(join(ROOT, 'src/pages/unsubscribe.astro'), 'utf8')).toMatch(/<Base[^>]*\bnoindex\b/);
+  expect(readFileSync(join(ROOT, 'src/pages/email-activity.astro'), 'utf8')).toMatch(/<Base[^>]*\bnoindex\b/);
 });
 
 describe.skipIf(!existsSync(join(DIST, 'sign-in.html')))('built output (run npm run build first)', () => {

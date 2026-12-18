@@ -12,6 +12,7 @@ Last updated: [date]. The controller of your personal data is Rostyslav Bachyk (
 | Facts about your use, linked to your account or order: the scan numbers, steps taken (report opened, checkout started), what we changed and the measured result | You sign in, scan, order | To improve estimates and fixes, set prices, and build benchmarks | Legitimate interest (f) |
 | Name, company, email, sign-in method | You create an account | To run your account | Contract (b) |
 | Your choice about tips and offers by email: when you agreed and the wording you saw, when you unsubscribed, when we last wrote to you | You tick the box when you sign up, change it in your profile, order from us, or unsubscribe | To send tips and offers only to people who agreed, or to clients who didn't say no, and to stop when you unsubscribe | Consent (a); for clients, legitimate interest (f) under Spanish law LSSI art. 21.2 |
+| Email activity: when you open our emails and which links you click, recorded by our email provider Brevo | Only if you turn on Email activity in your profile. If you don't, Brevo counts opens and clicks without linking them to you | To see which emails are useful, and to improve them | Consent (a) |
 | Notes we write about you as a client, such as what you asked us to keep in mind | We work with you on an order or answer your questions | To run your account and orders well | Contract (b); legitimate interest (f) |
 | Signed-in devices: browser and system, city and country | You sign in | To show your active sessions and let you end them | Contract (b) |
 | A keyed hash of your network address | You ask for a sign-in code or run a free scan | To limit code requests and automated scans | Legitimate interest (f) |
@@ -60,6 +61,7 @@ To object, write to legal@datonum.com. We then remove the links between your acc
 - Account data: while your account is active. We delete it 12 months after you last used your account, unless an order is still active or its payback guarantee can still be claimed.
 - Scans and reports: until you delete them or your account.
 - Tips and offers choice: kept until you delete your account.
+- Email activity choice: kept until you delete your account. Brevo keeps its email logs for [Brevo log retention].
 - Our notes about you as a client: kept until you delete your account.
 - Workflows synced from n8n: until you delete the workflow or your account. Each keeps the URL of the n8n instance it came from, also after you disconnect.
 - Signed-in devices: 30 days after you last used them.
@@ -83,7 +85,7 @@ The scan sets a workflow's size, and so its price, automatically from the number
 
 ## Your rights
 
-You can ask to see, correct, delete or export your data, to restrict or object to its use, and to withdraw consent at any time. You can unsubscribe from tips and offers with the link in any of those emails or in your profile, at any time. Write to legal@datonum.com; we answer within one month. You can also complain to the Spanish data protection authority (AEPD, aepd.es), or to the ICO if you are in the UK.
+You can ask to see, correct, delete or export your data, to restrict or object to its use, and to withdraw consent at any time. You can unsubscribe from tips and offers with the link in any of those emails or in your profile, at any time. You can turn off Email activity at any time, in your profile or with the link in any email we send you while it's on. Write to legal@datonum.com; we answer within one month. You can also complain to the Spanish data protection authority (AEPD, aepd.es), or to the ICO if you are in the UK.
 
 ## Changes
 
