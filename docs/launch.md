@@ -748,17 +748,16 @@ reachable through Cloudflare.
    connection through a name outside that domain.
 2. Access (Zero Trust, team `datonum.cloudflareaccess.com`): create a self-hosted application `staging.datonum.com`
    with the reusable policy "Donna Auth" (Allow).
-3. Four Bypass applications, each with the reusable policy "OAuth" (a Bypass, Everyone policy; if it does not exist,
+3. Three Bypass applications, each with the reusable policy "OAuth" (a Bypass, Everyone policy; if it does not exist,
    create one the same way):
    - `staging.datonum.com/api/stripe/webhook` (Stripe's test webhooks cannot sign in);
    - `staging.datonum.com/api/settings` (the site build on the VPS fetches the settings through Cloudflare);
    - `staging.datonum.com/api/marketing/unsubscribe` (a mail client's one-click unsubscribe comes from Gmail's or
      Apple's servers, not your browser; the URL carries a signed token).
-   - `staging.datonum.com/api/marketing/email-activity` (the "Stop tracking" button on `/email-activity`, opened from
-     the footer link of an email to a person with Email activity on; the request carries a signed token). If the person
-     who opens the link is not signed in to Access, the page `staging.datonum.com/email-activity` and its assets
-     (`/_astro/*`, `/fonts/*`) need a Bypass too; staging testers are signed in, so this one path is enough for them.
-     Caddy's own list of paths that pass without an Access token (in `ai_stack_infra`) needs the same path.
+
+   The Email activity revoke (`/email-activity` and its `POST /api/marketing/email-activity`) needs no Bypass: it is a page
+   and a POST from that page in the tester's own browser, which is signed in to Access (only unsubscribe is posted by a mail
+   provider's server).
 4. Open the `staging.datonum.com` application and copy its Audience (AUD) tag. Put it in
    `/opt/ai_stack_infra/stacks/core/.env` as `STAGING_CF_ACCESS_AUD=<tag>` **before** the `ai_stack_infra` pull request
    is merged: Caddy also checks the Access token on staging, and with the variable unset it refuses every request
