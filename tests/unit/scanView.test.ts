@@ -324,6 +324,47 @@ describe('layoutMap', () => {
     }
     expect(m.edges.some((x) => x.hot)).toBe(true);
   });
+  test('long sibling sub-node labels get slots that do not overlap', async () => {
+    const { mapMarkup } = await import('../../src/lib/reportHtml');
+    const L = '@n8n/n8n-nodes-langchain.';
+    const wf = {
+      nodes: [
+        { name: 'When chat message received', type: `${L}chatTrigger` },
+        { name: 'Support agent', type: `${L}agent` },
+        { name: 'OpenAI Chat Model', type: `${L}lmChatOpenAi` },
+        { name: 'Window Buffer Memory', type: `${L}memoryBufferWindow` },
+        { name: 'lookup_customer', type: `${L}toolCode` },
+        { name: 'get_order_status', type: `${L}toolCode` },
+      ],
+      connections: {
+        'When chat message received': { main: [[{ node: 'Support agent' }]] },
+        'OpenAI Chat Model': { ai_languageModel: [[{ node: 'Support agent' }]] },
+        'Window Buffer Memory': { ai_memory: [[{ node: 'Support agent' }]] },
+        lookup_customer: { ai_tool: [[{ node: 'Support agent' }]] },
+        get_order_status: { ai_tool: [[{ node: 'Support agent' }]] },
+      },
+    };
+    const m = layoutMap(wf, new Set());
+    const subs = m.nodes.filter((n) => n.y > m.nodes.find((x) => x.label === 'Support agent')!.y);
+    expect(subs.map((n) => n.label)).toEqual(['OpenAI Chat Model', 'Window Buffer Memory', 'lookup_customer', 'get_order_status']);
+    // label boxes (centred under the tile, labelW wide) on one row never overlap, and never pass the map's edges
+    const box = (n: (typeof m.nodes)[number]) => [n.x + n.w / 2 - n.labelW / 2, n.x + n.w / 2 + n.labelW / 2] as const;
+    for (const a of m.nodes) for (const b of m.nodes) {
+      if (a === b || a.wide || b.wide || a.y !== b.y) continue;
+      const [a0, a1] = box(a), [b0, b1] = box(b);
+      expect(a0 < b1 && b0 < a1, `${a.label} / ${b.label}`).toBe(false);
+    }
+    for (const n of m.nodes) {
+      expect(box(n)[0]).toBeGreaterThanOrEqual(0);
+      expect(box(n)[1]).toBeLessThanOrEqual(m.width);
+    }
+    // the markup holds each label to its slot (CSS ellipsis) and keeps the full name in the text and the title
+    const html = mapMarkup(m, 1);
+    const lookup = subs.find((n) => n.label === 'lookup_customer')!;
+    expect(lookup.labelW).toBeLessThan(124);
+    expect(html).toContain(`<span class="m-label" title="lookup_customer" style="max-width:${lookup.labelW}px">lookup_customer</span>`);
+    expect(html).toContain(`<span class="m-label" title="get_order_status" style="max-width:${lookup.labelW}px">get_order_status</span>`);
+  });
   test('cycles and disconnected nodes still get a place', () => {
     const wf = {
       nodes: [{ name: 'A', type: 'n8n-nodes-base.manualTrigger' }, { name: 'B', type: 'n8n-nodes-base.splitInBatches' }, { name: 'C', type: 'n8n-nodes-base.code' }, { name: 'Lonely', type: 'n8n-nodes-base.set' }],

@@ -5,7 +5,10 @@ import { hotspotCards, nodeList, type Entry, type MapLayout } from './scanView';
 
 export const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
-/** The scaled map: wires and node tiles. `lock` is badge markup placed on hotspot tiles (the scan block's lock), or ''. */
+/**
+ * The scaled map: wires and node tiles. `lock` is badge markup placed on hotspot tiles (the scan block's lock), or ''.
+ * Each label is held to its slot (`labelW`) and cut with an ellipsis; the full name stays in the text and in `title`.
+ */
 export function mapMarkup(m: MapLayout, scale: number, lock = ''): string {
   return `
       <div class="map-size" style="width:${Math.ceil(m.width * scale)}px;height:${Math.ceil(m.height * scale)}px">
@@ -16,8 +19,8 @@ export function mapMarkup(m: MapLayout, scale: number, lock = ''): string {
           </svg>
           ${m.nodes.map((n) => `
             <div class="m-node" style="left:${n.x}px;top:${n.y}px;width:${n.w}px">
-              <div class="m-tile${n.hot ? ' hot' : ''}${n.wide ? ' wide' : ''}">${iconSvg(n.icon, 24)}${n.wide ? `<span class="m-wide">${esc(n.label)}</span>` : ''}${n.hot ? lock : ''}</div>
-              ${n.wide ? '' : `<span class="m-label">${esc(n.label)}</span>`}
+              <div class="m-tile${n.hot ? ' hot' : ''}${n.wide ? ' wide' : ''}">${iconSvg(n.icon, 24)}${n.wide ? `<span class="m-wide" title="${esc(n.label)}">${esc(n.label)}</span>` : ''}${n.hot ? lock : ''}</div>
+              ${n.wide ? '' : `<span class="m-label" title="${esc(n.label)}" style="max-width:${n.labelW}px">${esc(n.label)}</span>`}
             </div>`).join('')}
         </div>
       </div>`;
