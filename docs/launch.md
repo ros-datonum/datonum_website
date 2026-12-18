@@ -1044,6 +1044,21 @@ smallest step towards white that passes 4.5:1 on `--bg`, `--bg2`, `--sf` and `--
 
 `--ac` is also the dark primary button colour; its button text (`--acT`) goes from 8.6 to 9.8:1.
 
+**Control edges, both themes** (Dec 2026 contrast audit, `tests/audit/contrast-audit.mjs`). Secondary buttons
+drew their edge with `--e1`'s 1px ring and fields with `--line2`, both about 1.3–2.4:1 against the ground, under
+the 3:1 that WCAG 1.4.11 asks of a control's edge; the dark checkbox (drawn by Chrome) was 2.9:1. A new token,
+`--ctl`, is the edge of every control: secondary and icon buttons (`.btnq`, `.bs`, the theme switch), fields,
+checkboxes and radios (now drawn in `base.css`), selected tabs, the price-size cards and the cookie banner's
+buttons. Secondary buttons also sit one step off the card (`--sf2`). Placeholders use `--tx3`.
+
+| Token | Theme | Was | Now | Worst ground |
+|---|---|---|---|---|
+| `--ctl` (new) | dark | – | `#97A8BA` | 3.13:1 (`--sf2` under `--scan`) |
+| `--ctl` (new) | light | – | `#668099` | 3.31:1 (`--bg2`) |
+| `--errRing` | dark | 55% `#D0573F` | `#E39687` | 3.26:1 |
+| `--errRing` | light | 55% `#D0573F` | `#D0573F` | 3.29:1 (`--bg2`) |
+| `--scan` | dark | teal 14% | teal 10% | `--tx3` on it over `--sf`: 4.28 → 4.58:1 |
+
 **Steps animation** (`src/components/v2/Steps.astro`). The board loops the 1-2-3 sequence
 forever. It now plays three times (about 31 s) and rests with every step lit (WCAG 2.2.2).
 

@@ -23,16 +23,16 @@
 
   --cc-btn-primary-bg: var(--sf2);
   --cc-btn-primary-color: var(--tx);
-  --cc-btn-primary-border-color: var(--line2);
+  --cc-btn-primary-border-color: var(--ctl);
   --cc-btn-primary-hover-bg: var(--bg2);
   --cc-btn-primary-hover-color: var(--tx);
-  --cc-btn-primary-hover-border-color: var(--line2);
+  --cc-btn-primary-hover-border-color: var(--ctl);
   --cc-btn-secondary-bg: var(--sf2);
   --cc-btn-secondary-color: var(--tx);
-  --cc-btn-secondary-border-color: var(--line2);
+  --cc-btn-secondary-border-color: var(--ctl);
   --cc-btn-secondary-hover-bg: var(--bg2);
   --cc-btn-secondary-hover-color: var(--tx);
-  --cc-btn-secondary-hover-border-color: var(--line2);
+  --cc-btn-secondary-hover-border-color: var(--ctl);
 
   --cc-toggle-on-bg: var(--ac);
   --cc-toggle-off-bg: var(--tx3);
@@ -46,9 +46,9 @@
 
   --cc-section-category-border: var(--line);
   --cc-cookie-category-block-bg: var(--sf2);
-  --cc-cookie-category-block-border: var(--line);
+  --cc-cookie-category-block-border: var(--ctl);
   --cc-cookie-category-block-hover-bg: var(--sf2);
-  --cc-cookie-category-block-hover-border: var(--line2);
+  --cc-cookie-category-block-hover-border: var(--ctl);
   --cc-cookie-category-expanded-block-bg: var(--sf);
   --cc-cookie-category-expanded-block-hover-bg: var(--sf2);
 

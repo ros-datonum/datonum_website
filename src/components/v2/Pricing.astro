@@ -181,7 +181,7 @@ const guaranteed = hasGuarantee(initial, SETTINGS);
     text-align: left;
     color: var(--tx);
     background: var(--sf);
-    box-shadow: var(--e2);
+    box-shadow: 0 0 0 1px var(--ctl), var(--e2);
     transition: background 0.25s ease-out, box-shadow 0.25s ease-out;
   }
   .size[aria-pressed='true'] {
@@ -509,7 +509,7 @@ const guaranteed = hasGuarantee(initial, SETTINGS);
       justify-content: center;
       padding: 10px 6px;
       border-radius: 12px;
-      box-shadow: var(--e1);
+      box-shadow: 0 0 0 1px var(--ctl), var(--e1);
     }
     .size-top {
       justify-content: center;
