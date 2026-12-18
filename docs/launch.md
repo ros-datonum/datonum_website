@@ -1035,7 +1035,7 @@ Values and copy that differ from the design boards, and why.
 
 **Dark-theme tokens** (`src/styles/tokens.css`). Text on `--sf2` was 3.97:1. Each value is the
 smallest step towards white that passes 4.5:1 on `--bg`, `--bg2`, `--sf` and `--sf2`
-(`tests/unit/contrast.test.ts`). The light theme is unchanged.
+(`tests/unit/contrast.test.ts`). That change left the light theme as it was.
 
 | Token (dark) | Board | Now | On `--sf2` |
 |---|---|---|---|
@@ -1053,11 +1053,15 @@ buttons. Secondary buttons also sit one step off the card (`--sf2`). Placeholder
 
 | Token | Theme | Was | Now | Worst ground |
 |---|---|---|---|---|
-| `--ctl` (new) | dark | – | `#97A8BA` | 3.13:1 (`--sf2` under `--scan`) |
-| `--ctl` (new) | light | – | `#668099` | 3.31:1 (`--bg2`) |
-| `--errRing` | dark | 55% `#D0573F` | `#E39687` | 3.26:1 |
-| `--errRing` | light | 55% `#D0573F` | `#D0573F` | 3.29:1 (`--bg2`) |
+| `--ctl` (new) | dark | – | `#97A8BA` | 3.63:1 (`--sf2`); 3.12:1 on `--sf2` under `--scan` |
+| `--ctl` (new) | light | – | `#668099` | 3.61:1 (`--bg2`); 3.30:1 on `--bg2` under `--scan` |
+| `--errRing` | dark | 55% `#D0573F` (1.4–2.1:1) | `#E39687` | 3.78:1 (`--sf2`) |
+| `--errRing` | light | 55% `#D0573F` (2.0–2.1:1) | `#D0573F` | 3.61:1 (`--bg2`) |
 | `--scan` | dark | teal 14% | teal 10% | `--tx3` on it over `--sf`: 4.28 → 4.58:1 |
+
+Under forced colours (Windows High Contrast) the browser draws checkboxes and radios again (`base.css`), since forced
+colours drop the box-shadow edge and the masked tick. Code-digit boxes keep the `--acx` focus outline on top of their
+ring, the error ring included.
 
 **Steps animation** (`src/components/v2/Steps.astro`). The board loops the 1-2-3 sequence
 forever. It now plays three times (about 31 s) and rests with every step lit (WCAG 2.2.2).
