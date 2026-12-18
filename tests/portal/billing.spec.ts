@@ -37,6 +37,9 @@ test('billing page: form with the board currency line, saved details, tax line, 
   await expect(page.getByRole('link', { name: 'Add billing details' })).toHaveAttribute('href', '#billing-details');
 
   await expect(page.getByRole('button', { name: 'Save details' })).toBeDisabled();
+  // Countries we do not sell to are not offered.
+  for (const c of ['RU', 'BY', 'IR', 'KP', 'SY', 'CU']) await expect(page.locator(`#f-country option[value="${c}"]`)).toHaveCount(0);
+  await expect(page.locator('#f-country option[value="UA"]')).toHaveCount(1);
   await fill(page, { country: 'GB' });
   await expect(page.getByText('Currency: GBP, set from your country')).toBeVisible();
   await page.getByLabel('Country').selectOption('DE');

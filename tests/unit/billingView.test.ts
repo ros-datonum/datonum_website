@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { COPY, countryOptions, currencyLine, privateHint, saveError, taxLine } from '../../src/lib/billingView';
-import { COUNTRY_CODES, isCountryCode } from '../../src/lib/countries';
+import { BLOCKED_COUNTRIES, COUNTRY_CODES, isBlockedCountry, isCountryCode } from '../../src/lib/countries';
+import { COUNTRY_NOT_SERVED, quoteErrorText } from '../../src/lib/orderView';
 
 describe('billing view', () => {
   it('currency line is the board copy, per country', () => {
@@ -57,5 +58,26 @@ describe('the individual checkbox copy (plan 3b)', () => {
   test('the hint follows PRIVATE_NON_EU_RULE', () => {
     expect(privateHint('spanish-vat')).toBe(COPY.privateHint);
     expect(privateHint('not-subject')).toBe(COPY.privateHintNotSubject);
+  });
+});
+
+describe('countries we do not sell to', () => {
+  const SIX = ['RU', 'BY', 'IR', 'KP', 'SY', 'CU'];
+  it('the select has none of the six, and every other code', () => {
+    const codes = countryOptions().map((o) => o.code);
+    for (const c of SIX) expect(codes, c).not.toContain(c);
+    expect(codes).toHaveLength(COUNTRY_CODES.length - SIX.length);
+    expect(codes).toContain('UA');
+  });
+  it('they stay valid codes, so the API can name the refusal', () => {
+    expect([...BLOCKED_COUNTRIES].sort()).toEqual([...SIX].sort());
+    for (const c of SIX) expect(isCountryCode(c)).toBe(true);
+    for (const c of [...SIX, 'ru', ' cu ']) expect(isBlockedCountry(c), c).toBe(true);
+    for (const c of ['UA', 'US', 'ES', '']) expect(isBlockedCountry(c), c).toBe(false);
+  });
+  it('the browser message is the owner\'s wording, on billing save and on order paths', () => {
+    expect(COUNTRY_NOT_SERVED).toBe("We can't take orders from this country.");
+    expect(saveError('country_not_served')).toEqual({ text: COUNTRY_NOT_SERVED, field: 'country' });
+    expect(quoteErrorText('country_not_served')).toBe(COUNTRY_NOT_SERVED);
   });
 });

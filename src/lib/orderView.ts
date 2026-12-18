@@ -232,10 +232,17 @@ export const BILLING_CHANGED = 'Your billing details changed. Check the boxes be
  */
 export const TERMS_CHANGED = 'Our terms changed a moment ago. Reload the page to see them, then place your order again.';
 
+/**
+ * 400 `country_not_served`: the billing country is one we do not sell to (BLOCKED_COUNTRIES, src/lib/countries.ts), on a billing
+ * save, a quote, an order, a quote's acceptance or a checkout. The owner's wording, as given.
+ */
+export const COUNTRY_NOT_SERVED = "We can't take orders from this country.";
+
 /** The dialog's message for a failed quote or order request (error codes from worker/routes/orders.ts). */
 export function quoteErrorText(code: string, retryAfter?: number): string {
   if (code === 'too_many') return tooManyText(retryAfter);
   if (code === 'billing_required') return 'Add your billing details first. We need them for the invoice.';
+  if (code === 'country_not_served') return COUNTRY_NOT_SERVED;
   if (code === 'not_found') return 'We couldn’t find one of these workflows. It may have been removed.';
   if (code === 'not_orderable') return 'One of these workflows has no fix we can offer at a fixed price.';
   if (code === 'currency_mismatch') return 'Prices changed since this page loaded. Reload to see them.';

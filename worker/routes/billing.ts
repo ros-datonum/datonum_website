@@ -7,10 +7,11 @@
 // number (`vies_request_id`, when DATONUM_VAT_ID is set). When VIES does not answer, vies_valid stays null and the save queues
 // a `vies-check` job (worker/lib/viesJob.ts) that asks again a few times; order creation asks once more too (P43) and refuses
 // the order while VIES still does not answer (QA44). PUT is limited to BILLING_PUTS_PER_HOUR per account (429 too_many).
+// A country we do not sell to (BLOCKED_COUNTRIES, src/lib/countries.ts) is 400 country_not_served.
 // Mounted behind requireFeature('billing').
 import { Hono } from 'hono';
 import type { AppEnv } from '../env';
-import { isCountryCode } from '../../src/lib/countries';
+import { isBlockedCountry, isCountryCode } from '../../src/lib/countries';
 import { currencyFor, EU_27 } from '../../src/lib/currency';
 import { publish, publishAdmin } from '../lib/bus';
 import { reserveKeySlot } from '../lib/codes';
@@ -88,6 +89,8 @@ billing.put('/', requireUser(), async (c) => {
   if (!billingEmail || !PLAIN_EMAIL.test(billingEmail)) return fail(c, 400, 'bad_email');
   const country = typeof b.country === 'string' ? b.country.trim().toUpperCase() : '';
   if (!isCountryCode(country)) return fail(c, 400, 'bad_country');
+  // A country we do not sell to (BLOCKED_COUNTRIES): refused before the rate limit and VIES, nothing stored.
+  if (isBlockedCountry(country)) return fail(c, 400, 'country_not_served');
   const addressLine1 = text('addressLine1', LINE_MAX);
   const city = text('city', LINE_MAX);
   const postcode = text('postcode', 40);

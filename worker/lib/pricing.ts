@@ -20,6 +20,7 @@ import { currentSettings } from './settings';
 import type { N8nWorkflow, ScanResult } from '../../src/lib/scanner/scan';
 import { estimatedMonthlySpend } from '../../src/lib/spend';
 import { HttpError } from './http';
+import { isBlockedCountry } from '../../src/lib/countries';
 import { taxForLines, taxTreatment } from './tax';
 
 export type { ServerQuote, ServerQuoteLine };
@@ -177,9 +178,21 @@ async function scanOf(env: Env, r: WorkflowRow): Promise<{ wf: N8nWorkflow; resu
   }
 }
 
-/** POST /api/orders/quote: the quote for the caller's own workflows. Throws QuoteError (404, 400 incl. `currency_mismatch`, 409 `billing_required`). */
+/**
+ * A billing country we do not sell to (BLOCKED_COUNTRIES): QuoteError 400 `country_not_served`. Every order path (the quote,
+ * createOrder, a quote's acceptance) calls it right after loading the billing row, before VIES, pricing or Stripe.
+ */
+export function refuseBlockedCountry(billing: Pick<BillingRow, 'country'>): void {
+  if (isBlockedCountry(billing.country)) throw new QuoteError(400, 'country_not_served');
+}
+
+/**
+ * POST /api/orders/quote: the quote for the caller's own workflows. Throws QuoteError (404, 400 incl. `currency_mismatch` and
+ * `country_not_served`, 409 `billing_required`).
+ */
 export async function serverQuote(env: Env, userId: string, input: QuoteInput): Promise<ServerQuote> {
   const billing = await loadBilling(env.DB, userId);
   if (!billing) throw new QuoteError(409, 'billing_required');
+  refuseBlockedCountry(billing);
   return quoteWith(env, userId, input, billing);
 }

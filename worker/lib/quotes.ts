@@ -10,7 +10,7 @@ import { HttpError } from './http';
 import { randomId } from './ids';
 import { ensureVies, insertOrder, withdrawalConsentFor } from './orders';
 import { currentSettings } from './settings';
-import { loadBilling, type BillingRow } from './pricing';
+import { loadBilling, refuseBlockedCountry, type BillingRow } from './pricing';
 import { taxForLines, taxTreatment } from './tax';
 import { madridDate } from './workdays';
 
@@ -48,7 +48,7 @@ function check(q: QuoteRow | null, userId: string): QuoteRow {
  * VIES (same rule as createOrder, before the transaction), then one transaction with the quote row
  * locked `for update` that re-checks it, writes the order, sets `accepted_order_id` and records `custom_quote_accepted`. Two accepts
  * at once leave one order and one 409 `quote_accepted`. Throws HttpError 404 | 409 `quote_accepted` | 409 `billing_required` | 410
- * `quote_expired` | 400 `withdrawal_consent_required`. Publishes after commit: the order and `quotes accepted` to the owner, `quote_accepted` to the admins.
+ * `quote_expired` | 400 `withdrawal_consent_required` | 400 `country_not_served`. Publishes after commit: the order and `quotes accepted` to the owner, `quote_accepted` to the admins.
  */
 /**
  * `marketingOptOut`: the accept step's "Don't email me tips and offers" box (plan 4); recorded in the order's transaction.
@@ -58,6 +58,7 @@ export async function acceptQuote(env: Env, userId: string, quoteId: string, wit
   check(await env.DB.prepare(`select ${QUOTE_COLUMNS} from quotes where id = ? and user_id = ?`).bind(quoteId, userId).first<QuoteRow>(), userId);
   let billing = await loadBilling(env.DB, userId);
   if (!billing) throw new HttpError(409, 'billing_required');
+  refuseBlockedCountry(billing);
   withdrawalConsentFor(billing, withdrawalConsent);
   billing = await ensureVies(env, userId, billing);
   // The row frozen on the order is the one ensureVies returns (read again after a VIES check): its kind decides the consent.

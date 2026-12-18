@@ -12,6 +12,16 @@ const CODES =
 export const COUNTRY_CODES: readonly string[] = CODES.split(' ');
 const SET = new Set(COUNTRY_CODES);
 
+/**
+ * Countries we do not sell to (owner's decision): Russia, Belarus, Iran, North Korea, Syria, Cuba. They stay valid codes, so the
+ * API can name the refusal: the billing form leaves them out, a billing save with one is 400 `country_not_served`, and so are a
+ * quote, an order, a quote's acceptance and a checkout for an account or order whose billing country is one of them.
+ */
+export const BLOCKED_COUNTRIES: readonly string[] = ['RU', 'BY', 'IR', 'KP', 'SY', 'CU'];
+const BLOCKED = new Set(BLOCKED_COUNTRIES);
+/** True for a country we do not sell to (BLOCKED_COUNTRIES); case and spaces are ignored. */
+export const isBlockedCountry = (code: string): boolean => BLOCKED.has(code.trim().toUpperCase());
+
 /** True for an upper-case ISO 3166-1 alpha-2 code. */
 export const isCountryCode = (s: string): boolean => SET.has(s);
 

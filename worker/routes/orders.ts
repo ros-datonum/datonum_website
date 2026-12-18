@@ -6,7 +6,7 @@
 //        SITE_SETTINGS.termsVersion; 409 terms_changed when it is not the live one, worker/lib/settings.ts checkTermsVersion)
 // `currency` must be the billing row's (QA19). Any other body field (price, amount, guarantee…) is ignored.
 // Errors: 400 bad_request | bad_currency | currency_mismatch | not_orderable |
-// terms_required | withdrawal_consent_required, 404 not_found (a workflow that is not the caller's), 409 billing_required | terms_changed, 413 too_large (over 16 KiB),
+// terms_required | withdrawal_consent_required | country_not_served (a billing country we do not sell to, src/lib/countries.ts), 404 not_found (a workflow that is not the caller's), 409 billing_required | terms_changed, 413 too_large (over 16 KiB),
 // 429 too_many (per account: QUOTES_PER_HOUR quotes, ORDERS_PER_HOUR orders), 503 vies_unavailable (QA44: an EU business
 // outside Spain with a VAT number VIES has not answered for, and VIES still does not answer: no order is made).
 // Payment (Task 6):
@@ -17,7 +17,7 @@
 //        first, Task 8; the open custom quotes, Task 13, each with grossMinor and vatPct for the billing row now, QB16; the billing
 //        row's kind now, null without one, and the account email, plan 3b)
 //   GET  /api/orders/:id                                -> OrderDetail (lines, events, visible files, due date)
-// Payment errors: 404 not_found, 409 not_payable | already_paid | busy, 429 too_many, 502 stripe_unavailable, 503 unavailable.
+// Payment errors: 400 country_not_served, 404 not_found, 409 not_payable | already_paid | busy, 429 too_many, 502 stripe_unavailable, 503 unavailable.
 // Delivery (Task 10):
 //   POST /api/orders/:id/live                           -> { status: 'measuring', liveAt, measureUntil } ("It's live"; only from delivered, else
 //        409 not_delivered; after goLiveDeadline (the end of the Madrid day 14 days after delivery, QB8) and before the never-live

@@ -1,9 +1,9 @@
 // Copy and small helpers for the billing details form on Invoices and billing (board Portal, "Invoices and billing"). Pure, so
 // tests/unit covers it; src/islands/Billing.ts renders it. Strings marked "not on the board" are new and went through the humanizer.
 import { currencyFor } from './currency';
-import { COUNTRY_CODES, countryName } from './countries';
+import { COUNTRY_CODES, countryName, isBlockedCountry } from './countries';
 import type { Billing, BillingInput } from './api';
-import { tooManyText, type BuyerKind } from './orderView';
+import { COUNTRY_NOT_SERVED, tooManyText, type BuyerKind } from './orderView';
 import { PRIVATE_NON_EU_RULE } from '../config/tax';
 
 export const COPY = {
@@ -62,6 +62,7 @@ export function saveError(code: string, o: { kind?: BuyerKind; retryAfter?: numb
   if (code === 'name_required') return { text: 'Add your full name.', field: 'fullName' };
   if (code === 'bad_email') return { text: 'Enter a billing email like name@company.com.', field: 'billingEmail' };
   if (code === 'bad_country') return { text: 'Pick your country from the list.', field: 'country' };
+  if (code === 'country_not_served') return { text: COUNTRY_NOT_SERVED, field: 'country' };
   if (code === 'bad_vat_id') return { text: 'That VAT number doesn’t look right. Use letters and digits only.', field: 'vatId' };
   if (code === 'bad_request') {
     const text = kind === 'private'
@@ -72,6 +73,6 @@ export function saveError(code: string, o: { kind?: BuyerKind; retryAfter?: numb
   return { text: COPY.saveFailed, field: null };
 }
 
-/** Countries for the select, by English name. */
+/** Countries for the select, by English name; the ones we do not sell to (BLOCKED_COUNTRIES) are left out. */
 export const countryOptions = (): { code: string; name: string }[] =>
-  COUNTRY_CODES.map((code) => ({ code, name: countryName(code) })).sort((a, b) => a.name.localeCompare(b.name, 'en'));
+  COUNTRY_CODES.filter((code) => !isBlockedCountry(code)).map((code) => ({ code, name: countryName(code) })).sort((a, b) => a.name.localeCompare(b.name, 'en'));

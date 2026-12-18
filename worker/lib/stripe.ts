@@ -16,6 +16,7 @@ import Stripe from 'stripe';
 import type { Db, Env } from '../env';
 import { recordEvent } from './facts';
 import { HttpError } from './http';
+import { isBlockedCountry } from '../../src/lib/countries';
 import { ORDER_COLUMNS, orderLines, sizeCounts, type Order, type OrderLine } from './orders';
 
 /** Per Stripe request (QA25: 8 s); with no SDK retries a checkout holds the order row for a few of these at most. */
@@ -192,6 +193,8 @@ async function checkoutLocked(env: Env, db: Db, stripe: Stripe, userId: string, 
   const order = await db.prepare(`select ${ORDER_COLUMNS} from orders where id = ? and user_id = ? for update`).bind(orderId, userId).first<Order>();
   if (!order) throw new HttpError(404, 'not_found');
   if (order.status !== 'pending_payment') throw new HttpError(409, 'not_payable');
+  // An unpaid order frozen with a billing country we do not sell to (made before BLOCKED_COUNTRIES): never sent to Stripe.
+  if (isBlockedCountry(order.billingSnapshot?.country ?? '')) throw new HttpError(400, 'country_not_served');
   if (order.taxKind === 'spanish-vat' && !env.STRIPE_TAX_RATE_ES) throw new HttpError(503, 'unavailable');
   const lines = await orderLines(db, order.id);
 

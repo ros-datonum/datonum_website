@@ -235,7 +235,7 @@ class OrderDialog {
       const code = err instanceof ApiError ? err.code : 'server_error';
       if (code === 'withdrawal_consent_required') return void this.billingChanged();
       this.error = quoteErrorText(code, err instanceof ApiError ? err.retryAfter : undefined);
-      if (code === 'billing_required' || code === 'not_found' || code === 'not_orderable' || code === 'currency_mismatch' || code === 'terms_changed') {
+      if (code === 'billing_required' || code === 'not_found' || code === 'not_orderable' || code === 'currency_mismatch' || code === 'terms_changed' || code === 'country_not_served') {
         this.phase = code === 'billing_required' ? 'billing' : 'error';
         this.setStatus('');
         this.render();
