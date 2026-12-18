@@ -76,8 +76,8 @@ copy or UI.
 - The never-live close is automatic: the end of the 14th day after delivery (Madrid time), a reminder on day 11, an email
   on close. The guarantee and the spend-proof check use the same deadline (`goLiveDeadline()`).
 - Migrations are additive (the previous API image must run on the new schema). `0001_init.sql` is never edited.
-  `0002_orders.sql` was edited in place on this branch; after its first deploy it never changes, and new schema goes
-  in `0003_…`.
+  `0002_orders.sql` was edited in place on this branch; after its first deploy it never changes. New schema goes in the next
+  free number: `0005_…` (latest: `0004_email_activity.sql`).
 - Data: new fields go into `docs/data-catalogue.md` first (order files and the n8n connection are service data,
   sections I and J); legal copy states the retention the code enforces (`worker/lib/orderTimers.ts`, `worker/cron.ts`,
   `worker/lib/accounts.ts`).
