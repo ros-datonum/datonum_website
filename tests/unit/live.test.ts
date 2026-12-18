@@ -1,6 +1,6 @@
 // src/lib/live.ts: one EventSource per page, one refetch per reconnect, never anything on a timer while the stream is open.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { connectLive, expectSignOut, LIVE_EVENT, RECONNECT_BACKOFF_MS, STABLE_MS } from '../../src/lib/live';
+import { connectLive, dispatchLive, expectSignOut, LIVE_EVENT, onLive, RECONNECT_BACKOFF_MS, STABLE_MS } from '../../src/lib/live';
 
 type Listener = (e: { data?: string }) => void;
 
@@ -324,5 +324,51 @@ describe('connectLive', () => {
     const again = start();
     again.stop();
     expect(last().readyState).toBe(2);
+  });
+});
+
+// Batch 4, item 1: /admin/scans and /admin/clients sometimes stayed on "Loading …". The shell dispatches the first `reconnect`
+// on the stream's first hello; the page island's module can run after that (its chunk still loading while the session check
+// and the hello land), so it subscribed too late and never loaded. A late subscriber now gets that first signal itself.
+describe('onLive: the first signal reaches a page island whatever the order', () => {
+  /** The shell as AdminShell and Portal wire it: the first hello dispatches `reconnect` for the page's island. */
+  function shell() {
+    return connectLive({ onReady: () => dispatchLive({ type: 'reconnect' }), onEvent: dispatchLive, onReconnect: () => dispatchLive({ type: 'reconnect' }) });
+  }
+
+  it('an island that subscribes after the first hello still gets one reconnect, and later events as usual', async () => {
+    shell();
+    last().emit('hello'); // the shell's first reconnect goes out before the island exists
+    const island = vi.fn();
+    onLive(island);
+    await flush();
+    expect(island.mock.calls.map((c) => c[0])).toEqual([{ type: 'reconnect' }]);
+    last().emit('admin', { type: 'admin', change: 'scan' });
+    expect(island.mock.calls.map((c) => c[0])).toEqual([{ type: 'reconnect' }, { type: 'admin', change: 'scan' }]);
+  });
+
+  it('an island that subscribes before the first hello gets exactly the real one (no extra)', async () => {
+    shell();
+    const island = vi.fn();
+    onLive(island);
+    await flush();
+    expect(island).not.toHaveBeenCalled();
+    last().emit('hello');
+    await flush();
+    expect(island.mock.calls.map((c) => c[0])).toEqual([{ type: 'reconnect' }]);
+  });
+
+  it('the late signal is not sent once the island stopped listening, and only a reconnect marks the page ready', async () => {
+    dispatchLive({ type: 'admin', change: 'scan' } as never);
+    const early = vi.fn();
+    onLive(early);
+    await flush();
+    expect(early).not.toHaveBeenCalled();
+    dispatchLive({ type: 'reconnect' });
+    const late = vi.fn();
+    const off = onLive(late);
+    off();
+    await flush();
+    expect(late).not.toHaveBeenCalled();
   });
 });

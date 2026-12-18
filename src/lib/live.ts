@@ -2,7 +2,8 @@
 // (src/islands/Portal.ts), which re-dispatches every event on `window` as a `datonum:live` CustomEvent for the page's own
 // island. Nothing here fetches on a timer: data changes arrive as events, and after a dropped connection the page refetches
 // what it shows once (onReconnect). The page's first load also waits for the first `hello` (onReady), so nothing that
-// changes between that load and the subscription is lost.
+// changes between that load and the subscription is lost. An island that subscribes after that first signal (its module ran
+// late) gets one `reconnect` of its own from onLive, so a page never stays on "Loading".
 // The browser's own EventSource auto-retry is never used: on any error the source is closed and one HEAD /api/stream tells
 // why: signed out → /sign-in; 429 (too many open tabs) → no timer, the stream comes back when the tab becomes visible,
 // gets focus or the visitor acts; anything else (server unreachable, 503, a stream that ended) → one-shot waits of 5, 15
@@ -159,14 +160,36 @@ export function connectLive(o: { onEvent(e: LiveEvent): void; onReconnect(): voi
   };
 }
 
-/** Pages: runs `fn` for each live signal the portal shell re-dispatches. Returns the function that stops listening. */
+/**
+ * Set on `window` once the shell has dispatched its first `reconnect` (the session is confirmed and the stream is ready). A
+ * page island's module can run after that: its chunk may still be loading while the session check and the first hello land.
+ * Kept on `window` under a global symbol, so two copies of this module on one page agree.
+ */
+const READY = Symbol.for('datonum.live.ready');
+type ReadyFlag = { [READY]?: boolean };
+
+/**
+ * Pages: runs `fn` for each live signal the portal shell re-dispatches. Returns the function that stops listening. An island
+ * that subscribes after the shell's first `reconnect` gets one `reconnect` of its own (in a microtask, never on a timer), so
+ * it always loads once, whatever order the shell and the island start in.
+ */
 export function onLive(fn: (s: LiveSignal) => void): () => void {
+  let on = true;
   const h = (e: Event) => fn((e as CustomEvent<LiveSignal>).detail);
   window.addEventListener(LIVE_EVENT, h);
-  return () => window.removeEventListener(LIVE_EVENT, h);
+  if ((window as unknown as ReadyFlag)[READY]) {
+    queueMicrotask(() => {
+      if (on) fn({ type: 'reconnect' });
+    });
+  }
+  return () => {
+    on = false;
+    window.removeEventListener(LIVE_EVENT, h);
+  };
 }
 
 /** The portal shell: re-dispatches a signal on `window` for the page's islands. */
 export function dispatchLive(s: LiveSignal): void {
+  if (s.type === 'reconnect') (window as unknown as ReadyFlag)[READY] = true;
   window.dispatchEvent(new CustomEvent<LiveSignal>(LIVE_EVENT, { detail: s }));
 }
