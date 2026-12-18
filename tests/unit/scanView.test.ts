@@ -381,6 +381,46 @@ test('demo-3-after keeps a seen-list, so it has no note', () => {
   expect(e.result.notes).toEqual([]);
 });
 
+describe('code step resend (same line and rules as the sign-in page)', () => {
+  test('a sent code waits resendAfter, then offers the action', async () => {
+    const v = await import('../../src/lib/scanView');
+    const { resendLine } = await import('../../src/lib/authView');
+    let r = v.resendSent(2);
+    let view = v.resendView(r, false);
+    expect(view).toMatchObject({ showLine: true, sendNew: false, canSend: false, notice: '' });
+    expect(view.line).toEqual(resendLine(2));
+    expect(view.line.wait).toBe('resend in 0:02');
+    r = v.resendTick(r);
+    expect(v.resendView(r, false).line.wait).toBe('resend in 0:01');
+    r = v.resendTick(r);
+    view = v.resendView(r, false);
+    expect(view.canSend).toBe(true);
+    expect(view.line).toEqual({ before: 'No email? Check spam, or ', action: 'send a new code', wait: null, after: '.' });
+    expect(v.resendTick(r)).toBe(r);
+  });
+  test('fractions round up and nothing goes below zero', async () => {
+    const v = await import('../../src/lib/scanView');
+    expect(v.resendSent(29.2).resendIn).toBe(30);
+    expect(v.resendSent(-5).resendIn).toBe(0);
+    expect(v.RESEND_IDLE).toEqual({ resendIn: 0, tooMany: false });
+  });
+  test('a refused resend (429) shows its wait in the error line until it is over', async () => {
+    const v = await import('../../src/lib/scanView');
+    let r = v.resendRefused(61);
+    expect(v.resendView(r, false)).toMatchObject({ canSend: false, notice: 'Too many codes requested. Try again in 1:01.' });
+    expect(v.resendRefused().resendIn).toBe(30);
+    expect(v.resendRefused(0).resendIn).toBe(1);
+    r = v.resendRefused(1);
+    r = v.resendTick(r);
+    expect(r).toEqual({ resendIn: 0, tooMany: false });
+    expect(v.resendView(r, false)).toMatchObject({ canSend: true, notice: '' });
+  });
+  test('after a wrong or expired code "Send a new code" replaces the line and works at once', async () => {
+    const v = await import('../../src/lib/scanView');
+    expect(v.resendView(v.resendSent(30), true)).toMatchObject({ showLine: false, sendNew: true, canSend: true });
+  });
+});
+
 describe('code step and saving (Auth board state 4)', () => {
   const rows = () => collect(parse('demo-1-before.json', 'demo-3-before.json'), new Set()).entries;
 

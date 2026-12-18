@@ -53,6 +53,41 @@ test('a wrong code keeps the report closed and empties the boxes', async ({ page
   await expect(page.getByTestId('hotspot-card')).toHaveCount(3);
 });
 
+test('the code step offers a new code after the wait, keeps the ticked box, and shows a refused resend\'s wait', async ({ page }) => {
+  await page.route(HS, r => r.fulfill({ status: 200, body: '{}' }));
+  const calls = await stubApi(page);
+  // Later routes win: the first code waits 2 s, the second is refused (429) with a 2 s wait, the third goes out.
+  const sends: any[] = [];
+  await page.route('**/api/auth/code', r => {
+    sends.push(JSON.parse(r.request().postData() || '{}'));
+    const refused = sends.length === 2;
+    return r.fulfill({ status: refused ? 429 : 202, contentType: 'application/json', body: JSON.stringify(refused ? { error: 'too_many', retryAfter: 2 } : { resendAfter: 2 }) });
+  });
+  await page.goto('/'); await page.setInputFiles('input[type=file]', 'tests/fixtures/demo-1-before.json');
+  await page.getByLabel('Work email').fill('ros@example.com');
+  await page.getByLabel('Email me tips and offers about my workflows. You can unsubscribe at any time.').check();
+  await page.getByRole('button', { name: 'Send me the full report' }).click();
+  const line = page.locator('[data-resend]');
+  await expect(line).toHaveText('No email? Check spam, or resend in 0:02.');
+  await expect(page.getByRole('button', { name: 'Use a different email' })).toBeVisible();
+  await page.getByLabel('Digit 1').click(); await page.keyboard.type('12');
+  await expect(line).toHaveText('No email? Check spam, or send a new code.');
+  // The countdown redraws only its line: typed digits stay.
+  await expect(page.getByLabel('Digit 2')).toHaveValue('2');
+  await page.getByRole('button', { name: 'send a new code', exact: true }).click();
+  await expect(page.getByRole('alert').filter({ hasText: 'Too many codes requested. Try again in' })).toBeVisible();
+  await expect(line).toContainText('resend in 0:0');
+  await expect(line).toHaveText('No email? Check spam, or send a new code.');
+  await expect(page.getByRole('alert').filter({ hasText: 'Too many codes' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'send a new code', exact: true }).click();
+  await expect(line).toHaveText('No email? Check spam, or resend in 0:02.');
+  expect(sends).toEqual([0, 1, 2].map(() => ({ email: 'ros@example.com', purpose: 'sign-in' })));
+  await digits(page, '123456');
+  await expect(page.getByTestId('hotspot-card')).toHaveCount(3);
+  // The box ticked on the email step still goes with the confirmation after the resends.
+  expect(calls.verify).toEqual([{ email: 'ros@example.com', code: '123456', marketing: true }]);
+});
+
 test('the HubSpot lead is posted only after the code is confirmed, with the plan-1 fields', async ({ page }) => {
   const hs: any[] = []; await page.route(HS, r => { hs.push(JSON.parse(r.request().postData() || '{}')); r.fulfill({ status: 200, body: '{}' }); });
   await stubApi(page);
